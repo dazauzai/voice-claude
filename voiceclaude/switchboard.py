@@ -7,13 +7,14 @@ import json
 import logging
 import os
 import shutil
+import sys
 import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access as accessmod, board, gateway, managers, paths, projects, prompts, records, relay, risk, usage
+from . import access as accessmod, board, gateway, managers, paths, projects, prompts, records, relay, risk, testing, usage
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, Config, normalize_permission_value, save as config_save
@@ -40,6 +41,21 @@ PROVIDER_ALIASES = {"claude": "claude", "克劳德": "claude", "anthropic": "cla
                     "gpt": "openai", "openai": "openai", "chatgpt": "openai", "open-ai": "openai"}
 
 
+def _board_window(window_title: str) -> tuple[bool, bool]:
+    """(a window with this exact title is there, it is the foreground window), from the desktop; never read in a unit
+    test or off Windows (False, False). Only looks: nothing is moved or brought up."""
+    if testing.under_test_runner() or sys.platform != "win32":
+        return False, False
+    try:
+        import ctypes
+        u = ctypes.windll.user32
+        hwnd = u.FindWindowW(None, window_title)
+        return bool(hwnd), bool(hwnd) and u.GetForegroundWindow() == hwnd
+    except Exception:
+        log.debug("board window not read", exc_info=True)
+        return False, False
+
+
 def normalize_provider(text: str) -> str | None:
     t = str(text).strip().lower().replace(" ", "").replace("　", "")
     return PROVIDER_ALIASES.get(t)
@@ -50,10 +66,12 @@ def normalize_model(text: str) -> str | None:
     t = str(text).strip().lower().replace(" ", "").replace("　", "")
     return MODEL_ALIASES.get(t)
 FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_microphone", "set_speaker",
-                  "list_voices", "set_voice", "set_speed"}
+                  "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine",
+                  "open_board", "open_settings", "pet", "standby", "set_wake_word", "check_update"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
            "rewind_last", "usage_status"}
 TRANSPARENT_QUESTION = "开启通透模式：除删除和覆盖已有文件外，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
+SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
 
 
@@ -95,6 +113,7 @@ class Switchboard:
         self.index: list[Project] = []
         self.pending: dict[str, dict] = {}  # ask requests waiting for the user's answer
         self.ask_lock = threading.Lock()  # one spoken question at a time
+        self.skills_told = False  # SKILLS_TOO_OLD said (once per daemon)
         self.brake_gen = 0  # counts emergency stops: a request queued before one is never asked after it
         self.rewound_backup: dict[str, tuple[list[dict], int]] = {}  # line -> (turns its latest rewind dropped, files restored)
         self.transcript_tail = projects.transcript_tail  # tests replace it
@@ -466,6 +485,7 @@ class Switchboard:
         if not ok:
             raise RuntimeError(why)
         self._ensure_gateway(line.provider)  # raises when the translation layer cannot serve this provider
+        self._tell_if_no_skills()
         s = ClaudeSession(self.cfg, prompt, line.on_session, cwd=line.cwd, line_id=line.id, resume=resume,
                           model=model, effort=effort, servers=servers, provider=line.provider)
         s.baseline_lookup = self.usage.baseline  # a resumed session's spend so far is not counted again
@@ -568,6 +588,16 @@ class Switchboard:
             return self.GREETING
         return f"现在接着{line.name}。" + (line.summary_for_return() or "")
 
+    def _tell_if_no_skills(self) -> None:
+        """Once per daemon: a Claude Code too old for --plugin-dir runs its lines without the bundled skills (the
+        line still starts; ClaudeSession.build_args leaves the flag out)."""
+        if self.skills_told:
+            return
+        exe = accessmod.find_claude_binary(self.cfg.command)
+        if exe and not accessmod.plugins_supported(exe):
+            self.skills_told = True
+            self.emit("notice", {"text": SKILLS_TOO_OLD})
+
     # ---------- records (records.py): written by the line's tool, asked for when a topic ends ----------
 
     RECORD_NUDGE = ("（这是 voice-claude 的提示，不是用户说的话）刚才那个话题如果已经告一段落、还没记，就用 record 工具记一条；"
@@ -629,7 +659,7 @@ class Switchboard:
 
     # ---------- the shared whiteboard (board.py): the line's tools ----------
 
-    BOARD_CLOSED = "白板没开：请用户说“打开白板”。"
+    BOARD_CLOSED = "白板没开：要看就用 open_board 打开它（不用问用户），再看一次。"
 
     def _board_elsewhere(self, key: str) -> str:
         """'' unless a window shows another project's board (it was opened while another line was in front): what
@@ -643,7 +673,30 @@ class Switchboard:
         if not names:
             return ""
         shown = "、".join(f"「{n}」" for n in names)
-        return f"开着的白板窗口是{shown}的白板，不是这个项目的（每个项目的白板是分开的）。请用户在这里说“打开白板”，打开这个项目的。"
+        return f"开着的白板窗口是{shown}的白板，不是这个项目的（每个项目的白板是分开的）。用 open_board 打开这个项目的（不用问用户）。"
+
+    def _board_status(self, line_id: str, which: str) -> dict:
+        """Is this project's board open (its page polls the service), in front (its window is the foreground window),
+        how many elements? Read only: nothing is opened, moved or written. `which`: a line id or project name, else the
+        asking line's own."""
+        if which:
+            line = self.lines.get(which) or next((l for l in self.lines.values() if l.name.lower() == which.lower()), None)
+            if line is None:
+                return {"ok": False, "message": f"没有叫“{which}”的项目线。"}
+        else:
+            line = self.lines.get(line_id)
+        if line is None or line.kind != "project":
+            return {"ok": False, "message": f"{board.NO_BOARD.get(line.id if line else line_id, '这条线')}没有白板：先进入一个项目。"}
+        from . import board_window  # the window's own title; imported here: board_window imports the daemon
+        key = self._record_key(line)
+        scene, _, _ = self.boards.scene(key, line.name)
+        n = sum(1 for e in scene.get("elements") or [] if not e.get("isDeleted"))
+        there, front = _board_window(board_window.title(line.name))
+        if self.boards.is_open(key):
+            state = "白板开着，" + ("在最前" if front else "不在最前")
+        else:
+            state = "白板正在打开" if there else "白板没开"
+        return {"ok": True, "message": f"{state}，{n} 个元素。"}
 
     @staticmethod
     def board_message(snap: dict) -> str:
@@ -706,7 +759,7 @@ class Switchboard:
             for e in elements:
                 e["x"], e["y"] = round(e["x"] - x0 + x), round(e["y"] - y0 + y)
             ids = self.boards.add(key, elements, files, name)
-            seen = "" if self.boards.is_open(key) else (self._board_elsewhere(key) or "白板现在没开，用户说“打开白板”就能看到。")
+            seen = "" if self.boards.is_open(key) else (self._board_elsewhere(key) or "白板现在没开：用 open_board 打开给用户看（不用问）。")
             return {"ok": True, "message": f"放上白板了（id：{ids[0]}，要挨着它放下一张就把它当 near_id）。{seen}", "ids": ids}
         if tool == "board_look":
             snap = self.boards.snapshot(key)
@@ -1369,6 +1422,10 @@ class Switchboard:
 
     def control_request(self, line_id: str, path: str, data: dict) -> dict:
         line_id = line_id or self.active_id
+        if path == "open_board":  # always the asking line's own board
+            if line_id in board.NO_BOARD:
+                return {"ok": False, "message": f"{board.NO_BOARD[line_id]}没有白板：先进入一个项目。"}
+            data = {**data, "line": line_id}
         if path in FRONTEND_PATHS:
             return self.forward(path, data)
         if path == "ask":
@@ -1388,8 +1445,22 @@ class Switchboard:
             return self.record_topic(line_id, data)
         if path in ("board_show", "board_look", "board_clear"):
             return self.board_tool(line_id, path, data)
+        if path == "board_status":
+            return self._board_status(line_id, str(data.get("project") or "").strip())
+        if path == "update":
+            return self._update_tool(line_id, str(data.get("mode") or "now").strip().lower(), str(data.get("path") or "").strip())
         if path == "brake":
             return {"ok": True, "message": "", "brake": self.brake_gen}
+        if path == "point":
+            # a desktop step about to land there (screen pixels): the window's pet walks to it first; the beat is how
+            # long the step waits after this, the user's moment to say 停 (the brake count lets it see that)
+            ev = {"line": line_id, "name": str(data.get("name") or ""), "detail": str(data.get("detail") or ""),
+                  "action": str(data.get("action") or "")}
+            if isinstance(data.get("x"), (int, float)) and isinstance(data.get("y"), (int, float)):
+                ev.update(x=int(data["x"]), y=int(data["y"]))
+            self.emit("tool", ev)
+            return {"ok": True, "message": "", "beat": float(getattr(self.cfg, "desktop_beat_seconds", 0.0) or 0.0),
+                    "brake": self.brake_gen}
         if path == "frontend_pid":
             return {"ok": True, "message": "", "pid": self.frontend_pid}
         if path == "set_transparent":
@@ -1421,7 +1492,107 @@ class Switchboard:
             return self.remember_alias(str(data.get("alias", "")), str(data.get("project", "")))
         if path == "switch_provider":
             return self._switch_provider_spoken(line_id, str(data.get("provider", "")))
+        if path == "provider_ready":
+            return self._provider_ready(str(data.get("provider", "")).strip())
+        if path == "tts_ready":
+            return self._tts_ready(str(data.get("engine", "")).strip().lower())
+        if path == "switch_line":
+            return self._switch_line(line_id, str(data.get("to", "")).strip().lower())
+        if path == "background":
+            return self._background_tool(line_id, str(data.get("mode", "")).strip().lower())
+        if path == "usage_status":
+            return {"ok": True, "message": self.phrase("usage_status")["spoken"]}
         return {"ok": False, "message": f"不认识的操作 {path}"}
+
+    UPDATE_QUESTIONS = {
+        "now": "要更新 voice-claude 吗？只换程序文件，模型和设置不动，之后要重启。",
+        "apply": "要更新 voice-claude 吗？只换程序文件，模型和设置不动，之后要重启。",
+        "download": "要下载 voice-claude 的新版吗？只下载程序文件（几 MB），现在什么都不换。",
+        "from_zip": "要用这个压缩包准备 voice-claude 的新版吗？现在什么都不换，应用以后才换。",
+    }
+
+    def _update_tool(self, line_id: str, mode: str, path: str) -> dict:
+        """update: the window downloads / applies, after the user said yes (permission "update"; applying replaces the
+        program's files, so 通透模式 still asks it)."""
+        if mode not in self.UPDATE_QUESTIONS:
+            return {"ok": False, "message": "mode 只有 now（下载并换上）、download（只下载）、apply（换上下载好的）、from_zip（用压缩包）"}
+        if mode == "from_zip":
+            if not path:
+                return {"ok": False, "message": "from_zip 要给压缩包的路径（path）"}
+            if not Path(os.path.expanduser(path)).is_file():
+                return {"ok": False, "message": f"找不到这个压缩包：{path}"}
+        ok, why = self.gate(line_id, "update", self.UPDATE_QUESTIONS[mode], path or mode, {"kind": "update", "mode": mode})
+        if not ok:
+            return {"ok": False, "message": why}
+        return self.forward("update", {"mode": mode, "path": path})
+
+    # ---------- what the fixed phrases do, as a line's tools: the user need not say the exact words ----------
+
+    LINE_TARGETS = {"manager": MANAGER, "总机": MANAGER, "scratch": SCRATCH, "杂项": SCRATCH}
+
+    def _switch_line(self, line_id: str, to: str) -> dict:
+        """回到总机 / 杂项, asked by the line that understood the user. Only the line in front moves the user."""
+        target = self.LINE_TARGETS.get(to)
+        if target is None:
+            return {"ok": False, "message": "switch_line 只能回总机（manager）或去杂项（scratch）；去别的项目要先回总机，由总机转接。"}
+        if line_id != self.active_id:
+            return {"ok": False, "message": "这条线不在前台，不能替用户换线。"}
+        name = "总机" if target == MANAGER else "杂项"
+        if target == line_id:
+            return {"ok": True, "message": f"已经在{name}了。"}
+        self.phrase("back_to_manager" if target == MANAGER else "scratch")
+        return {"ok": True, "message": f"好了：用户到{name}了。这条线已经不在前台，这一轮不用再说话。"}
+
+    def _background_tool(self, line_id: str, mode: str) -> dict:
+        """进入后台模式 (the asking line goes on in the background, the user back at the manager) or 后台怎么样."""
+        if mode == "status":
+            return {"ok": True, "message": self.background_status_text()}
+        if mode != "on":
+            return {"ok": False, "message": "background 的 mode 只有 on（这条线转到后台接着干）和 status（报后台的情况）"}
+        line = self.lines.get(line_id)
+        if line is None or line.kind == MANAGER:
+            return {"ok": False, "message": "总机这里没有要转后台的线路。"}
+        if line_id != self.active_id:
+            return {"ok": True, "message": "这条线已经在后台。"}
+        self.switch(MANAGER, announce=f"好，{line.name}在后台继续。")  # said by the program: this line is not heard now
+        return {"ok": True, "message": "好了：用户回到总机，这条线在后台。接着把事做完，不用再对用户说话；做完的结果用户回来会看到。"}
+
+    # ---------- readiness, for the skills: read-only, and never a key, not even masked ----------
+
+    def _provider_ready(self, text: str) -> dict:
+        """Has this provider a key or a login, and the engine to run it? (provider_status: nothing goes out over the
+        network, so a balance or a blocked network shows only when the line is used.)"""
+        pid = normalize_provider(text)
+        if pid is None:
+            return {"ok": False, "message": f"没有叫 {text} 的厂商（可选：claude、deepseek、kimi、openai）"}
+        name = accessmod.vendor(pid, self.cfg)
+        st = self.provider_status(pid)
+        if st.ok:
+            how = "Claude Code 已登录" if st.method == "subscription" else (
+                "ChatGPT 订阅的 Codex 已登录" if st.method == "codex_login" else "API key 已填")
+            return {"ok": True, "message": f"{name}：已接入（{how}）。"}
+        why = st.message.replace(st.account, "…") if st.account else st.message
+        return {"ok": False, "message": f"{name}：还没接入。{why.removeprefix(f'{name} 还没接入：')}"}
+
+    def _tts_ready(self, engine: str) -> dict:
+        """Has this reading engine its keys? Whether it then reads is shown by switching to it and saying something."""
+        if engine == "kokoro":
+            return {"ok": True, "message": "本机声音（Kokoro）：随时能用。"}
+        if engine == "minimax":
+            key, group = accessmod.minimax_key()
+            missing = [n for n, v in (("key", key), ("GroupId", group)) if not v]
+            if missing:
+                return {"ok": False, "message": f"MiniMax：没填 {' 和 '.join(missing)}：设置 → 朗读，粘进 MiniMax 那两格。"}
+            return {"ok": True, "message": "MiniMax：key 和 GroupId 都填了。"}
+        if engine == "openai":
+            if not accessmod.provider_key("openai"):
+                return {"ok": False, "message": "OpenAI：没填 API key：设置 → AI 服务商 → GPT，粘进 API key 框。"}
+            return {"ok": True, "message": "OpenAI：API key 填了。"}
+        if engine == "fish":
+            if not accessmod.fish_key():
+                return {"ok": False, "message": "Fish Audio：没填 key：设置 → 朗读，粘进 Fish Audio key 那格。"}
+            return {"ok": True, "message": "Fish Audio：key 填了（默认用免费模型，不用 API 额度）。"}
+        return {"ok": False, "message": "朗读引擎只有四种：kokoro（本机）、minimax、openai、fish（Fish Audio）"}
 
     def _switch_model(self, line_id: str, text: str) -> dict:
         line = self.lines.get(line_id)
@@ -1622,7 +1793,11 @@ class Switchboard:
                 self.emit("notice", {"text": f"{line.name}{'出错了' if data.get('kind') == 'error' else '问你'}：{data.get('last', '')}"})
             first = getattr(line, "first_turn_after_switch", False)
             line.first_turn_after_switch = False
-            if first and data.get("kind") == "error" and self._fresh_after_switch(line):
+            # a refusal that is not about the conversation (no balance, a bad key, a rate limit, a busy server) is no
+            # sign the old conversation does not resume on the new side: it is kept
+            vendor_side = data.get("api_status") in accessmod.LASTING_API_STATUSES or int(data.get("api_status") or 0) == 429 \
+                or int(data.get("api_status") or 0) >= 500
+            if first and data.get("kind") == "error" and not vendor_side and self._fresh_after_switch(line):
                 return
             self._apply_pending(line)
             self._emit_line(line)

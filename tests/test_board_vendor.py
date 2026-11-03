@@ -20,6 +20,13 @@ class VendorTests(unittest.TestCase):
         missing = [m for m in self.needed if not (VENDOR / m).is_file()]
         self.assertEqual(missing, [])
 
+    def test_page_preloads_every_module(self):
+        """index.html lists every module as modulepreload: discovered one import level at a time, the 210 modules took
+        ~20 s to come up in WebView2; fetched at once, ~1 s."""
+        html = (VENDOR.parent / "index.html").read_text("utf-8")
+        missing = [m for m in self.needed if f'<link rel="modulepreload" href="./vendor/{m}">' not in html]
+        self.assertEqual(missing, [])
+
     def test_no_module_is_ignored_by_git(self):
         if not (ROOT / ".git").exists() or not shutil.which("git"):
             self.skipTest("not a git checkout")

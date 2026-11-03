@@ -1,0 +1,59 @@
+{
+ "faces": {
+  "listening": {
+   "file": "listening.png",
+   "shift": [
+    0,
+    0
+   ]
+  },
+  "thinking": {
+   "file": "thinking.png",
+   "shift": [
+    12,
+    0
+   ]
+  },
+  "speaking": {
+   "file": "speaking.png",
+   "shift": [
+    0,
+    0
+   ]
+  },
+  "question": {
+   "file": "question.png",
+   "shift": [
+    0,
+    0
+   ]
+  },
+  "approval": {
+   "file": "approval.png",
+   "shift": [
+    0,
+    0
+   ]
+  },
+  "done": {
+   "file": "done.png",
+   "shift": [
+    0,
+    0
+   ]
+  },
+  "error": {
+   "file": "error.png",
+   "shift": [
+    0,
+    0
+   ]
+  }
+ },
+ "mouth": [
+  134,
+  115,
+  161,
+  133
+ ]
+}

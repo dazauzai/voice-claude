@@ -24,3 +24,4 @@ dist/
 .idea/
 .pytest_cache/
 .env
+scripts/mascot/pet_faces_raw/

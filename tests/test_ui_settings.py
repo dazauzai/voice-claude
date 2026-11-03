@@ -337,3 +337,58 @@ class SettingsTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class EngineProbeTests(SettingsTests):
+    """Switching to an online reading engine tries one short sentence first: a dead engine (no balance, bad key,
+    no network) is not reported as switched to."""
+
+    def ask(self, engine):
+        self.app.client = mock.Mock()
+        self.app._handle_request({"request": "r1", "path": "set_tts_engine", "data": {"engine": engine}})
+        return self.app.client.reply.call_args[0][1]
+
+    def test_a_failing_engine_is_not_switched_to(self):
+        probe = mock.Mock(probe=lambda speed: "余额不足")
+        with mock.patch.object(appmod.tts, "online_engine", lambda cfg, engine=None: probe):
+            r = self.ask("minimax")
+        self.assertFalse(r["ok"])
+        self.assertEqual(r["message"], "MiniMax 余额不足，没换，还是本机（Kokoro）")
+        self.assertEqual(self.cfg.tts_engine, "kokoro")
+
+    def test_a_missing_key_is_not_switched_to(self):
+        def no_key(cfg, engine=None):
+            raise ValueError("MiniMax 没填 key 或 GroupId：设置 → 朗读")
+        with mock.patch.object(appmod.tts, "online_engine", no_key):
+            r = self.ask("minimax")
+        self.assertFalse(r["ok"])
+        self.assertIn("没填 key", r["message"])
+        self.assertEqual(self.cfg.tts_engine, "kokoro")
+
+    def test_a_working_engine_is_switched_to(self):
+        probe = mock.Mock(probe=lambda speed: "")
+        with mock.patch.object(appmod.tts, "online_engine", lambda cfg, engine=None: probe):
+            t = threading.Thread(target=lambda: self.ask("openai"))
+            t.start()
+            for _ in range(100):
+                self.pump()
+                if not t.is_alive():
+                    break
+                time.sleep(0.05)
+            t.join(6)
+        r = self.app.client.reply.call_args[0][1]
+        self.assertTrue(r["ok"])
+        self.assertEqual(r["message"], "朗读引擎已换成OpenAI（试念了一句，能用）")
+        self.assertEqual(self.cfg.tts_engine, "openai")
+
+    def test_kokoro_needs_no_probe(self):
+        with mock.patch.object(appmod.tts, "online_engine", mock.Mock(side_effect=AssertionError("not asked"))):
+            t = threading.Thread(target=lambda: self.ask("kokoro"))
+            t.start()
+            for _ in range(100):
+                self.pump()
+                if not t.is_alive():
+                    break
+                time.sleep(0.05)
+            t.join(6)
+        self.assertTrue(self.app.client.reply.call_args[0][1]["ok"])

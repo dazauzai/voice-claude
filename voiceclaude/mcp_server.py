@@ -11,6 +11,8 @@ from mcp.server.mcpserver import MCPServer
 
 PORT = os.environ.get("VOICECLAUDE_PORT", "")
 LINE = os.environ.get("VOICECLAUDE_LINE", "")
+# how long a tool waits for the service: an update is asked out loud first (up to a minute), then downloads and copies
+TIMEOUTS = {"update": 330}
 server = MCPServer("voiceclaude", instructions="语音助手 voice-claude 自身的设置（字号、麦克风、扬声器、模型、权限）和后台任务。")
 
 
@@ -22,7 +24,7 @@ def call(endpoint: str, /, **data) -> str:
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}/{endpoint}", data=json.dumps({**data, "line": LINE}).encode("utf-8"),
                                  headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
+        with urllib.request.urlopen(req, timeout=TIMEOUTS.get(endpoint, 120)) as r:
             return json.load(r).get("message", "好了。")
     except urllib.error.HTTPError as e:
         try:
@@ -62,9 +64,35 @@ def board_clear() -> str:
     return call("board_clear")
 
 
+def open_board() -> str:
+    """打开这个项目的白板窗口（开着就拉到最前）。用户想看白板、说白板被挡住了，或者你放了东西要给他看时调用，不用确认。"""
+    return call("open_board")
+
+
 if LINE not in ("manager", "scratch"):  # only project lines keep records and have a whiteboard
-    for _tool in (record, board_show, board_look, board_clear):
+    for _tool in (record, board_show, board_look, board_clear, open_board):
         server.tool()(_tool)
+
+
+@server.tool()
+def check_update() -> str:
+    """看 voice-claude 有没有新版（只看，不下载）：当前版本、最新版本、有没有新版、一句摘要。用户问"有新版吗""要不要更新"时调用，不用确认。"""
+    return call("check_update")
+
+
+@server.tool()
+def update(mode: str = "now", path: str = "") -> str:
+    """更新 voice-claude 本身：只换程序文件，模型、设置和对话都不动。mode："now" 下载并换上最新版（最常用）；"download" 只下载准备好，
+    什么都不换；"apply" 把下载好的换上；"from_zip" 用用户自己带来的压缩包，path 是它的路径（只准备，之后再 apply）。
+    会自动向用户口头申请，你不用先问。换上以后要重启 voice-claude 才生效，把这一点告诉用户。先用 check_update 看有没有新版。"""
+    return call("update", mode=mode, path=path)
+
+
+@server.tool()
+def board_status(line: str = "") -> str:
+    """看白板现在怎样（只看，不打开、不挪窗口）：开没开、在不在最前、上面有几个元素。line 留空就是这条线自己项目的白板，
+    也可以给项目名。先用它看，白板没开或不在最前才用 open_board。"""
+    return call("board_status", project=line)  # the wire's "line" is the asking line
 
 
 @server.tool()
@@ -101,13 +129,14 @@ def list_devices() -> str:
 
 @server.tool()
 def list_voices() -> str:
-    """列出可以切换的朗读声音（每个有名字和编号）。用户问"有哪些声音"就调用它。"""
+    """列出可以切换的朗读声音：本机的有名字和编号；在线引擎列它的声音 id；Fish Audio 列这台机器用过的音色，要别的报名字去搜。用户问"有哪些声音"就调用它。"""
     return call("list_voices")
 
 
 @server.tool()
 def set_voice(name: str) -> str:
-    """换朗读的声音。name 用声音的名字（比如 "小山"）或编号（0–102）。用户说"把声音换成小山"就直接换，不需要确认。"""
+    """换朗读的声音。本机：名字（比如 "小山"）或编号（0–102）；MiniMax / OpenAI：声音 id 或描述或"女声/男声"；Fish Audio：音色库的 32 位
+    reference_id，或一个名字（角色、作者）由窗口去音色库搜用得最多的那个。用户说"把声音换成小山"就直接换，不需要确认。"""
     return call("set_voice", name=name)
 
 
@@ -115,6 +144,89 @@ def set_voice(name: str) -> str:
 def set_speed(speed: float) -> str:
     """改朗读语速：1.0 正常，1.2 快一点，0.8 慢一点（范围 0.6–1.6）。用户说"说快一点"就在当前语速上加 0.2。"""
     return call("set_speed", speed=speed)
+
+
+@server.tool()
+def set_silence_seconds(seconds: float) -> str:
+    """改对话模式里停顿多少秒算用户说完了（默认 2.0）。用户说"停顿长一点""别那么快打断我"就先用 get_settings 看当前值再加 0.5；
+    说"短一点"就减 0.5。不需要确认。"""
+    return call("set_silence_seconds", seconds=seconds)
+
+
+@server.tool()
+def set_end_by(mode: str) -> str:
+    """改怎样算用户说完了。mode：pause = 停顿够久就算说完；phrase = 停顿不算，用户说"说完了""好了""发吧"或按键才算。
+    用户说"切到说完了模式"就用 phrase，"切回停顿模式"就用 pause。不需要确认。"""
+    return call("set_end_by", mode=mode)
+
+
+@server.tool()
+def switch_line(to: str) -> str:
+    """把用户带回总机（to="manager"）或接到杂项线（to="scratch"）。用户想回总机、想去问点和这件事无关的小事时调用，不用确认，
+    不必等他说准"回到总机"。调用后这条线就不在前台了，这一轮不要再说话。去别的项目要先回总机，由总机转接。"""
+    return call("switch_line", to=to)
+
+
+@server.tool()
+def background(mode: str) -> str:
+    """mode="on"：这条线转到后台接着干，用户回到总机（用户说"你后台干吧""我先去弄别的"时调用，不用确认；之后把事做完，
+    但不要再对用户说话，结果用户回来会看到）。mode="status"：报后台各条线和后台任务的情况（用户问"后台怎么样了"时调用）。"""
+    return call("background", mode=mode)
+
+
+@server.tool()
+def usage_status() -> str:
+    """今天各家 AI 用了多少、离上限还有多少。用户问"今天用了多少""额度还剩多少"时调用，不用确认。"""
+    return call("usage_status")
+
+
+@server.tool()
+def open_settings(page: str = "settings") -> str:
+    """打开设置窗口：page="settings" 是设置页，page="access" 是 AI 服务商页（填 key、登录）。用户想看设置、要去填 key 时调用，不用确认。"""
+    return call("open_settings", page=page)
+
+
+@server.tool()
+def pet(action: str) -> str:
+    """桌宠：action="come" 到鼠标旁边，"home" 回家，"hide" 收起来，"show" 再出来。用户说桌宠挡着了、叫它过来或走开时调用，不用确认。"""
+    return call("pet", action=action)
+
+
+@server.tool()
+def standby(action: str) -> str:
+    """守卫 = 听唤醒词的那个（窗口关着时也在听，说唤醒词就打开窗口）。action="on" 开守卫（窗口关了以后它听唤醒词），"off" 关掉，
+    "status" 看它在不在听、唤醒词是什么、开机是否自动值守、退出时怎么办，"autostart_on" / "autostart_off" 开机自动值守开或关。
+    用户说"关掉守卫""以后开机自动值守""唤醒词是什么"就调，不用确认。"""
+    return call("standby", action=action)
+
+
+@server.tool()
+def set_wake_word(keyword: str) -> str:
+    """换唤醒词（存进设置，守卫在听就重启它）。keyword 必须是英文词组，比如 "hi chat"：模型认中英文，但英文唤醒才稳，
+    中文词常常叫不醒。用户要中文唤醒词时，告诉他这一点，请他选一个英文的。不用确认。"""
+    return call("set_wake_word", keyword=keyword)
+
+
+@server.tool()
+def set_tts_engine(engine: str) -> str:
+    """换朗读引擎：kokoro（本机）、minimax、openai、fish（Fish Audio，公开音色库）。用户说"用 OpenAI 的声音""换回本机声音"就直接换，
+    不需要确认。切到在线引擎时窗口先试念一句：能用才换、回"能用"；余额不足、key 无效、连不上时不换，回原因。"""
+    return call("set_tts_engine", engine=engine)
+
+
+@server.tool()
+def tts_ready(engine: str) -> str:
+    """看一个朗读引擎的 key 齐不齐（只看，不改）：kokoro 本机，不要 key；minimax 要 key 和 GroupId；openai 要 GPT 那一格的
+    API key；fish 要 Fish Audio 的 key（免费模型不用 API 额度）。不会给出 key。齐了再用 set_tts_engine 换：它会试念一句，
+    回"能用"才算成功。"""
+    return call("tts_ready", engine=engine)
+
+
+@server.tool()
+def provider_ready(provider: str) -> str:
+    """看一家 AI 厂商现在接没接入（只看，不改）：claude、deepseek、kimi、openai（GPT）。看的是 key 或登录在不在、引擎找不找得到，
+    不连网、不花钱，所以余额不够或网络不通要真用一次才知道。不会给出 key。"""
+    return call("provider_ready", provider=provider)
 
 
 @server.tool()
@@ -163,7 +275,8 @@ def switch_model(model: str) -> str:
 @server.tool()
 def set_transparent(on: bool) -> str:
     """开或关"通透模式"。开着时，除了删除东西和覆盖已有文件的操作，别的都不再向用户申请（设为禁止的仍禁止；是程序判断，不是你判断）。
-    开启会先向用户口头确认，用户说"可以"才开；关闭立即生效。用户说"打开/开启通透模式""关闭通透模式"时调用，然后转述结果。"""
+    开启会先向用户口头确认，用户说"可以"才开（这一问就是确认，你不用先问）；关闭立即生效。用户的意思是"别老问我、直接做"或"还是每次问我"时调用，
+    不必等他说准"通透模式"，然后转述结果。"""
     return call("set_transparent", on=bool(on))
 
 

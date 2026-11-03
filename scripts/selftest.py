@@ -26,7 +26,7 @@ os.environ["VOICECLAUDE_NO_HOTKEY"] = "1"
 import logging  # noqa: E402
 
 from frontend_harness import Driver as BaseDriver, check, mute_output, results, wait_for  # noqa: E402
-from voiceclaude import config, daemon, paths, projects  # noqa: E402
+from voiceclaude import config, daemon, paths, projects, skills  # noqa: E402
 from voiceclaude.jobs import pid_running  # noqa: E402
 from voiceclaude.app import APPROVING, App, BUSY, IDLE, LISTENING, RECORDING  # noqa: E402
 
@@ -87,6 +87,17 @@ class Driver(BaseDriver):
             font0 = app.font_size
             self.say_and_wait("把窗口的字号放大两个号。", LISTENING, timeout=90)
             check("font size +2 by voice", app.font_size == font0 + 2, f"{font0} -> {app.font_size}")
+
+            # 3b. bundled skills: in order on disk, and a project line reaches for the right one (the Skill tool
+            # call is the proof: what it says out loud is read and rewritten, not a reliable string)
+            problems = skills.check()
+            check("bundled skills valid", not problems, "; ".join(problems))
+            n_tool = len(find("tool"))
+            self.say_and_wait("我想换个好听点的声音。先别做，只告诉我你会照哪份技能走。", LISTENING, timeout=120)
+            calls = find("tool")[n_tool:]
+            used = [d for d in calls if d.get("name") == "Skill"
+                    and "tts-online" in json.dumps(d.get("input") or d.get("detail") or "", ensure_ascii=False)]
+            check("line invoked voice-claude:tts-online", bool(used), str([(d.get("name"), d.get("detail")) for d in calls][:3]))
 
             # 4. a permission change is confirmed out loud; after 'allow' the model switch does not ask
             n_ask = len(find("ask"))

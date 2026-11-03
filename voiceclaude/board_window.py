@@ -48,16 +48,100 @@ def bring_up(window_title: str) -> bool:
         return False
     if u.IsIconic(hwnd):
         u.ShowWindow(hwnd, 9)  # SW_RESTORE
-    u.SetForegroundWindow(hwnd)
+    # Windows lets only the process that owns the foreground window hand the foreground over; from here (another
+    # process, asked by voice) SetForegroundWindow alone is often refused and the board stays behind. Attaching to
+    # the foreground window's input thread for the call is the documented way around it; a topmost flip is the belt.
+    k = ctypes.windll.kernel32
+    fg = u.GetForegroundWindow()
+    fg_thread = u.GetWindowThreadProcessId(fg, None) if fg else 0
+    me = k.GetCurrentThreadId()
+    attached = bool(fg_thread) and fg_thread != me and bool(u.AttachThreadInput(fg_thread, me, True))
+    try:
+        u.BringWindowToTop(hwnd)
+        u.SetForegroundWindow(hwnd)
+    finally:
+        if attached:
+            u.AttachThreadInput(fg_thread, me, False)
+    if u.GetForegroundWindow() != hwnd:
+        SWP = 0x0001 | 0x0002 | 0x0040  # NOSIZE | NOMOVE | SHOWWINDOW
+        u.SetWindowPos(hwnd, -1, 0, 0, 0, 0, SWP)  # HWND_TOPMOST: above everything for a moment ...
+        u.SetWindowPos(hwnd, -2, 0, 0, 0, 0, SWP)  # HWND_NOTOPMOST: ... then an ordinary window again, now in front
     return True
 
 
-def open_board(project: str, name: str = "") -> None:
-    """From the window (打开白板, or a line that wants to look): a separate process, so the Tk window stays as it is.
-    A board already open for that project comes to the front instead of a second window."""
+def is_board_title(window_title: str) -> bool:
+    return window_title == title() or window_title.endswith(" " + title())
+
+
+def close_all() -> int:
+    """Close every open board window (the window quitting takes its boards with it); how many were told to close."""
+    if testing.under_test_runner() or sys.platform != "win32":
+        return 0
+    import ctypes
+    from ctypes import wintypes
+    u = ctypes.windll.user32
+    found: list[int] = []
+
+    @ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    def each(hwnd, _):
+        n = u.GetWindowTextLengthW(hwnd)
+        if n:
+            buf = ctypes.create_unicode_buffer(n + 1)
+            u.GetWindowTextW(hwnd, buf, n + 1)
+            if is_board_title(buf.value):
+                found.append(hwnd)
+        return True
+
+    u.EnumWindows(each, 0)
+    for hwnd in found:
+        u.PostMessageW(hwnd, 0x0010, 0, 0)  # WM_CLOSE
+    return len(found)
+
+
+def _watch_service(info: dict, window, every: float = 2.0, misses: int = 3) -> None:
+    """In the board's own process: when the background service is gone (quit, crashed, restarted on another port)
+    for a few checks in a row, close the window instead of sitting there saying 连不上后台服务."""
+    import threading
+    import time
+
+    def run():
+        gone = 0
+        while True:
+            time.sleep(every)
+            now = daemon.read_info()
+            gone = gone + 1 if not now or now.get("control_port") != info.get("control_port") else 0
+            if gone >= misses:
+                log.info("the service is gone; closing the board window")
+                try:
+                    window.destroy()
+                except Exception:
+                    log.warning("board window not closed", exc_info=True)
+                return
+
+    threading.Thread(target=run, daemon=True, name="board-watch").start()
+
+
+SPAWN_GRACE = 10.0  # seconds a just-started board process gets to show its window before another may be started
+_spawned: dict[str, float] = {}  # project -> when its board process was last started
+
+
+OPENED, FRONT, COMING = "opened", "front", "coming"  # what open_board did
+
+
+def open_board(project: str, name: str = "") -> str:
+    """From the window (打开白板, the settings row, a line's open_board tool): a separate process, so the Tk window
+    stays as it is. One board per project: an open one comes to the front (FRONT); one started a moment ago and not
+    yet on screen is left to appear (COMING); only otherwise is a process started (OPENED)."""
+    import time
     if bring_up(title(name)):
-        return
+        return FRONT
+    now = time.monotonic()
+    if now - _spawned.get(project, -1e9) < SPAWN_GRACE:
+        log.info("board for %s is still coming up; not starting another", project)
+        return COMING
+    _spawned[project] = now
     standby._spawn(command(project, name))
+    return OPENED
 
 
 def main() -> None:
@@ -74,7 +158,9 @@ def main() -> None:
         sys.exit(1)
     import webview  # pywebview: a window over Edge's WebView2
 
-    webview.create_window(title(args.name), page_url(info, args.project, args.name), width=1100, height=760, min_size=(600, 400))
+    window = webview.create_window(title(args.name), page_url(info, args.project, args.name), width=1100, height=760,
+                                   min_size=(600, 400))
+    _watch_service(info, window)
     webview.start()
 
 

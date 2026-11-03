@@ -3,7 +3,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import paths, prompts
+from voiceclaude import paths, prompts, skills
 
 
 class PromptTests(unittest.TestCase):
@@ -15,6 +15,50 @@ class PromptTests(unittest.TestCase):
         with mock.patch.object(paths, "MANAGER_PROMPT_FILE", f):
             self.assertTrue(prompts.manager_prompt("- Atlas").startswith(prompts.MANAGER_PROMPT_DEFAULT))
             f.write_text("  我自己的总机提示  \n", "utf-8")
-            self.assertEqual(prompts.manager_prompt("- Atlas"), "我自己的总机提示\n\n项目清单：\n- Atlas")
+            self.assertEqual(prompts.manager_prompt("- Atlas"), "我自己的总机提示" + prompts.MANAGER_INTRO_RULE + "\n\n项目清单：\n- Atlas")
             f.write_text("   \n", "utf-8")  # an empty file keeps the built-in prompt
             self.assertTrue(prompts.manager_prompt("").startswith(prompts.MANAGER_PROMPT_DEFAULT))
+
+    def test_every_line_prompt_carries_the_intro(self):
+        """The bundled skills' intro (skills/README.md) is in every line's prompt: project, scratch and manager."""
+        self.assertTrue(skills.intro())
+        for p in (prompts.PROJECT_PROMPT, prompts.SCRATCH_PROMPT):
+            self.assertIn(skills.intro(), p)
+            self.assertNotIn("转到杂项线", p)
+        m = prompts.manager_prompt("- A")
+        self.assertIn(skills.intro(), m)
+        self.assertIn("转到杂项线", m)  # the manager only puts the user through: a skill is done on the scratch line
+        self.assertTrue(m.endswith("项目清单：\n- A"))
+
+    def test_manager_custom_prompt_still_gets_intro(self):
+        """The user's own manager prompt is about the manager; the intro is about the tool: it is still added."""
+        f = Path(tempfile.mkdtemp()) / "manager-prompt.md"
+        f.write_text("我自己的总机提示\n", "utf-8")
+        with mock.patch.object(paths, "MANAGER_PROMPT_FILE", f):
+            out = prompts.manager_prompt("- Atlas")
+        self.assertTrue(out.startswith("我自己的总机提示"))
+        self.assertIn(skills.intro(), out)
+        self.assertTrue(out.endswith("项目清单：\n- Atlas"))
+
+    def test_for_codex_lists_skills_with_paths(self):
+        """Codex has no skill mechanism: its lines are told where each skill's file is, to read it themselves."""
+        for p in (prompts.PROJECT_PROMPT, prompts.SCRATCH_PROMPT):
+            out = prompts.for_codex(p)
+            self.assertIn(str(skills.SKILLS_DIR), out)
+            self.assertIn(str(skills.SKILLS_DIR / "tts-online" / "SKILL.md"), out)
+            self.assertIn(skills.intro(), out)
+            self.assertNotIn(prompts.RELAY_RULE, out)
+            self.assertEqual(prompts.for_codex(out), out)  # applied twice, still one listing
+        self.assertNotIn(str(skills.SKILLS_DIR), prompts.PROJECT_PROMPT)  # a Claude line has the Skill tool instead
+
+    def test_intro_missing_file_is_empty_and_safe(self):
+        """No skills/README.md (deleted, unreadable): "" and a warning, and no rule with nothing in it."""
+        with mock.patch.object(skills, "INTRO_FILE", Path(tempfile.mkdtemp()) / "none.md"), \
+                self.assertLogs("voiceclaude.skills", "WARNING"):
+            self.assertEqual(skills.intro(), "")
+        self.assertEqual((prompts.intro_rule(""), prompts.intro_rule("", manager=True)), ("", ""))
+        self.assertEqual(prompts.codex_skills_rule(""), "")
+        bad = Path(tempfile.mkdtemp()) / "README.md"
+        bad.write_bytes(b"\xff\xfe\x00broken")
+        with mock.patch.object(skills, "INTRO_FILE", bad), self.assertLogs("voiceclaude.skills", "WARNING"):
+            self.assertEqual(skills.intro(), "")

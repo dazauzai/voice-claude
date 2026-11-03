@@ -1,0 +1,183 @@
+"""Quitting and going back to standby (docs/architecture.md, "Standby"): is the window idle, what quitting would
+interrupt, the shutdown handshake with the service, and the dialogs asked on the way (守卫 kept or stopped, OK /
+Cancel). Mixed into App; separate because the quit path is one story of its own that touches the service, the
+standby process and the window, and reads most easily in one place. The state names live here too, so the other
+mixins can read App.state without importing app.py."""
+from __future__ import annotations
+
+import logging
+import threading
+import time
+import tkinter as tk
+from tkinter import messagebox
+
+from .ui_theme import COLORS
+from .ui_widgets import CheckRow, flat_button, place_button
+
+log = logging.getLogger("voiceclaude.app")  # the window's logger: tests watch voiceclaude.app's log
+
+IDLE, RECORDING, LISTENING, BUSY, APPROVING = "idle", "recording", "listening", "busy", "approving"  # App.state
+STANDBY_QUIT_WORDS = {"ask": "问我", "keep": "保留守卫", "stop": "关掉守卫"}  # [ui] standby_on_quit
+
+
+def standby_choice(pref: str, ask) -> tuple[str | None, str | None]:
+    """What to do with a running standby on quit: (action, remembered). pref "keep" / "stop" decides without asking;
+    "ask" calls ask() -> (choice, remember) or None (the question closed: no quit). remembered is the value to write
+    to config when the box was ticked, else None."""
+    if pref in ("keep", "stop"):
+        return pref, None
+    r = ask()
+    if r is None:
+        return None, None
+    choice, remember = r
+    choice = "stop" if choice == "stop" else "keep"
+    return choice, (choice if remember else None)
+
+
+def ask_standby(parent, theme) -> tuple[str, bool] | None:
+    """退出后守卫保留吗？ 保留 / 关掉, with 记住，以后不再问. (choice, remember), or None when closed. Tests replace it."""
+    px = theme.px
+    win = tk.Toplevel(parent)
+    win.title("退出 voice-claude")
+    win.transient(parent)
+    win.resizable(False, False)
+    win.configure(bg=COLORS["bg_card"])
+    out: list = [None]
+    pad = px(16)
+    tk.Label(win, text="守卫（听唤醒词的那个）还在。退出后保留它吗？", font=theme.font("ctrl"), fg=COLORS["text_primary"],
+             bg=COLORS["bg_card"], anchor="w", justify="left", wraplength=px(360)).pack(fill="x", padx=pad, pady=(pad, px(8)))
+    remember = tk.BooleanVar(value=False)
+    CheckRow(win, theme, "记住，以后不再问", remember, lambda on: None, COLORS["bg_card"]).pack(fill="x", padx=(pad - px(2), pad))
+    row = tk.Frame(win, bg=COLORS["bg_card"])
+    row.pack(fill="x", padx=pad, pady=(px(8), pad))
+
+    def pick(choice):
+        out[0] = (choice, bool(remember.get()))
+        win.destroy()
+
+    b = flat_button(row, theme, "关掉守卫", lambda: pick("stop"))
+    place_button(b, theme, side="right")
+    b = flat_button(row, theme, "保留守卫", lambda: pick("keep"), kind="primary")
+    place_button(b, theme, side="right", padx=(0, px(8)))
+    win.bind("<Return>", lambda e: pick("keep"))
+    win.bind("<Escape>", lambda e: win.destroy())
+    win.protocol("WM_DELETE_WINDOW", win.destroy)
+    win.update_idletasks()
+    x = parent.winfo_rootx() + max(0, (parent.winfo_width() - win.winfo_reqwidth()) // 2)
+    y = parent.winfo_rooty() + max(0, (parent.winfo_height() - win.winfo_reqheight()) // 3)
+    win.geometry(f"+{x}+{y}")
+    win.grab_set()
+    win.focus_set()
+    parent.wait_window(win)
+    return out[0]
+
+
+def ask_ok(parent, title: str, text: str) -> bool:
+    """A native OK / Cancel question, Cancel being the default. Tests replace it."""
+    return bool(messagebox.askokcancel(title, text, parent=parent, icon="warning", default="cancel"))
+
+
+class QuitMixin:
+    """Idle detection, the shutdown handshake and the timers around it. _request_quit itself stays in App: it calls
+    ask_ok / ask_standby through the app module, where the tests replace them."""
+
+    # ----- 退出 voice-claude: stop the background service, then close the window -----
+    def _busy_lines(self) -> list[str]:
+        """Names of the lines that are still working or waiting for you (the manager counts as 总机)."""
+        lines, active, _ = self._lines_snapshot
+        names = []
+        for lid, l in lines.items():
+            if l.get("state") in ("working", "waiting"):
+                names.append("总机" if (l.get("kind") == "manager" or lid == "manager") else str(l.get("name") or lid))
+        if (self.turn_open or self.card is not None) and active:
+            current = lines.get(active, {})
+            name = "总机" if (current.get("kind") == "manager" or active == "manager") else str(current.get("name") or active)
+            if name not in names:
+                names.insert(0, name)
+        return names
+
+    def _shutdown_for_quit(self, jobs: str, n_lines: int, lines_confirmed: bool = False):
+        """lines_confirmed: the dialog above already asked about the lines that are answering."""
+        try:
+            try:
+                r = self.client.shutdown(jobs=jobs, lines_confirmed=lines_confirmed)
+            except TypeError:  # an older client: the service asks about busy lines (and, older still, jobs) by voice
+                try:
+                    r = self.client.shutdown(jobs=jobs)
+                except TypeError:
+                    r = self.client.shutdown()
+        except Exception as e:
+            log.warning("shutdown for quit failed: %s", e)
+            self.ui_q.put(("call", self._quit_unanswered))
+            return
+        if "先问" in str(r.get("message", "")):  # the service asks by voice; its bye closes the window
+            wait_ms = int((self.ASK_SECONDS + 15 + 3 * max(1, n_lines)) * 1000)
+            self.ui_q.put(("call", lambda: self.root.after(wait_ms, self._quit_turned_down)))
+            return
+        wait_ms = int((5 + 3 * max(1, n_lines)) * 1000)  # each line gets up to 3 s to close
+        self.ui_q.put(("call", lambda: self.root.after(wait_ms, self._quit_anyway)))
+
+    def _quit_anyway(self):
+        if not self._closing:
+            log.info("no bye after the shutdown; closing the window anyway")
+            self.quit()
+
+    def _idle_now(self) -> bool:
+        """Nothing that going back to standby would interrupt or lose: no turn, card, queue, rewind, draft; no line
+        working and nothing unread on any line; no running job; no reply from another session on its way; not muted
+        (going back would open the microphone again); not on a settings page."""
+        lines = self._lines_snapshot[0]
+        return (self.ready and not self._quit_requested and not self.muted and self.state == IDLE and not self.conversation
+                and (self.speaker is None or self.speaker.idle() or self.speaker.stuck())  # still reading out
+                and not self.turn_open and self.card is None and not self.queued and not self._rewinding
+                and self.page == "transcript" and not self.typebox.value().strip() and not self._relays_waiting
+                and not any(l.get("state") == "working" or int(l.get("unread") or 0) for l in lines.values())
+                and not any(j.get("state") == "running" for j in self.jobs.values()))
+
+    @staticmethod
+    def _relay_key(data: dict) -> str:
+        """One wait per message sent (the SendMessage id); older services only name the session."""
+        return str(data.get("relay") or data.get("session") or data.get("to") or "?")
+
+    def _touched(self, _event=None):
+        """You used the window (a key, a click, the wheel): the idle clock starts again, and a window shrunk aside
+        comes back and stays for a while."""
+        self._idle_since = time.monotonic()
+        if self._aside:  # a window event: already on the Tk thread
+            self._hands_off_until = time.monotonic() + self.ASIDE_HOLD_SECONDS
+            self._come_back()
+
+    def _maybe_back_to_standby(self, now: float) -> bool:
+        """True when the window has just been closed."""
+        gone = bool(self.daemon_gone)
+        if gone:  # what the service last said (lines working, jobs, unread) will never change now
+            idle = not self.muted and self.page == "transcript" and not self.typebox.value().strip() and self.card is None
+        else:
+            idle = self._idle_now()
+        if not idle:
+            self._idle_since = now
+            return False
+        minutes = float(getattr(self.cfg, "wake_idle_minutes", 0) or 5)
+        if now - self._idle_since < minutes * 60:
+            return False
+        log.info("idle %.0f min: back to standby", minutes)
+        if self.speaker is not None and not self.speaker.idle() and self.speaker.stuck():
+            log.warning("speech has not moved for over a minute (the sound card stopped taking audio?); closing anyway")
+        self._quit_requested = True
+        if self.daemon_gone or not getattr(self.client, "connected", True):
+            self.quit()  # nothing to shut down: just close (standby takes over)
+            return True
+        self._status("回到值守…")
+        # "keep": a timer never stops a job (one this window never heard about included)
+        threading.Thread(target=self._shutdown_for_quit, args=("keep", len(self._lines_snapshot[0]), True), daemon=True,
+                         name="standby").start()
+        return False
+
+    def _quit_turned_down(self):
+        """No bye long after the service's question: the answer was 不行 (or none), so the window stays."""
+        if self._closing or not self._quit_requested:
+            return
+        log.info("quit: the service stayed up after its question")
+        self._quit_requested = False
+        self._status("空闲")
+        self._note("（没有退出：后台服务还开着）")

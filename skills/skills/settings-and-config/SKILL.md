@@ -1,0 +1,68 @@
+---
+name: settings-and-config
+description: 用户要改 voice-claude 自己的设置（字号、麦克风、扬声器、声音、语速、停顿、快捷键、开机值守、桌面控制开关），或问"配置文件在哪""改了要不要重启""key 存在哪"时用。
+---
+
+# 设置和配置
+
+活配置：`~/.voice-claude/config.toml`（仓库里的 config.example.toml 只是样板，注释就是说明书）。密钥在同目录 `auth.json`，设置页写入，你不读。
+
+| 用户说 | 你敲 |
+|---|---|
+| "字大一点 / 小一点" | `get_settings` 看当前 → `set_font_size` ±2 |
+| "换麦克风 / 扬声器" | `list_devices` → `set_microphone` / `set_speaker` 名字的一部分 |
+| "换个声音 / 女声 / 说快点" | `list_voices` → `set_voice`（本机认名字编号，在线认 id 或"女声 / 男声"）；`set_speed` 当前 ±0.2 |
+| "打开设置 / 打开 AI 服务商页" | `open_settings` settings / access |
+| "回到总机 / 去杂项线" | `switch_line` manager / scratch |
+| "进入后台模式 / 后台怎么样了" | `background` on / status |
+| "今天用了多少 / 用量" | `usage_status` |
+| "桌宠过来 / 回家 / 藏起来 / 出来" | `pet` come / home / hide / show |
+| "别那么快打断我 / 停顿长一点" | `set_silence_seconds` 当前 +0.5 |
+| "切到说完了模式 / 停顿模式" | `set_end_by` phrase / pause |
+| "现在的设置是什么" | `get_settings` |
+| "改快捷键 / 开机值守 / 工作目录" | 改 config.toml 那一个键，让用户重启 |
+
+## 摊牌
+
+先说属于哪一类：
+
+| 要改的 | 工具 | 生效 |
+|---|---|---|
+| 字号 | `set_font_size` | 立刻 |
+| 麦克风 / 扬声器 | `set_microphone` / `set_speaker`（先 `list_devices`） | 立刻 |
+| 朗读的声音（本机或在线）/ 语速 / 引擎 | `set_voice`（先 `list_voices`）/ `set_speed` / `set_tts_engine` | 立刻 |
+| 切线路、后台模式、用量、桌宠、打开设置页 | `switch_line` / `background` / `usage_status` / `pet` / `open_settings` | 立刻 |
+| 停顿几秒算说完 / 断句方式 | `set_silence_seconds` / `set_end_by` | 立刻 |
+| 模型、厂商、权限、通透模式 | 见 model-switch、permissions-and-transparent | 立刻或下一轮 |
+| 快捷键、灵敏度、耳机打断、后台服务、总机、工作目录、开机值守、桌面开关、错词替换 | 改配置文件 | 重启后 |
+| API key、GroupId | 用户在设置页填 | 立刻 |
+
+`get_settings` 看当前值。
+
+## 选择
+
+能口头改的直接改，不问。要重启的：说"我改文件，你重启才生效"，问现在改还是等会儿。
+
+## 走完
+
+- 口头改：【你】调工具，转述返回。
+- 改文件：【你】读 `~/.voice-claude/config.toml`，只改那一个键，保留注释；【用户】关掉程序再双击 run.bat。
+- 用户问某个键什么意思：【你】读 config.example.toml 那段注释念给他。
+- API key、GroupId：【用户】在设置页填。
+
+## 停下让用户做的
+
+标【用户】的步骤：说一句"你来做，做完说一声"，然后等。你打不开也关不了程序。
+
+## 验证
+
+口头改的：`get_settings` 回读。改文件的：用户重启后再 `get_settings`。
+
+## 坑
+
+| 现象 | 做法 |
+|---|---|
+| 要改 `[tts] engine` 或在线声音 | 不走文件，用 `set_tts_engine` / `set_voice`，见 tts-online |
+| 设备名记不全 | 写一部分即可（"USB MIC"），按包含匹配 |
+| 扬声器是开机后才插的 | `set_speaker` 会重启音频再接，正在说的话会断，先说一声 |
+| 用户想把快捷键换成 Shift / Caps Lock / Alt / Insert | 不行，原因在配置文件注释里，念给他 |

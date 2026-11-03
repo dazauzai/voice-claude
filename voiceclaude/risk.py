@@ -210,6 +210,8 @@ def classify(action: str, question: str = "", detail: str = "", facts: dict | No
     kind = str(facts.get("kind") or "")
     if kind == "job_stop":  # stopping a background job starts nothing, whatever its command was
         return None, ""
+    if kind == "update":  # applying replaces the program's own files (a backup is kept); staging touches nothing
+        return (OVERWRITE, "会覆盖 voice-claude 的程序文件（留有备份）") if facts.get("mode") in ("apply", "now") else (None, "")
     if kind in ("type", "hotkey", "click") and facts.get("session"):
         return SEND, SENDS_WHY
     if kind == "hotkey":

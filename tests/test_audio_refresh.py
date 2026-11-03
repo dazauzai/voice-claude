@@ -66,7 +66,7 @@ def fake_app():
                               speaker=mock.Mock(), endpointer=mock.Mock())
     a.player, a.mic = FakePlayer(), FakeMic("麦克风 (USB MIC)", None)
     a._note = a.notes.append
-    for name in ("_set_speaker", "_set_mic", "_restart_audio"):
+    for name in ("_set_speaker", "_set_mic", "_restart_audio", "_persist", "_show_saved"):
         setattr(a, name, getattr(appmod.App, name).__get__(a))
     return a
 
@@ -99,6 +99,15 @@ class PickingANewDeviceTests(unittest.TestCase):
         a.speaker.replace_player.assert_called_once_with(a.player)
         self.assertEqual(a.notes, ["扬声器已切换到 耳机 (Buds)"])
         appmod.config.save.assert_called_once_with("audio", "speaker", "耳机 (Buds)")
+
+    def test_a_speaker_that_is_not_there_keeps_your_choice_and_says_so(self):
+        """It used to write the fallback's name (Realtek) into config.toml, so the headset was forgotten for good."""
+        a = fake_app()
+        self.Player.return_value = types.SimpleNamespace(name="扬声器 (Realtek(R) Audio)", device=1)
+        self.Microphone.return_value = FakeMic("麦克风 (USB MIC)", None)
+        a._set_speaker("耳机 (Buds)")
+        appmod.config.save.assert_called_once_with("audio", "speaker", "耳机 (Buds)")
+        self.assertEqual(a.notes, ["没找到扬声器「耳机 (Buds)」，先用 扬声器 (Realtek(R) Audio)；它接上后再选一次。"])
 
     def test_a_microphone_connected_after_startup_restarts_too(self):
         a = fake_app()

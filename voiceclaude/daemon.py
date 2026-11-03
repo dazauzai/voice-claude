@@ -34,6 +34,9 @@ DETACHED_PROCESS = 0x00000008
 CREATE_NEW_PROCESS_GROUP = 0x00000200
 CREATE_BREAKAWAY_FROM_JOB = 0x01000000
 FORWARD_TIMEOUT = 15.0
+# the window's requests that go out over the network: a check asks GitHub at most twice (15 s each), an update
+# downloads (up to 120 s) and copies the program files
+FORWARD_TIMEOUTS = {"check_update": 40.0, "update": 240.0}
 
 
 def read_info() -> dict | None:
@@ -397,7 +400,7 @@ class DaemonServer:
             self.replies[request] = slot
         if not fe.send({"event": "request", "request": request, "path": path, "data": data}):
             return {"ok": False, "message": "语音端没有连接，这件事做不了"}
-        slot["event"].wait(FORWARD_TIMEOUT)
+        slot["event"].wait(FORWARD_TIMEOUTS.get(path, FORWARD_TIMEOUT))
         with self.lock:
             self.replies.pop(request, None)
         return slot["result"] if isinstance(slot["result"], dict) else {"ok": False, "message": "语音端没有响应"}

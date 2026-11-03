@@ -87,6 +87,37 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(a.speaker.said, [])
         self.assertTrue(a.turn_open)
 
+    def test_the_board_phrase_is_the_windows_and_never_reaches_the_line(self):
+        """打开白板 / 白板过来 are done by the window itself: nothing is sent or queued for the model, so it cannot
+        call open_board a second time for the same words."""
+        a = self.app
+        from voiceclaude import board_window
+        with mock.patch.object(board_window, "open_board") as opened:
+            with a.lock:
+                self.assertIsNone(a._route("打开白板"))
+                self.assertIsNone(a._route("白板过来"))
+            a._drain_ui()
+        self.assertEqual(opened.call_count, 2)  # idempotent inside: an open board only comes to the front
+        self.assertEqual(a.queued, [])
+        self.assertFalse(a.turn_open)
+        a.client.say.assert_not_called()
+
+    def test_nothing_new_is_read_out_while_you_talk_over_it(self):
+        """Headphones: once your talking cut its voice (app.cut), the sentences that keep arriving this turn are
+        shown but not read; otherwise it kept talking under you."""
+        a = self.app
+        with a.lock:
+            a._begin_turn()
+        a._on_daemon("text", {"line": "p-1", "text": "第一句。"})
+        self.assertEqual(a.speaker.said, ["第一句。"])
+        a.cut = True
+        a.speaker.stop()
+        a._on_daemon("text", {"line": "p-1", "text": "第二句。第三句。"})
+        self.assertEqual(a.speaker.said, [], "nothing new while cut")
+        a.cut = False
+        a._on_daemon("text", {"line": "p-1", "text": "第四句。"})
+        self.assertEqual(a.speaker.said, ["第四句。"])
+
     def test_a_long_tool_call_being_written_is_shown(self):
         a = self.app
         with a.lock:

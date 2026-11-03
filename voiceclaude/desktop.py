@@ -56,6 +56,16 @@ _CJK = re.compile(r"[一-鿿]")
 pyautogui.FAILSAFE = True  # flinging the mouse into the top-left corner aborts any action
 pyautogui.PAUSE = 0.05
 
+if testing.under_test_runner():
+    # A unit test never clicks, scrolls or presses a key on the real desktop, even one that forgot to fake something:
+    # these refuse (a test that fakes one replaces it, and gets this back afterwards).
+    def _refuse(*a, **kw):
+        raise RuntimeError(testing.REFUSAL)
+    for _name in ("click", "doubleClick", "rightClick", "middleClick", "tripleClick", "moveTo", "moveRel", "dragTo",
+                  "dragRel", "scroll", "hscroll", "vscroll", "press", "hotkey", "keyDown", "keyUp", "typewrite", "write",
+                  "mouseDown", "mouseUp"):
+        setattr(pyautogui, _name, _refuse)
+
 server = MCPServer("desktop", instructions=(
     "桌面控制：截图、点击、输入文字、按键、滚动、打开程序。每个工具会先向用户口头申请，用户说“可以”才执行；"
     "你不用先问用户，直接调用，被拒绝就不要重试同一个动作。坐标按最近一次截图的像素给。"
@@ -66,6 +76,10 @@ server = MCPServer("desktop", instructions=(
 
 def _post(payload: dict, path: str = "ask") -> dict:
     """One request to the app's control endpoint; a dict with at least ok/message comes back."""
+    return _request(path, payload)
+
+
+def _request(path: str, payload: dict) -> dict:
     if not PORT:
         return {"ok": False, "message": "语音助手没有在运行（VOICECLAUDE_PORT 未设置），无法向用户申请，没有执行。"}
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}/{path}", data=json.dumps({**payload, "line": LINE}).encode("utf-8"),
@@ -291,6 +305,8 @@ def _u32():
         u.GetAncestor.restype = wintypes.HWND
         u.WindowFromPoint.argtypes = [wintypes.POINT]
         u.WindowFromPoint.restype = wintypes.HWND
+        u.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+        u.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
         _USER32 = u
     return _USER32
 
@@ -599,6 +615,51 @@ def _press_esc() -> None:
 
 
 NOT_DONE = "没有做："  # how a step that refused to act begins; run_steps stops there
+BEAT_MAX = 3.0  # however the service is set up, a step never waits longer than this before it acts
+
+
+def _point(action: str, name: str, detail: str, xy: tuple[int, int] | None) -> str:
+    """Just before a step lands: the window is told where, in screen pixels (its pet walks there), then the step waits
+    the service's beat ([desktop] beat_seconds), the user's moment to say 停. '' to go on, else why it is not done.
+    A service that does not know "point" answers no beat: the step goes on as before."""
+    payload = {"action": action, "name": name, "detail": " ".join(str(detail).split())[:120]}
+    if xy is not None:
+        payload.update(x=int(xy[0]), y=int(xy[1]))
+    d = _request("point", payload)  # its own sender: a step's requests to ask and the brake stay as they were
+    try:
+        beat = min(max(float(d.get("beat") or 0), 0.0), BEAT_MAX) if d.get("ok") and xy is not None else 0.0
+    except (TypeError, ValueError):
+        beat = 0.0
+    if beat:
+        time.sleep(beat)
+        if braked(d.get("brake")):
+            return f"{NOT_DONE}用户按了紧急停止。"
+    return ""
+
+
+def _text_point(hwnd: int) -> tuple[int, int] | None:
+    """Where typing lands, in screen pixels: the caret, else the middle of the focused box, else of the window. None
+    in a unit test (the real desktop is not read) or when nothing can be read."""
+    if testing.under_test_runner() or not hwnd:
+        return None
+    try:
+        u = _u32()
+        info = _GUITHREADINFO()
+        info.cbSize = ctypes.sizeof(_GUITHREADINFO)
+        tid = u.GetWindowThreadProcessId(hwnd, None)
+        target = hwnd
+        if tid and u.GetGUIThreadInfo(tid, ctypes.byref(info)):
+            if info.hwndCaret:
+                pt = wintypes.POINT(info.rcCaret.left, (info.rcCaret.top + info.rcCaret.bottom) // 2)
+                if u.ClientToScreen(info.hwndCaret, ctypes.byref(pt)):
+                    return pt.x, pt.y
+            target = info.hwndFocus or hwnd
+        r = wintypes.RECT()
+        if u.GetWindowRect(target, ctypes.byref(r)):
+            return (r.left + r.right) // 2, (r.top + r.bottom) // 2
+    except Exception:
+        log.debug("could not find where typing lands", exc_info=True)
+    return None
 
 
 def replace_prompt_popped(announced: str) -> str:
@@ -847,6 +908,8 @@ def clipboard_text() -> str | None:
 
 
 def set_clipboard_text(text: str) -> None:
+    if testing.under_test_runner():
+        raise RuntimeError(testing.REFUSAL)  # the user's clipboard is not a unit test's
     u, k = _clipboard_api()
     data = ctypes.create_unicode_buffer(text)
     if not _open_clipboard(u):
@@ -983,6 +1046,7 @@ def mark_own_windows(img, scale: float, rects: list[tuple[int, int, int, int]]) 
 
 def plan_screenshot() -> Plan:
     def go():
+        _point("screenshot", "screenshot", "", None)  # no spot and no beat: the pet may look at the screen
         before = own_windows()
         img = pyautogui.screenshot()
         after = own_windows()
@@ -1025,9 +1089,14 @@ def plan_click(x: int, y: int, target: str, button: str = "left", double: bool =
         why = unasked_session(_window_at(*to_screen(x, y)), facts)
         if why:
             return why
+        sx, sy = to_screen(x, y)
+        why = _point("click", "double_click" if double else "right_click" if button == "right" else "click", target, (sx, sy))
+        if why:
+            return why
+        if is_frontend(_window_at(sx, sy)):  # came under the point during the beat
+            return NOT_DONE + FRONTEND_REFUSAL
         if run is not None:
             run.windows = _all_windows()
-        sx, sy = to_screen(x, y)
         pyautogui.click(sx, sy, clicks=2 if double else 1, button=button)
         return f"已{what}（屏幕坐标 {sx}, {sy}）。"
     hit = _window_at(*to_screen(x, y))
@@ -1056,6 +1125,12 @@ def plan_type(text: str, window: Window | None = None, run: Run | None = None, f
         why = ready_window(w, run if follows else None) or replace_prompt_popped(w.title)
         if why:
             return why
+        before = _fg_hwnd()
+        why = _point("type", "type_text", text, _text_point(before))
+        if why:
+            return why
+        if _fg_hwnd() != before:
+            return f"{NOT_DONE}前台窗口变了（申请时是“{short_title(w.title) or '（无）'}”），没有输入。停下来问用户。"
         target, pid = _fg_hwnd(), _frontend_pid()
         why = unasked_session(target, facts)
         if why:
@@ -1175,8 +1250,12 @@ def plan_scroll(amount: int, target: str, x: int | None = None, y: int | None = 
     what = f"在{target.strip()}往{'上' if amount > 0 else '下'}滚"
 
     def go():
+        at = to_screen(x, y) if x is not None and y is not None else tuple(pyautogui.position())
+        why = _point("scroll", "scroll", target, at)
+        if why:
+            return why
         if x is not None and y is not None:
-            pyautogui.moveTo(*to_screen(x, y))
+            pyautogui.moveTo(*at)
         pyautogui.scroll(amount)
         return f"已{what} {abs(amount)} 格。"
     return Plan("scroll", what, "", go, {"kind": "scroll"})

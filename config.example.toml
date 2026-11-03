@@ -20,6 +20,8 @@ microphone = ""
 speaker = ""
 # 对话模式里，停顿多少秒算你说完了。说话爱停顿就调大一点。
 silence_seconds = 2.0
+# 怎样算你说完了："pause" = 停顿上面那么多秒；"phrase" = 停顿不算，说"说完了""好了""发吧"或按键才算。
+end_by = "pause"
 # 戴耳机时，Claude 说话过程中你一开口它就会停下来听。用外放请改成 false，否则它会被自己的声音打断。
 barge_in = true
 # 开口说话多少秒后先把它的声音压低，再过多少秒把声音停掉。它手上的活不会停，你说的话会排队等它做完。
@@ -86,6 +88,16 @@ models = { sol = "gpt-6.1-sol", luna = "gpt-6-luna" }
 voice = 3
 # 语速，1.0 正常，1.2 快一点。
 speed = 1.0
+# 朗读引擎："kokoro" = 本机（上面的声音编号）；"minimax"、"openai"、"fish"（Fish Audio，公开音色库）= 云端，要 key
+# （不在这里填，在设置 → 朗读；OpenAI 用「AI 服务商」里 GPT 的 key）。
+engine = "kokoro"
+# MiniMax 的声音 id（留空 = 它的默认声音）；OpenAI 的声音名字（alloy、nova、shimmer……）；Fish Audio 音色库里的音色 id
+# （32 位，留空 = 它的默认声音；也可以在设置页填名字让它搜）。
+minimax_voice = ""
+openai_voice = "alloy"
+fish_voice = ""
+# Fish Audio 的模型："s2.1-pro-free" 免费、不用 API 额度；充了额度（和网站积分分开）改 "s2.1-pro"。付费模型没额度时自动退到免费的。
+fish_model = "s2.1-pro-free"
 
 [permissions]
 # 每一项都可以是 "ask"（每次口头问你）、"allow"（不用问）或 "deny"（禁止）。
@@ -107,6 +119,7 @@ transparent = false
 batch = "allow"           # 一次批准一串步骤（"打开记事本并输入 hello，可以吗"问一次做两步）
 other_connectors = "deny" # 挂不挂你账号里的其他连接器（Docs、Drive、Chrome 插件）。它们动起来不经过申请。改这一项要重连 Claude，对话会保留。
 background_job = "ask"    # 把长任务（下载、编译、长脚本）放到后台脱离运行
+update = "ask"            # 更新 voice-claude 本身（下载新版、换程序文件；模型和设置不动）
 
 [ui]
 # 窗口文字大小。也可以点窗口上的 A- / A+，或者口头说"字号放大两个号"。
@@ -115,6 +128,8 @@ font_size = 11
 show_hints = true
 # 线路操作桌面（截图、点击、打字）时，窗口自动缩成小条移到右下角，不挡住它要点的地方；做完或你一碰窗口就恢复。
 aside_for_desktop = true
+# 退出时守卫（听唤醒词的那个）怎么办：ask 每次问，keep 保留不问，stop 关掉不问。
+standby_on_quit = "ask"
 
 [wake]
 # 轻量值守：只开着唤醒词，说出唤醒词就打开完整窗口；从值守打开的窗口空闲一阵后自己回到值守。
@@ -127,6 +142,15 @@ idle_minutes = 5          # 从值守打开的窗口，空闲这么久后回到�
 # 每一个动作执行前它都会口头问你"我想……，可以吗？"，你说"可以"才做，说"不行"就不做。按一下右 Ctrl 也等于"不行"。
 # 鼠标甩到屏幕左上角可以让它的动作立刻中止。不想要这个功能就改成 false。
 enabled = true
+# 点击、输入、滚动之前，桌面宠物先走到那个位置，停这么多秒再动手（这一下里说"停"就不做）。0 = 不停。
+beat_seconds = 0.5
+
+[update]
+# 检查更新、下载程序包的来源，按顺序试，哪个通用哪个：GitHub → 下面的 GitHub 加速代理（连不上 GitHub 的机器走这个）→ Gitee 镜像。
+# 版本号另外还会问 jsDelivr（国内可达）。改成自己的代理前缀也行，留空列表就只走 GitHub。
+# proxy = ["https://ghfast.top/", "https://gh-proxy.com/"]
+# 自己在 Gitee 建的镜像仓库（用户名/仓库名，同步自 GitHub 的 main 分支），没有就留空。
+# mirror = ""
 
 [desktop.apps]
 # "打开程序"只认一张清单。自带：记事本、计算器、画图、文件管理器、浏览器（Chrome）、edge、终端、设置、vs code。

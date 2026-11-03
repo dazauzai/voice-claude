@@ -1,0 +1,60 @@
+---
+name: model-switch
+description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / GPT""用 Claude"，或问"现在是什么模型""哪家能用"时用。
+---
+
+# 换模型、换厂商
+
+换型号用 `switch_model`，换厂商用 `switch_provider`。两个工具都自己口头申请，你不先问，直接调、转述结果。
+
+| 用户说 | 你敲 |
+|---|---|
+| "切到 Opus / Sonnet / 飞五" | `switch_model` 用户说的词 |
+| "切到 DeepSeek / Kimi / GPT / 用 Claude" | `provider_ready` 那家 → `switch_provider` 那家 |
+| "现在是什么模型" | `get_settings` |
+| "哪家能用" | `provider_ready` 四家各一次 |
+
+## 摊牌
+
+只换型号：不摊牌，直接 `switch_model`。
+
+换厂商或问哪家能用：
+
+| 厂商 | 要什么 | 网络 | 型号 |
+|---|---|---|---|
+| Claude | 登录过的 Claude Code，或 API key | 要梯子 | opus / sonnet / fable（fable 最强、慢且贵） |
+| DeepSeek | API key | 国内直连 | flash / pro |
+| Kimi | API key | 国内直连 | k3 / code / k2.6 |
+| GPT | Codex 登录过 ChatGPT，或 API key | 要梯子 | sol / luna |
+
+念法：「Claude 要登录或 key、要梯子；DeepSeek 和 Kimi 国内直连、要 key；GPT 要梯子，登录过 ChatGPT 的 Codex 就能用，否则要 key。」国内网络判断见 china-network。
+
+## 选择
+
+问一句：换哪家，或哪个型号。用户已说了名字就不问。
+
+## 走完
+
+**换型号**：【你】`switch_model`，参数用用户说的词（"飞五"也认）。工具说"只能是…"就念可选名，不自己猜。
+
+**换厂商**
+1. 【你】`provider_ready` 参数 claude / deepseek / kimi / openai。
+2. 能用：【你】`switch_provider`，转述"这一轮结束后生效，对话保留"。
+3. 不能用：【用户】官网注册、充值、建 key（DeepSeek platform.deepseek.com；Kimi platform.kimi.com；OpenAI platform.openai.com；GPT 走 key 的话先 `install.bat --with-gpt`）→【用户】设置 → AI 服务商，粘 key，保存 →【你】回到第 1 步。
+
+## 停下让用户做的
+
+标【用户】的步骤：说一句"你来做，做完说一声"，然后等。key 不进对话。
+
+## 验证
+
+下一轮 `get_settings`；或让用户问一句"你现在是哪个模型"，你答时报型号。换厂商后对话尽量保留但不保证一字不差，提前说一句。
+
+## 坑
+
+| 现象 | 做法 |
+|---|---|
+| 在总机上调 `switch_provider` | 换的是默认和所有项目线，不是一条，先说清 |
+| 换厂商中间用户连着下指令 | 等引擎重连完再接，告诉用户稍等 |
+| Kimi 太慢 | 它的思考模式关不掉，换 k2.6 型号，不用换家 |
+| 用户报"型号不存在" | 型号名在 `[providers.*]` 里改，以各家文档为准，不自己猜 |

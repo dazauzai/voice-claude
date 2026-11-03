@@ -846,6 +846,107 @@ class ShellShortcutTests(unittest.TestCase):
         self.assertEqual(out, "没有做：输入到一半前台窗口变了（已输入 3 个字，其余的没有输入）。停下来问用户。")
 
 
+class PointTests(unittest.TestCase):
+    """Before a step lands, the window is told where (screen pixels) and the step waits the beat: the pet is at the
+    spot first, and 停 said in that beat stops it."""
+
+    def setUp(self):
+        self.order, self.points, self.beat, self.brake = [], [], [0.5, 3], [3]
+        self.fg = [5]
+        mock.patch.multiple(desktop, _fg_hwnd=lambda: self.fg[0], _in_menu_mode=lambda h: False, _root=lambda h: h,
+                            _pid=lambda h: h, _frontend_pid=lambda: 900, _settle=lambda: None, _all_windows=lambda: {5},
+                            active_window=lambda: "笔记 - 记事本", _window_at=lambda x, y: 5, _title=lambda h: "笔记 - 记事本",
+                            _process_image=lambda h: "", _text_point=lambda h: (300, 400), shot_scale=lambda: 2.0).start()
+
+        def post(payload, path="ask"):
+            return {"ok": True, "brake": self.brake[0]} if path == "brake" else {"ok": True, "brake": 3}
+
+        def request(path, payload):
+            self.points.append((path, payload))
+            self.order.append("point")
+            return {"ok": True, "beat": self.beat[0], "brake": self.beat[1]}
+        mock.patch.object(desktop, "_post", post).start()
+        mock.patch.object(desktop, "_request", request).start()
+        mock.patch.object(desktop.time, "sleep", lambda s: self.order.append(("beat", s))).start()
+        self.typed = mock.patch.object(desktop, "_send_unicode", lambda text, ok: self.order.append("type")).start()
+        self.gui = mock.patch.multiple(desktop.pyautogui, click=mock.DEFAULT, scroll=mock.DEFAULT, moveTo=mock.DEFAULT,
+                                       hotkey=mock.DEFAULT, press=mock.DEFAULT, position=mock.Mock(return_value=(70, 80))).start()
+        self.gui["click"].side_effect = lambda *a, **k: self.order.append("click")
+        self.gui["scroll"].side_effect = lambda *a, **k: self.order.append("scroll")
+
+    def tearDown(self):
+        mock.patch.stopall()
+
+    def test_a_click_is_announced_where_it_lands_then_waits_the_beat(self):
+        out = desktop.click(100, 10, "保存按钮")
+        self.assertEqual(out, "已点一下保存按钮（屏幕坐标 200, 20）。")
+        self.assertEqual(self.points, [("point", {"action": "click", "name": "click", "detail": "保存按钮", "x": 200, "y": 20})])
+        self.assertEqual(self.order, ["point", ("beat", 0.5), "click"])
+        desktop.click(100, 10, "文件", button="right")
+        desktop.click(100, 10, "图标", double=True)
+        self.assertEqual([p["name"] for _, p in self.points[1:]], ["right_click", "double_click"])
+
+    def test_typing_scrolling_and_a_screenshot(self):
+        desktop.type_text("你好  世界")  # one line, typed key by key (faked)
+        self.assertEqual(self.points[-1][1], {"action": "type", "name": "type_text", "detail": "你好 世界", "x": 300, "y": 400})
+        self.assertEqual(self.order[-3:], ["point", ("beat", 0.5), "type"])
+        desktop.scroll(-5, "页面", 50, 60)
+        self.assertEqual(self.points[-1][1], {"action": "scroll", "name": "scroll", "detail": "页面", "x": 100, "y": 120})
+        desktop.scroll(3, "页面")  # where the mouse is
+        self.assertEqual((self.points[-1][1]["x"], self.points[-1][1]["y"]), (70, 80))
+        self.order.clear()
+        with mock.patch.object(desktop.pyautogui, "screenshot", side_effect=RuntimeError("no screen here")):
+            desktop.screenshot()
+        self.assertEqual(self.points[-1][1], {"action": "screenshot", "name": "screenshot", "detail": ""})
+        self.assertNotIn(("beat", 0.5), self.order)  # nothing to stand at
+
+    def test_stop_said_during_the_beat(self):
+        self.brake[0] = 4  # the emergency brake was pulled while the pet stood there
+        out = desktop.click(100, 10, "保存按钮")
+        self.assertEqual(out, "没有做：用户按了紧急停止。")
+        self.assertNotIn("click", self.order)
+
+    def test_no_beat_and_an_older_service(self):
+        self.beat[0] = 0
+        desktop.click(100, 10, "保存按钮")
+        self.assertEqual(self.order, ["point", "click"])
+        self.order.clear()
+        with mock.patch.object(desktop, "_request", lambda path, payload: {"ok": False, "message": "不认识"}):
+            self.assertIn("已点一下", desktop.click(100, 10, "保存按钮"))
+        self.assertEqual(self.order, ["click"])
+        self.beat[0] = 60  # however it is set up: never more than BEAT_MAX
+        desktop.click(100, 10, "保存按钮")
+        self.assertIn(("beat", desktop.BEAT_MAX), self.order)
+
+    def test_never_our_window_under_the_point_after_the_beat(self):
+        at = iter([5, 5, 5, 5, 77])  # the guards see the target; after the beat, a voice-claude window is there
+        with mock.patch.object(desktop, "_window_at", lambda x, y: next(at, 77)), \
+                mock.patch.object(desktop, "_pid", lambda h: 900 if h == 77 else h):
+            out = desktop.click(100, 10, "保存按钮")
+        self.assertTrue(out.startswith("没有做：那是 voice-claude 自己的窗口"), out)
+        self.assertNotIn("click", self.order)
+
+    def test_typing_waits_for_the_window_it_was_asked_for(self):
+        def beat(s):
+            self.order.append(("beat", s))
+            self.fg[0] = 8  # the user clicked into another window meanwhile
+        with mock.patch.object(desktop.time, "sleep", beat):
+            out = desktop.type_text("hello")
+        self.assertTrue(out.startswith("没有做：前台窗口变了"), out)
+        self.assertNotIn("type", self.order)
+
+
+class NoRealInputTests(unittest.TestCase):
+    """A test that forgets to fake the keyboard, the mouse or the clipboard still never reaches the real desktop."""
+
+    def test_input_and_the_clipboard_refuse_under_the_test_runner(self):
+        for name in ("click", "hotkey", "press", "scroll", "moveTo", "write", "keyDown"):
+            self.assertIs(getattr(desktop.pyautogui, name), desktop._refuse, name)  # checked without calling them
+        with mock.patch.object(desktop, "_clipboard_api", side_effect=AssertionError("would touch the clipboard")):
+            with self.assertRaisesRegex(RuntimeError, "unit test|单元测试|测试"):
+                desktop.set_clipboard_text("x")
+
+
 class WireTests(unittest.TestCase):
     """desktop.ask talks to the app's control endpoint the same way the app expects."""
 
@@ -864,6 +965,17 @@ class WireTests(unittest.TestCase):
             srv.close()
         self.assertEqual(seen[0], ("ask", {"action": "open_app", "question": "我想打开记事本，可以吗？", "detail": "命令：notepad",
                                            "line": desktop.LINE}))
+
+    def test_point_round_trip(self):
+        seen = []
+        srv = ControlServer(lambda path, data: (seen.append((path, data)), {"ok": True, "message": "", "beat": 0.5, "brake": 2})[1])
+        try:
+            with mock.patch.object(desktop, "PORT", str(srv.port)):
+                r = desktop._request("point", {"action": "click", "name": "click", "detail": "x", "x": 1, "y": 2})
+        finally:
+            srv.close()
+        self.assertEqual((r["beat"], r["brake"]), (0.5, 2))
+        self.assertEqual(seen, [("point", {"action": "click", "name": "click", "detail": "x", "x": 1, "y": 2, "line": desktop.LINE})])
 
     def test_action_keys_exist_in_permissions_table(self):
         from voiceclaude.config import PERMISSION_LABELS

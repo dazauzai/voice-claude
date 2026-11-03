@@ -103,12 +103,30 @@ def step_engine(index: str) -> None:
     own = shutil.which("claude") or (Path.home() / ".local" / "bin" / "claude.exe").exists()
     if own:
         say("  已有，跳过。")
+        version_hint()
         return
     if has_module("claude_agent_sdk"):
         say("  已有，跳过。")
+        version_hint()
         return
     say("  下载并安装中（约 130 MB）…")
     pip(["claude-agent-sdk"], index, "Claude Code 引擎没有装上")
+    version_hint()
+
+
+def version_hint() -> None:
+    """The bundled skill set needs Claude Code at or above access.MIN_CLAUDE_VERSION (--plugin-dir); an older one
+    installs and runs all the same, only without the skills. Said here once, not enforced."""
+    try:
+        sys.path.insert(0, str(ROOT))
+        from voiceclaude import access
+        binary = access.find_claude_binary()
+        v = access.claude_version(binary) if binary else None
+    except Exception:
+        return  # the check is a courtesy; the install goes on
+    if v is not None and v < access.MIN_CLAUDE_VERSION:
+        floor = ".".join(str(n) for n in access.MIN_CLAUDE_VERSION)
+        say(f"  Claude Code {'.'.join(str(n) for n in v)} 低于 {floor}，自带技能集不可用；运行 claude update 升级（不影响安装）")
 
 
 def step_models(source: str) -> None:

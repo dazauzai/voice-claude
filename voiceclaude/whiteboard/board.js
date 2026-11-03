@@ -135,10 +135,12 @@ async function reload() {
   signature = sceneSignature(elements, api.getAppState());
 }
 
+let lost = false;  // the last poll failed and the state line says so
 async function poll() {
   for (;;) {
     try {
       const r = await call("GET", `/board/api/events?since=${seq}&wait=25`);
+      if (lost) { lost = false; say("连上了"); }
       seq = r.seq;
       for (const ev of r.events || []) {
         if (ev.kind === "added") applyAdded(ev);
@@ -146,7 +148,8 @@ async function poll() {
         else if (ev.kind === "snapshot") { try { await snapshot(ev.request); say("它看了一眼白板"); } catch (e) { say("截图没成：" + e.message, 4000); } }
       }
     } catch (e) {
-      say("连不上后台服务：" + e.message, 0);
+      lost = true;
+      say("连不上后台服务：" + e.message, 0);  // stays until a poll gets through (the service quit, or is restarting)
       await new Promise(res => setTimeout(res, 3000));
     }
   }

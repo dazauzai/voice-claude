@@ -41,7 +41,7 @@ PERMISSION_LABELS = {
     "open_app": "打开程序", "switch_model": "切换模型", "batch": "一次批准一串步骤",
     "other_connectors": "账号里的其他连接器", "background_job": "后台运行命令", "switch_provider": "切换厂商",
     "codex_shell": "Codex 在沙箱外运行命令", "codex_edit": "Codex 改文件",
-    "send_to_session": "发消息给别的 Claude 会话",
+    "send_to_session": "发消息给别的 Claude 会话", "update": "更新 voice-claude",
 }
 # Asked out loud even in 通透模式 (transparent mode): the words go into another session, which acts on them.
 ALWAYS_ASK = {"send_to_session"}
@@ -57,6 +57,12 @@ def normalize_permission_value(value: str) -> str | None:
     return aliases.get(v)
 
 
+END_BY = ("pause", "phrase")  # [audio] end_by
+TTS_ENGINES = ("kokoro", "minimax", "openai", "fish")  # [tts] engine
+STANDBY_ON_QUIT = ("ask", "keep", "stop")  # [ui] standby_on_quit
+UPDATE_PROXIES = ("https://ghfast.top/", "https://gh-proxy.com/")  # [update] proxy: GitHub through a relay, for China
+
+
 @dataclass
 class Config:
     hotkey: str = "right ctrl"
@@ -66,6 +72,7 @@ class Config:
     microphone: str = ""
     speaker: str = ""
     silence_seconds: float = 2.0
+    end_by: str = "pause"  # what ends what you say: "pause" (silence_seconds of quiet) or "phrase" (说完了 / 好了 / 发吧, or the key)
     barge_in: bool = True
     duck_seconds: float = 0.3  # you talk this long over Claude -> its voice is lowered
     cut_seconds: float = 1.5  # ... this long -> its voice stops (the task keeps running)
@@ -89,14 +96,23 @@ class Config:
     providers: dict[str, dict] = field(default_factory=dict)  # [providers.<id>] overrides: model, models, thinking, ...
     voice: int = 3
     speed: float = 1.0
+    tts_engine: str = "kokoro"  # [tts] engine: kokoro (on this machine) / minimax / openai (in the cloud, with a key)
+    minimax_voice: str = ""  # MiniMax's voice id ("" = its default)
+    openai_voice: str = "alloy"
+    fish_voice: str = ""  # Fish Audio: a voice's reference_id from its library ("" = its default voice)
+    fish_model: str = "s2.1-pro-free"  # Fish Audio's model: the free one needs no API credit; s2.1-pro once credit is added
     font_size: int = 11
     show_hints: bool = True  # [ui] the one-line shortcut hint under the buttons ("隐藏" in the window turns it off)
     aside_for_desktop: bool = True  # [ui] the window shrinks to a corner while a line works on the desktop
+    standby_on_quit: str = "ask"  # [ui] quitting the window: ask whether to keep the wake-word standby, or keep / stop it unasked
     permissions: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_PERMISSIONS))
     transparent: bool = False  # [permissions] transparent: every "ask" goes through, except deleting and overwriting
     desktop_enabled: bool = True  # start the desktop-control MCP server at all ([desktop] enabled)
+    desktop_beat_seconds: float = 0.5  # [desktop] beat_seconds: the window's pet is at the spot this long before the action (0 = off)
     desktop_apps: dict[str, str] = field(default_factory=dict)  # [desktop.apps]: name -> command, added to the built-in list
     replacements: dict[str, str] = field(default_factory=dict)
+    update_proxy: list[str] = field(default_factory=lambda: list(UPDATE_PROXIES))  # [update] proxy: prefixes put before a GitHub url
+    update_mirror: str = ""  # [update] mirror: "user/voice-claude" on gitee.com, a mirror of the repository ("" = none)
     # [wake] the light standby mode: only the wake word listens; it opens the full window, which goes back when idle
     wake_keyword: str = "hi chat"
     wake_threshold: float = 0.15  # smaller = wakes more easily, and more often by mistake
@@ -112,6 +128,13 @@ def load(path: Path | None = None) -> Config:
     c.font_size = int(ui.get("font_size", c.font_size))
     c.show_hints = bool(ui.get("show_hints", c.show_hints))
     c.aside_for_desktop = bool(ui.get("aside_for_desktop", c.aside_for_desktop))
+    c.standby_on_quit = str(ui.get("standby_on_quit", c.standby_on_quit)).strip().lower()
+    if c.standby_on_quit not in STANDBY_ON_QUIT:
+        c.standby_on_quit = "ask"
+    up = data.get("update", {}) or {}
+    proxy = up.get("proxy", c.update_proxy)
+    c.update_proxy = [s for s in ([proxy] if isinstance(proxy, str) else [str(x) for x in proxy]) if str(s).strip()]
+    c.update_mirror = str(up.get("mirror", "")).strip().strip("/")
     c.hotkey = str(hk.get("key", c.hotkey)).lower()
     c.send_key = str(hk.get("send_key", c.send_key)).lower()
     c.double_tap_seconds = float(hk.get("double_tap_seconds", c.double_tap_seconds))
@@ -119,6 +142,9 @@ def load(path: Path | None = None) -> Config:
     c.microphone = str(au.get("microphone", c.microphone))
     c.speaker = str(au.get("speaker", c.speaker))
     c.silence_seconds = float(au.get("silence_seconds", c.silence_seconds))
+    c.end_by = str(au.get("end_by", c.end_by)).strip().lower()
+    if c.end_by not in END_BY:
+        c.end_by = "pause"
     c.barge_in = bool(au.get("barge_in", c.barge_in))
     c.duck_seconds = float(au.get("duck_seconds", c.duck_seconds))
     c.cut_seconds = float(au.get("cut_seconds", c.cut_seconds))
@@ -140,8 +166,16 @@ def load(path: Path | None = None) -> Config:
     c.providers = {str(k): dict(v) for k, v in pv.items() if isinstance(v, dict)}
     c.voice = int(tts.get("voice", c.voice))
     c.speed = float(tts.get("speed", c.speed))
+    c.tts_engine = str(tts.get("engine", c.tts_engine)).strip().lower()
+    if c.tts_engine not in TTS_ENGINES:
+        c.tts_engine = "kokoro"
+    c.minimax_voice = str(tts.get("minimax_voice", c.minimax_voice)).strip()
+    c.openai_voice = str(tts.get("openai_voice", c.openai_voice)).strip() or "alloy"
+    c.fish_voice = str(tts.get("fish_voice", c.fish_voice)).strip()
+    c.fish_model = str(tts.get("fish_model", c.fish_model)).strip() or "s2.1-pro-free"
     dt = data.get("desktop", {})
     c.desktop_enabled = bool(dt.get("enabled", c.desktop_enabled))
+    c.desktop_beat_seconds = min(max(float(dt.get("beat_seconds", c.desktop_beat_seconds)), 0.0), 3.0)
     c.desktop_apps = {str(k): str(v) for k, v in dt.get("apps", {}).items()}
     c.replacements = {str(k): str(v) for k, v in data.get("replacements", {}).items()}
     wk = data.get("wake", {})

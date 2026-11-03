@@ -396,6 +396,23 @@ class ArgsTests(unittest.TestCase):
         self.assertEqual([d["done"] for k, d in events if k == "writing"], [False, True])
         self.assertTrue(any(k == "text" for k, d in events) is False)  # nothing of it is read out
 
+    def test_plugin_dir_follows_version_support(self):
+        """The bundled skills (skills/, a plugin folder in the repository) load when this Claude Code can take them."""
+        from voiceclaude import access, skills
+        s = ClaudeSession(config.Config(), "P", lambda k, d: None)
+        asked = []
+        with mock.patch.object(access, "plugins_supported", lambda b: (asked.append(b), True)[1]):
+            args = s.build_args()
+        self.assertEqual(args[args.index("--plugin-dir") + 1], str(skills.SKILLS_ROOT))
+        self.assertTrue((skills.SKILLS_ROOT / ".claude-plugin" / "plugin.json").is_file())
+        self.assertLess(args.index("--settings"), args.index("--plugin-dir"))
+        self.assertEqual(asked, ["claude.exe"])  # the program this line runs
+        with mock.patch.object(access, "plugins_supported", lambda b: False):
+            self.assertNotIn("--plugin-dir", s.build_args())
+        with mock.patch.object(access, "plugins_supported", lambda b: True), \
+                mock.patch.object(skills, "SKILLS_ROOT", self.tmp / "no-skills"):
+            self.assertNotIn("--plugin-dir", s.build_args())  # an install without the folder: no plugin error per line
+
     def test_desktop_disabled_drops_server(self):
         cfg = config.Config()
         cfg.desktop_enabled = False

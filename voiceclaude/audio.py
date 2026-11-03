@@ -243,8 +243,9 @@ class Player:
         self.running = True
         self.thread.start()
 
-    def play(self, samples: np.ndarray, gen: int, done: Callable[[], None]):
-        self.q.put((gen, samples, done))
+    def play(self, samples: np.ndarray, gen: int, done: Callable[[], None], start: Callable[[], None] | None = None):
+        """`start` is called the moment the sound card takes the first chunk: what is heard now, not what is queued."""
+        self.q.put((gen, samples, done, start))
 
     def stop(self, new_gen: int):
         with self.lock:
@@ -255,7 +256,7 @@ class Player:
                     dropped.append(self.q.get_nowait())
                 except queue.Empty:
                     break
-        for _, _, done in dropped:
+        for _, _, done, _ in dropped:
             done()
 
     def duck(self, on: bool):
@@ -270,7 +271,7 @@ class Player:
 
     def close(self):
         self.running = False
-        self.q.put((-1, np.zeros(1, np.float32), lambda: None))
+        self.q.put((-1, np.zeros(1, np.float32), lambda: None, None))
 
     def abandon(self):
         """Give up on this player: the sound card stopped taking audio (a write that never returns). Everything
@@ -296,7 +297,7 @@ class Player:
     def _run(self):
         stream = self._open()
         while self.running:
-            gen, samples, done = self.q.get()
+            gen, samples, done, start = self.q.get()
             with self.lock:
                 self._in_flight = done
             try:
@@ -307,6 +308,8 @@ class Player:
                 if stream is None:
                     stream = self._open()  # e.g. the headset was off at startup or got unplugged
                 if stream is not None and gen >= self.current_gen:
+                    if start is not None:
+                        start()
                     for i in range(0, len(samples), 2400):
                         if gen < self.current_gen:
                             break

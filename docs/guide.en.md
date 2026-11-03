@@ -90,9 +90,11 @@ Keys inside the window: Esc closes the panel or a page, End goes back to the lat
 | Right Alt, two taps | Send the queued words now, interrupting the current turn |
 | Just talk (headphones) | Lowers, then stops its voice; its work continues; your words are queued |
 
+Pauses shorter than 2 seconds do not cut you off (`[audio] silence_seconds`, or say "停顿长一点 / 短一点"). To think while you talk, with pauses of any length, say "切到说完了模式" (`[audio] end_by = "phrase"`): a pause no longer sends; the message goes when you end with "说完了" (or "好了", "发吧"). "切回停顿模式" switches back. Settings changed this way are remembered.
+
 You can also type: the box at the bottom of the window, Enter to send, Shift+Enter for a new line. Typed text goes the same way as speech: it waits in the queue while a line is answering, fixed phrases work, and typing 可以 / 不行 answers a request card.
 
-Standby and the wake word: double-click `standby.bat` to enter standby: only the microphone and the wake word run (default "hi chat", set in config.toml's `[wake]`; a Chinese wake word needs pypinyin), about 1 % of one CPU core. On the wake word you hear a tone and a few seconds later the window opens and listens; after 5 idle minutes (`idle_minutes`) it closes itself and standby listens again. Saying the wake word while the window is open and idle starts listening too. The settings page's 唤醒词 group has 开机自动进入值守 (a shortcut in Windows' Startup folder) and 现在进入值守. The wake word is recognised locally; nothing is sent before it is heard, and Windows shows the microphone as in use the whole time. The wake-word model is only on GitHub; install.bat skips it when GitHub cannot be reached and installs everything else.
+Standby and the wake word: double-click `standby.bat` to enter standby: only the microphone and the wake word run (default "hi chat", set in config.toml's `[wake]`; a Chinese wake word needs pypinyin), about 1 % of one CPU core. On the wake word you hear a tone and a few seconds later the window opens and listens; after 5 idle minutes (`idle_minutes`) it closes itself and standby listens again. Saying the wake word while the window is open and idle starts listening too. The settings page's 唤醒词 group has 开机自动进入值守 (a shortcut in Windows' Startup folder) and 现在进入值守. The wake word is recognised locally; nothing is sent before it is heard, and Windows shows the microphone as in use the whole time. The wake-word model is only on GitHub; install.bat skips it when GitHub cannot be reached and installs everything else. On quit, if standby is listening, it asks whether to keep it or stop it; tick 「记住，以后不再问」 to stop being asked (settings → 唤醒词 → 退出时, or `[ui] standby_on_quit`).
 
 Sending to another Claude session in the desktop app: say "跟论文写作辅助说：……" (the name of a session in the Claude desktop app's Code tab). The line asks you once, "我想发给「论文写作辅助」：……，可以吗？", and on yes sends your words unchanged; that session's answer appears in the transcript under its name and is read out. The permissions page's 发给其他 Claude 会话 switch can be set to allow or deny; transparent mode does not skip this question. Only Code-tab sessions can be reached, not claude.ai chats.
 
@@ -121,6 +123,37 @@ See [CONTRIBUTING.md](../CONTRIBUTING.md) for the testing rules (never inject ke
 - Screenshots: when the model looks at the screen, an image of the whole screen (shrunk to 1280 px wide) goes to that provider. With 看屏幕 set to allow, or in transparent mode, that is no longer asked first.
 - To understand "take me to …", the manager's prompt carries a project index: every project's path from `~/.claude/projects`, its last-active time, aliases and the first lines of its `MEMORY.md`. It goes to whichever provider the manager uses.
 - Logs hold what you said, the answers and the text to be typed; they are local files you can delete at any time: `voice-claude.log` and `desktop.log` in the program folder; `daemon.log`, `manager/log/`, `jobs/`, `gateway.log` and `lines/*/codex-stderr.log` in `~/.voice-claude/`. Keys never appear in logs or in the window.
+
+## Reading aloud
+
+The local Kokoro voice is the default, no network needed (`[tts] voice` picks the voice, `speed` the rate). The 引擎 (engine) box under settings → 朗读 switches to one of three online engines with natural prosody; saying "用 MiniMax 的声音" or "换回本机声音" does the same:
+
+- **MiniMax**: a key and a GroupId (both on the MiniMax platform's account page).
+- **OpenAI**: the GPT API key from the AI 服务商 page.
+- **Fish Audio**: a key; its free model by default (`[tts] fish_model = "s2.1-pro-free"`, no API credit needed); once you add API credit (separate from the site's points, on fish.audio's developer page) set `"s2.1-pro"`; a paid model without credit drops to the free one and says so. The voice comes from its public voice library. Put a 32-character voice id, or a name (a character, an author) to search for the most-used match, in 「Fish 音色 id 或名字」; saying "换成某某的声音" does the same, and "有哪些声音" lists the voices used on this machine.
+
+Switching to an online engine first tries one sentence; if it cannot read (no balance, bad key, no network) nothing changes and you are told why. When a sentence fails later, the local voice reads it, the window says why, the rest of that turn stays local and the engine is tried again next turn. A burst that trips a rate limit waits and retries, and queued short sentences go as one request. Configuration under `[tts]`: `engine` (kokoro / minimax / openai / fish), `minimax_voice`, `openai_voice`, `fish_voice`; keys live in `~/.voice-claude/auth.json`.
+
+## Whiteboard
+
+Say "打开白板" (or settings → 白板 → 打开) and the current project's board opens in its own window: an unbounded canvas ([Excalidraw](https://github.com/excalidraw/excalidraw)), one per project, stored under `~/.voice-claude/boards/`. The line can put text, a picture it made (SVG / PNG) or a simple shape on it, and the window scrolls there. You draw with Excalidraw's own tools (mouse, pen, touch). 「让它看」 at the bottom right hands the current view, with every text on it, to the line; the line can also ask to look by itself. Clearing the board is asked first and keeps a backup. "白板过来" brings the board window to the front. Its title ends in "— voice-claude", so desktop control treats it as its own window and never clicks it.
+
+## Desktop pet
+
+Settings → 显示 → 桌宠. She is voice-claude's body on the desktop, four things with one job each:
+
+- **Her face** says what the line is doing: calm (idle), bright eyes (listening to you), head tilted (thinking), mouth moving (speaking), a questioning face (waiting for your answer), an earnest one (waiting for your permission), eyes closed in a smile (done), a dark face (something went wrong).
+- **Where she stands** says where the work is: home while you use the computer (drag her anywhere; that is home now, and it is remembered); beside the spot a beat before each click while the line drives the desktop, with clicks passing through her; by the request card when it needs you; home again when the turn is done.
+- **Her bubble** says the words: the sentence being heard right now, the question and how to answer it, the reason something failed, the receipt of a command.
+- **The dot by her head** says whether it needs you: amber for your words, red for your permission or an error.
+
+She turns see-through under your mouse; a click is a pat. Commands: "桌宠过来" (come to the mouse), "桌宠回家" (go home), "收起桌宠" (put her away), "桌宠出来" (bring her out). A line can ask the `pet` tool where she is and what she is doing (`status`) or put a sentence in her bubble (`say`). When a tool has been silent for two minutes she goes back to "thinking" and says so. Her place and switch are kept in `~/.voice-claude/pet.json`; the design is in [docs/pet-design.md](pet-design.md) (in Chinese).
+
+## Updating
+
+Settings → 高级 → 检查更新, then 「更新到 X」 when there is a newer version; saying "检查更新" / "更新一下" works too (it asks once before changing anything). Only the program files change (a few MB): `.venv`, the models and your settings stay, the old files are backed up to `~/.voice-claude/update/backup-<old version>/` first, and a restart makes it take effect; when the requirements changed it tells you to run install.bat first.
+
+Sources are tried in order and the first that answers wins: the version from GitHub, jsDelivr or a Gitee mirror; the zip from GitHub, a GitHub relay (`[update] proxy`, by default ghfast.top and gh-proxy.com, editable or empty) or the Gitee mirror (`[update] mirror = "user/voice-claude"`, a mirror repository you create on Gitee yourself, synced from GitHub). Every zip is checked for the version number, and against the release checksum when there is one. Failing all of that, give it a GitHub zip someone downloaded and tell it where the file is.
 
 ## Licenses
 

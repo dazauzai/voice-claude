@@ -175,8 +175,36 @@ _FIXED = [
     ("transparent_on", ("打开通透模式", "开启通透模式", "进入通透模式")),
     ("transparent_off", ("关闭通透模式", "关掉通透模式", "退出通透模式")),
     ("open_access", ("打开接入页", "打开接入", "接入设置", "打开登录页", "打开ai服务商", "打开服务商", "ai服务商")),  # handled by the front end itself
-    ("open_board", ("打开白板", "白板", "开白板", "看白板", "打开画板")),  # handled by the front end itself
+    ("open_board", ("打开白板", "白板", "开白板", "看白板", "打开画板", "白板过来", "白板到前面", "白板拉到前面", "白板放前面",
+                    "白板放到前面", "白板最前面", "白板到最前面", "白板置顶", "把白板拉过来", "把白板拉到前面", "把白板放前面",
+                    "把白板放到前面", "把白板置顶", "白板呢", "白板在哪", "白板在哪儿")),  # handled by the front end itself
+    ("pet_come", ("桌宠过来", "桌宠来", "桌宠到这儿来", "桌宠到这里来", "桌宠跟我来", "小家伙过来", "过来一下桌宠")),
+    ("pet_home", ("桌宠回家", "桌宠回去", "回家吧桌宠", "桌宠别挡着", "桌宠让开", "桌宠让一让", "桌宠靠边", "别挡着")),
+    ("pet_hide", ("桌宠不见", "收起桌宠", "关掉桌宠", "关闭桌宠", "桌宠走开", "桌宠先走", "不要桌宠", "桌宠下线")),
+    ("pet_show", ("桌宠出来", "打开桌宠", "叫桌宠出来", "桌宠上线", "要桌宠", "桌宠呢")),
+    ("end_by_phrase", ("说完了模式", "切到说完了模式", "切换到说完了模式", "换到说完了模式", "打开说完了模式", "开启说完了模式",
+                       "进入说完了模式", "用说完了模式", "开说完了模式", "等我说完了再发", "等我说说完了再发", "我说完了再发")),
+    ("end_by_pause", ("停顿模式", "切到停顿模式", "切换到停顿模式", "换到停顿模式", "切回停顿模式", "回到停顿模式",
+                      "关掉说完了模式", "关闭说完了模式", "退出说完了模式", "不用说完了模式", "取消说完了模式")),
 ]
+
+# In 说完了模式 (end_by = "phrase") a pause does not send what you said: only a closing clause does, said on its own
+# at the end ("……，说完了", "好了，发吧"). The clause itself is not sent.
+_CLOSERS = {"说完了", "我说完了", "说完", "好了", "好了说完了", "就这样", "就这些", "就这样吧", "就这些吧", "发吧", "发出去吧",
+            "发过去吧", "发给它吧", "发出去", "发过去", "完毕", "over", "结束", "说完了发吧", "好了发吧", "ok说完了"}
+
+
+def closing(text: str) -> tuple[str, bool]:
+    """(the text without its closing clause, whether it had one). The closer must be the last clause of its own:
+    "改好了" is not one (it is inside a clause), "把这个改一下，好了" is."""
+    clauses = [c for c in _CLAUSE.split(text) if c.strip()]
+    if not clauses:
+        return text, False
+    last = _CLAUSE.sub("", clauses[-1]).lower().strip("嗯呃啊哦额呀啦嘛哎唉诶欸噢唔 ")  # not 吧: 发吧
+    if last not in _CLOSERS:
+        return text, False
+    rest = text[: text.rfind(clauses[-1])].rstrip("，,、：:；; 嗯呃啊哦额呀啦嘛哎唉诶欸噢唔")  # "……，呃，说完了"
+    return rest, True
 
 
 # A fixed phrase is the whole utterance, after at most a few lead-ins and fillers ("好，回到总机", "能不能先关掉通透模式？",

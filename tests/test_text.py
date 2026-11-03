@@ -1,5 +1,7 @@
 import unittest
 
+from voiceclaude import text
+
 from voiceclaude.text import (CODE_NOTE, SentenceSplitter, clean_for_speech, fixed_phrase, is_exit_phrase, typed_answer,
                               is_filler, split_complete, yes_or_no)
 
@@ -191,3 +193,27 @@ class ExitPhraseTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ClosingTests(unittest.TestCase):
+    """说完了模式: only a closing clause of its own ends what you say, and it is not sent."""
+
+    def test_closing_clause_at_the_end(self):
+        self.assertEqual(text.closing("把这个函数改一下，再加个测试。说完了"), ("把这个函数改一下，再加个测试。", True))
+        self.assertEqual(text.closing("好了，发吧"), ("好了", True))
+        self.assertEqual(text.closing("帮我看看这个 bug，呃 说完了。"), ("帮我看看这个 bug", True))
+        self.assertEqual(text.closing("说完了"), ("", True))
+        self.assertEqual(text.closing("我觉得应该改一下 over"), ("我觉得应该改一下", True))
+
+    def test_not_a_closing(self):
+        self.assertEqual(text.closing("把这个改好了"), ("把这个改好了", False))
+        self.assertEqual(text.closing("说完了之后再跑一遍测试"), ("说完了之后再跑一遍测试", False))
+        self.assertEqual(text.closing(""), ("", False))
+
+    def test_mode_phrases_and_board_to_front(self):
+        for s, key in {"切到说完了模式": "end_by_phrase", "等我说完了再发": "end_by_phrase", "好，切回停顿模式": "end_by_pause",
+                       "关掉说完了模式吧": "end_by_pause", "白板过来": "open_board", "哎呀，白板呢": "open_board",
+                       "把白板拉过来": "open_board", "白板置顶": "open_board"}.items():
+            self.assertEqual(text.fixed_phrase(s), key, s)
+        self.assertIsNone(text.fixed_phrase("说完了模式有什么用"))
+

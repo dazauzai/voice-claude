@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, paths, testing
+from . import access, paths, skills, testing
 from .config import ROOT, Config
 
 log = logging.getLogger(__name__)
@@ -94,6 +94,9 @@ class ClaudeSession:
         self.session_id = ""
         self.turn_active = False
         self.interrupted = False
+        self.access_method = ""  # how this process reaches its provider (access.detect_for): login / api_key / key
+        self.api_status = 0  # this turn's vendor refusal, once the user has been told (0: none)
+        self.api_retry_said = False  # this turn's "正在重试" said
         self.turn_done = threading.Event()
         self.turn_done.set()
         self.write_lock = threading.Lock()
@@ -152,7 +155,8 @@ class ClaudeSession:
         # (otherwise auto mode's checker could reject them before the user ever hears the request).
         servers = self.servers if self.servers is not None else self.default_servers()
         allowed = self.allowed if self.allowed is not None else [f"mcp__{n}" for n in servers]
-        args = [find_claude(self.cfg.command), "-p",
+        exe = find_claude(self.cfg.command)
+        args = [exe, "-p",
                 "--input-format", "stream-json", "--output-format", "stream-json",
                 "--verbose", "--include-partial-messages",
                 "--permission-mode", PERMISSION_MODE, "--model", self.model,
@@ -160,6 +164,8 @@ class ClaudeSession:
                 "--mcp-config", self._mcp_config(), "--allowedTools", ",".join(allowed),
                 "--disallowedTools", ",".join(DENY + (list(GATED_TOOLS) if self.hooks_unsupported else [])),
                 "--settings", self._settings_file()]
+        if access.plugins_supported(exe) and (skills.SKILLS_ROOT / ".claude-plugin" / "plugin.json").is_file():
+            args += ["--plugin-dir", str(skills.SKILLS_ROOT)]  # the bundled skills, straight from the repository
         if self.effort:
             args += ["--effort", self.effort]
         if self.resume:
@@ -192,6 +198,7 @@ class ClaudeSession:
         # Access method / provider: key, endpoint and model slots go in through the environment; a subscription
         # must not be shadowed by a stray key.
         st = access.detect_for(self.provider, self.cfg.command, cfg=self.cfg)
+        self.access_method = st.method
         for k, v in access.env_overrides(st, self.cfg).items():
             if v is None:
                 env.pop(k, None)
@@ -410,6 +417,7 @@ class ClaudeSession:
         if not self.turn_done.wait(timeout=30):
             log.warning("[%s] previous turn still running after 30 s; sending anyway", self.line_id)
         self.interrupted = False
+        self.api_status, self.api_retry_said = 0, False
         self.turn_done.clear()
         self.turn_active = True
         self._write({"type": "user", "message": {"role": "user", "content": text}})
@@ -624,6 +632,8 @@ class ClaudeSession:
             self.session_id = d.get("session_id") or self.session_id
             self._baseline_sid = self.session_id  # the totals from here on are this session's (a fork's new id too)
             self.on_event("ready", d)
+        elif t == "system" and d.get("subtype") == "api_retry":
+            self._on_api_retry(d)
         elif t == "conversation_reset":
             self._cost_seen, self._models_seen = 0.0, {}  # the running totals start again
         elif t == "rate_limit_event":
@@ -660,7 +670,38 @@ class ClaudeSession:
             self._report_usage(d)
             status = "interrupted" if self.interrupted else ("error" if d.get("is_error") else "ok")
             message = d.get("result") if isinstance(d.get("result"), str) else ""
+            if d.get("is_error") and not self.api_status and (d.get("api_error_status") or d.get("terminal_reason") == "api_error"):
+                # the vendor refused (402 balance, say): Claude Code's whole answer is "API Error: 402 ...", never streamed
+                self._api_error(int(d.get("api_error_status") or 0), "", message or "", retrying=False)
             self.turn_active = False
             # Deliver the result before letting a waiting send() write the next message.
-            self.on_event("done", {"status": status, "message": message or "", "subtype": d.get("subtype")})
+            self.on_event("done", {"status": "error" if self.api_status else status, "message": message or "",
+                                   "subtype": d.get("subtype"), "api_status": self.api_status})
             self.turn_done.set()
+
+    def _api_error(self, status: int, kind: str, raw: str, retrying: bool) -> None:
+        text = access.api_error_line(self.provider, status, kind, raw, self.access_method, retrying, cfg=self.cfg)
+        if not retrying:
+            self.api_status = status or -1
+        log.info("[%s] vendor refused the request (%s %s): %s", self.line_id, status, kind, text)
+        self.on_event("api_error", {"status": status, "kind": kind, "text": text, "final": not retrying})
+
+    def _on_api_retry(self, d: dict) -> None:
+        """Claude Code is about to try a refused request again. A lasting refusal (a bad key, no balance) is told at
+        once and the turn stopped: ten retries over three minutes would only be silence. A passing one (rate limit, a
+        busy server) is told once, and the retries go on. A Claude login gets one retry first (its token may have just
+        been refreshed)."""
+        if self.api_status:
+            return
+        try:
+            status = int(d.get("error_status") or 0)
+        except (TypeError, ValueError):
+            status = 0
+        kind = str(d.get("error") or "")
+        lasting = status in access.LASTING_API_STATUSES or kind in ("authentication_failed", "billing_error")
+        if lasting and (self.provider != "claude" or self.access_method == "api_key" or int(d.get("attempt") or 0) >= 2):
+            self._api_error(status, kind, "", retrying=False)
+            self.interrupt()
+        elif not lasting and not self.api_retry_said:
+            self.api_retry_said = True
+            self._api_error(status, kind, "", retrying=True)

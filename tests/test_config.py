@@ -56,6 +56,57 @@ class SaveTests(unittest.TestCase):
         cfg = config.load(self.path)
         self.assertEqual((cfg.hold_seconds, cfg.start_with, cfg.manager_model), (1.2, "Atlas", "opus"))
 
+    def test_end_by_and_the_reading_engine(self):
+        cfg = config.load(self.path)  # SAMPLE has neither
+        self.assertEqual((cfg.end_by, cfg.silence_seconds), ("pause", 2.0))
+        self.assertEqual((cfg.tts_engine, cfg.minimax_voice, cfg.openai_voice), ("kokoro", "", "alloy"))
+        self.path.write_text(SAMPLE.replace("silence_seconds = 2.0", 'silence_seconds = 3.5\nend_by = "Phrase"')
+                             + '\n[tts]\nengine = "MiniMax"\nminimax_voice = "female-shaonv"\nopenai_voice = "nova"\n', "utf-8")
+        cfg = config.load(self.path)
+        self.assertEqual((cfg.end_by, cfg.silence_seconds), ("phrase", 3.5))
+        self.assertEqual((cfg.tts_engine, cfg.minimax_voice, cfg.openai_voice), ("minimax", "female-shaonv", "nova"))
+        self.path.write_text(SAMPLE + '\n[tts]\nengine = "fish"\nfish_voice = " abc "\n', "utf-8")
+        cfg = config.load(self.path)
+        self.assertEqual((cfg.tts_engine, cfg.fish_voice, cfg.fish_model), ("fish", "abc", "s2.1-pro-free"))
+        self.path.write_text(SAMPLE + '\n[tts]\nfish_model = " s2.1-pro "\n', "utf-8")
+        self.assertEqual(config.load(self.path).fish_model, "s2.1-pro")
+        self.assertEqual(config.load(Path(__file__).resolve().parent.parent / "config.example.toml").fish_voice, "")
+        self.path.write_text(SAMPLE.replace("silence_seconds = 2.0", 'end_by = "whenever"') + '\n[tts]\nengine = "espeak"\nopenai_voice = ""\n', "utf-8")
+        cfg = config.load(self.path)  # unknown values: the defaults, never an engine that does not exist
+        self.assertEqual((cfg.end_by, cfg.tts_engine, cfg.openai_voice), ("pause", "kokoro", "alloy"))
+        config.save("audio", "end_by", "phrase", self.path)  # how the window keeps a spoken change
+        self.assertEqual(config.load(self.path).end_by, "phrase")
+
+    def test_the_desktop_beat(self):
+        self.assertEqual(config.load(self.path).desktop_beat_seconds, 0.5)
+        for value, want in (("0", 0.0), ("1.2", 1.2), ("-1", 0.0), ("10", 3.0)):
+            self.path.write_text(SAMPLE + f"\n[desktop]\nbeat_seconds = {value}\n", "utf-8")
+            self.assertEqual(config.load(self.path).desktop_beat_seconds, want, value)
+
+    def test_the_shipped_example_has_the_new_settings(self):
+        cfg = config.load(Path(__file__).resolve().parent.parent / "config.example.toml")
+        self.assertEqual((cfg.end_by, cfg.tts_engine, cfg.minimax_voice, cfg.openai_voice), ("pause", "kokoro", "", "alloy"))
+        self.assertEqual(cfg.desktop_beat_seconds, 0.5)
+        self.assertEqual(cfg.standby_on_quit, "ask")
+
+    def test_what_quitting_does_with_the_standby(self):
+        self.assertEqual(config.load(self.path).standby_on_quit, "ask")  # SAMPLE has no [ui] key for it
+        for value, want in (("keep", "keep"), (" STOP ", "stop"), ("ask", "ask"), ("sometimes", "ask"), ("", "ask")):
+            self.path.write_text(SAMPLE + f'\n[ui]\nstandby_on_quit = "{value}"\n', "utf-8")
+            self.assertEqual(config.load(self.path).standby_on_quit, want, value)
+        config.save("ui", "standby_on_quit", "keep", self.path)  # how the window keeps "always keep, don't ask"
+        self.assertEqual(config.load(self.path).standby_on_quit, "keep")
+
+    def test_update_section(self):
+        cfg = config.load(self.path)  # SAMPLE has no [update]: the two relays, no mirror
+        self.assertEqual((cfg.update_proxy, cfg.update_mirror), (["https://ghfast.top/", "https://gh-proxy.com/"], ""))
+        self.path.write_text(SAMPLE + '\n[update]\nproxy = "https://my.relay/"\nmirror = "/someone/voice-claude/"\n', "utf-8")
+        cfg = config.load(self.path)
+        self.assertEqual((cfg.update_proxy, cfg.update_mirror), (["https://my.relay/"], "someone/voice-claude"))
+        self.path.write_text(SAMPLE + '\n[update]\nproxy = []\n', "utf-8")
+        self.assertEqual(config.load(self.path).update_proxy, [], "an empty list: GitHub only")
+        self.assertEqual(config.load(Path(__file__).resolve().parent.parent / "config.example.toml").update_mirror, "")
+
     def test_wake_section(self):
         cfg = config.load(self.path)
         self.assertEqual((cfg.wake_keyword, cfg.wake_threshold, cfg.wake_idle_minutes), ("hi chat", 0.15, 5.0))
@@ -67,6 +118,8 @@ class SaveTests(unittest.TestCase):
         example = config.load(config.ROOT / "config.example.toml")  # the example's values are the defaults
         self.assertEqual((example.wake_keyword, example.wake_threshold, example.wake_idle_minutes), ("hi chat", 0.15, 5.0))
         self.assertEqual(example.permissions["send_to_session"], "ask")
+        self.assertEqual((example.permissions["update"], config.DEFAULT_PERMISSIONS["update"]), ("ask", "ask"))
+        self.assertIn("update", config.PERMISSION_LABELS)
 
     def test_providers_section(self):
         from voiceclaude import access

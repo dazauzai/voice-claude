@@ -57,7 +57,7 @@ Changing a permission, switching models and switching providers by voice go thro
 
 ## The window
 
-`app.py` is a small state machine: `idle` → `recording` (tap) or `listening` (continuous conversation) → `busy` (the line is working or speaking) → back; `approving` while a request card is up (talking then answers the request instead of interrupting the line).
+`app.py` is a small state machine: `idle` → `recording` (tap) or `listening` (continuous conversation) → `busy` (the line is working or speaking) → back; `approving` while a request card is up (talking then answers the request instead of interrupting the line). `App` is one class in five files: `app.py` keeps the state machine, the audio pipeline, the service's events, the window's build and layout and the queue plumbing; `ui_settings_page.py` (the settings pages and every setter), `app_requests.py` (the service's `request` paths, one method each), `app_quit.py` (quitting, standby on quit, the state names) and `ui_transcript.py` (the transcript, cards, scrolling, rewind) are mixins it inherits from.
 
 - Audio (`audio.py`): the microphone feeds Silero VAD (`Endpointer`) for "you have finished"; SenseVoice (`asr.py`) turns the utterance into text; replies are split into sentences as they stream (`text.SentenceSplitter`) and spoken by Kokoro (`tts.py`) while the rest is still being written. With headphones, talking over it first lowers its voice, then stops it; the line keeps working and your words are queued.
 - Hotkeys (`hotkey.py`) are polled with `GetAsyncKeyState`; no keyboard hook is installed. Taps, double taps and holds of one key; a second key for mute / send now / yes.

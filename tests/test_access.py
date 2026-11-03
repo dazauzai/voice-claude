@@ -1,4 +1,5 @@
 import json
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -153,6 +154,37 @@ class ProviderTests(unittest.TestCase):
         self.assertEqual(access.provider_key("claude"), "")
         access.set_provider_key("claude", "sk-ant-api03-abcdefghijklmnop")
         self.assertEqual(access.api_key(), "sk-ant-api03-abcdefghijklmnop")  # the older field name is kept
+
+    def test_the_fish_audio_key(self):
+        self.assertEqual(access.fish_key(), "")
+        key = "fa-" + "x" * 30
+        ok, msg = access.set_fish_key(f" {key} ")
+        self.assertTrue(ok)
+        self.assertIn("存好了", msg)
+        self.assertEqual(access.fish_key(), key)
+        self.assertFalse(access.set_fish_key("short")[0])
+        self.assertFalse(access.set_fish_key("a b" + "x" * 30)[0])
+        self.assertNotIn("fish", access.PROVIDER_ORDER)
+        self.assertTrue(access.clear_fish_key()[0])
+        self.assertEqual(access.fish_key(), "")
+
+    def test_the_minimax_voice_key_and_group(self):
+        """A key for reading aloud: kept beside the providers' in auth.json, but no AI 服务商."""
+        self.assertEqual(access.minimax_key(), ("", ""))
+        key = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.abcdefgh1234"
+        ok, msg = access.set_minimax_key(f" {key} ", " 1782658868262748467 ")
+        self.assertTrue(ok, msg)
+        self.assertNotIn(key, msg)
+        self.assertEqual(access.minimax_key(), (key, "1782658868262748467"))
+        saved = json.loads((self.tmp / "auth.json").read_text("utf-8"))
+        self.assertEqual((saved["minimax_api_key"], saved["minimax_group"]), (key, "1782658868262748467"))
+        self.assertFalse(access.set_minimax_key("short", "123")[0])
+        self.assertIn("GroupId", access.set_minimax_key(key, "abc")[1])
+        self.assertNotIn("minimax", access.PROVIDER_ORDER)
+        access.set_provider_key("deepseek", self.KEY)
+        self.assertTrue(access.clear_minimax_key()[0])
+        self.assertEqual(access.minimax_key(), ("", ""))
+        self.assertEqual(access.provider_key("deepseek"), self.KEY)  # the providers' keys are left alone
 
     def test_detect_provider(self):
         st = access.detect_provider("deepseek", find=lambda c: r"C:\claude.exe")
@@ -337,6 +369,46 @@ class TestAccessTests(unittest.TestCase):
         self.assertIn("key 无效", r["message"])
         r = access.test_access(access.AccessStatus(False, "none", "还没接入"))
         self.assertEqual((r["ok"], r["message"]), (False, "还没接入"))
+
+
+class ClaudeVersionTests(unittest.TestCase):
+    """The bundled skills load with --plugin-dir, which Claude Code has had since plugins shipped (2.0.13); the
+    user's own claude may be older, or print something that is not a version."""
+
+    def tearDown(self):
+        access._version_cache.clear()
+
+    def test_claude_version_parses_and_tolerates_garbage(self):
+        with mock.patch.object(access.testing, "under_test_runner", lambda: False):
+            def run(out, code=0):
+                return mock.patch("subprocess.run", return_value=mock.Mock(stdout=out, returncode=code))
+            with run("2.1.268 (Claude Code)\n") as r:
+                self.assertEqual(access.claude_version(r"C:\claude.exe"), (2, 1, 268))
+            self.assertEqual(r.call_args[0][0], [r"C:\claude.exe", "--version"])
+            with run("Claude Code v2.0.13\n"):
+                self.assertEqual(access.claude_version("c"), (2, 0, 13))
+            for junk in ("nothing here", "", None, "2.1"):
+                with run(junk):
+                    self.assertIsNone(access.claude_version("c"), junk)
+            with run("2.1.0", code=1):
+                self.assertIsNone(access.claude_version("c"))  # it failed: what it printed is not its version
+            for err in (OSError("gone"), subprocess.TimeoutExpired("c", 10)):
+                with mock.patch("subprocess.run", side_effect=err):
+                    self.assertIsNone(access.claude_version("c"))
+        with mock.patch("subprocess.run", side_effect=AssertionError("ran under the test runner")):
+            self.assertIsNone(access.claude_version("c"))  # under the test runner: never runs anything
+
+    def test_plugins_supported_compares_with_the_floor(self):
+        self.assertEqual(access.MIN_CLAUDE_VERSION, (2, 0, 13))
+        asked = []
+
+        def version(binary, timeout=10.0):
+            asked.append(binary)
+            return {"new": access.MIN_CLAUDE_VERSION, "newer": (2, 1, 308), "old": (2, 0, 12), "odd": None}[binary]
+        with mock.patch.object(access, "claude_version", version):
+            self.assertEqual([access.plugins_supported(b) for b in ("new", "newer", "old", "odd", "new", "old")],
+                             [True, True, False, False, True, False])
+        self.assertEqual(asked, ["new", "newer", "old", "odd"])  # once per program
 
 
 if __name__ == "__main__":

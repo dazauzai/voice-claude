@@ -12,6 +12,12 @@ def yes(_):
     return True
 
 
+class UpdateRiskTests(unittest.TestCase):
+    def test_applying_an_update_overwrites_the_program(self):
+        for mode, want in (("apply", risk.OVERWRITE), ("now", risk.OVERWRITE), ("download", None), ("from_zip", None)):
+            self.assertEqual(risk.classify("update", "要更新 voice-claude 吗？", "", {"kind": "update", "mode": mode})[0], want, mode)
+
+
 class RiskTests(unittest.TestCase):
     """What 通透模式 still asks about: deleting, and overwriting a file that already exists. Errs toward asking."""
 

@@ -64,6 +64,7 @@ class Line:
         self.state = STARTING
         self.mailbox: list[dict] = []
         self.reply = ""  # text of the current / last turn
+        self.api_error = ""  # this turn's vendor refusal, as told to the user (claude.py's api_error)
         self.last_text = ""
         self.busy_since: float | None = None
         self.last_used = now()
@@ -113,7 +114,7 @@ class Line:
         self._say_seq += 1
         mine = self._say_seq
         self.turn_log.append(entry)  # before sending: the engine's ids for it may come back at once
-        self.reply = ""
+        self.reply, self.api_error = "", ""
         self.last_said = text
         self.state = WORKING
         self.busy_since = self.now()
@@ -223,7 +224,7 @@ class Line:
     # ---------- events from the session ----------
 
     def on_session(self, kind: str, data: Any) -> None:
-        if self.quiet and kind in ("text", "tool", "writing"):
+        if self.quiet and kind in ("text", "tool", "writing", "api_error"):
             return  # the service's own turn: not the user's conversation
         if self.quiet and kind == "mark":
             # its end moves the last turn's end, so a rewind of the next sentence drops that sentence alone; a rewind
@@ -256,6 +257,16 @@ class Line:
             self.reply += data
             self.last_text = self.reply
             self.on_event(self.id, "text", {"text": data})
+        elif kind == "api_error":
+            # the vendor refused (no balance, a bad key, a rate limit): said and shown as this turn's answer, in the
+            # window's words; Claude Code itself streams nothing then
+            text = str(data.get("text") or "")
+            sep = "\n" if self.reply and not self.reply.endswith("\n") else ""
+            self.reply += sep + text
+            self.last_text = self.reply
+            if data.get("final"):
+                self.api_error = text
+            self.on_event(self.id, "text", {"text": sep + text})
         elif kind == "mark":
             # the engine's ids for the current turn (Claude Code prompt / last entry uuid, Codex turn id)
             if self.turn_log:
@@ -279,8 +290,8 @@ class Line:
                 or inp.get("name") or inp.get("target") or inp.get("text") or ""
             self.on_event(self.id, "tool", {"name": data.get("name", ""), "detail": str(detail)[:120]})
         elif kind == "done":
-            status = data.get("status", "ok")
-            last = last_sentence(data.get("message") or self.reply)
+            status = "error" if self.api_error else data.get("status", "ok")
+            last = self.api_error or last_sentence(data.get("message") or self.reply)
             what = classify_done(status, data.get("message") or self.reply)
             if self.state != DEAD:  # a turn ending after its process went away: the line stays dead (and reconnects)
                 self.state = WAITING if what == "needs_you" else IDLE
@@ -289,8 +300,9 @@ class Line:
                 e = self.turn_log[-1]
                 e["hashes"] = {f: file_hash(os.path.join(self.cwd, f)) for f in e["files"]}
             if what and self.kind != "manager":  # the manager's replies are conversation, not news to keep
-                self.post(what, last if what != "error" else f"出错了：{(data.get('message') or '')[:80]}")
-            self.on_event(self.id, "done", {"status": status, "last": last, "kind": what})
+                self.post(what, last if what != "error" or self.api_error else f"出错了：{(data.get('message') or '')[:80]}")
+            api = {"api_status": int(data["api_status"])} if data.get("api_status") else {}  # the vendor refused
+            self.on_event(self.id, "done", {"status": status, "last": last, "kind": what, **api})
         elif kind == "usage":
             self.on_event(self.id, "usage", {**data, "turn": self.turn_log[-1]["turn"] if self.turn_log else None})
         elif kind in ("limits", "gated_result", "writing"):

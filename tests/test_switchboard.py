@@ -1,3 +1,4 @@
+import json
 import os
 import tempfile
 import threading
@@ -948,11 +949,144 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual([d["question"] for k, d in self.events if k == "ask"], ["第一个？"])
         self.assertEqual(self.sb.control_request(line.id, "brake", {})["brake"], 1)  # what run_steps checks between steps
 
+    def test_a_desktop_step_is_shown_where_it_lands(self):
+        """desktop.py's point: the window gets a tool event with the spot; the step is told the beat and the brake."""
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        self.cfg.desktop_beat_seconds = 0.5
+        self.events.clear()
+        r = self.sb.control_request(line.id, "point", {"action": "click", "name": "click", "detail": "保存按钮", "x": 200, "y": 20})
+        self.assertEqual(r, {"ok": True, "message": "", "beat": 0.5, "brake": self.sb.brake_gen})
+        self.assertEqual(self.events, [("tool", {"line": line.id, "name": "click", "detail": "保存按钮", "action": "click",
+                                                 "x": 200, "y": 20})])
+        self.events.clear()
+        self.sb.control_request(line.id, "point", {"action": "screenshot", "name": "screenshot", "detail": ""})
+        self.assertEqual(self.events, [("tool", {"line": line.id, "name": "screenshot", "detail": "", "action": "screenshot"})])
+        self.cfg.desktop_beat_seconds = 0.0
+        self.assertEqual(self.sb.control_request(line.id, "point", {"action": "type", "x": 1, "y": 2})["beat"], 0.0)
+
+    def test_a_line_can_ask_whether_a_provider_is_ready(self):
+        """For the skills, read-only: has this provider a key or a login (and the engine to run it)? Ready or not and
+        what to do, never the key, not even masked."""
+        from voiceclaude import access
+        mock.patch.object(access, "_restrict_to_me", lambda p: None).start()
+        self.sb.detect_provider = lambda pid, cmd, cfg=None: access.detect_provider(pid, cmd, cfg=cfg, find=lambda c="claude": r"C:\claude.exe")
+        r = self.sb.control_request("", "provider_ready", {"provider": "DeepSeek"})
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["message"].startswith("DeepSeek：还没接入。"), r)
+        self.assertIn("API key", r["message"])
+        key = "sk-" + "0123456789abcdef" * 2 + "wxyz"
+        self.assertTrue(access.set_provider_key("deepseek", key)[0])
+        r = self.sb.control_request("", "provider_ready", {"provider": "深度求索"})
+        self.assertEqual(r, {"ok": True, "message": "DeepSeek：已接入（API key 已填）。"})
+        self.sb.detect_access = lambda cmd: access.AccessStatus(True, "subscription", "用你自己的 Claude Code 登录接入（a@b.c Max）。",
+                                                                r"C:\claude.exe", "a@b.c Max")
+        self.assertEqual(self.sb.control_request("", "provider_ready", {"provider": "claude"}),
+                         {"ok": True, "message": "Claude：已接入（Claude Code 已登录）。"})  # not who is signed in
+        self.sb.detect_access = lambda cmd: access.AccessStatus(False, "none", "Claude Code 装了但没登录：在「AI 服务商」页登录，或填任一家的 API key。",
+                                                                r"C:\claude.exe")
+        r = self.sb.control_request("", "provider_ready", {"provider": "Claude"})
+        self.assertEqual(r, {"ok": False, "message": "Claude：还没接入。Claude Code 装了但没登录：在「AI 服务商」页登录，或填任一家的 API key。"})
+        self.sb.detect_provider = lambda pid, cmd, cfg=None: access.AccessStatus(False, "none", f"key {access.mask(key)} 有问题", account=access.mask(key))
+        r = self.sb.control_request("", "provider_ready", {"provider": "deepseek"})
+        self.assertNotIn(access.mask(key), r["message"])  # whatever a status says, no piece of a key
+        self.assertNotIn("wxyz", r["message"])
+        r = self.sb.control_request("", "provider_ready", {"provider": "百度"})
+        self.assertEqual((r["ok"], r["message"]), (False, "没有叫 百度 的厂商（可选：claude、deepseek、kimi、openai）"))
+
+    def test_a_line_can_ask_whether_a_reading_engine_has_its_keys(self):
+        from voiceclaude import access
+        mock.patch.object(access, "_restrict_to_me", lambda p: None).start()
+        self.assertEqual(self.sb.control_request("", "tts_ready", {"engine": " Kokoro "}), {"ok": True, "message": "本机声音（Kokoro）：随时能用。"})
+        r = self.sb.control_request("", "tts_ready", {"engine": "minimax"})
+        self.assertEqual(r, {"ok": False, "message": "MiniMax：没填 key 和 GroupId：设置 → 朗读，粘进 MiniMax 那两格。"})
+        mm, group = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.mmmm9876", "1782658868262748467"
+        self.assertTrue(access.set_minimax_key(mm, group)[0])
+        r = self.sb.control_request("", "tts_ready", {"engine": "MiniMax"})
+        self.assertEqual(r, {"ok": True, "message": "MiniMax：key 和 GroupId 都填了。"})
+        saved = json.loads(paths.AUTH_FILE.read_text("utf-8"))
+        del saved["minimax_group"]
+        paths.AUTH_FILE.write_text(json.dumps(saved), "utf-8")
+        r = self.sb.control_request("", "tts_ready", {"engine": "minimax"})
+        self.assertEqual(r, {"ok": False, "message": "MiniMax：没填 GroupId：设置 → 朗读，粘进 MiniMax 那两格。"})
+        r = self.sb.control_request("", "tts_ready", {"engine": "openai"})
+        self.assertEqual(r, {"ok": False, "message": "OpenAI：没填 API key：设置 → AI 服务商 → GPT，粘进 API key 框。"})
+        self.assertTrue(access.set_provider_key("openai", "sk-proj-" + "o" * 30 + "9876")[0])
+        r = self.sb.control_request("", "tts_ready", {"engine": "OpenAI"})
+        self.assertEqual(r, {"ok": True, "message": "OpenAI：API key 填了。"})
+        r = self.sb.control_request("", "tts_ready", {"engine": "fish"})
+        self.assertFalse(r["ok"])
+        self.assertIn("Fish Audio：没填 key", r["message"])
+        self.assertTrue(access.set_fish_key("fa-" + "x" * 30)[0])
+        r = self.sb.control_request("", "tts_ready", {"engine": " Fish "})
+        self.assertEqual(r["ok"], True)
+        self.assertIn("免费模型", r["message"])
+        r = self.sb.control_request("", "tts_ready", {"engine": "espeak"})
+        self.assertEqual(r, {"ok": False, "message": "朗读引擎只有四种：kokoro（本机）、minimax、openai、fish（Fish Audio）"})
+        self.assertEqual(self.forwarded, [])  # answered here, never by the window
+
+    def test_what_a_phrase_does_a_line_can_do_with_a_tool(self):
+        """The user should not have to say the exact phrase: a line that understood calls the tool (the phrases
+        stay). The window's own ones are forwarded like set_voice; open_board is always the asking line's own board."""
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        for path, data, sent in (("open_board", {}, {"line": line.id}), ("open_settings", {"page": "access"}, {"page": "access"}),
+                                 ("pet", {"action": "come"}, {"action": "come"}), ("standby", {"action": "status"}, {"action": "status"}),
+                                 ("set_wake_word", {"keyword": "hi chat"}, {"keyword": "hi chat"})):
+            self.assertEqual(self.sb.control_request(line.id, path, data)["message"], "前台做了", path)
+            self.assertEqual(self.forwarded[-1], (path, sent))
+        n = len(self.forwarded)
+        r = self.sb.control_request(MANAGER, "open_board", {})
+        self.assertEqual((r["ok"], len(self.forwarded)), (False, n))
+        self.assertIn("总机没有白板", r["message"])
+        self.assertEqual(self.sb.control_request(line.id, "usage_status", {})["message"], self.sb.phrase("usage_status")["spoken"])
+        self.assertEqual(self.sb.control_request(line.id, "background", {"mode": "status"})["message"],
+                         self.sb.background_status_text())
+        from voiceclaude import prompts
+        for name in ("open_settings", "pet", "usage_status", "set_transparent", "switch_line", "background", "open_board",
+                     "standby", "set_wake_word"):
+            self.assertIn(name, prompts.PROJECT_PROMPT, name)
+        self.assertNotIn("open_board", prompts.SCRATCH_PROMPT)  # only project lines have a board
+
+    def test_a_line_can_go_to_the_background_or_hand_the_user_back(self):
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        self.events.clear()
+        r = self.sb.control_request(line.id, "background", {"mode": "on"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.sb.active_id, MANAGER)
+        self.assertIn(("notice", {"text": "好，Atlas在后台继续。"}), self.events)  # said by the program: this line is not heard now
+        self.assertIn("已经在后台", self.sb.control_request(line.id, "background", {"mode": "on"})["message"])
+        r = self.sb.control_request(line.id, "switch_line", {"to": "scratch"})
+        self.assertFalse(r["ok"])  # a line in the background never takes the user anywhere
+        self.assertEqual(self.sb.active_id, MANAGER)
+        self.assertFalse(self.sb.control_request(MANAGER, "background", {"mode": "on"})["ok"])  # nothing to put aside
+        self.sb.switch(line.id)
+        self.events.clear()
+        r = self.sb.control_request(line.id, "switch_line", {"to": "总机"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.sb.active_id, MANAGER)
+        self.assertIn(("notice", {"text": "好，回到总机。"}), self.events)
+        self.assertTrue(self.sb.control_request(MANAGER, "switch_line", {"to": "scratch"})["ok"])
+        self.assertEqual(self.sb.active_id, SCRATCH)
+        self.assertIn("已经在杂项", self.sb.control_request(SCRATCH, "switch_line", {"to": "杂项"})["message"])
+        r = self.sb.control_request(SCRATCH, "switch_line", {"to": "Beacon"})
+        self.assertFalse(r["ok"])
+        self.assertIn("回总机", r["message"])  # other projects: through the manager, which asks first
+        self.assertEqual(self.sb.active_id, SCRATCH)
+        self.assertFalse(self.sb.control_request(SCRATCH, "background", {"mode": "sideways"})["ok"])
+
     def test_voice_tools_reach_the_front_end(self):
-        for path, data in (("list_voices", {}), ("set_voice", {"name": "小山"}), ("set_speed", {"speed": 1.1})):
+        for path, data in (("list_voices", {}), ("set_voice", {"name": "小山"}), ("set_speed", {"speed": 1.1}),
+                           ("set_silence_seconds", {"seconds": 3.0}), ("set_end_by", {"mode": "phrase"}),
+                           ("set_tts_engine", {"engine": "openai"})):
             r = self.sb.control_request("", path, data)
             self.assertEqual(r["message"], "前台做了", path)
-        self.assertEqual([p for p, d in self.forwarded][-3:], ["list_voices", "set_voice", "set_speed"])
+        self.assertEqual(self.forwarded[-6:], [("list_voices", {}), ("set_voice", {"name": "小山"}), ("set_speed", {"speed": 1.1}),
+                                               ("set_silence_seconds", {"seconds": 3.0}), ("set_end_by", {"mode": "phrase"}),
+                                               ("set_tts_engine", {"engine": "openai"})])
+        from voiceclaude import prompts
+        self.assertIn("set_end_by", prompts.PROJECT_PROMPT)
 
     def test_endless_job_is_flagged_in_the_question(self):
         self.sb.switch_to_project("Atlas")
@@ -1167,6 +1301,20 @@ class SwitchboardTests(unittest.TestCase):
         self.sb.say(line.id, "y")
         line.on_session("done", {"status": "error", "message": "401"})
         self.assertNotIn(("restart", None, None, True), line.session.calls)  # a later error keeps the conversation
+
+    def test_a_vendor_refusal_on_the_first_turn_after_a_switch_keeps_the_conversation(self):
+        """No balance or a bad key says nothing about whether the old conversation resumes on the new side: it is
+        not thrown away (a 400, which can be that, still is)."""
+        self._deepseek_ok()
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        self.sb.switch_provider("deepseek", line_id=line.id)
+        self.sb.say(line.id, "x")
+        line.on_session("api_error", {"status": 402, "text": "DeepSeek 余额不足，充值后再说。", "final": True})
+        line.on_session("done", {"status": "error", "message": "API Error: 402 Insufficient Balance", "api_status": 402})
+        self.assertNotIn(("restart", None, None, True), line.session.calls)
+        self.assertNotIn("接不上上次的对话", " ".join(self.notices()))
+        self.assertIn(("text", {"line": line.id, "text": "DeepSeek 余额不足，充值后再说。"}), self.events)
 
     def test_clearing_the_default_key_falls_back_to_a_working_vendor(self):
         from voiceclaude import access
@@ -1918,6 +2066,99 @@ class SwitchboardTests(unittest.TestCase):
         self.sb.switch_to_project("Atlas")
         return self.sb.active(), self.sb.active().id.removeprefix("p-")
 
+    def test_check_update_is_the_windows_and_update_is_asked_first(self):
+        """check_update only looks (the window answers). update changes the program: asked out loud first, under its
+        own permission "update"; only then does the window download or apply."""
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        self.assertEqual(self.sb.control_request(line.id, "check_update", {})["message"], "前台做了")
+        self.assertEqual(self.forwarded[-1], ("check_update", {}))
+        asked, answer = [], [True]
+        mock.patch.object(self.sb, "ask_frontend",
+                          lambda line_id, action, q, detail="", **k: (asked.append((action, q)), answer[0])[1]).start()
+        self.forwarded.clear()
+        self.assertEqual(self.sb.control_request(line.id, "update", {})["message"], "前台做了")  # mode "now" by default
+        self.assertEqual(asked, [("update", "要更新 voice-claude 吗？只换程序文件，模型和设置不动，之后要重启。")])
+        self.assertEqual(self.forwarded, [("update", {"mode": "now", "path": ""})])
+        asked.clear()
+        self.sb.control_request(line.id, "update", {"mode": "Download"})
+        self.assertEqual(asked, [("update", "要下载 voice-claude 的新版吗？只下载程序文件（几 MB），现在什么都不换。")])
+        answer[0] = False
+        r = self.sb.control_request(line.id, "update", {"mode": "apply"})
+        self.assertFalse(r["ok"])
+        self.assertIn("没有同意", r["message"])
+        self.assertEqual(len(self.forwarded), 2)  # not done
+        asked.clear()
+        for data in ({"mode": "sideways"}, {"mode": "from_zip"}, {"mode": "from_zip", "path": str(self.tmp / "none.zip")}):
+            r = self.sb.control_request(line.id, "update", data)
+            self.assertFalse(r["ok"], data)
+        self.assertEqual(asked, [])  # nothing to ask about
+        z = self.tmp / "voice-claude-0.4.0.zip"
+        z.write_bytes(b"PK")
+        answer[0] = True
+        self.sb.control_request(line.id, "update", {"mode": "from_zip", "path": str(z)})
+        self.assertEqual(asked[-1][0], "update")
+        self.assertIn("压缩包", asked[-1][1])
+        self.assertEqual(self.forwarded[-1], ("update", {"mode": "from_zip", "path": str(z)}))
+        self.cfg.permissions["update"] = "deny"
+        asked.clear()
+        self.assertFalse(self.sb.control_request(line.id, "update", {})["ok"])
+        self.assertEqual(asked, [])
+
+    def test_in_transparent_mode_an_update_that_replaces_files_is_still_asked(self):
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        self.cfg.transparent = True
+        asked = []
+        mock.patch.object(self.sb, "ask_frontend", lambda line_id, action, q, detail="", **k: (asked.append(q), True)[1]).start()
+        self.sb.control_request(line.id, "update", {"mode": "download"})  # only stages: goes through
+        self.assertEqual(asked, [])
+        for mode in ("apply", "now"):
+            self.sb.control_request(line.id, "update", {"mode": mode})
+        self.assertEqual(len(asked), 2)
+        self.assertTrue(all(q.startswith("会覆盖 voice-claude 的程序文件") for q in asked), asked)
+        self.assertEqual([d["mode"] for p, d in self.forwarded if p == "update"], ["download", "apply", "now"])
+
+    def test_board_status_says_open_in_front_and_how_full_and_touches_nothing(self):
+        """Read only, for the skills (先 board_status，没开才 open_board): the page's own polling says open, the
+        board window being the foreground window says in front, the board file says how many elements."""
+        from voiceclaude import board_window
+        line, key = self._board()
+        seen = []
+
+        def window(title, state=[(False, False)]):
+            seen.append(title)
+            return state[0]
+        mock.patch.object(switchboard, "_board_window", window).start()
+        self.events.clear()
+        self.assertEqual(self.sb.control_request(line.id, "board_status", {}), {"ok": True, "message": "白板没开，0 个元素。"})
+        self.assertEqual(seen, [board_window.title(line.name)])  # the window the window opens for this project
+        self.sb.control_request(line.id, "board_show", {"kind": "text", "content": "第一张卡"})
+        self.events.clear()
+        n = len(self.sb.boards.scene(key)[0]["elements"])
+        self.assertGreater(n, 0)
+        self.sb.boards.last_poll[key] = self.sb.boards.now()  # the page is polling
+        window.__defaults__[0][0] = (True, True)
+        self.assertEqual(self.sb.control_request(line.id, "board_status", {})["message"], f"白板开着，在最前，{n} 个元素。")
+        window.__defaults__[0][0] = (True, False)
+        self.assertEqual(self.sb.control_request(line.id, "board_status", {})["message"], f"白板开着，不在最前，{n} 个元素。")
+        self.sb.boards.last_poll.clear()  # a window is there but its page is not polling yet
+        self.assertEqual(self.sb.control_request(line.id, "board_status", {})["message"], f"白板正在打开，{n} 个元素。")
+        self.assertEqual(self.forwarded, [])  # nothing opened, nothing moved
+        self.assertEqual(self.events, [])
+        r = self.sb.control_request(MANAGER, "board_status", {"project": "atlas"})  # another project's, by its name
+        self.assertEqual(r["message"], f"白板正在打开，{n} 个元素。")
+        r = self.sb.control_request(MANAGER, "board_status", {})
+        self.assertEqual((r["ok"], r["message"]), (False, "总机没有白板：先进入一个项目。"))
+        r = self.sb.control_request(line.id, "board_status", {"project": "Zeta"})
+        self.assertEqual((r["ok"], r["message"]), (False, "没有叫“Zeta”的项目线。"))
+
+    def test_the_board_window_is_never_looked_for_in_a_unit_test(self):
+        import ctypes
+        with mock.patch.object(ctypes, "windll", create=True) as windll:
+            self.assertEqual(switchboard._board_window("Atlas 白板 — voice-claude"), (False, False))
+        self.assertEqual(windll.mock_calls, [])
+
     def test_the_board_tools_put_things_on_the_projects_board(self):
         line, key = self._board()
         r = self.sb.control_request(line.id, "board_show", {"kind": "text", "content": "D6 按 FDA 批准药物", "title": "D6"})
@@ -1941,6 +2182,7 @@ class SwitchboardTests(unittest.TestCase):
         r = self.sb.control_request(line.id, "board_look", {})
         self.assertFalse(r["ok"])
         self.assertIn("白板没开", r["message"])
+        self.assertIn("open_board", r["message"])  # the line opens it itself, the user need not say 打开白板
         self.assertIn("1. 第一张卡", r["message"])
         self.assertIn(("board", {"line": line.id, "want": "look"}), self.events)  # the window may offer to open it
 
@@ -2032,6 +2274,25 @@ class SwitchboardTests(unittest.TestCase):
             c = prompts.for_codex(p)
             self.assertNotIn("SendMessage", c)  # Codex has no SendMessage: telling it how would push it to `claude -p`
             self.assertIn("这条线不能把话转给", c)
+
+    def test_a_claude_code_too_old_for_the_skills_is_said_once(self):
+        """Lines start without the bundled skills on a Claude Code too old for --plugin-dir; the window says so once."""
+        from voiceclaude import access
+        mock.patch.object(access, "detect", lambda cmd: access.AccessStatus(True, "subscription", "测试")).start()
+        mock.patch.object(access, "find_claude_binary", lambda cmd="claude": r"C:\old\claude.exe").start()
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        self.events.clear()
+        with mock.patch.object(access, "plugins_supported", lambda b: True):
+            self.sb._claude_session(line, "")
+        self.assertEqual([k for k, d in self.events if k == "notice"], [])
+        asked = []
+        with mock.patch.object(access, "plugins_supported", lambda b: (asked.append(b), False)[1]):
+            self.sb._claude_session(line, "")
+            self.sb._claude_session(line, "")
+        self.assertEqual([d["text"] for k, d in self.events if k == "notice"], [switchboard.SKILLS_TOO_OLD])
+        self.assertEqual(asked[0], r"C:\old\claude.exe")
+        self.assertIn("claude update", switchboard.SKILLS_TOO_OLD)
 
     def test_claude_lines_get_the_gate(self):
         from voiceclaude import access

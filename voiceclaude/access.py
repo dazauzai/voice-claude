@@ -159,6 +159,44 @@ def _defaults() -> dict[str, Provider]:
     }
 
 
+def vendor(pid: str, cfg=None) -> str:
+    """The provider's short spoken name: "DeepSeek", not "DeepSeek（深度求索）"."""
+    try:
+        return provider_for(pid, cfg).name.split("（")[0].strip()
+    except KeyError:
+        return pid or "Claude"
+
+
+# A request the vendor refused for a reason that waiting does not fix: retrying (Claude Code retries 401 ten times
+# over three minutes) only keeps the user waiting in silence.
+LASTING_API_STATUSES = {401, 402, 403}
+
+
+def api_error_line(pid: str, status: int, kind: str = "", raw: str = "", method: str = "", retrying: bool = False,
+                   cfg=None) -> str:
+    """What the window shows and says when the vendor refuses a request: label, state, action. `kind` is Claude Code's
+    word for it (authentication_failed, rate_limit, ...), `raw` its "API Error: ..." text, `retrying` that Claude
+    Code is trying again."""
+    v = vendor(pid, cfg)
+    low = f"{kind} {raw}".lower()
+    if status == 402 or "insufficient balance" in low or "billing" in low or "余额" in raw:
+        return f"{v} 余额不足，充值后再说。"
+    if status == 401 or "authentication" in low or "invalid api key" in low or "invalid x-api-key" in low:
+        if pid in ("", "claude") and method != "api_key":
+            return "Claude 登录失效：设置 → AI 服务商，重新登录。"
+        return f"{v} 的 API key 无效：设置 → AI 服务商，换一个。"
+    if status == 403 or "permission" in low:
+        return f"{v} 拒绝了这个 API key：设置 → AI 服务商，换一个。"
+    if status == 429 or "rate_limit" in low or "rate limit" in low:
+        return f"{v} 限流了，正在重试。" if retrying else f"{v} 限流了：过一会儿再说。"
+    if status >= 500 or "overloaded" in low or "server_error" in low:
+        return f"{v} 服务器忙，正在重试。" if retrying else f"{v} 服务器忙：过一会儿再说。"
+    if retrying:
+        return f"{v} 出错了（{status or kind or '没有状态码'}），正在重试。"
+    detail = " ".join(raw.split())[:80]
+    return f"{v} 出错了：{detail}" if detail else f"{v} 出错了（{status or '没有状态码'}）。"
+
+
 # The running translation gateway (voiceclaude/gateway.py) registers itself here so env_overrides can point
 # Claude Code at it.
 GATEWAY: Any = None
@@ -316,6 +354,65 @@ def clear_provider_key(pid: str, path: Path | None = None) -> tuple[bool, str]:
     return True, f"{p.name} 的 key 删掉了。"
 
 
+# ---------- the MiniMax voice: a key for reading aloud, not an AI 服务商 ----------
+
+MINIMAX_KEY_FIELD, MINIMAX_GROUP_FIELD = "minimax_api_key", "minimax_group"  # in auth.json; its T2A API needs both
+
+
+def minimax_key(path: Path | None = None) -> tuple[str, str]:
+    """(key, GroupId) for MiniMax's speech API; "" where not given. Only auth.json, as for the providers."""
+    data = load_auth(path)
+    return str(data.get(MINIMAX_KEY_FIELD) or "").strip(), str(data.get(MINIMAX_GROUP_FIELD) or "").strip()
+
+
+def set_minimax_key(key: str, group: str, path: Path | None = None) -> tuple[bool, str]:
+    key, group = key.strip(), group.strip()
+    if len(key) < 20 or any(c.isspace() for c in key):
+        return False, "MiniMax 的 key 样子不对（一长串，中间没有空格）。"
+    if not group.isdigit():
+        return False, "MiniMax 的 GroupId 样子不对（应是一串数字）。"
+    data = load_auth(path)
+    data[MINIMAX_KEY_FIELD], data[MINIMAX_GROUP_FIELD] = key, group
+    save_auth(data, path)
+    log.info("minimax key saved (%s)", mask(key))
+    return True, f"MiniMax 的 key 存好了（{mask(key)}）。"
+
+
+def clear_minimax_key(path: Path | None = None) -> tuple[bool, str]:
+    data = load_auth(path)
+    data.pop(MINIMAX_KEY_FIELD, None)
+    data.pop(MINIMAX_GROUP_FIELD, None)
+    save_auth(data, path)
+    return True, "MiniMax 的 key 删掉了。"
+
+
+# ---------- the Fish Audio voice: a key for reading aloud, not an AI 服务商 ----------
+
+FISH_KEY_FIELD = "fish_api_key"  # in auth.json
+
+
+def fish_key(path: Path | None = None) -> str:
+    return str(load_auth(path).get(FISH_KEY_FIELD) or "").strip()
+
+
+def set_fish_key(key: str, path: Path | None = None) -> tuple[bool, str]:
+    key = key.strip()
+    if len(key) < 20 or any(c.isspace() for c in key):
+        return False, "Fish Audio 的 key 样子不对（一长串，中间没有空格）。"
+    data = load_auth(path)
+    data[FISH_KEY_FIELD] = key
+    save_auth(data, path)
+    log.info("fish audio key saved (%s)", mask(key))
+    return True, f"Fish Audio 的 key 存好了（{mask(key)}）。"
+
+
+def clear_fish_key(path: Path | None = None) -> tuple[bool, str]:
+    data = load_auth(path)
+    data.pop(FISH_KEY_FIELD, None)
+    save_auth(data, path)
+    return True, "Fish Audio 的 key 删掉了。"
+
+
 # ---------- finding Claude Code ----------
 
 def bundled_claude() -> str | None:
@@ -352,6 +449,38 @@ def auth_status(claude: str, timeout: float = 15.0) -> dict | None:
     except Exception:
         log.debug("claude auth status failed", exc_info=True)
         return None
+
+
+# Every line loads the bundled skills (skills/ in the repository) with --plugin-dir, there since plugins shipped in
+# Claude Code 2.0.13 (October 2025). The user's own claude may be older: its lines then start without them.
+MIN_CLAUDE_VERSION = (2, 0, 13)
+_VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
+_version_cache: dict[str, bool] = {}  # program path -> plugins_supported, asked once per process
+
+
+def claude_version(binary: str, timeout: float = 10.0) -> tuple[int, ...] | None:
+    """`<binary> --version` as (major, minor, patch); None when it fails or prints no version, and always under a
+    unit-test runner (a test must not start the machine's real Claude Code)."""
+    if testing.under_test_runner():
+        return None
+    try:
+        r = subprocess.run([binary, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           timeout=timeout, creationflags=CREATE_NO_WINDOW)
+    except Exception:
+        log.debug("claude --version failed", exc_info=True)
+        return None
+    m = _VERSION.search(r.stdout or "") if r.returncode == 0 else None
+    return tuple(int(g) for g in m.groups()) if m else None
+
+
+def plugins_supported(binary: str) -> bool:
+    """Can this Claude Code load the bundled skills (--plugin-dir)? A version that cannot be read counts as too old."""
+    if binary not in _version_cache:
+        v = claude_version(binary)
+        _version_cache[binary] = v is not None and v >= MIN_CLAUDE_VERSION
+        log.info("claude %s at %s: bundled skills %s", ".".join(map(str, v)) if v else "(version unknown)", binary,
+                 "on" if _version_cache[binary] else "off")
+    return _version_cache[binary]
 
 
 # ---------- the decision ----------
