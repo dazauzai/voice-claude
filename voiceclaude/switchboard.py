@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access as accessmod, board, gateway, managers, paths, projects, prompts, records, relay, risk, testing, usage
+from . import access as accessmod, board, gateway, managers, paths, personas, pet_packs, projects, prompts, records, relay, risk, testing, usage
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, Config, normalize_permission_value, save as config_save
@@ -67,7 +67,7 @@ def normalize_model(text: str) -> str | None:
     return MODEL_ALIASES.get(t)
 FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_microphone", "set_speaker",
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine",
-                  "open_board", "open_settings", "pet", "standby", "set_wake_word", "check_update"}
+                  "open_board", "open_settings", "pet", "standby", "set_wake_word", "check_update", "pet_switch"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
            "rewind_last", "usage_status"}
 TRANSPARENT_QUESTION = "开启通透模式：除删除和覆盖已有文件外，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
@@ -458,7 +458,7 @@ class Switchboard:
 
     def _claude_session(self, line: Line, resume: str):
         if line.kind == MANAGER:
-            prompt = prompts.manager_prompt(projects.index_text(self.index))
+            prompt = prompts.manager_prompt(projects.index_text(self.index)) + personas.style_block()
             servers = {MANAGER_SERVER: server_spec("manager_server.py"), SETTINGS_SERVER: server_spec("mcp_server.py")}
             # [manager] model is a Claude name; on another provider the manager uses that provider's model
             model = str(getattr(self.cfg, "manager_model", "sonnet") or "sonnet") if line.provider == "claude" else None
@@ -605,14 +605,67 @@ class Switchboard:
     SHUTDOWN_RECORD_WAIT = 30.0
 
     def _line_prompt(self, line: Line) -> str:
-        """A line's system prompt; a project line's carries its latest records and where the rest are."""
+        """A line's system prompt; a project line's carries its latest records and where the rest are; every line's
+        carries the persona's style while one is on."""
         if line.kind == SCRATCH:
-            return prompts.SCRATCH_PROMPT
+            return prompts.SCRATCH_PROMPT + personas.style_block()
         try:
-            return prompts.PROJECT_PROMPT + records.prompt_block(line.name, self._record_key(line))
+            return prompts.PROJECT_PROMPT + records.prompt_block(line.name, self._record_key(line)) + personas.style_block()
         except Exception:  # a records problem never stops a line
             log.exception("[%s] could not read the records", line.id)
-            return prompts.PROJECT_PROMPT
+            return prompts.PROJECT_PROMPT + personas.style_block()
+
+    # ---------- personas (personas.py): the user's own, none bundled ----------
+
+    def _persona_switch(self, name: str) -> dict:
+        """The voice in the window, the style in every line's prompt from its next start; the switching line hears
+        the style in this answer and speaks in character at once."""
+        ok, msg, p = personas.switch(name)
+        if not ok:
+            return {"ok": False, "message": msg}
+        r = self.forward("apply_persona", {"engine": p["engine"], "voice": p["voice"], "speed": p["speed"]})
+        voice_words = str(r.get("message") or "") if isinstance(r, dict) else ""
+        for line in list(self.lines.values()):
+            self._fresh_prompt(line)
+        return {"ok": True, "message": " ".join(w for w in (msg, voice_words, personas.style_words(name, p)) if w)}
+
+    def _pet_pack_create(self, line_id: str, name: str, prompt: str, image: str) -> dict:
+        """Making a pack takes minutes and the user's image-model credit: a background job (asked like any other)."""
+        n = pet_packs.clean_name(name)
+        if not n:
+            return {"ok": False, "message": f"桌宠包要有名字（最多 {pet_packs.NAME_MAX} 字，不能有路径符号）"}
+        if not prompt.strip() and not image.strip():
+            return {"ok": False, "message": "要给一张参考图的路径（image）或一段形象描述（prompt）"}
+        if image.strip() and not os.path.isfile(os.path.expanduser(image.strip())):
+            return {"ok": False, "message": f"参考图不存在：{image}"}
+        script = Path(__file__).resolve().parent.parent / "scripts" / "mascot" / "make_pet_pack.py"
+        cmd = pet_packs.make_command(sys.executable, script, n, prompt.strip(), os.path.expanduser(image.strip()))
+        return self._run_in_background(line_id, cmd, f"做桌宠包「{n}」")
+
+    def _pet_pack_delete(self, line_id: str, name: str) -> dict:
+        n = pet_packs.clean_name(name)
+        if not n or n not in pet_packs.names():
+            return {"ok": False, "message": f"没有叫「{name}」的桌宠包。"}
+        ok, why = self.gate(line_id, "pet_pack_delete", f"要删掉桌宠包「{n}」吗？", n)
+        if not ok:
+            return {"ok": False, "message": why}
+        if pet_packs.clean_name(str(getattr(self.cfg, "pet_pack", "") or "")) == n:
+            self.forward("pet_switch", {"name": ""})
+        ok, msg = pet_packs.delete(n)
+        return {"ok": ok, "message": msg}
+
+    def _persona_delete(self, line_id: str, name: str) -> dict:
+        name = " ".join(name.split())
+        if name not in personas.names():
+            return {"ok": False, "message": f"没有叫「{name}」的人设。"}
+        ok, why = self.gate(line_id, "persona_delete", f"要删掉人设「{name}」吗？", name)
+        if not ok:
+            return {"ok": False, "message": why}
+        ok, msg = personas.delete(name)
+        if ok and not personas.current()[0]:
+            for line in list(self.lines.values()):
+                self._fresh_prompt(line)
+        return {"ok": ok, "message": msg}
 
     @staticmethod
     def _record_key(line: Line) -> str:
@@ -696,7 +749,13 @@ class Switchboard:
             state = "白板开着，" + ("在最前" if front else "不在最前")
         else:
             state = "白板正在打开" if there else "白板没开"
-        return {"ok": True, "message": f"{state}，{n} 个元素。"}
+        return {"ok": True, "message": f"{state}，{self.boards.page_words(key)}，这页 {n} 个元素。"}
+
+    def _page_list_words(self, key: str) -> str:
+        p = self.boards.pages(key)
+        rows = [f"{i}. 「{row['title']}」{row['n']} 个元素" + ("（现在）" if row["id"] == p["current"] else "")
+                for i, row in enumerate(p["pages"], 1)]
+        return "白板的页：" + "；".join(rows) + "。board_page_switch 给页码、名字或 id。"
 
     @staticmethod
     def board_message(snap: dict) -> str:
@@ -755,12 +814,18 @@ class Switchboard:
             y0 = min(e["y"] for e in elements)
             w = max(e["x"] + e["width"] for e in elements) - x0
             h = max(e["y"] + e["height"] for e in elements) - y0
-            x, y = self.boards.place(key, w, h, near)
-            for e in elements:
-                e["x"], e["y"] = round(e["x"] - x0 + x), round(e["y"] - y0 + y)
-            ids = self.boards.add(key, elements, files, name)
+            page = str(data.get("page") or "")
+            focus = data.get("focus", True) not in (False, "false", "False", 0, "0", "no")
+            try:
+                x, y = self.boards.place(key, w, h, near, page=page)
+                for e in elements:
+                    e["x"], e["y"] = round(e["x"] - x0 + x), round(e["y"] - y0 + y)
+                ids = self.boards.add(key, elements, files, name, page=page, focus=focus)
+            except ValueError as e:
+                return {"ok": False, "message": str(e)}
             seen = "" if self.boards.is_open(key) else (self._board_elsewhere(key) or "白板现在没开：用 open_board 打开给用户看（不用问）。")
-            return {"ok": True, "message": f"放上白板了（id：{ids[0]}，要挨着它放下一张就把它当 near_id）。{seen}", "ids": ids}
+            where = self.boards.page_words(key) if not page else f"第「{page}」页"
+            return {"ok": True, "message": f"放上白板了（{where}；id：{ids[0]}，要挨着它放下一张就把它当 near_id）。{seen}", "ids": ids}
         if tool == "board_look":
             snap = self.boards.snapshot(key)
             scene, _, _ = self.boards.scene(key, name)
@@ -771,7 +836,54 @@ class Switchboard:
                 closed = (self._board_elsewhere(key) or self.BOARD_CLOSED) if not self.boards.is_open(key) else \
                     "白板开着，但页面这次没有交回截图（可能正忙），等一下再看一次。"
                 return {"ok": False, "message": closed + (f"白板上现在的文字（按位置从上到下）：{listed}" if texts else "")}
-            return {"ok": True, "message": self.board_message({**snap, "texts": snap.get("texts") or board.texts_of(scene)})}
+            return {"ok": True, "message": f"（{self.boards.page_words(key)}）" + self.board_message({**snap, "texts": snap.get("texts") or board.texts_of(scene)})}
+        if tool == "board_focus":
+            target = str(data.get("id") or "all").strip() or "all"
+            if target == "latest":
+                target = self.boards.latest_id(key) or "all"
+            if not self.boards.is_open(key):
+                return {"ok": False, "message": self._board_elsewhere(key) or self.BOARD_CLOSED}
+            self.boards.focus(key, target)
+            return {"ok": True, "message": "适配全部了。" if target == "all" else f"视角移到 {target} 了。"}
+        if tool == "board_pan":
+            if not self.boards.is_open(key):
+                return {"ok": False, "message": self._board_elsewhere(key) or self.BOARD_CLOSED}
+            try:
+                self.boards.pan(key, float(data.get("dx") or 0), float(data.get("dy") or 0))
+            except (TypeError, ValueError):
+                return {"ok": False, "message": "dx、dy 要是数字（像素，正数向右、向下）"}
+            return {"ok": True, "message": "平移了。"}
+        if tool == "board_zoom":
+            if not self.boards.is_open(key):
+                return {"ok": False, "message": self._board_elsewhere(key) or self.BOARD_CLOSED}
+            level = data.get("level", "")
+            try:
+                self.boards.zoom(key, level)
+            except (TypeError, ValueError):
+                return {"ok": False, "message": "level 是 in、out 或 0.2–5 的数字（1 = 100%）"}
+            return {"ok": True, "message": "缩放了。"}
+        if tool == "board_page_list":
+            return {"ok": True, "message": self._page_list_words(key)}
+        if tool == "board_page_new":
+            pid = self.boards.new_page(key, str(data.get("title") or ""), name)
+            return {"ok": True, "message": f"开了新的一页，现在在{self.boards.page_words(key)}（id {pid}）。"}
+        if tool == "board_page_switch":
+            try:
+                self.boards.switch_page(key, str(data.get("page") or ""), name)
+            except ValueError as e:
+                return {"ok": False, "message": f"{e}。{self._page_list_words(key)}"}
+            return {"ok": True, "message": f"翻到{self.boards.page_words(key)}。"}
+        if tool == "board_page_delete":
+            which = str(data.get("page") or "")
+            try:
+                self.boards._page(key, which)
+            except ValueError as e:
+                return {"ok": False, "message": str(e)}
+            ok, why = self.gate(line_id, "board_page_delete", f"我想删掉白板的第「{which or '当前'}」页（会留一份备份），可以吗？")
+            if not ok:
+                return {"ok": False, "message": why}
+            backup = self.boards.delete_page(key, which)
+            return {"ok": True, "message": f"删了，现在在{self.boards.page_words(key)}。" + (f"原来的内容备份在 {backup}。" if backup else "")}
         ok, why = self.gate(line_id, "board_clear", "我想把白板清空（上面的东西都删掉，会留一份备份），可以吗？")
         if not ok:
             return {"ok": False, "message": why}
@@ -1443,7 +1555,8 @@ class Switchboard:
             return {"ok": ok, "message": why or "用户同意了。", "brake": gen}
         if path == "record":
             return self.record_topic(line_id, data)
-        if path in ("board_show", "board_look", "board_clear"):
+        if path in ("board_show", "board_look", "board_clear", "board_focus", "board_pan", "board_zoom",
+                    "board_page_list", "board_page_new", "board_page_switch", "board_page_delete"):
             return self.board_tool(line_id, path, data)
         if path == "board_status":
             return self._board_status(line_id, str(data.get("project") or "").strip())
@@ -1496,6 +1609,22 @@ class Switchboard:
             return self._provider_ready(str(data.get("provider", "")).strip())
         if path == "tts_ready":
             return self._tts_ready(str(data.get("engine", "")).strip().lower())
+        if path == "persona_list":
+            return {"ok": True, "message": personas.listing()}
+        if path == "persona_create":
+            ok, msg = personas.create(str(data.get("name", "")), str(data.get("engine", "")), str(data.get("voice") or ""),
+                                      str(data.get("style") or ""), data.get("speed", 1.0))
+            return {"ok": ok, "message": msg}
+        if path == "persona_switch":
+            return self._persona_switch(str(data.get("name", "")))
+        if path == "persona_delete":
+            return self._persona_delete(line_id, str(data.get("name", "")))
+        if path == "pet_pack_list":
+            return {"ok": True, "message": pet_packs.listing(str(getattr(self.cfg, "pet_pack", "") or ""))}
+        if path == "pet_pack_create":
+            return self._pet_pack_create(line_id, str(data.get("name", "")), str(data.get("prompt") or ""), str(data.get("image") or ""))
+        if path == "pet_pack_delete":
+            return self._pet_pack_delete(line_id, str(data.get("name", "")))
         if path == "switch_line":
             return self._switch_line(line_id, str(data.get("to", "")).strip().lower())
         if path == "background":

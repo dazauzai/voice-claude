@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from . import audio, board_window, config, standby, tts, update, voices
+from . import audio, board_window, config, personas, standby, tts, update, voices
 from .app_quit import STANDBY_QUIT_WORDS
 
 log = logging.getLogger("voiceclaude.app")  # the window's logger: tests watch voiceclaude.app's log
@@ -23,6 +23,8 @@ REQUEST_PATHS = {
     "update": "_req_update",
     "standby": "_req_standby",
     "set_wake_word": "_req_set_wake_word",
+    "apply_persona": "_req_apply_persona",
+    "pet_switch": "_req_pet_switch",
     "set_tts_engine": "_req_set_tts_engine",
     "set_end_by": "_req_set_end_by",
     "list_voices": "_req_list_voices",
@@ -61,7 +63,44 @@ class RequestsMixin:
                                        f"朗读引擎 {self.ENGINE_NAMES.get(self.cfg.tts_engine, '本机')}；"
                                        f"声音 {self._online_voice() or voices.name_of(self.speaker.voice)}；语速 {self.speaker.speed}；"
                                        f"停顿阈值 {self.cfg.silence_seconds:g} 秒；断句："
-                                       + ("说完了再发（说完了模式）" if self.cfg.end_by == "phrase" else "停顿就发（停顿模式）")}
+                                       + ("说完了再发（说完了模式）" if self.cfg.end_by == "phrase" else "停顿就发（停顿模式）")
+                                       + f"；人设 {personas.current()[0] or '无'}"}
+
+    def _req_apply_persona(self, args: dict) -> dict:
+        """persona_switch's voice half: the engine (tried first, as set_tts_engine does), its voice and the speed."""
+        engine = str(args.get("engine") or "kokoro").strip().lower()
+        voice = str(args.get("voice") or "").strip()
+        r = self._req_set_tts_engine({"engine": engine})
+        if not r.get("ok"):
+            return r
+        parts = [str(r.get("message", ""))]
+        if voice and engine != "kokoro":
+            self._set_online_voice(engine, voice)
+            parts.append(f"音色 {voice}")
+        elif voice and engine == "kokoro" and self.speaker is not None:
+            sid = voices.resolve(voice)
+            if sid is not None:
+                self.speaker.voice = sid
+                self._persist("tts", "voice", sid)
+                parts.append(f"声音 {voices.name_of(sid)}")
+        try:
+            speed = max(0.6, min(1.6, float(args.get("speed", 1.0))))
+        except (TypeError, ValueError):
+            speed = 1.0
+        if self.speaker is not None:
+            self.speaker.speed = speed
+            self._persist("tts", "speed", speed)
+        return {"ok": True, "message": "，".join(parts) + f"，语速 {speed:g}"}
+
+    def _req_pet_switch(self, args: dict) -> dict:
+        """pet_switch: another pet pack, at once, no restart."""
+        name = str(args.get("name") or "").strip()
+        outcome: list = []
+        done = threading.Event()
+        self.ui_q.put(("call", lambda: (outcome.append(self._set_pet_pack(name)), done.set())))
+        done.wait(5.0)
+        msg = outcome[0] if outcome else "窗口没有回应"
+        return {"ok": msg.startswith("桌宠"), "message": msg}
 
     def _req_set_silence_seconds(self, args: dict) -> dict:
         return {"ok": True, "message": self._set_silence(float(args.get("seconds", self.cfg.silence_seconds)))}

@@ -25,3 +25,6 @@ dist/
 .pytest_cache/
 .env
 scripts/mascot/pet_faces_raw/
+launcher/rsrc.syso
+launcher/voice-claude.exe
+launcher/*.exe

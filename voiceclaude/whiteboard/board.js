@@ -3,6 +3,9 @@
 //   POST /board/api/scene                     the whole scene after you changed it (debounced)
 //   GET  /board/api/events?project&since&wait what a line added ("added"), a clear ("cleared"), a look ("snapshot")
 //   POST /board/api/snapshot                  the current view as PNG plus every visible text, for the line
+//   GET  /board/api/pages, POST /board/api/page  the board's pages (like slides) and switching / adding / deleting one
+// Events a line sends about the view: "focus" (scroll to an element, to all, to the latest), "pan", "zoom"; "page"
+// when the pages or the current page changed (the tools and the window share the current page).
 // The project id and the run's token come in the URL (…/board/?project=p-xxx&token=…); the window process puts
 // them there from daemon.json.
 import * as Ex from "./vendor/esm/@excalidraw/excalidraw@0.18.1/index.mjs";
@@ -19,6 +22,9 @@ let seq = 0;              // the last event we saw
 let signature = "";       // what we last saved: elements' ids + versions, view position
 let saveTimer = null;
 let known = new Set();    // element ids we have (so an "added" event is applied once)
+let page = "";            // the page shown (the board's current page)
+let pages = [];           // [{id, title}]
+let latest = "";          // the element a line added last (for "focus latest")
 
 const stateEl = document.getElementById("state");
 let stateTimer = null;
@@ -30,7 +36,8 @@ function say(text, ms = 2500) {
 }
 
 async function call(method, path, body) {
-  const r = await fetch(path + (path.includes("?") ? "&" : "?") + "project=" + encodeURIComponent(PROJECT),
+  const q = "project=" + encodeURIComponent(PROJECT) + (page ? "&page=" + encodeURIComponent(page) : "");
+  const r = await fetch(path + (path.includes("?") ? "&" : "?") + q,
                         { method, headers, body: body ? JSON.stringify(body) : undefined });
   const data = await r.json().catch(() => ({ ok: false, message: r.statusText }));
   if (!r.ok || data.ok === false) throw new Error(data.message || ("HTTP " + r.status));
@@ -57,7 +64,7 @@ async function save() {
   const sig = sceneSignature(elements, appState);
   if (sig === signature) return;
   try {
-    const r = await call("POST", "/board/api/scene", { scene: { elements, appState: viewAppState(appState), files: api.getFiles() }, version });
+    const r = await call("POST", "/board/api/scene", { scene: { elements, appState: viewAppState(appState), files: api.getFiles() }, version, page });
     version = r.version;
     signature = sig;
     known = new Set(elements.map(e => e.id));
@@ -111,6 +118,7 @@ async function look() {
 }
 
 function applyAdded(ev) {
+  if (ev.page && ev.page !== page) { say("它放到了另一页"); return; }
   const fresh = (ev.elements || []).filter(e => !known.has(e.id));
   if (!fresh.length) return;
   const files = Object.values(ev.files || {});
@@ -121,13 +129,100 @@ function applyAdded(ev) {
   signature = "";  // ours now too: the next save includes them
   if (ev.version) version = ev.version;
   const first = fresh[0];
-  api.scrollToContent(fresh, { fitToContent: false, animate: true });
+  latest = first ? first.id : latest;
+  if (ev.focus !== false) api.scrollToContent(fresh, { fitToContent: false, animate: true });
   say(first && first.type === "image" ? "它放了一张图" : "它放了一张卡片");
+}
+
+function applyFocus(ev) {
+  const all = api.getSceneElements().filter(e => !e.isDeleted);
+  if (!all.length) return;
+  let target = ev.target || "all";
+  if (target === "latest") target = latest;
+  const el = all.find(e => e.id === target);
+  if (target === "all" || !el) api.scrollToContent(all, { fitToContent: true, animate: true });
+  else api.scrollToContent([el], { fitToContent: false, animate: true });
+}
+
+function applyPan(ev) {
+  const s = api.getAppState();
+  const z = s.zoom ? s.zoom.value : 1;
+  api.updateScene({ appState: { scrollX: s.scrollX - (ev.dx || 0) / z, scrollY: s.scrollY - (ev.dy || 0) / z } });
+}
+
+function applyZoom(ev) {
+  const s = api.getAppState();
+  const now = s.zoom ? s.zoom.value : 1;
+  let value = ev.level ? Number(ev.level) : (ev.step === "out" ? now / 1.25 : now * 1.25);
+  value = Math.max(0.2, Math.min(5, value));
+  api.updateScene({ appState: { zoom: { value } } });
+}
+
+function paintTabs() {
+  const bar = document.getElementById("pages");
+  bar.textContent = "";
+  for (const p of pages) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = p.title;
+    b.className = "tab" + (p.id === page ? " current" : "");
+    b.title = p.id === page ? "当前页（双击删除这一页）" : "翻到这一页";
+    b.addEventListener("click", () => { if (p.id !== page) switchPage(p.id); });
+    b.addEventListener("dblclick", () => deletePage(p.id));
+    bar.appendChild(b);
+  }
+  const plus = document.createElement("button");
+  plus.type = "button";
+  plus.textContent = "＋";
+  plus.className = "tab plus";
+  plus.title = "开新的一页";
+  plus.addEventListener("click", newPage);
+  bar.appendChild(plus);
+}
+
+async function switchPage(id) {
+  try {
+    clearTimeout(saveTimer);
+    await save();
+    const r = await call("POST", "/board/api/page", { page: id });
+    await showPage(r.page, r.pages);
+  } catch (e) { say("没翻过去：" + e.message, 4000); }
+}
+
+async function newPage() {
+  try {
+    clearTimeout(saveTimer);
+    await save();
+    const r = await call("POST", "/board/api/page", { new: "" });
+    await showPage(r.page, r.pages);
+    say("新的一页");
+  } catch (e) { say("没开成新页：" + e.message, 4000); }
+}
+
+async function deletePage(id) {
+  const p = pages.find(x => x.id === id);
+  if (!window.confirm(`删掉「${p ? p.title : id}」这一页？内容会留一份备份。`)) return;
+  try {
+    const r = await call("POST", "/board/api/page", { delete: id });
+    await showPage(r.page, r.pages);
+    say("删了");
+  } catch (e) { say("没删成：" + e.message, 4000); }
+}
+
+async function showPage(id, list) {
+  pages = list || pages;
+  if (id && id !== page) {
+    page = id;
+    await reload();
+  }
+  paintTabs();
 }
 
 async function reload() {
   const r = await call("GET", "/board/api/scene");
   version = r.version;
+  if (r.pages) { pages = r.pages; }
+  if (r.current) { page = r.current; }
   const elements = r.scene.elements || [];
   known = new Set(elements.map(e => e.id));
   api.updateScene({ elements, appState: r.scene.appState || {} });
@@ -144,7 +239,11 @@ async function poll() {
       seq = r.seq;
       for (const ev of r.events || []) {
         if (ev.kind === "added") applyAdded(ev);
-        else if (ev.kind === "cleared") { await reload(); say("白板清空了"); }
+        else if (ev.kind === "cleared") { if (!ev.page || ev.page === page) { await reload(); say("这页清空了"); } }
+        else if (ev.kind === "page") { await showPage(ev.current, ev.pages); }
+        else if (ev.kind === "focus") { if (!ev.page || ev.page === page) applyFocus(ev); }
+        else if (ev.kind === "pan") applyPan(ev);
+        else if (ev.kind === "zoom") applyZoom(ev);
         else if (ev.kind === "snapshot") { try { await snapshot(ev.request); say("它看了一眼白板"); } catch (e) { say("截图没成：" + e.message, 4000); } }
       }
     } catch (e) {
@@ -163,6 +262,8 @@ async function main() {
     const r = await call("GET", "/board/api/scene");
     version = r.version;
     seq = r.seq || 0;
+    page = r.current || r.page || "";
+    pages = r.pages || [];
     initial = { elements: r.scene.elements || [], appState: r.scene.appState || {}, files: r.scene.files || {} };
   } catch (e) {
     say("读不到白板：" + e.message, 0);
@@ -181,6 +282,7 @@ async function main() {
     UIOptions: { canvasActions: { loadScene: false, saveToActiveFile: false, export: false, saveAsImage: true } },
   }));
   document.getElementById("look").addEventListener("click", look);
+  paintTabs();
   window.addEventListener("beforeunload", () => { clearTimeout(saveTimer); save(); });
 }
 

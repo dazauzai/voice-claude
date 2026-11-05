@@ -13,7 +13,7 @@ from tkinter import ttk
 
 import numpy as np
 
-from . import audio, board_window, config, overlay as overlaymod, pet as petmod, standby, testing, tts, usage_view, wake, text as textmod
+from . import audio, board_window, config, overlay as overlaymod, pet as petmod, pet_packs, standby, testing, tts, usage_view, wake, text as textmod
 ICON = config.ROOT / "voiceclaude" / "assets" / "voice-claude.ico"  # Cadence, the mascot (docs/mascot)
 from .app_quit import (APPROVING, BUSY, IDLE, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin, ask_ok, ask_standby,  # noqa: F401
                        standby_choice)
@@ -1156,7 +1156,9 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin):
                 log.exception("overlay not built")
         if not testing.under_test_runner():
             try:
-                self.pet = petmod.Pet(self.root, on_pat=lambda: None)
+                picture, face_dir, pack = pet_packs.resolve(self.cfg.pet_pack)
+                self.pet = petmod.Pet(self.root, on_pat=lambda: None, picture=picture, face_dir=face_dir)
+                self.pet.pack_name = pack
                 self.pet.show(self.pet_var.get())
             except Exception:
                 log.exception("pet not shown")
@@ -1309,6 +1311,7 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin):
         r.bind("<Control-comma>", lambda e: self._toggle_settings())
         r.bind("<Control-l>", lambda e: self._toggle_panel())
         r.bind("<Control-t>", lambda e: self._set_topmost(not self.topmost_var.get()))
+        r.bind("<FocusIn>", lambda e: self._unyield(), add="+")  # back from the board: topmost again
         box.bind("<Control-t>", lambda e: (self._set_topmost(not self.topmost_var.get()), "break")[1])  # not Text's transpose
 
     def _escape(self):

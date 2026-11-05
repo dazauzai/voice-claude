@@ -205,25 +205,12 @@ class Pet:
         w.attributes("-transparentcolor", KEY)
         w.configure(bg=KEY)
         w.withdraw()
-        faces, mouth = load_faces(picture, face_dir)
-        body = faces["idle"]
-        scale = min(HEIGHT / body.height, HEIGHT * 2 / body.width)
-        size = (max(1, round(body.width * scale)), max(1, round(body.height * scale)))
-        self.faces: dict[str, Image.Image] = {}
-        for name, im in faces.items():
-            g = im.resize(size, Image.LANCZOS)
-            g.putalpha(g.getchannel("A").point(lambda v: 255 if v > 128 else 0))  # no half pixels on the key
-            self.faces[name] = g
-        self.girl = self.faces["idle"]
-        self.mouth: tuple[Image.Image, tuple[int, int]] | None = None
-        if mouth:
-            l, t, r, b = (round(v * scale) for v in mouth)
-            self.mouth = (self.faces["speaking"].crop((l, t, r, b)), (l, t))
-        self.W, self.H = self.girl.width + 2 * PAD, HEIGHT + PAD + 20
+        self.pack_name = ""  # the pet pack shown ("" = the bundled pet)
+        self.frames: dict[tuple, ImageTk.PhotoImage] = {}
+        self._load_pictures(picture, face_dir)
         self.canvas = tk.Canvas(w, width=self.W, height=self.H, bg=KEY, highlightthickness=0, cursor="hand2")
         self.canvas.pack()
         self.img = self.canvas.create_image(0, 0, anchor="nw")
-        self.frames: dict[tuple, ImageTk.PhotoImage] = {}
         self.L = pet_state.Layers()
         self.look = pet_state.decide(self.L, 0.0)
         self.t = 0.0
@@ -249,6 +236,31 @@ class Pet:
         self.canvas.bind("<Enter>", lambda e: w.attributes("-alpha", 0.35))
         self.canvas.bind("<Leave>", lambda e: w.attributes("-alpha", 1.0))
         self._after = None
+
+    def _load_pictures(self, picture: Path, face_dir: Path) -> None:
+        faces, mouth = load_faces(picture, face_dir)
+        body = faces["idle"]
+        scale = min(HEIGHT / body.height, HEIGHT * 2 / body.width)
+        size = (max(1, round(body.width * scale)), max(1, round(body.height * scale)))
+        self.faces: dict[str, Image.Image] = {}
+        for name, im in faces.items():
+            g = im.resize(size, Image.LANCZOS)
+            g.putalpha(g.getchannel("A").point(lambda v: 255 if v > 128 else 0))  # no half pixels on the key
+            self.faces[name] = g
+        self.girl = self.faces["idle"]
+        self.mouth: tuple[Image.Image, tuple[int, int]] | None = None
+        if mouth:
+            l, t, r, b = (round(v * scale) for v in mouth)
+            self.mouth = (self.faces["speaking"].crop((l, t, r, b)), (l, t))
+        self.W, self.H = self.girl.width + 2 * PAD, HEIGHT + PAD + 20
+        self.frames.clear()
+
+    def load_pack(self, picture: Path, face_dir: Path, name: str = "") -> None:
+        """Another pet pack, while shown: new body and faces, the window resized, the place kept."""
+        self._load_pictures(picture, face_dir)
+        self.pack_name = name
+        self.canvas.config(width=self.W, height=self.H)
+        self.canvas.delete("fx")
 
     # ---------- what the window says ----------
 
@@ -345,7 +357,8 @@ class Pet:
         self.bubble.set(text, "note", self._now() + seconds)
 
     def status_words(self) -> str:
-        return pet_state.status_words(self.L, self._now(), self.shown)
+        words = pet_state.status_words(self.L, self._now(), self.shown)
+        return f"桌宠包「{self.pack_name}」；{words}" if self.pack_name and self.shown else words
 
     def pat(self) -> None:
         self.L.pat(self._now())

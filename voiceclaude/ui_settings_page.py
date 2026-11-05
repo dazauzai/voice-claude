@@ -12,7 +12,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
 
-from . import __version__, access, audio, board_window, config, paths, pet as petmod, standby, tts, update, usage_view, wake
+from . import __version__, access, audio, board_window, config, paths, personas, pet as petmod, pet_packs, standby, tts, update, usage_view, wake
 from .app_quit import STANDBY_QUIT_WORDS
 from .ui_access import AccessPage, describe as describe_access, describe_is_error
 from .ui_theme import COLORS, PERMISSION_NAMES, PERMISSION_WORDS, permissions_summary
@@ -159,6 +159,23 @@ class SettingsPageMixin:
         tts.fish_recent_add(vid, title or want)
         return True, f"声音已换成 {title or want}（{vid}）"
 
+    def _switch_persona(self) -> None:
+        """The page's 切换: through the service, so the style reaches every line's prompt too."""
+        name = self.persona_var.get().strip()
+        if not name or name == "无" or name not in personas.names():
+            self._key_result(self.persona_state, False, "先选一个人设")
+            return
+        self._key_result(self.persona_state, True, "在切…")
+
+        def work():
+            try:
+                r = self.client.persona_switch(name)
+                ok, msg = bool(r.get("ok")), str(r.get("message") or "")
+            except Exception as e:
+                ok, msg = False, f"没切成：{e}"
+            self.ui_q.put(("call", lambda: (self._key_result(self.persona_state, ok, msg), ok and self._show_saved())))
+        threading.Thread(target=work, daemon=True, name="persona").start()
+
     def _save_minimax(self) -> None:
         key = self.minimax_key_entry.get().strip()
         ok, msg = access.set_minimax_key(key, self.minimax_group_entry.get())
@@ -184,6 +201,39 @@ class SettingsPageMixin:
                 self._set_pet(True)
             x, y = self.root.winfo_pointerxy()
             self.pet.go(x, y)
+
+    def _yield_to_board(self) -> None:
+        """The board was just put in front: the main window and the pet are topmost and would sit on it, so they
+        stop being topmost until this window gets the focus again (then _set_topmost's setting is back)."""
+        self._yielded = True
+        self.root.attributes("-topmost", False)
+        if self.pet is not None:
+            self.pet.win.attributes("-topmost", False)
+            if self.pet.bubble.shown:
+                self.pet.bubble.win.attributes("-topmost", False)
+
+    def _unyield(self) -> None:
+        if not getattr(self, "_yielded", False):
+            return
+        self._yielded = False
+        if self.topmost_var.get():
+            self.root.attributes("-topmost", True)
+        if self.pet is not None:
+            self.pet.win.attributes("-topmost", True)
+            self.pet.bubble.win.attributes("-topmost", True)
+
+    def _set_pet_pack(self, name: str) -> str:
+        """Tk thread: show another pet pack (or the bundled one for "" / 默认) and keep the choice."""
+        picture, face_dir, pack = pet_packs.resolve(name)
+        if pet_packs.clean_name(name) and not pack:
+            return f"没有叫「{name}」的桌宠包。{pet_packs.listing(self.cfg.pet_pack)}"
+        self.cfg.pet_pack = pack
+        self._persist("ui", "pet_pack", pack)
+        if hasattr(self, "pet_pack_var"):
+            self.pet_pack_var.set(pack or "默认")
+        if self.pet is not None:
+            self.pet.load_pack(picture, face_dir, pack)
+        return f"桌宠换成「{pack}」了" if pack else "桌宠换回自带的了"
 
     def _set_pet(self, on: bool) -> None:
         on = bool(on)
@@ -414,6 +464,17 @@ class SettingsPageMixin:
         self.fish_voice_entry.bind("<Return>", lambda e: self._save_fish_voice())
         self.fish_voice_state = key_state(g, (f"现在：{tts.fish_title(self.cfg.fish_voice) or self.cfg.fish_voice}" if self.cfg.fish_voice else "默认声音"))
 
+        g = group("人设")
+        r = row(g, "现在")
+        self.persona_var = tk.StringVar(value=personas.current()[0] or "无")
+        self.persona_box = ttk.Combobox(r, textvariable=self.persona_var, values=personas.names() or ["无"], state="readonly",
+                                        style="Card.TCombobox", font=t.font("ctrl"),
+                                        postcommand=lambda: self.persona_box.configure(values=personas.names() or ["无"]))
+        b = flat_button(r, t, "切换", self._switch_persona)
+        place_button(b, t, side="right", padx=(px(8), 0))
+        self.persona_box.pack(side="right", fill="x", expand=True, padx=(px(16), 0), ipady=px(3))
+        self.persona_state = key_state(g, "口头说「建一个人设」，线路带你建；程序不预置" if not personas.names() else "")
+
         g = group("断句")
         r = row(g, "停顿")
         b = flat_button(r, t, "＋", lambda: self._set_silence(self.cfg.silence_seconds + 0.5), padx=10)
@@ -465,6 +526,15 @@ class SettingsPageMixin:
         CheckRow(body, t, "操作桌面时缩到角落", self.aside_var, self._set_aside, bg).pack(fill="x", padx=ring, pady=(px(2), 0))
         CheckRow(body, t, "显示快捷键提示", self.hints_var, self._set_hints, bg).pack(fill="x", padx=ring)
         CheckRow(body, t, "桌宠", self.pet_var, self._set_pet, bg).pack(fill="x", padx=ring)
+        r = tk.Frame(body, bg=bg)
+        r.pack(fill="x", padx=ring, pady=(0, px(4)))
+        tk.Label(r, text="桌宠包", anchor="w", font=t.font("ctrl"), fg=COLORS["text_primary"], bg=bg).pack(side="left")
+        self.pet_pack_var = tk.StringVar(value=self.cfg.pet_pack or "默认")
+        self.pet_pack_box = ttk.Combobox(r, textvariable=self.pet_pack_var, values=["默认"] + pet_packs.names(), state="readonly",
+                                         style="Card.TCombobox", font=t.font("ctrl"),
+                                         postcommand=lambda: self.pet_pack_box.configure(values=["默认"] + pet_packs.names()))
+        self.pet_pack_box.bind("<<ComboboxSelected>>", lambda e: self._set_pet_pack(self.pet_pack_var.get()))
+        self.pet_pack_box.pack(side="right", fill="x", expand=True, padx=(px(16), 0), ipady=px(3))
 
         g = group("高级")
         r = row(g, f"版本 {__version__}")
@@ -735,7 +805,10 @@ class SettingsPageMixin:
             return "没有连上后台服务，白板打不开"
         name = str((self.lines.get(line) or {}).get("name") or "")
         try:
-            return board_window.open_board(line, name)
+            outcome = board_window.open_board(line, name)
+            if outcome in (board_window.OPENED, board_window.FRONT, board_window.COMING):
+                self._yield_to_board()
+            return outcome
         except Exception as e:
             log.warning("board window: %s", e)
             self._note(f"（白板打不开：{e}）")

@@ -73,8 +73,9 @@ class StoreTests(unittest.TestCase):
     def test_added_elements_are_saved_and_announced(self):
         ids = self.b.add("k1", board.card("一", "", 0, 0), {}, "Atlas")
         saved = json.loads((self.dir / "k1.json").read_text("utf-8"))
-        self.assertEqual((saved["name"], saved["version"], [e["id"] for e in saved["scene"]["elements"]]), ("Atlas", 1, ids))
-        self.assertNotIn("added", saved)
+        page = saved["pages"][saved["current"]]
+        self.assertEqual((saved["name"], page["version"], [e["id"] for e in page["scene"]["elements"]]), ("Atlas", 1, ids))
+        self.assertNotIn("added", page)
         ev = self.b.wait_events("k1", 0, wait=0)
         self.assertEqual([e["kind"] for e in ev["events"]], ["added"])
         self.assertEqual(self.b.wait_events("k1", ev["seq"], wait=0)["events"], [])
@@ -92,6 +93,50 @@ class StoreTests(unittest.TestCase):
         _, now, _ = self.b.scene("k")
         self.b.save_scene("k", {"elements": [user], "appState": {}, "files": {}}, now)
         self.assertEqual([e["id"] for e in self.b.scene("k")[0]["elements"]], ["u1"])
+
+    def test_pages_like_slides(self):
+        """Pages: each its own scene and cursor; the current one is shared by the window and the tools; a one-scene
+        board from before is page 1."""
+        (self.dir).mkdir(exist_ok=True)
+        (self.dir / "old.json").write_text(json.dumps({"name": "Old", "scene": {"elements": [{"id": "a", "x": 0, "y": 0, "width": 1, "height": 1}], "appState": {}, "files": {}}, "version": 7, "cursor": None}), "utf-8")
+        p = self.b.pages("old")
+        self.assertEqual((p["current"], [(r["title"], r["n"]) for r in p["pages"]]), ("p1", [("第 1 页", 1)]))
+        self.assertEqual(self.b.scene("old")[1], 7)
+        pid = self.b.new_page("old", "草图")
+        self.assertEqual(pid, "p2")
+        self.assertEqual(self.b.pages("old")["current"], "p2")
+        self.assertEqual(self.b.scene("old")[0]["elements"], [], "a new page is empty and current")
+        ids = self.b.add("old", board.card("二", "", 0, 0))
+        self.assertEqual(len(self.b.scene("old", page="p1")[0]["elements"]), 1, "page 1 untouched")
+        self.assertEqual(self.b.page_words("old"), "第 2 页「草图」，共 2 页")
+        self.assertEqual(self.b.latest_id("old"), ids[0])
+        self.assertEqual(self.b.switch_page("old", "1"), "p1")
+        self.assertEqual(self.b.switch_page("old", "草图"), "p2")
+        with self.assertRaises(ValueError):
+            self.b.switch_page("old", "9")
+        kinds = [e["kind"] for e in self.b.wait_events("old", 0, wait=0)["events"]]
+        self.assertEqual(kinds, ["page", "added", "page", "page"])
+        self.assertEqual([e for e in self.b.wait_events("old", 0, wait=0)["events"] if e["kind"] == "added"][0]["page"], "p2")
+        backup = self.b.delete_page("old", "p2")
+        self.assertTrue(backup and backup.exists())
+        self.assertEqual(self.b.pages("old")["current"], "p1")
+        self.b.delete_page("old", "p1")  # the last page is emptied, not deleted
+        self.assertEqual(len(self.b.pages("old")["pages"]), 1)
+        self.assertEqual(self.b.pages("old")["pages"][0]["n"], 0)
+        reloaded = board.Boards(self.dir)
+        self.assertEqual(reloaded.pages("old")["pages"][0]["title"], "第 1 页")
+
+    def test_view_events(self):
+        self.b.focus("k", "")
+        self.b.focus("k", "e1")
+        self.b.pan("k", 10, -20)
+        self.b.zoom("k", "in")
+        self.b.zoom("k", "9")
+        ev = self.b.wait_events("k", 0, wait=0)["events"]
+        self.assertEqual([(e["kind"], e.get("target", e.get("dx", e.get("step", e.get("level"))))) for e in ev],
+                         [("focus", "all"), ("focus", "e1"), ("pan", 10.0), ("zoom", "in"), ("zoom", 5.0)])
+        with self.assertRaises(ValueError):
+            self.b.zoom("k", "big")
 
     def test_clearing_keeps_a_backup(self):
         self.b.add("k", board.card("一", "", 0, 0))

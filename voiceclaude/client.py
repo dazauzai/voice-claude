@@ -118,6 +118,9 @@ class DaemonClient:
     def phrase(self, key: str) -> dict:
         return self._call("phrase", key=key)
 
+    def persona_switch(self, name: str) -> dict:
+        return self._call("persona_switch", name=name)
+
     def status(self) -> dict:
         return self._call("status")
 

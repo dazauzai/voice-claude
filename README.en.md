@@ -55,8 +55,9 @@ More, with the details in the [manual](docs/guide.en.md):
 
 - [Reading aloud](docs/guide.en.md#reading-aloud): the local voice by default; for natural prosody switch to MiniMax, OpenAI or Fish Audio (a public voice library, searched by name). Switching tries one sentence first; when the online voice fails, the local one reads and the window says why.
 - [Whiteboard](docs/guide.en.md#whiteboard): one Excalidraw canvas per project; mouse, touch and pen all draw.
-- [Desktop pet](docs/guide.en.md#desktop-pet): face, place, bubble and a small dot, one job each; clicks pass through her while it drives the desktop.
+- [Desktop pet](docs/guide.en.md#desktop-pet): face, place, bubble and a small dot, one job each; clicks pass through her while it drives the desktop. For another look, say "做一个某某的桌宠" and the line makes a pet pack on your own image-generation credit.
 - [Standby and the wake word](docs/guide.en.md#keys): double-click `standby.bat`, say "hi chat" and the window opens listening.
+- [Personas](docs/guide.en.md#personas): a name, a voice and a speaking style; "换成某某人设" switches; none bundled, the line builds yours with you.
 - [Updating](docs/guide.en.md#updating): GitHub out of reach falls back to a relay or a Gitee mirror.
 - Records: each project keeps notes of what was done, why and how it turned out, read back when the project is opened again.
 - Bundled skills: a manual the model reads; for multi-step requests it lays out the options first, then carries the chosen one through.

@@ -15,6 +15,12 @@
            border-radius: 6px; background: rgba(30,30,30,.85); color: #fff; font: 13px system-ui, "Microsoft YaHei", sans-serif;
            opacity: 0; transition: opacity .3s; pointer-events: none; }
   #state.show { opacity: 1; }
+  #pages { position: fixed; left: 50%; top: 56px; transform: translateX(-50%); z-index: 20; display: flex; gap: 4px;
+           padding: 4px; background: rgba(255,255,255,.92); border: 1px solid #d9d9e3; border-radius: 10px; }
+  #pages .tab { border: 0; border-radius: 7px; padding: 4px 12px; background: transparent; color: #3a3a4a; font: inherit; cursor: pointer; }
+  #pages .tab:hover { background: #eeeef4; }
+  #pages .tab.current { background: #6965db; color: #fff; }
+  #pages .tab.plus { color: #6965db; font-weight: bold; }
 </style>
 <script>window.EXCALIDRAW_ASSET_PATH = "./vendor/assets/";</script>
 <script src="./vendor/shim/react.production.min.js"></script>
@@ -29,6 +35,7 @@
 <body>
 <div id="app"></div>
 <button id="look" type="button">让它看</button>
+<div id="pages"></div>
 <div id="state"></div>
 <!-- modulepreload: every vendored module at once. Without it the browser discovers the imports one level at a
      time (a chain 20+ deep) and the page takes ~20 s to come up; with it ~2 s. Generated from vendor/manifest.json. -->

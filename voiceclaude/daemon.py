@@ -519,6 +519,8 @@ class DaemonServer:
             return sb.login_provider(str(cmd.get("provider", "")), str(cmd.get("mode", "browser") or "browser"))
         if name == "logout_provider":
             return sb.logout_provider(str(cmd.get("provider", "")))
+        if name == "persona_switch":  # the settings page's 切换: the same path the tool takes
+            return sb.control_request("", "persona_switch", {"name": str(cmd.get("name", ""))})
         if name == "phrase":
             r = sb.phrase(str(cmd.get("key", "")))
             if r.get("shutdown"):

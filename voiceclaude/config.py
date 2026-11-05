@@ -104,6 +104,7 @@ class Config:
     font_size: int = 11
     show_hints: bool = True  # [ui] the one-line shortcut hint under the buttons ("隐藏" in the window turns it off)
     aside_for_desktop: bool = True  # [ui] the window shrinks to a corner while a line works on the desktop
+    pet_pack: str = ""  # [ui] the pet pack in use (a folder under ~/.voice-claude/pets/); "" = the bundled pet
     standby_on_quit: str = "ask"  # [ui] quitting the window: ask whether to keep the wake-word standby, or keep / stop it unasked
     permissions: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_PERMISSIONS))
     transparent: bool = False  # [permissions] transparent: every "ask" goes through, except deleting and overwriting
@@ -128,6 +129,7 @@ def load(path: Path | None = None) -> Config:
     c.font_size = int(ui.get("font_size", c.font_size))
     c.show_hints = bool(ui.get("show_hints", c.show_hints))
     c.aside_for_desktop = bool(ui.get("aside_for_desktop", c.aside_for_desktop))
+    c.pet_pack = str(ui.get("pet_pack", c.pet_pack)).strip()
     c.standby_on_quit = str(ui.get("standby_on_quit", c.standby_on_quit)).strip().lower()
     if c.standby_on_quit not in STANDBY_ON_QUIT:
         c.standby_on_quit = "ask"

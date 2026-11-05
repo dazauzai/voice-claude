@@ -64,18 +64,20 @@ def prompt_block() -> str:
                          "plain solid warm ivory-beige background (#F5EADD).")
 
 
-def request_for(name: str) -> dict:
+def request_for(name: str, ref: Path = REF, head: str | None = None) -> dict:
+    """`head` describes the character (the bundled pet's design-book prompt by default; a pack's generic "the same
+    character as the reference"); `ref` is the picture copied except for the face."""
     prompt = (
-        f"{prompt_block()}\n\nThis picture is an EXPRESSION VARIANT of the reference image. Reproduce the reference "
+        f"{head if head is not None else prompt_block()}\n\nThis picture is an EXPRESSION VARIANT of the reference image. Reproduce the reference "
         f"EXACTLY: the same pose, the same hands and arms, the same head angle (no tilt), the same hair, the same "
-        f"framing, size and position in the picture, the same fish companion sitting in the same place, the same "
+        f"framing, size and position in the picture, any companion or prop sitting in the same place, the same "
         f"background colour. Change ONLY the facial expression: {FACES[name]}. Semi-chibi, about 2.8 heads tall, "
         f"as in the reference. Frosted, matte, slightly grainy colour-pencil finish as in the reference. 1:1 square. "
         f"No text, no letters, no logos, no watermark, no signature."
     )
     return {
         "prompt": prompt,
-        "references": [{"id": "locked-design", "path": str(REF), "roles": ["identity", "style", "costume", "pose_action", "composition"],
+        "references": [{"id": "locked-design", "path": str(ref), "roles": ["identity", "style", "costume", "pose_action", "composition"],
                         "instruction": "copy this picture exactly except for the facial expression"}],
         "aspect_ratio": "1:1",
         "resolution": {"mode": "provider-native", "width": None, "height": None},
@@ -83,7 +85,7 @@ def request_for(name: str) -> dict:
     }
 
 
-def generate(only: list[str], raw_dir: Path) -> None:
+def generate(only: list[str], raw_dir: Path, ref: Path = REF, head: str | None = None) -> None:
     raw_dir.mkdir(parents=True, exist_ok=True)
     for name in FACES:
         if only and name not in only:
@@ -93,7 +95,7 @@ def generate(only: list[str], raw_dir: Path) -> None:
             print(name, "exists, skipped")
             continue
         req = raw_dir / f"req_{name}.json"
-        req.write_text(json.dumps(request_for(name), ensure_ascii=False, indent=1), "utf-8")
+        req.write_text(json.dumps(request_for(name, ref, head), ensure_ascii=False, indent=1), "utf-8")
         print(name, "generating…", flush=True)
         r = subprocess.run([sys.executable, str(HERE / "generate_codex.py"), "--request", str(req), "--output", str(out), "--timeout", "420"],
                            capture_output=True, text=True, encoding="utf-8", errors="replace")
@@ -155,8 +157,9 @@ def oval_mask(size: tuple[int, int], box: tuple[int, int, int, int], feather: in
     return m.filter(ImageFilter.GaussianBlur(feather))
 
 
-def compose(raw_dir: Path) -> None:
-    base = Image.open(BASE).convert("RGBA")
+def compose(raw_dir: Path, base: Path = BASE, out_dir: Path = OUT_DIR) -> None:
+    base = Image.open(base).convert("RGBA")
+    OUT_DIR = out_dir  # noqa: N806  (the bundled pet's folder by default; a pack's pet/ folder)
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     box = face_box(base.size)
     search = int(SEARCH * base.height)

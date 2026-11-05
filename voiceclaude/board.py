@@ -1,5 +1,5 @@
-"""The shared whiteboard, service side: one Excalidraw scene per project in ~/.voice-claude/boards/<key>.json (the
-key is the project line's id without "p-", as for records), written only here. The board window's page reads and
+"""The shared whiteboard, service side: one board per project in ~/.voice-claude/boards/<key>.json (the key is the
+project line's id without "p-", as for records), written only here; a board has pages, each its own scene. The board window's page reads and
 saves the scene and waits for what the line's tools add; the tools (mcp_server.py -> switchboard) add cards, images
 and shapes, ask for a snapshot, or clear the board.
 
@@ -201,6 +201,11 @@ def _bounds(e: dict) -> tuple[float, float, float, float]:
 # ---------- the store, the page's events, snapshots ----------
 
 class Boards:
+    """One board per project, with pages (像 PPT 换页): every page is its own scene with its own version and row
+    cursor; the board remembers which page is current, and the window and the tools share that. Stored in
+    boards/<key>.json as {"name", "pages": {id: {"title", "scene", "version", "cursor"}}, "order": [...],
+    "current": id}; an older file holding one scene becomes page 1 when first read."""
+
     def __init__(self, folder: Path, now: Callable[[], float] = time.time):
         self.folder, self.now = folder, now
         self.token = secrets.token_urlsafe(18)  # the page's key to the API (daemon.json "board_token")
@@ -221,98 +226,243 @@ class Boards:
     def _file(self, key: str) -> Path:
         return self.folder / f"{re.sub(r'[^A-Za-z0-9_-]', '_', key)}.json"
 
+    @staticmethod
+    def _new_page(title: str) -> dict:
+        return {"title": title, "scene": empty_scene(), "version": 0, "cursor": None, "added": {}}
+
     def _board(self, key: str, name: str = "") -> dict:
         b = self.boards.get(key)
         if b is None:
             try:
-                b = json.loads(self._file(key).read_text("utf-8-sig"))
-                if not isinstance(b, dict) or not isinstance(b.get("scene"), dict):
+                raw = json.loads(self._file(key).read_text("utf-8-sig"))
+                if not isinstance(raw, dict):
                     raise ValueError("not a board")
             except (OSError, ValueError):
-                b = {"name": name, "scene": empty_scene(), "version": 0, "cursor": None}
-            b.setdefault("added", {})
+                raw = {"name": name}
+            if isinstance(raw.get("pages"), dict) and raw.get("order"):
+                b = {"name": raw.get("name") or name, "pages": {}, "order": [str(i) for i in raw["order"]], "current": str(raw.get("current") or "")}
+                for pid in b["order"]:
+                    p = raw["pages"].get(pid) or {}
+                    scene = p.get("scene") if isinstance(p.get("scene"), dict) else empty_scene()
+                    b["pages"][pid] = {"title": str(p.get("title") or pid), "scene": scene, "version": int(p.get("version") or 0),
+                                       "cursor": p.get("cursor"), "added": {}}
+                if b["current"] not in b["pages"]:
+                    b["current"] = b["order"][0]
+            else:  # an older one-scene board, or nothing yet: page 1
+                page = self._new_page("第 1 页")
+                if isinstance(raw.get("scene"), dict):
+                    page["scene"], page["version"], page["cursor"] = raw["scene"], int(raw.get("version") or 0), raw.get("cursor")
+                b = {"name": raw.get("name") or name, "pages": {"p1": page}, "order": ["p1"], "current": "p1"}
             self.boards[key] = b
         if name:
             b["name"] = name
         return b
 
+    def _page(self, key: str, page: str = "", name: str = "") -> tuple[dict, str]:
+        """(page dict, page id): the one asked for (id, 1-based index or title), else the current one."""
+        b = self._board(key, name)
+        pid = self._page_id(b, page)
+        if pid is None:
+            raise ValueError(f"没有第「{page}」页；现在有 {len(b['order'])} 页")
+        return b["pages"][pid], pid
+
+    @staticmethod
+    def _page_id(b: dict, page: str) -> str | None:
+        page = str(page or "").strip()
+        if not page:
+            return b["current"]
+        if page in b["pages"]:
+            return page
+        if page.isdigit() and 1 <= int(page) <= len(b["order"]):
+            return b["order"][int(page) - 1]
+        for pid in b["order"]:
+            if b["pages"][pid]["title"] == page:
+                return pid
+        return None
+
     def _save(self, key: str) -> None:
         b = self.boards[key]
         self.folder.mkdir(parents=True, exist_ok=True)
-        write_json_atomic(self._file(key), {k: v for k, v in b.items() if k != "added"})
+        data = {"name": b["name"], "order": b["order"], "current": b["current"],
+                "pages": {pid: {k: v for k, v in p.items() if k != "added"} for pid, p in b["pages"].items()}}
+        write_json_atomic(self._file(key), data)
 
-    def scene(self, key: str, name: str = "") -> tuple[dict, int, str]:
+    # -- pages --
+
+    def pages(self, key: str, name: str = "") -> dict:
+        """{"current": id, "pages": [{"id", "title", "n"}]} in order; n = live elements."""
         with self.cond:
             b = self._board(key, name)
-            return json.loads(json.dumps(b["scene"])), b["version"], b.get("name") or ""
+            rows = [{"id": pid, "title": b["pages"][pid]["title"],
+                     "n": sum(1 for e in b["pages"][pid]["scene"].get("elements") or [] if not e.get("isDeleted"))} for pid in b["order"]]
+            return {"current": b["current"], "pages": rows}
 
-    def save_scene(self, key: str, scene: dict, base: int) -> int:
+    def page_words(self, key: str) -> str:
+        """For the tools' answers: 第 2 页「草图」，共 3 页."""
+        p = self.pages(key)
+        i = next((n for n, row in enumerate(p["pages"], 1) if row["id"] == p["current"]), 1)
+        title = next((row["title"] for row in p["pages"] if row["id"] == p["current"]), "")
+        return f"第 {i} 页「{title}」，共 {len(p['pages'])} 页"
+
+    def new_page(self, key: str, title: str = "", name: str = "") -> str:
+        with self.cond:
+            b = self._board(key, name)
+            n = 1
+            while f"p{n}" in b["pages"]:
+                n += 1
+            pid = f"p{n}"
+            title = " ".join(str(title or "").split())[:40] or f"第 {len(b['order']) + 1} 页"
+            b["pages"][pid] = self._new_page(title)
+            b["order"].append(pid)
+            b["current"] = pid
+            self._save(key)
+            self._event(key, {"kind": "page", **self._pages_unlocked(b)})
+            return pid
+
+    def switch_page(self, key: str, page: str, name: str = "") -> str:
+        with self.cond:
+            b = self._board(key, name)
+            pid = self._page_id(b, page)
+            if pid is None:
+                raise ValueError(f"没有第「{page}」页；现在有 {len(b['order'])} 页")
+            if pid != b["current"]:
+                b["current"] = pid
+                self._save(key)
+                self._event(key, {"kind": "page", **self._pages_unlocked(b)})
+            return pid
+
+    def delete_page(self, key: str, page: str) -> Path | None:
+        """Remove a page (its scene is kept beside the board as a backup); the last page is emptied instead."""
+        with self.cond:
+            b = self._board(key)
+            pid = self._page_id(b, page)
+            if pid is None:
+                raise ValueError(f"没有第「{page}」页；现在有 {len(b['order'])} 页")
+            p = b["pages"][pid]
+            backup = None
+            if p["scene"].get("elements"):
+                backup = self.folder / f"{self._file(key).stem}-{pid}-deleted-{time.strftime('%Y%m%d-%H%M%S', time.localtime(self.now()))}.json"
+                self.folder.mkdir(parents=True, exist_ok=True)
+                write_json_atomic(backup, p["scene"])
+            if len(b["order"]) == 1:
+                p["scene"], p["cursor"], p["version"] = empty_scene(), None, p["version"] + 1
+                self._event(key, {"kind": "cleared", "page": pid, "version": p["version"]})
+            else:
+                del b["pages"][pid]
+                b["order"].remove(pid)
+                if b["current"] == pid:
+                    b["current"] = b["order"][0]
+            self._save(key)
+            self._event(key, {"kind": "page", **self._pages_unlocked(b)})
+            return backup
+
+    def _pages_unlocked(self, b: dict) -> dict:
+        return {"current": b["current"], "pages": [{"id": pid, "title": b["pages"][pid]["title"]} for pid in b["order"]]}
+
+    # -- scenes --
+
+    def scene(self, key: str, name: str = "", page: str = "") -> tuple[dict, int, str]:
+        with self.cond:
+            p, _ = self._page(key, page, name)
+            return json.loads(json.dumps(p["scene"])), p["version"], self._board(key).get("name") or ""
+
+    def save_scene(self, key: str, scene: dict, base: int, page: str = "") -> int:
         """The page's whole scene. What a tool added after the version the page had seen, and the page does not
         have yet, is kept (the page would otherwise drop it with this save)."""
         with self.cond:
-            b = self._board(key)
+            p, _ = self._page(key, page)
             have = {str(e.get("id")) for e in scene.get("elements") or []}
-            late = [e for e in b["scene"]["elements"]
-                    if any(str(e.get("id")) in ids for v, ids in b["added"].items() if int(v) > base) and str(e.get("id")) not in have]
-            files = {**{k: v for k, v in b["scene"].get("files", {}).items()
+            late = [e for e in p["scene"]["elements"]
+                    if any(str(e.get("id")) in ids for v, ids in p["added"].items() if int(v) > base) and str(e.get("id")) not in have]
+            files = {**{k: v for k, v in p["scene"].get("files", {}).items()
                         if any(e.get("fileId") == k for e in late)}, **(scene.get("files") or {})}
-            b["scene"] = {"elements": list(scene.get("elements") or []) + late,
+            p["scene"] = {"elements": list(scene.get("elements") or []) + late,
                           "appState": dict(scene.get("appState") or {}), "files": files}
-            b["version"] += 1
+            p["version"] += 1
             self._save(key)
-            return b["version"]
+            return p["version"]
 
-    def add(self, key: str, elements: list[dict], files: dict | None = None, name: str = "") -> list[str]:
+    def add(self, key: str, elements: list[dict], files: dict | None = None, name: str = "", page: str = "", focus: bool = True) -> list[str]:
         with self.cond:
-            b = self._board(key, name)
-            b["scene"]["elements"].extend(elements)
-            b["scene"].setdefault("files", {}).update(files or {})
-            b["version"] += 1
+            p, pid = self._page(key, page, name)
+            p["scene"]["elements"].extend(elements)
+            p["scene"].setdefault("files", {}).update(files or {})
+            p["version"] += 1
             ids = [e["id"] for e in elements]
-            b["added"][str(b["version"])] = set(ids)
+            p["added"][str(p["version"])] = list(ids)  # in order: the first is the card's box, what "latest" means
             self._save(key)
-            self._event(key, {"kind": "added", "elements": elements, "files": files or {}, "version": b["version"]})
+            self._event(key, {"kind": "added", "page": pid, "elements": elements, "files": files or {}, "version": p["version"], "focus": bool(focus)})
             return ids
 
-    def clear(self, key: str) -> Path | None:
-        """Empty the board; the old scene is kept beside it (<key>-cleared-<time>.json)."""
+    def latest_id(self, key: str, page: str = "") -> str:
+        """The id of the element a tool added last on this page ("" when none)."""
         with self.cond:
-            b = self._board(key)
+            p, _ = self._page(key, page)
+            if not p["added"]:
+                return ""
+            v = max(p["added"], key=int)
+            ids = list(p["added"][v])
+            return ids[0] if ids else ""
+
+    def clear(self, key: str, page: str = "") -> Path | None:
+        """Empty the page; the old scene is kept beside the board (<key>-cleared-<time>.json)."""
+        with self.cond:
+            p, pid = self._page(key, page)
             backup = None
-            if b["scene"]["elements"]:
+            if p["scene"]["elements"]:
                 backup = self.folder / f"{self._file(key).stem}-cleared-{time.strftime('%Y%m%d-%H%M%S', time.localtime(self.now()))}.json"
                 self.folder.mkdir(parents=True, exist_ok=True)
-                write_json_atomic(backup, b["scene"])
-            b["scene"], b["cursor"] = empty_scene(), None
-            b["version"] += 1
+                write_json_atomic(backup, p["scene"])
+            p["scene"], p["cursor"] = empty_scene(), None
+            p["version"] += 1
             self._save(key)
-            self._event(key, {"kind": "cleared", "version": b["version"]})
+            self._event(key, {"kind": "cleared", "page": pid, "version": p["version"]})
             return backup
 
-    def place(self, key: str, w: float, h: float, near: str = "") -> tuple[float, float]:
+    def place(self, key: str, w: float, h: float, near: str = "", page: str = "") -> tuple[float, float]:
         """Where a new item of this size goes: right of `near` (an element's id), else right of the previous item in
         the current row, else a new row below everything; never on top of something already there."""
         with self.cond:
-            b = self._board(key)
-            live = [e for e in b["scene"]["elements"] if not e.get("isDeleted")]
+            p, _ = self._page(key, page)
+            live = [e for e in p["scene"]["elements"] if not e.get("isDeleted")]
             if near:
                 el = next((e for e in live if e.get("id") == near), None)
                 if el:
                     x0, y0, x1, _ = _bounds(el)
                     return x1 + GAP, y0
             boxes = [_bounds(e) for e in live]
-            cur = b.get("cursor")
+            cur = p.get("cursor")
             if cur:
                 x, y = cur
                 free = all(x + w + GAP <= bx0 or bx1 + GAP <= x or y + h + GAP <= by0 or by1 + GAP <= y
                            for bx0, by0, bx1, by1 in boxes)
                 if free and x + w <= ROW_WIDTH:
-                    b["cursor"] = [x + w + GAP, y]
+                    p["cursor"] = [x + w + GAP, y]
                     return x, y
             x = min((bx0 for bx0, _, _, _ in boxes), default=0)
             y = max((by1 for _, _, _, by1 in boxes), default=-GAP) + GAP
-            b["cursor"] = [x + w + GAP, y]
+            p["cursor"] = [x + w + GAP, y]
             return x, y
+
+    # -- the view (the page does these; the tools only ask) --
+
+    def focus(self, key: str, target: str = "") -> None:
+        """Scroll the open page to an element (its id), to "all" (fit everything) or to "latest" (the last added)."""
+        with self.cond:
+            b = self._board(key)
+            self._event(key, {"kind": "focus", "page": b["current"], "target": target or "all"})
+
+    def pan(self, key: str, dx: float, dy: float) -> None:
+        with self.cond:
+            self._event(key, {"kind": "pan", "dx": float(dx), "dy": float(dy)})
+
+    def zoom(self, key: str, level) -> None:
+        """A number (1 = 100 %, 0.2–5) or "in" / "out" (one step)."""
+        with self.cond:
+            if isinstance(level, str) and level.strip().lower() in ("in", "out"):
+                self._event(key, {"kind": "zoom", "step": level.strip().lower()})
+            else:
+                self._event(key, {"kind": "zoom", "level": max(0.2, min(5.0, float(level)))})
 
     # -- the page --
 
@@ -405,14 +555,28 @@ class Boards:
         if key in NO_BOARD:
             return _json(404, {"ok": False, "message": f"{NO_BOARD[key]}没有白板：先进入一个项目，再说“打开白板”"})
         try:
+            page = str(data.get("page") or query.get("page") or "")
             if route == "/board/api/scene" and method == "GET":
-                scene, version, name = self.scene(key)
-                return _json(200, {"ok": True, "scene": scene, "version": version, "name": name, "seq": self.seq})
+                scene, version, name = self.scene(key, page=page)
+                pages = self.pages(key)
+                return _json(200, {"ok": True, "scene": scene, "version": version, "name": name, "seq": self.seq,
+                                   "page": self._page_id(self._board(key), page), "pages": pages["pages"], "current": pages["current"]})
             if route == "/board/api/scene" and method == "POST":
                 scene = data.get("scene")
                 if not isinstance(scene, dict):
                     return _json(400, {"ok": False, "message": "缺 scene"})
-                return _json(200, {"ok": True, "version": self.save_scene(key, scene, int(data.get("version") or 0))})
+                return _json(200, {"ok": True, "version": self.save_scene(key, scene, int(data.get("version") or 0), page=page)})
+            if route == "/board/api/pages" and method == "GET":
+                return _json(200, {"ok": True, **self.pages(key)})
+            if route == "/board/api/page" and method == "POST":  # the window's tabs: switch, +, delete
+                if data.get("new") is not None:
+                    pid = self.new_page(key, str(data.get("new") or ""))
+                elif data.get("delete"):
+                    self.delete_page(key, str(data.get("delete")))
+                    pid = self._board(key)["current"]
+                else:
+                    pid = self.switch_page(key, page)
+                return _json(200, {"ok": True, "page": pid, **self.pages(key)})
             if route == "/board/api/events" and method == "GET":
                 return _json(200, self.wait_events(key, int(query.get("since") or 0), float(query.get("wait") or POLL_WAIT)))
             if route == "/board/api/snapshot" and method == "POST":

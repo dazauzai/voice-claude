@@ -1,0 +1,43 @@
+name: launcher
+
+# The one-click launcher exe, built on every tag and attached to that tag's release with its sha256.
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      release:
+        description: "attach the exe to this release tag (empty: build only)"
+        required: false
+        default: ""
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.22"
+      - name: Test
+        working-directory: launcher
+        run: go test ./...
+      - name: Build
+        working-directory: launcher
+        shell: bash
+        run: |
+          go install github.com/akavel/rsrc@latest
+          "$(go env GOPATH)/bin/rsrc" -manifest launcher.manifest -o rsrc.syso
+          go build -trimpath -ldflags "-s -w -H windowsgui" -o voice-claude.exe .
+          sha256sum voice-claude.exe | sed 's|\*||' > voice-claude.exe.sha256
+          cat voice-claude.exe.sha256
+      - name: Attach to the release
+        if: startsWith(github.ref, 'refs/tags/') || inputs.release != ''
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release || github.ref_name }}
+        run: gh release upload "$TAG" launcher/voice-claude.exe launcher/voice-claude.exe.sha256 --clobber

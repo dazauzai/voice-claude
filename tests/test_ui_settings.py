@@ -339,6 +339,69 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class PetPackTests(SettingsTests):
+    def test_switching_a_pack_and_back(self):
+        """A pack is the bundled pictures copied under another name: the pet reloads them and config keeps the name."""
+        import shutil
+        from voiceclaude import pet_packs
+        d = pet_packs.pack_dir("睦")
+        if d.exists():
+            shutil.rmtree(d)
+        d.mkdir(parents=True)
+        shutil.copyfile(pet_packs.ASSETS / "pet.png", d / "pet.png")
+        shutil.copytree(pet_packs.ASSETS / "pet", d / "pet")
+        self.app.pet = mock.Mock(pack_name="")
+        self.assertEqual(self.app._set_pet_pack("睦"), "桌宠换成「睦」了")
+        self.app.pet.load_pack.assert_called_once()
+        self.assertEqual(self.app.pet.load_pack.call_args[0][2], "睦")
+        self.assertEqual(self.cfg.pet_pack, "睦")
+        self.assertIn("没有叫「鬼」的桌宠包", self.app._set_pet_pack("鬼"))
+        self.assertEqual(self.app._set_pet_pack("默认"), "桌宠换回自带的了")
+        self.assertEqual(self.cfg.pet_pack, "")
+        self.app.client = mock.Mock()
+        t = threading.Thread(target=lambda: self.app._handle_request({"request": "r1", "path": "pet_switch", "data": {"name": "睦"}}))
+        t.start()
+        for _ in range(100):
+            self.pump()
+            if not t.is_alive():
+                break
+            time.sleep(0.05)
+        t.join(6)
+        self.assertEqual(self.app.client.reply.call_args[0][1], {"ok": True, "message": "桌宠换成「睦」了"})
+        shutil.rmtree(d)
+
+
+class PersonaTests(SettingsTests):
+    def test_apply_persona_sets_engine_voice_and_speed(self):
+        probe = mock.Mock(probe=lambda speed: "")
+        self.app.client = mock.Mock()
+        self.app.speaker = mock.Mock(speed=1.0, voice=3)
+        with mock.patch.object(appmod.tts, "online_engine", lambda cfg, engine=None: probe):
+            t = threading.Thread(target=lambda: self.app._handle_request(
+                {"request": "r1", "path": "apply_persona", "data": {"engine": "fish", "voice": "a" * 32, "speed": 0.9}}))
+            t.start()
+            for _ in range(100):
+                self.pump()
+                if not t.is_alive():
+                    break
+                time.sleep(0.05)
+            t.join(6)
+        r = self.app.client.reply.call_args[0][1]
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((self.cfg.tts_engine, self.cfg.fish_voice, self.app.speaker.speed), ("fish", "a" * 32, 0.9))
+        self.assertIn("语速 0.9", r["message"])
+
+    def test_get_settings_names_the_persona(self):
+        from voiceclaude import personas
+        self.app.client = mock.Mock()
+        self.app.speaker = mock.Mock(speed=1.0, voice=3)
+        self.app.mic, self.app.player = mock.Mock(name="m"), mock.Mock(name="p")
+        self.app.mic.name, self.app.player.name = "麦", "扬"
+        with mock.patch.object(personas, "current", lambda: ("睦", {})):
+            self.app._handle_request({"request": "r1", "path": "get_settings", "data": {}})
+        self.assertIn("人设 睦", self.app.client.reply.call_args[0][1]["message"])
+
+
 class EngineProbeTests(SettingsTests):
     """Switching to an online reading engine tries one short sentence first: a dead engine (no balance, bad key,
     no network) is not reported as switched to."""

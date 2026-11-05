@@ -3,6 +3,7 @@ import os
 import tempfile
 import threading
 import time
+import types
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -2066,6 +2067,62 @@ class SwitchboardTests(unittest.TestCase):
         self.sb.switch_to_project("Atlas")
         return self.sb.active(), self.sb.active().id.removeprefix("p-")
 
+    def test_pet_packs_list_create_delete_and_switch(self):
+        from voiceclaude import pet_packs
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        self.assertIn("还没有自己的桌宠包", self.sb.control_request(line.id, "pet_pack_list", {})["message"])
+        self.assertFalse(self.sb.control_request(line.id, "pet_pack_create", {"name": "a/b", "prompt": "x"})["ok"])
+        self.assertFalse(self.sb.control_request(line.id, "pet_pack_create", {"name": "睦"})["ok"], "needs a prompt or an image")
+        asked = []
+        mock.patch.object(self.sb, "ask_frontend", lambda line_id, action, q, detail="", **k: (asked.append((action, q)), True)[1]).start()
+        started = []
+        mock.patch.object(self.sb.jobs, "start", lambda cmd, cwd, lid, note: (started.append((cmd, note)), types.SimpleNamespace(id="j1", pid=1, log="l"))[1]).start()
+        r = self.sb.control_request(line.id, "pet_pack_create", {"name": "睦", "prompt": "a whale girl"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(asked[0][0], "background_job")
+        self.assertIn("make_pet_pack.py", started[0][0])
+        self.assertIn('--prompt "a whale girl"', started[0][0])
+        self.assertEqual(started[0][1], "做桌宠包「睦」")
+        d = pet_packs.pack_dir("睦")
+        (d / "pet").mkdir(parents=True)
+        (d / "pet.png").write_bytes(b"x")
+        (d / "pet" / "clips.json").write_text("{}", "utf-8")
+        self.assertIn("「睦」", self.sb.control_request(line.id, "pet_pack_list", {})["message"])
+        self.forwarded.clear()
+        self.sb.control_request(line.id, "pet_switch", {"name": "睦"})
+        self.assertEqual(self.forwarded, [("pet_switch", {"name": "睦"})])
+        r = self.sb.control_request(line.id, "pet_pack_delete", {"name": "睦"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(asked[-1], ("pet_pack_delete", "要删掉桌宠包「睦」吗？"))
+        self.assertEqual(pet_packs.names(), [])
+
+    def test_personas_list_create_switch_delete(self):
+        from voiceclaude import personas
+        if personas.file().exists():
+            personas.file().unlink()
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        self.assertIn("还没有人设", self.sb.control_request(line.id, "persona_list", {})["message"])
+        r = self.sb.control_request(line.id, "persona_create", {"name": "睦", "engine": "fish", "voice": "a" * 32, "style": "少言。", "speed": 0.9})
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(self.sb.control_request(line.id, "persona_create", {"name": "x", "engine": "espeak"})["ok"])
+        self.forwarded.clear()
+        r = self.sb.control_request(line.id, "persona_switch", {"name": "睦"})
+        self.assertTrue(r["ok"], r)
+        self.assertIn("现在是「睦」", r["message"])
+        self.assertIn("从现在起用「睦」说话，风格：少言。", r["message"])
+        self.assertEqual(self.forwarded, [("apply_persona", {"engine": "fish", "voice": "a" * 32, "speed": 0.9})])
+        self.assertIn("## 人设", self.sb._line_prompt(line))
+        self.assertFalse(self.sb.control_request(line.id, "persona_switch", {"name": "没有"})["ok"])
+        asked = []
+        mock.patch.object(self.sb, "ask_frontend", lambda line_id, action, q, detail="", **k: (asked.append((action, q)), True)[1]).start()
+        r = self.sb.control_request(line.id, "persona_delete", {"name": "睦"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(asked, [("persona_delete", "要删掉人设「睦」吗？")])
+        self.assertNotIn("## 人设", self.sb._line_prompt(line))
+        self.assertFalse(self.sb.control_request(line.id, "persona_delete", {"name": "睦"})["ok"])
+
     def test_check_update_is_the_windows_and_update_is_asked_first(self):
         """check_update only looks (the window answers). update changes the program: asked out loud first, under its
         own permission "update"; only then does the window download or apply."""
@@ -2119,6 +2176,40 @@ class SwitchboardTests(unittest.TestCase):
         self.assertTrue(all(q.startswith("会覆盖 voice-claude 的程序文件") for q in asked), asked)
         self.assertEqual([d["mode"] for p, d in self.forwarded if p == "update"], ["download", "apply", "now"])
 
+    def test_board_pages_and_view_tools(self):
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        key = self.sb._record_key(line)
+        self.assertIn("1. 「第 1 页」0 个元素（现在）", self.sb.control_request(line.id, "board_page_list", {})["message"])
+        r = self.sb.control_request(line.id, "board_page_new", {"title": "草图"})
+        self.assertIn("第 2 页「草图」，共 2 页", r["message"])
+        r = self.sb.control_request(line.id, "board_show", {"kind": "text", "content": "第二页的卡"})
+        self.assertIn("第 2 页「草图」", r["message"])
+        self.assertEqual(len(self.sb.boards.scene(key, page="p1")[0]["elements"]), 0)
+        r = self.sb.control_request(line.id, "board_show", {"kind": "text", "content": "放到第一页", "page": "1", "focus": False})
+        self.assertIn("第「1」页", r["message"])
+        ev = [e for e in self.sb.boards.wait_events(key, 0, wait=0)["events"] if e["kind"] == "added"]
+        self.assertEqual([(e["page"], e["focus"]) for e in ev], [("p2", True), ("p1", False)])
+        self.assertFalse(self.sb.control_request(line.id, "board_page_switch", {"page": "7"})["ok"])
+        self.assertIn("翻到第 1 页", self.sb.control_request(line.id, "board_page_switch", {"page": "1"})["message"])
+        # the view tools need an open page (wait_events above counted as the page polling: forget that)
+        self.sb.boards.last_poll.pop(key, None)
+        self.assertFalse(self.sb.control_request(line.id, "board_focus", {"id": "latest"})["ok"])
+        self.sb.boards.polling[key] = 1
+        self.assertTrue(self.sb.control_request(line.id, "board_focus", {"id": "latest"})["ok"])
+        self.assertTrue(self.sb.control_request(line.id, "board_pan", {"dx": 10, "dy": 0})["ok"])
+        self.assertFalse(self.sb.control_request(line.id, "board_zoom", {"level": "huge"})["ok"])
+        self.assertTrue(self.sb.control_request(line.id, "board_zoom", {"level": "out"})["ok"])
+        kinds = [e["kind"] for e in self.sb.boards.wait_events(key, 0, wait=0)["events"]]
+        self.assertEqual(kinds[-3:], ["focus", "pan", "zoom"])
+        self.sb.boards.polling[key] = 0
+        asked = []
+        mock.patch.object(self.sb, "ask_frontend", lambda line_id, action, q, detail="", **k: (asked.append((action, q)), True)[1]).start()
+        r = self.sb.control_request(line.id, "board_page_delete", {"page": "草图"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(asked[-1][0], "board_page_delete")
+        self.assertIn("共 1 页", r["message"])
+
     def test_board_status_says_open_in_front_and_how_full_and_touches_nothing(self):
         """Read only, for the skills (先 board_status，没开才 open_board): the page's own polling says open, the
         board window being the foreground window says in front, the board file says how many elements."""
@@ -2131,7 +2222,7 @@ class SwitchboardTests(unittest.TestCase):
             return state[0]
         mock.patch.object(switchboard, "_board_window", window).start()
         self.events.clear()
-        self.assertEqual(self.sb.control_request(line.id, "board_status", {}), {"ok": True, "message": "白板没开，0 个元素。"})
+        self.assertEqual(self.sb.control_request(line.id, "board_status", {}), {"ok": True, "message": "白板没开，第 1 页「第 1 页」，共 1 页，这页 0 个元素。"})
         self.assertEqual(seen, [board_window.title(line.name)])  # the window the window opens for this project
         self.sb.control_request(line.id, "board_show", {"kind": "text", "content": "第一张卡"})
         self.events.clear()
@@ -2139,15 +2230,15 @@ class SwitchboardTests(unittest.TestCase):
         self.assertGreater(n, 0)
         self.sb.boards.last_poll[key] = self.sb.boards.now()  # the page is polling
         window.__defaults__[0][0] = (True, True)
-        self.assertEqual(self.sb.control_request(line.id, "board_status", {})["message"], f"白板开着，在最前，{n} 个元素。")
+        self.assertEqual(self.sb.control_request(line.id, "board_status", {})["message"], f"白板开着，在最前，第 1 页「第 1 页」，共 1 页，这页 {n} 个元素。")
         window.__defaults__[0][0] = (True, False)
-        self.assertEqual(self.sb.control_request(line.id, "board_status", {})["message"], f"白板开着，不在最前，{n} 个元素。")
+        self.assertEqual(self.sb.control_request(line.id, "board_status", {})["message"], f"白板开着，不在最前，第 1 页「第 1 页」，共 1 页，这页 {n} 个元素。")
         self.sb.boards.last_poll.clear()  # a window is there but its page is not polling yet
-        self.assertEqual(self.sb.control_request(line.id, "board_status", {})["message"], f"白板正在打开，{n} 个元素。")
+        self.assertEqual(self.sb.control_request(line.id, "board_status", {})["message"], f"白板正在打开，第 1 页「第 1 页」，共 1 页，这页 {n} 个元素。")
         self.assertEqual(self.forwarded, [])  # nothing opened, nothing moved
         self.assertEqual(self.events, [])
         r = self.sb.control_request(MANAGER, "board_status", {"project": "atlas"})  # another project's, by its name
-        self.assertEqual(r["message"], f"白板正在打开，{n} 个元素。")
+        self.assertEqual(r["message"], f"白板正在打开，第 1 页「第 1 页」，共 1 页，这页 {n} 个元素。")
         r = self.sb.control_request(MANAGER, "board_status", {})
         self.assertEqual((r["ok"], r["message"]), (False, "总机没有白板：先进入一个项目。"))
         r = self.sb.control_request(line.id, "board_status", {"project": "Zeta"})

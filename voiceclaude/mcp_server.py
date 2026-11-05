@@ -44,13 +44,15 @@ def record(what: str, why: str, how: str, result: str = "", title: str = "") -> 
     return call("record", what=what, why=why, how=how, result=result, title=title)
 
 
-def board_show(kind: str, content: str = "", path: str = "", title: str = "", near_id: str = "", shape: str = "") -> str:
+def board_show(kind: str, content: str = "", path: str = "", title: str = "", near_id: str = "", shape: str = "", page: str = "",
+               focus: bool = True) -> str:
     """把东西放到这个项目的白板上（无边界的画布，用户也能在上面画、写、贴）。kind：
     text：一张文字卡片，content 是文字（几行，一张卡一个意思；Markdown 的标题和加粗记号会去掉），title 可选；
     image：一张图片，path 是你生成的 PNG 或 SVG 文件（最多 2 MB），title 可选，写在图下面；
     shape：一个简单图形，shape 是 rectangle、ellipse 或 arrow，content 是写在上面的字。
-    会自动放在空的地方；near_id 给一个已有元素的 id（之前放东西时返回的），就挨着它放在右边。"""
-    return call("board_show", kind=kind, content=content, path=path, title=title, near_id=near_id, shape=shape)
+    会自动放在空的地方；near_id 给一个已有元素的 id（之前放东西时返回的），就挨着它放在右边。放到当前页；page 给页码、名字或 id 就放到那页。
+    放完白板的视角会滚到新放的东西（focus=false 不滚）。"""
+    return call("board_show", kind=kind, content=content, path=path, title=title, near_id=near_id, shape=shape, page=page, focus=focus)
 
 
 def board_look() -> str:
@@ -60,8 +62,50 @@ def board_look() -> str:
 
 
 def board_clear() -> str:
-    """清空这个项目的白板（会先口头问用户；原来的内容留一份备份）。"""
+    """清空这个项目白板的当前页（会先口头问用户；原来的内容留一份备份）。"""
     return call("board_clear")
+
+
+@server.tool()
+def board_focus(id: str = "") -> str:
+    """把白板的视角挪过去（白板开着时）：id 给某个元素的 id 就滚到它；"all" 或留空适配全部；"latest" 滚到最近放的那张。不用确认。"""
+    return call("board_focus", id=id)
+
+
+@server.tool()
+def board_pan(dx: float, dy: float) -> str:
+    """平移白板视角，像素，dx 正数向右、dy 正数向下。不用确认。"""
+    return call("board_pan", dx=dx, dy=dy)
+
+
+@server.tool()
+def board_zoom(level: str = "in") -> str:
+    """缩放白板视角：level 是 "in"（放大一档）、"out"（缩小一档）或 0.2–5 的数字（1 = 100%）。不用确认。"""
+    return call("board_zoom", level=level)
+
+
+@server.tool()
+def board_page_list() -> str:
+    """白板的页（像 PPT 换页：每页一块独立画布）：每页的名字、元素数，和现在在哪页。"""
+    return call("board_page_list")
+
+
+@server.tool()
+def board_page_new(title: str = "") -> str:
+    """白板开新的一页并翻过去；title 可选，不给就叫「第 N 页」。不用确认。"""
+    return call("board_page_new", title=title)
+
+
+@server.tool()
+def board_page_switch(page: str) -> str:
+    """翻到白板的某一页：page 给页码（从 1 起）、页名或 id。窗口和你看到的是同一页。不用确认。"""
+    return call("board_page_switch", page=page)
+
+
+@server.tool()
+def board_page_delete(page: str = "") -> str:
+    """删掉白板的一页（留空 = 当前页；会先口头问用户；内容留一份备份；只剩一页时只清空不删）。"""
+    return call("board_page_delete", page=page)
 
 
 def open_board() -> str:
@@ -286,6 +330,60 @@ def switch_provider(provider: str) -> str:
     直接传用户说的词也行）。这个工具会自己向用户口头申请，用户说"可以"才换，所以你不需要先问；直接调用，然后把结果告诉用户。
     换厂商在这一轮回答结束后生效，对话尽量保留；在总机上调用是换默认和所有项目线路。"""
     return call("switch_provider", provider=provider)
+
+
+@server.tool()
+def persona_list() -> str:
+    """列出用户的人设（名字、朗读引擎和音色、语速、风格开头）和现在是谁。人设存在用户自己的 ~/.voice-claude/personas.toml，程序不带任何预置。"""
+    return call("persona_list")
+
+
+@server.tool()
+def persona_create(name: str, engine: str, voice: str = "", style: str = "", speed: float = 1.0) -> str:
+    """建或改一个人设。name 名字（最多 20 字）；engine 朗读引擎 kokoro / minimax / openai / fish；voice 那个引擎的音色（Fish Audio 是音色库的
+    32 位 reference_id，本机是声音编号，留空 = 引擎默认）；style 说话风格，几句中文，切到这个人设后会进系统提示；speed 语速 0.6–1.6。
+    先用 set_voice / tts_ready 把声音试通再建。建好不自动切，要用 persona_switch。不用确认。"""
+    return call("persona_create", name=name, engine=engine, voice=voice, style=style, speed=speed)
+
+
+@server.tool()
+def persona_switch(name: str) -> str:
+    """切到一个人设：换朗读引擎、音色、语速（窗口先试念一句），返回里带它的说话风格——从这句起就按那个风格说；别的线路下次启动也带上。
+    不用确认。返回现在是谁。"""
+    return call("persona_switch", name=name)
+
+
+@server.tool()
+def persona_delete(name: str) -> str:
+    """删掉一个人设。会自动向用户口头申请，你不用先问。"""
+    return call("persona_delete", name=name)
+
+
+@server.tool()
+def pet_pack_list() -> str:
+    """列出这台机器上的桌宠包（用户自己做的，在 ~/.voice-claude/pets/）和现在用的哪个。程序只带一个默认桌宠。"""
+    return call("pet_pack_list")
+
+
+@server.tool()
+def pet_pack_create(name: str, prompt: str = "", image: str = "") -> str:
+    """做一个桌宠包（长任务，走后台任务那套：会口头申请，之后用 job_status 看进度，几分钟）。name 名字；image 一张参考图的路径
+    （站姿、正面、纯色背景最好，Q 版效果最好），或 prompt 一段角色形象描述（没有图时先按描述生成一张参考图）。生成走用户自己的
+    Codex 登录（ImageGen），一张约 1 分钟：有图 7 张，没图 8 张。调之前把这两点（要花图像生成额度、角色形象只限个人用）告诉用户。
+    做好后用 pet_switch 换上。"""
+    return call("pet_pack_create", name=name, prompt=prompt, image=image)
+
+
+@server.tool()
+def pet_switch(name: str) -> str:
+    """换桌宠包，立刻生效不用重启：name 是 pet_pack_list 里的名字，空字符串或「默认」换回自带的。用户说「换成某某的桌宠」就直接换，不用确认。"""
+    return call("pet_switch", name=name)
+
+
+@server.tool()
+def pet_pack_delete(name: str) -> str:
+    """删掉一个桌宠包。会自动向用户口头申请，你不用先问；正在用的删掉后换回自带的。"""
+    return call("pet_pack_delete", name=name)
 
 
 if __name__ == "__main__":
