@@ -10,7 +10,9 @@ Mandarin and English can be mixed in one sentence. Speech recognition (SenseVoic
 
 ## Five-minute start
 
-You need Windows 10 or 11, Python 3.11 or newer, and about 1.2 GB of disk space. Get Python from [python.org](https://www.python.org/downloads/windows/) and tick "Add python.exe to PATH" when installing it.
+**The easy way**: download `voice-claude.exe` from the [latest release](https://github.com/dazauzai/voice-claude/releases/latest), put it in a new folder and double-click it. It downloads the program, a Python runtime and the speech models (about 870 MB) into that folder, checks them and starts the program; later double-clicks start it and check for updates. GitHub out of reach falls back to a relay. The first double-click shows Windows' "protected your PC" screen: click "More info" → "Run anyway" (the launcher is unsigned and earns its reputation through downloads).
+
+**By hand**: you need Windows 10 or 11, Python 3.11 or newer, and about 1.2 GB of disk space. Get Python from [python.org](https://www.python.org/downloads/windows/) and tick "Add python.exe to PATH" when installing it.
 
 1. Download or clone the repository:
 
