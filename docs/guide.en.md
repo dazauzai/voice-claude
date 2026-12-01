@@ -151,6 +151,18 @@ Settings → 显示 → 桌宠. She is voice-claude's body on the desktop, four 
 
 She turns see-through under your mouse; a click is a pat. Commands: "桌宠过来" (come to the mouse), "桌宠回家" (go home), "收起桌宠" (put her away), "桌宠出来" (bring her out). A line can ask the `pet` tool where she is and what she is doing (`status`) or put a sentence in her bubble (`say`). When a tool has been silent for two minutes she goes back to "thinking" and says so. Her place and switch are kept in `~/.voice-claude/pet.json`; the design is in [docs/pet-design.md](pet-design.md) (in Chinese).
 
+## Attachments
+
+Three ways to show it a file or a picture; all of them pass the path and copy nothing (the model reads it with Read, images included):
+
+- **Drop on the window**: drag files from Explorer onto the main window. Their names appear in a row above the text box; × removes one. The next thing you say or type goes out with the paths after it. At most 8 at a time; folders are not taken.
+- **Paste**: Ctrl+V in the window. Files in the clipboard are attached; a screenshot (after Win+Shift+S, say) is first written to `~/.voice-claude/clips/clip-<time>.png`, the one case that touches the disk; text pastes into the box as usual.
+- **By voice**: "看我剪贴板", "把刚复制的发给它". The window handles it and says back "附上了一张图：xxx".
+
+The line also has a `clipboard` tool: tell it "look at what I copied" and it reads your clipboard: files as paths, a screenshot saved to a PNG as a path, text as text.
+
+The transcript shows file names only (附件：a.png、b.md), never the whole path.
+
 ## Personas
 
 A persona is a name, a reading engine and voice, a speaking style and a speed, kept in your own `~/.voice-claude/personas.toml`; the program ships no character (a voice from a public library is fine for personal use, not ours to bundle). Say "建一个人设" and the line walks you through it: a name, the voice tried out (`set_voice`; Fish Audio searches its library by name), a few sentences of style, `persona_create`. "换成某某人设" is `persona_switch`: engine, voice and speed change (one sentence is tried first), that line speaks in character from the next sentence, and every other line carries the style from its next start; "删掉某某人设" is asked out loud first. Settings → 人设 shows who it is now and switches. `get_settings` names the persona.

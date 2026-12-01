@@ -56,7 +56,7 @@ def find_claude(command: str) -> str:
     found = access.find_claude_binary(command)
     if found:
         return found
-    raise FileNotFoundError("找不到 Claude Code 程序。装官方 Claude Code（并 claude auth login），或再双击 install.bat 装上自带的引擎。")
+    raise FileNotFoundError("找不到 Claude Code 程序。装官方 Claude Code（并 claude auth login），或" + paths.repair_hint() + "，装上自带的引擎。")
 
 
 def server_spec(script: str) -> dict:

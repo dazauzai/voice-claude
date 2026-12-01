@@ -169,9 +169,9 @@ Claude Code 以 `--permission-mode auto` 运行：普通操作不用批准，每
 
 ## 自带技能
 
-`skills/` 是给模型读的使用手册：一份"必读"（`skills/README.md`，每条线路开场就灌进提示词，讲这个工具是什么、怎么设计的、有哪些能力）和十二份按事分的技能（`skills/skills/<名字>/SKILL.md`），每条 Claude 线路启动时用 `--plugin-dir` 直接从程序文件夹加载，在模型的技能列表里显示为 `voice-claude:<名字>`。Codex 引擎没有技能机制，提示词里会给它技能文件夹的路径和清单，需要时自己读。
+`skills/` 是给模型读的使用手册：一份"必读"（`skills/README.md`，每条线路开场就灌进提示词，讲这个工具是什么、怎么设计的、有哪些能力）和十三份按事分的技能（`skills/skills/<名字>/SKILL.md`），每条 Claude 线路启动时用 `--plugin-dir` 直接从程序文件夹加载，在模型的技能列表里显示为 `voice-claude:<名字>`。Codex 引擎没有技能机制，提示词里会给它技能文件夹的路径和清单，需要时自己读。
 
-每份技能一个套路：先把几条路和各自的代价一次说清（摊牌），问你选哪条（只问这一次），然后一路做完，只在登录、填 key 这类必须你本人动手的地方停下，最后验证一遍再说"好了"。十二份分别是：tts-online（换声音、接在线语音）、model-switch（换模型、换厂商）、settings-and-config（哪些设置口头能改、哪些要重启）、permissions-and-transparent（权限表和通透模式）、background-jobs（后台任务）、desktop-pitfalls（操作桌面的坑）、relay-to-desktop-claude（把话转给桌面版的别的会话）、whiteboard（白板）、records-and-memory（记录和记忆）、china-network（国内网络）、wake-and-standby（唤醒词和守卫）、update（更新）。
+每份技能一个套路：先把几条路和各自的代价一次说清（摊牌），问你选哪条（只问这一次），然后一路做完，只在登录、填 key 这类必须你本人动手的地方停下，最后验证一遍再说"好了"。十三份分别是：tts-online（换声音、接在线语音）、model-switch（换模型、换厂商）、settings-and-config（哪些设置口头能改、哪些要重启）、permissions-and-transparent（权限表和通透模式）、background-jobs（后台任务）、desktop-pitfalls（操作桌面的坑）、relay-to-desktop-claude（把话转给桌面版的别的会话）、whiteboard（白板）、records-and-memory（记录和记忆）、china-network（国内网络）、wake-and-standby（唤醒词和守卫）、update（更新）、attachments（拖进来、粘贴的文件和截图）。
 
 技能文件只在程序文件夹里，不往 `~/.claude` 写；你自己的技能（`~/.claude/skills`、项目的 `.claude/skills`）和它们并排出现、同等对待。要求 Claude Code 2.0.13 以上，太旧时线路照常起、只是没有技能，窗口会提示运行 `claude update`。
 
@@ -262,6 +262,18 @@ scripts/     安装、下载模型、自检、前台假后台、截图
 **换形象（桌宠包）**：一个桌宠包 = 身体 `pet.png` + 七张脸 `pet/<表情>.png` + `pet/clips.json`，和自带的那套结构一样，放在 `~/.voice-claude/pets/<名字>/`，程序只带自带的那一个。说"做一个某某的桌宠"，线路先告诉你要花图像生成额度（走你的 Codex 登录，一张约一分钟，有参考图七张、没有八张）和形象只限个人用，然后 `pet_pack_create`（后台任务，先口头申请，`job_status` 看进度）；做好说"换成某某的桌宠"（`pet_switch`，立刻换，不用重启），设置 → 显示 → 桌宠包也能选；`pet_pack_list` 列出有哪些，`pet_pack_delete` 删（先问你）。参考图要站姿、正面、纯色背景，Q 版比例效果最好；脚本在 `scripts/mascot/make_pet_pack.py`，也能手动跑。
 
 鼠标放上去它变半透明、不挡事；点它一下是摸头。口令："桌宠过来"（到鼠标旁）、"桌宠回家"、"收起桌宠"、"桌宠出来"。线路可以用工具 `pet` 问它在哪儿、在干什么（`status`），或让它的气泡显示一句话（`say`）。工具两分钟没动静，它会回到"在想"并说一声。位置和开关记在 `~/.voice-claude/pet.json`；设计在 [docs/pet-design.md](pet-design.md)。
+
+## 附件
+
+给它看一个文件或一张图，有三条路，都只传路径、不复制文件（模型用 Read 自己读，图也一样）：
+
+- **拖进窗口**：从资源管理器把文件拖到主窗口上，文件名出现在输入框上方的一排里，点 × 去掉。下一句话（说的或打的）发出去时，这些路径附在话后面。一次最多 8 个，文件夹不收。
+- **粘贴**：窗口里 Ctrl+V。剪贴板里是文件就附上；是截图（比如 Win+Shift+S 之后）就先存成 `~/.voice-claude/clips/clip-<时间>.png` 再附上，这是唯一会落盘的情况；是文字就照常粘进输入框。
+- **口头**："看我剪贴板"、"把刚复制的发给它"，窗口自己处理，附上后说一句"附上了一张图：xxx"。
+
+线路那边还有一个工具 `clipboard`：你跟它说"看看我复制的"，它读你的剪贴板——文件回路径、截图存成 PNG 回路径、文字回原文。
+
+转录里只显示文件名（附件：a.png、b.md），不显示整条路径。
 
 ## 人设
 

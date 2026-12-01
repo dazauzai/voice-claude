@@ -1,0 +1,42 @@
+name: 出了问题 / Something went wrong
+description: 程序出错、装不上、说了不该说的话。Anything that did not work.
+labels: [problem]
+body:
+  - type: markdown
+    attributes:
+      value: 三件事说清楚就够：你做了什么、它说了什么、日志。不会用 GitHub 也没关系，照格填。
+  - type: dropdown
+    id: install
+    attributes:
+      label: 怎么装的 / How you installed
+      options:
+        - voice-claude.exe（启动器 / the launcher）
+        - install.bat（手动 / by hand）
+        - 不知道 / not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 版本 / Version
+      description: 设置 → 高级 里的版本号；不知道就填"不知道"。Settings → 高级 shows it.
+  - type: textarea
+    id: did
+    attributes:
+      label: 你做了什么 / What you did
+      placeholder: 双击 voice-claude.exe，选了 DeepSeek，填了 key，说"去 Atlas"……
+    validations:
+      required: true
+  - type: textarea
+    id: said
+    attributes:
+      label: 它说了什么 / What it said
+      description: 屏幕上的原话，或截图拖进来。The exact sentence on screen, or a screenshot.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: 日志最后几十行 / Last few dozen lines of the log
+      description: 程序文件夹里的 voice-claude.log，或 ~/.voice-claude/daemon.log。日志里没有密钥。
+      render: text

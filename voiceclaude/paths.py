@@ -35,10 +35,20 @@ LAUNCH_ENV_FILE = HOME_DIR / "launch-env.json"  # VOICECLAUDE_* for the Task Sch
 TASK_XML_FILE = HOME_DIR / "daemon-task.xml"  # the scheduled task's definition (no time limit, no battery rules)
 GATEWAY_CONFIG = HOME_DIR / "gateway.yaml"  # the LiteLLM translation gateway's config (names no key)
 GATEWAY_LOG = HOME_DIR / "gateway.log"
+CLIPS_DIR = HOME_DIR / "clips"  # pictures pasted from the clipboard, one PNG each, so they have a path to Read (attachments.py)
 REPO_DIR = Path(__file__).resolve().parent.parent
 REPO_CONFIG = REPO_DIR / "config.toml"
 EXAMPLE_CONFIG = REPO_DIR / "config.example.toml"
+LAUNCHER_PYTHON = REPO_DIR / "python" / "pythonw.exe"  # present only in a copy the launcher (voice-claude.exe) installed
 CLAUDE_PROJECTS_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")) / "projects"
+
+
+def repair_hint() -> str:
+    """The sentence that tells the user how to repair this install: a launcher copy has no working install.bat
+    (it exits as soon as it sees the python folder), so there the fix is the launcher itself."""
+    if LAUNCHER_PYTHON.exists():
+        return "再双击 voice-claude.exe 修复安装"
+    return "再双击 install.bat 修复安装"
 
 
 def ensure() -> Path:

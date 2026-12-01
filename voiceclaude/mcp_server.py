@@ -237,6 +237,14 @@ def pet(action: str) -> str:
 
 
 @server.tool()
+def clipboard() -> str:
+    """用户的剪贴板里有什么：文件（在资源管理器里复制的）回路径列表；图片（截图）存成一个 PNG 回它的路径；文字回原文。回的路径用 Read 读，
+    不要复制文件。用户说"看我复制的""我剪贴板里有张图""刚截的图你看看"时调用，不用确认。用户拖进窗口或粘贴进去的文件不用调这个：
+    它们已经作为「附件」路径跟着那句话一起到你这里了。"""
+    return call("clipboard")
+
+
+@server.tool()
 def standby(action: str) -> str:
     """守卫 = 听唤醒词的那个（窗口关着时也在听，说唤醒词就打开窗口）。action="on" 开守卫（窗口关了以后它听唤醒词），"off" 关掉，
     "status" 看它在不在听、唤醒词是什么、开机是否自动值守、退出时怎么办，"autostart_on" / "autostart_off" 开机自动值守开或关。

@@ -8,6 +8,18 @@
 
 <img src="docs/ui/preview-small-speaking.png" width="315" alt="voice-claude 正在朗读回答">
 
+## 要花什么
+
+装之前先算账。识别和朗读在你自己的电脑上跑，不花钱；要花的是"谁来回答你"这一步，至少接一家：
+
+| 谁回答 | 要什么 | 国内直连 |
+|---|---|---|
+| Claude | Claude 订阅（登录你自己的 Claude Code），或 Anthropic API key | 不行，要能访问 anthropic.com |
+| DeepSeek、Kimi | 到对方平台注册、充值、拿 API key，按用量计费 | 可以 |
+| GPT | ChatGPT 订阅（另装 Codex），或 OpenAI API key（要能付美元的卡） | 不行 |
+
+在线朗读（MiniMax、OpenAI、Fish Audio）是可选项，不接就用本机声音。磁盘约 1.2 GB，第一次下载约 870 MB。一家都接不上时程序能装、能开，但没人回答你。
+
 ## 五分钟上手
 
 **最省事的装法**：从 [最新 release](https://github.com/dazauzai/voice-claude/releases/latest) 下载 `voice-claude.exe`，放进一个新文件夹双击。它会把程序、Python 运行环境和语音模型（约 870 MB）下载到那个文件夹，校验后拉起程序；以后双击它就是启动，顺手查更新。连不上 GitHub 时自动改走加速代理。第一次双击 Windows 会弹「已保护你的电脑」：点「更多信息」→「仍要运行」（启动器没有签名，靠下载量攒信誉）。
@@ -46,6 +58,7 @@
 | "切到 DeepSeek"、"把模型切换成 sonnet" | 换厂商或模型，先问你 |
 | "撤回上一句" | 对话退回那句之前，那句话放回输入框 |
 | "打开白板"、"白板过来" | 这个项目的画板，它放图、你画，点「让它看」 |
+| "看我剪贴板"、"把刚复制的发给它" | 剪贴板里的文件或截图附在下一句话上；文件也可以直接拖进窗口或 Ctrl+V |
 | "桌宠过来 / 回家 / 收起 / 出来" | 桌面上的她：脸说它在干什么，位置说活儿在哪儿 |
 | "用 MiniMax 的声音"、"换成某某的声音" | 换朗读引擎、换音色 |
 | "检查更新"、"更新一下" | 只换程序文件（几 MB），重启生效 |
@@ -85,12 +98,20 @@
 - 模型看屏幕时，整个屏幕的截图会发给那家服务商；会先问你，除非「看屏幕」设成了允许或开着通透模式。
 - 总机的提示词里带着项目索引：`~/.claude/projects` 里每个项目的路径、最近使用时间、别名和 `MEMORY.md` 的前几行。
 - 日志里有你说过的话，都是本地文件，可以删：程序文件夹里的 `voice-claude.log`、`desktop.log`，`~/.voice-claude/` 里的 `daemon.log`、`manager/log/`、`jobs/`。API key 不会写进日志。
+- 附件只传路径，不复制文件；模型自己去读。只有从剪贴板粘贴的截图会存成 `~/.voice-claude/clips/` 里的一个 PNG，可以删。
 
 ## 已知问题
 
 - 中文句子里夹的英文词有时会识别错，可以在配置的 `[replacements]` 里加一条替换。
 - Kokoro 念中文里夹的英文，发音一般。
 - 当前窗口是以管理员身份运行的程序时，快捷键不起作用。
+
+## 遇到问题
+
+- 先看屏幕上那句话：它写的是哪一步坏了、该做什么。
+- 日志在程序文件夹的 `voice-claude.log`（窗口）和 `~/.voice-claude/daemon.log`（后台）。里面有你说过的话，没有密钥。
+- 到 [Issues](https://github.com/dazauzai/voice-claude/issues/new/choose) 提一条，照模板填三件事：你做了什么、它说了什么（原话或截图）、日志最后几十行。
+- 安全问题（密钥可能泄露、能绕过口头确认的路子）不要发公开 issue，走 [SECURITY.md](SECURITY.md) 里的私下通道。
 
 ## 卸载
 

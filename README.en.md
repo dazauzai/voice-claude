@@ -8,6 +8,18 @@ Mandarin and English can be mixed in one sentence. Speech recognition (SenseVoic
 
 <img src="docs/ui/preview-small-speaking.png" width="315" alt="voice-claude reading an answer aloud">
 
+## What it costs
+
+Settle this before downloading. Recognition and speech run on your own machine for free; what costs something is who answers you, and you need at least one:
+
+| Who answers | What you need | Reachable from mainland China |
+|---|---|---|
+| Claude | a Claude subscription (sign in to your own Claude Code) or an Anthropic API key | no: anthropic.com must be reachable |
+| DeepSeek, Kimi | an account on their platform, credit, and an API key; billed by use | yes |
+| GPT | a ChatGPT subscription (plus Codex) or an OpenAI API key (needs a card that pays in USD) | no |
+
+Online voices (MiniMax, OpenAI, Fish Audio) are optional; without one it uses the local voice. About 1.2 GB of disk; the first download is about 870 MB. With no provider reachable the program installs and opens, but nobody answers.
+
 ## Five-minute start
 
 **The easy way**: download `voice-claude.exe` from the [latest release](https://github.com/dazauzai/voice-claude/releases/latest), put it in a new folder and double-click it. It downloads the program, a Python runtime and the speech models (about 870 MB) into that folder, checks them and starts the program; later double-clicks start it and check for updates. GitHub out of reach falls back to a relay. The first double-click shows Windows' "protected your PC" screen: click "More info" → "Run anyway" (the launcher is unsigned and earns its reputation through downloads).
@@ -46,6 +58,7 @@ Some things are a single sentence, handled by the window itself without the mode
 | "切到 DeepSeek", "把模型切换成 sonnet" | Switch provider or model, asked first |
 | "撤回上一句" | The conversation goes back before that sentence; it lands in the box to edit |
 | "打开白板", "白板过来" | This project's whiteboard: it draws, you draw, 「让它看」 lets it look |
+| "看我剪贴板", "把刚复制的发给它" | Files or a screenshot in the clipboard go with your next sentence; files can also be dropped on the window or pasted with Ctrl+V |
 | "桌宠过来 / 回家 / 收起 / 出来" | The desktop pet: her face says what it is doing, her place says where the work is |
 | "用 MiniMax 的声音", "换成某某的声音" | Switch the reading engine or the voice |
 | "检查更新", "更新一下" | Update the program files only (a few MB); restart to apply |
@@ -86,12 +99,20 @@ Everything lives in `~/.voice-claude/config.toml`, created from `config.example.
 - When the model looks at the screen, a screenshot of the whole screen goes to that provider. You're asked first, unless 看屏幕 (look at the screen) is set to allow or transparent mode is on.
 - The manager's prompt includes a project index: each project's path from `~/.claude/projects`, when it was last used, its aliases and the first lines of its `MEMORY.md`.
 - Logs contain what you said. They are local files you can delete: `voice-claude.log` and `desktop.log` in the program folder; `daemon.log`, `manager/log/` and `jobs/` in `~/.voice-claude/`. API keys never appear in logs.
+- Attachments travel as paths, never as copies; the model reads them itself. Only a screenshot pasted from the clipboard is written to a PNG under `~/.voice-claude/clips/`, which you can delete.
 
 ## Known limits
 
 - English terms inside Chinese sentences are sometimes misrecognized. Add a replacement under `[replacements]` in the config.
 - Kokoro's English pronunciation inside Chinese sentences is so-so.
 - The hotkeys don't work while an app running as administrator has focus.
+
+## When something goes wrong
+
+- Read the sentence on screen first: it names the step that failed and what to do.
+- Logs: `voice-claude.log` in the program folder (the window) and `~/.voice-claude/daemon.log` (the background service). They contain what you said, never a key.
+- Open an [issue](https://github.com/dazauzai/voice-claude/issues/new/choose) and fill in the template's three things: what you did, what it said (quote or screenshot), the last few dozen lines of the log.
+- Security problems (a key that may have leaked, a way around the spoken confirmation) go through the private channel in [SECURITY.md](SECURITY.md), not a public issue.
 
 ## Uninstall
 

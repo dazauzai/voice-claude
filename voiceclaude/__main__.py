@@ -4,7 +4,7 @@ import os
 import sys
 import threading
 
-from . import config
+from . import config, paths
 
 
 def end_soon(seconds: float = 10.0, code: int = 0) -> threading.Timer:
@@ -39,7 +39,7 @@ def main():
     except Exception as e:
         logging.exception("startup failed")
         from tkinter import messagebox
-        messagebox.showerror("voice-claude", f"启动失败：{e}\n再双击 install.bat 修复安装。")
+        messagebox.showerror("voice-claude", f"启动失败：{e}\n{paths.repair_hint()}。")
         sys.exit(1)
     try:
         cfg = config.load()

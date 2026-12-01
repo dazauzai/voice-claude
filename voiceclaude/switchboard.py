@@ -67,7 +67,7 @@ def normalize_model(text: str) -> str | None:
     return MODEL_ALIASES.get(t)
 FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_microphone", "set_speaker",
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine",
-                  "open_board", "open_settings", "pet", "standby", "set_wake_word", "check_update", "pet_switch"}
+                  "open_board", "open_settings", "pet", "standby", "set_wake_word", "check_update", "pet_switch", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
            "rewind_last", "usage_status"}
 TRANSPARENT_QUESTION = "开启通透模式：除删除和覆盖已有文件外，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"

@@ -25,6 +25,7 @@ REQUEST_PATHS = {
     "set_wake_word": "_req_set_wake_word",
     "apply_persona": "_req_apply_persona",
     "pet_switch": "_req_pet_switch",
+    "clipboard": "_req_clipboard",
     "set_tts_engine": "_req_set_tts_engine",
     "set_end_by": "_req_set_end_by",
     "list_voices": "_req_list_voices",

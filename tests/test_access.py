@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import access
+from voiceclaude import access, paths
 
 
 class KeyFileTests(unittest.TestCase):
@@ -413,3 +413,18 @@ class ClaudeVersionTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class RepairHintTests(unittest.TestCase):
+    """The repair sentence names the installer that works for THIS copy: a launcher copy has no usable install.bat."""
+
+    def test_source_checkout_points_at_install_bat(self):
+        with mock.patch.object(paths, "LAUNCHER_PYTHON", paths.REPO_DIR / "no-such-python" / "pythonw.exe"):
+            self.assertEqual(paths.repair_hint(), "再双击 install.bat 修复安装")
+
+    def test_launcher_copy_points_at_the_exe(self):
+        with tempfile.TemporaryDirectory() as d:
+            exe = Path(d) / "python" / "pythonw.exe"
+            exe.parent.mkdir()
+            exe.write_bytes(b"")
+            with mock.patch.object(paths, "LAUNCHER_PYTHON", exe):
+                self.assertEqual(paths.repair_hint(), "再双击 voice-claude.exe 修复安装")

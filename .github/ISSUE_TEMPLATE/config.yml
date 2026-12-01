@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: 安全问题 / Security
+    url: https://github.com/dazauzai/voice-claude/security/advisories/new
+    about: 密钥泄露、绕过确认这类问题走这里，不公开。Private reporting for security problems.

@@ -492,12 +492,12 @@ def detect(command: str = "claude", *, find=find_claude_binary, status=auth_stat
         if not valid_key_shape(key):
             return AccessStatus(False, "none", "API key 的样子不对（应以 sk-ant- 开头），请重新粘贴。", claude or "")
         if not claude:
-            return AccessStatus(False, "none", "有 API key，但找不到 Claude Code 程序（它是引擎）。装官方 Claude Code，或再双击 install.bat 装上自带的引擎。")
+            return AccessStatus(False, "none", "有 API key，但找不到 Claude Code 程序（它是引擎）。装官方 Claude Code，或" + paths.repair_hint() + "，装上自带的引擎。")
         src = "，来自环境变量 ANTHROPIC_API_KEY，「AI 服务商」页清不掉它" if os.environ.get(API_KEY_ENV, "").strip() == key and not load_auth().get("anthropic_api_key") else ""
         return AccessStatus(True, "api_key", f"用 API key（{mask(key)}{src}）接入。", claude, mask(key))
     if not claude:
         return AccessStatus(False, "none", "没装 Claude Code，也没有 API key。有 Claude 订阅就装官方 Claude Code 并登录；"
-                                           "没有的话再双击 install.bat 装上引擎，再在「AI 服务商」页填任一家的 API key。")
+                                           "没有的话" + paths.repair_hint() + "，装上引擎，再在「AI 服务商」页填任一家的 API key。")
     st = status(claude)
     if st and st.get("loggedIn"):
         who = st.get("email") or ""
@@ -566,7 +566,7 @@ def detect_provider(pid: str, command: str = "claude", *, cfg=None, find=find_cl
     if not valid_provider_key(pid, key):
         return AccessStatus(False, "none", f"{p.name} 的 key 样子不对（应以 {p.key_prefix} 开头），请重新粘贴。", **base)
     if not claude:
-        return AccessStatus(False, "none", f"有 {p.name} 的 key，但找不到 Claude Code 程序（它是引擎）。装官方 Claude Code，或再双击 install.bat 装上自带的引擎。", **base)
+        return AccessStatus(False, "none", f"有 {p.name} 的 key，但找不到 Claude Code 程序（它是引擎）。装官方 Claude Code，或" + paths.repair_hint() + "，装上自带的引擎。", **base)
     if not p.installed:
         return AccessStatus(False, "none", f"{p.name}的{p.install_hint}", **base)
     return AccessStatus(True, f"{pid}_key", f"用 {p.name}（{p.model}，key {mask(key)}）接入。", account=mask(key), **base)

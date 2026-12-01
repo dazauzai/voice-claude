@@ -13,10 +13,11 @@ from tkinter import ttk
 
 import numpy as np
 
-from . import audio, board_window, config, overlay as overlaymod, pet as petmod, pet_packs, standby, testing, tts, usage_view, wake, text as textmod
+from . import attachments, audio, board_window, config, overlay as overlaymod, paths, pet as petmod, pet_packs, standby, testing, tts, usage_view, wake, text as textmod
 ICON = config.ROOT / "voiceclaude" / "assets" / "voice-claude.ico"  # Cadence, the mascot (docs/mascot)
 from .app_quit import (APPROVING, BUSY, IDLE, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin, ask_ok, ask_standby,  # noqa: F401
                        standby_choice)
+from .app_attachments import AttachmentsMixin
 from .app_requests import RequestsMixin
 from .asr import Recognizer
 from .client import DaemonClient
@@ -61,7 +62,7 @@ def bring_back(hwnd: int) -> None:
 FONT = "Microsoft YaHei UI"
 
 
-class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin):
+class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin, AttachmentsMixin):
     def __init__(self, cfg: Config, woken: bool = False, from_standby: bool = False):
         self.cfg = cfg
         self.woken = woken  # started by the wake word: listen as soon as it is ready
@@ -78,6 +79,7 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin):
         self.splitter: textmod.SentenceSplitter | None = None
         self.reply = ""
         self.queued: list[str] = []  # what you said while the line was busy; sent after its `done`
+        self._init_attachments()  # files and pictures waiting to go out with the next turn (app_attachments.py)
         self.transcribing = 0  # utterances handed to ASR whose text has not been handled yet
         self.muted = False  # microphone chunks are dropped (you went to watch a video)
         self.record_buf: list[np.ndarray] = []
@@ -134,7 +136,7 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin):
         try:
             missing = missing_models()
             if missing:
-                raise FileNotFoundError("缺少语音模型：" + "、".join(missing) + "。再双击 install.bat 下载。")
+                raise FileNotFoundError("缺少语音模型：" + "、".join(missing) + "。" + paths.repair_hint() + "，下载模型。")
             self._status("正在加载语音模型…")
             self.player = audio.Player(self.cfg.speaker, fallback=True)
             audio.OUTPUT_DEVICE = self.player.device
@@ -246,6 +248,7 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin):
     def quit(self):
         self._closing = True
         try:
+            self._close_drop_target()
             if self.hotkey:
                 self.hotkey.stop()
             if self.send_hotkey:
@@ -639,6 +642,12 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin):
             if not self.turn_open:
                 self._after_turn()
             return None
+        if key == "attach_clipboard":  # the clipboard: a window action, said back by the window
+            self._line("你", text)
+            self.ui_q.put(("call", lambda: self._attach_from_clipboard(spoken=True)))
+            if not self.turn_open:
+                self._after_turn()
+            return None
         if key and key.startswith("pet_"):  # the pet: a window action
             self._line("你", text)
             self.ui_q.put(("call", lambda: self._pet_action(key)))
@@ -755,6 +764,10 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin):
         """Send to the active line. parts: the transcript lines the message is made of (queued sentences sent
         together), for the turn id."""
         line, seq = self.client.active, self._turn_seq  # the turn _begin_turn just opened for it
+        files = self._take_attachments()  # what you dropped, pasted or took from the clipboard goes with this turn
+        if files:
+            self._note(attachments.describe(files))
+            text = attachments.with_attachments(text, files)
         try:
             r = self.client.say(line, text)
         except Exception as e:
@@ -1166,6 +1179,7 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin):
         self._build_permissions()
         self._build_access()
         self._bind_keys()
+        self._install_drop_target()
         self._apply_font()
         self._area_ready = True
         self.root.bind("<Configure>", self._on_configure)
@@ -1250,6 +1264,7 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin):
         page.pack(fill="both", expand=True)
         self.typebox = TypeBox(page, t, self._submit_typed, COLORS["bg_card"])
         self.typebox.pack(side="bottom", fill="x")
+        self._build_attach_row(page)
         self.textbox = tk.Text(page, wrap="char", state="disabled", bd=0, highlightthickness=0, padx=px(12), pady=px(12),
                                bg=COLORS["bg_card"], fg=COLORS["text_primary"], cursor="arrow", font=t.font("body"))
         self.scrollbar = ttk.Scrollbar(page, orient="vertical", command=self._user_yview, style="Flat.Vertical.TScrollbar")
