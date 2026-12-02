@@ -1,6 +1,6 @@
 import unittest
 
-from voiceclaude import mcp_server, switchboard
+from voiceclaude import mcp_server, switchboard, text
 
 
 class PhraseToolTests(unittest.TestCase):
@@ -35,6 +35,10 @@ class PhraseToolTests(unittest.TestCase):
         self.assertNotIn("update", switchboard.FRONTEND_PATHS)  # asked first, by the service
         # the spoken question and a download fit in the call: no "语音助手没有响应" while the update goes on
         self.assertGreaterEqual(mcp_server.TIMEOUTS["update"], 300)
+        self.assertIn("undo", switchboard.Switchboard.UPDATE_QUESTIONS, "the way back is asked like the way forward")
+        self.assertEqual(text.fixed_phrase("退回上一版"), "undo_update")
+        self.assertEqual(text.fixed_phrase("好，撤销更新"), "undo_update")
+        self.assertNotIn("undo_update", switchboard.PHRASES, "the window handles it")
 
     def test_board_status_is_answered_by_the_service(self):
         tools = {t.name: t for t in mcp_server.server._tool_manager.list_tools()}

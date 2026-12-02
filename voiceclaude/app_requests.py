@@ -147,7 +147,10 @@ class RequestsMixin:
         return {"ok": True, "message": update.words(self._check_update())}
 
     def _req_update(self, args: dict) -> dict:  # download / apply / now (both) / from_zip {path}; the backend asks the user first
-        return self._update(str(args.get("mode", "now")).strip().lower(), str(args.get("path") or ""))
+        mode = str(args.get("mode", "now")).strip().lower()
+        if mode == "undo":
+            return self._undo_update()
+        return self._update(mode, str(args.get("path") or ""))
 
     def _req_standby(self, args: dict) -> dict:  # the wake-word standby (守卫): a line can do what the settings page does
         action = str(args.get("action", "")).strip().lower()

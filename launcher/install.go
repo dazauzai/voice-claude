@@ -67,6 +67,9 @@ func (r *Run) Total(items []*Item) int64 {
 // nothing half-installed except a .part file, which the next run resumes.
 func (r *Run) Do(ctx context.Context, todo []*Item) error {
 	downloads := filepath.Join(r.Root, "downloads")
+	if err := CheckDiskSpace(r.Root, todo); err != nil {
+		return err
+	}
 	for _, it := range todo {
 		start := time.Now()
 		r.Log("开始：%s %s", it.Label, it.Version)

@@ -1,6 +1,6 @@
 # 一键启动器（voice-claude.exe）设计
 
-日期：2026-11-05　状态：设计稿，等用户选方案再做　作者：问题解决
+日期：2026-11-05　状态：已实现（三个选择都按甲；代码在 `launcher/`，exe 由 `.github/workflows/launcher.yml` 编，自 release v0.3.1 起随 release 发布）　作者：问题解决
 
 ## 要解决什么
 

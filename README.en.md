@@ -34,7 +34,7 @@ Online voices (MiniMax, OpenAI, Fish Audio) are optional; without one it uses th
 
 2. Double-click `install.bat` (Windows may show it as "install"). It creates `.venv`, installs the packages and downloads the speech models (about 640 MB); if Claude Code is not installed it adds a bundled copy. In China use `install.bat --mirror`; if it fails halfway, run it again.
 3. Double-click `run.bat`. The first start opens the AI 服务商 (AI service) page, where you pick who answers: Claude through your own Claude Code (登录…, sign in) or an Anthropic API key; DeepSeek and Kimi with an API key; GPT with a ChatGPT plan (install [Codex](https://github.com/openai/codex/releases) first) or an OpenAI API key. Several can be set up and switched by voice.
-4. When you hear "我是总机，要去哪个项目？" ("I'm the manager, which project?"), tap right Ctrl, talk, tap again to send. Say a project's name and the manager puts you through to it.
+4. When you hear "我是总机，要去哪个项目？" ("I'm the manager, which project?"), tap right Ctrl, talk, tap again to send. Say a project's name and the manager puts you through to it; with no project yet, say "新建一个叫 X 的项目" (new project called X) and it asks which folder.
 
 Manual install and the details of each provider are in the [manual](docs/guide.en.md#install).
 
@@ -61,7 +61,7 @@ Some things are a single sentence, handled by the window itself without the mode
 | "看我剪贴板", "把刚复制的发给它" | Files or a screenshot in the clipboard go with your next sentence; files can also be dropped on the window or pasted with Ctrl+V |
 | "桌宠过来 / 回家 / 收起 / 出来" | The desktop pet: her face says what it is doing, her place says where the work is |
 | "用 MiniMax 的声音", "换成某某的声音" | Switch the reading engine or the voice |
-| "检查更新", "更新一下" | Update the program files only (a few MB); restart to apply |
+| "检查更新", "更新一下", "退回上一版" | Update the program files only (a few MB), or go back to the backup from before the last update; restart to apply |
 | "用量怎么样", "后台怎么样了" | Today's usage, the background jobs |
 | "打开通透模式" / "关闭通透模式" | Fewer questions (see below) |
 | "停顿长一点", "把字号放大两个号" | Change a setting by voice; it is remembered |
@@ -116,7 +116,7 @@ Everything lives in `~/.voice-claude/config.toml`, created from `config.example.
 
 ## Uninstall
 
-Delete the program folder (it contains `.venv` and `models`) and `~/.voice-claude`. If you ever started the background service from a terminal inside another app, remove the scheduled task it left with `schtasks /delete /tn voice-claude-daemon /f`.
+Delete the program folder (launcher install: the whole folder the exe sits in; manual install: it contains `.venv` and `models`) and `~/.voice-claude`. If you turned on 开机自动进入值守 (standby at login), turn it off in Settings first, or delete `voice-claude 值守.lnk` from the Startup folder (Win+R, `shell:startup`). If you ever started the background service from a terminal inside another app, remove the scheduled task it left with `schtasks /delete /tn voice-claude-daemon /f`.
 
 ## Documentation and contributing
 

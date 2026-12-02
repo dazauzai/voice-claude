@@ -8,10 +8,10 @@ voice-claude 是独立的开源项目，与 Anthropic、OpenAI 没有关联，�
 
 | 组件 | 用途 | 许可证 | 要注意的 |
 |---|---|---|---|
-| SenseVoice-Small（FunAudioLLM / FunASR，经 sherpa-onnx 导出的 int8 ONNX，2024-07-17） | 语音识别（中英混说） | FunASR Model License v1.1（[原文](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)） | 允许使用、复制、修改、分享，**要求署名并保留模型名**；条款写明"仅供参考学习"，商用条款模糊；许可方可以修改条款。voice-claude 不打包它，只在下载脚本里引用发布地址 |
+| SenseVoice-Small（FunAudioLLM / FunASR，经 sherpa-onnx 导出的 int8 ONNX，2024-07-17） | 语音识别（中英混说） | FunASR Model License v1.1（[原文](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)） | 允许使用、复制、修改、分享，**要求署名并保留模型名**；条款写明"仅供参考学习"，商用条款模糊；许可方可以修改条款。voice-claude 的仓库和发布物都不含它：安装脚本和启动器都从原发布地址下载到用户电脑 |
 | Silero VAD（snakers4/silero-vad） | 判断"说完了" | MIT | 无 |
 | sherpa-onnx 唤醒词模型 kws-zipformer-zh-en-3M-2025-12-20（k2-fsa，[模型页](https://k2-fsa.github.io/sherpa/onnx/kws/pretrained_models/index.html)） | 唤醒词（值守，可选） | Apache-2.0 | 无；下载脚本只留 voice-claude 用到的 5 个文件 |
-| Kokoro-82M 多语言 v1.1-zh（hexgrad，[模型页](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh)，经 sherpa-onnx 导出） | 朗读 | Apache-2.0 | 它的英文发音用到 **espeak-ng 的数据文件**（`espeak-ng-data/`，**GPL-3.0**）；中文分词用 cppjieba 的词典（`dict/`，MIT）。voice-claude 不打包这些文件，用户自己下载 |
+| Kokoro-82M 多语言 v1.1-zh（hexgrad，[模型页](https://huggingface.co/hexgrad/Kokoro-82M-v1.1-zh)，经 sherpa-onnx 导出） | 朗读 | Apache-2.0 | 它的英文发音用到 **espeak-ng 的数据文件**（`espeak-ng-data/`，**GPL-3.0**）；中文分词用 cppjieba 的词典（`dict/`，MIT）。voice-claude 的仓库和发布物都不含这些文件：安装脚本和启动器从原发布地址下载到用户电脑 |
 
 下载来源（`scripts/download_models.py` 自动选能连上的）：sherpa-onnx 的 GitHub 发布页（github.com/k2-fsa/sherpa-onnx/releases）；或者 Hugging Face 上 sherpa-onnx 维护者的同一批文件（huggingface.co/csukuangfj/…），直接下载或经第三方镜像 hf-mirror.com。Python 包来自 PyPI 或清华镜像（pypi.tuna.tsinghua.edu.cn）。`install.bat` 不逐个询问许可证；单独运行 `scripts/download_models.py`（不带 `--yes`）会先列出它们。
 
@@ -37,7 +37,7 @@ voice-claude 是独立的开源项目，与 Anthropic、OpenAI 没有关联，�
 
 | 包 | 用途 | 许可证 |
 |---|---|---|
-| sherpa-onnx | 本机语音识别 / VAD / 朗读的运行库 | Apache-2.0。它的 Windows 安装包里**静态编译了 espeak-ng（GPL-3.0 或更高）**，并带着 ONNX Runtime（MIT）。它只是 pip 依赖、不随 voice-claude 分发；如果你要把 voice-claude 打成独立安装包（把依赖打进去），GPL 这部分需要单独考虑 |
+| sherpa-onnx | 本机语音识别 / VAD / 朗读的运行库 | Apache-2.0。它的 Windows 安装包里**静态编译了 espeak-ng（GPL-3.0 或更高）**，并带着 ONNX Runtime（MIT）。源码仓库只把它列为 pip 依赖；启动器用的**运行环境包**（release 上的 `voice-claude-runtime-<版本>-win64.zip`）把 PyPI 上的 sherpa-onnx 安装包原样放了进去，所以那个 zip 里含 espeak-ng（GPL-3.0）的二进制和数据。voice-claude 自己的代码（MIT）不链接 espeak-ng，只经 sherpa-onnx 的 Python 接口调用；espeak-ng 的源码在 [github.com/espeak-ng/espeak-ng](https://github.com/espeak-ng/espeak-ng)，sherpa-onnx 的在 [github.com/k2-fsa/sherpa-onnx](https://github.com/k2-fsa/sherpa-onnx)，各包的许可证文本在 zip 内各自的 `*.dist-info/` 里 |
 | numpy | 音频数组 | BSD-3-Clause |
 | sounddevice | 麦克风和扬声器 | MIT |
 | mcp（Model Context Protocol Python SDK） | 我们的工具服务器 | MIT |

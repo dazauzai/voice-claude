@@ -194,6 +194,19 @@ class ApplyTests(unittest.TestCase):
         self.assertEqual((self.root / "README.md").read_text("utf-8"), "# old\n")
         self.assertTrue((self.root / "voiceclaude" / "old_module.py").exists())
 
+    def test_the_way_back_without_knowing_the_backup(self):
+        """The settings button, the phrase and update(mode="undo") all go through undo_latest()."""
+        with mock.patch.object(update, "update_dir", lambda: self.root / "nothing-here"):
+            self.assertIsNone(update.latest_backup())
+            with self.assertRaises(FileNotFoundError):
+                update.undo_latest(self.root)
+        staged = update.from_zip(self._zip_file(program_zip("0.4.0")))
+        update.apply(staged, self.root)
+        self.assertEqual((self.root / "README.md").read_text("utf-8"), "# v0.4.0\n")
+        self.assertEqual(update.latest_backup().name, f"backup-{update.__version__}")
+        self.assertEqual(update.undo_latest(self.root), update.__version__)
+        self.assertEqual((self.root / "README.md").read_text("utf-8"), "# old\n")
+
     def test_requirements_change_is_reported(self):
         staged = update.from_zip(self._zip_file(program_zip("0.5.0", {"requirements.txt": "numpy\nnewdep\n"})))
         r = update.apply(staged, self.root)

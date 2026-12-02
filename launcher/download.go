@@ -252,7 +252,10 @@ func (d *Downloader) fetchChecked(ctx context.Context, label string, urls []stri
 // FetchManifest: the first source that answers; the bytes are also cached next to the exe.
 func (d *Downloader) FetchManifest(ctx context.Context, urls []string, root string) (*Manifest, error) {
 	var reasons []string
-	for _, u := range urls {
+	for i, u := range urls {
+		if d.Report != nil {
+			d.Report(Progress{Source: hostOf(u), Note: fmt.Sprintf("正在找下载源（%d/%d：%s）…", i+1, len(urls), hostOf(u))})
+		}
 		if !d.Reachable(ctx, u) {
 			reasons = append(reasons, hostOf(u)+"：连不上")
 			continue

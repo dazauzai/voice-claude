@@ -13,7 +13,7 @@ from pathlib import Path
 from tkinter import ttk
 
 from . import __version__, access, audio, board_window, config, paths, personas, pet as petmod, pet_packs, standby, tts, update, usage_view, wake
-from .app_quit import STANDBY_QUIT_WORDS
+from .app_quit import STANDBY_QUIT_WORDS, ask_ok
 from .ui_access import AccessPage, describe as describe_access, describe_is_error
 from .ui_theme import COLORS, PERMISSION_NAMES, PERMISSION_WORDS, permissions_summary
 from .ui_widgets import CheckRow, NavGroup, Segmented, flat_button, header_padx, page_header, place_button, style_button
@@ -64,6 +64,27 @@ class SettingsPageMixin:
         except Exception as e:
             log.warning("update %s: %s", mode, e)
             return {"ok": False, "message": f"更新没成：{e}"}
+
+    def _undo_update(self) -> dict:
+        """Back to the version before the last update (the backup apply made); restart to take effect."""
+        try:
+            version = update.undo_latest()
+        except Exception as e:
+            log.warning("undo update: %s", e)
+            return {"ok": False, "message": f"没退回去：{e}"}
+        msg = f"退回到 {version} 了，重启 voice-claude 生效（设置 → 退出，再双击打开）"
+        self._note(f"（{msg}）")
+        return {"ok": True, "message": msg}
+
+    def _settings_undo_update(self) -> None:
+        backup = update.latest_backup()
+        if backup is None:
+            self._note("（没有可以退回的版本：还没更新过）")
+            return
+        version = backup.name[len("backup-"):]
+        if not ask_ok(self.root, "退回上一版", f"把程序文件退回到 {version}（更新前的备份）？模型和设置不动，之后要重启。"):
+            return
+        threading.Thread(target=self._undo_update, daemon=True, name="undo-update").start()
 
     def _settings_check_update(self) -> None:
         """The settings row's button: check, say, and turn the button into 更新到 X when there is one."""
@@ -540,6 +561,10 @@ class SettingsPageMixin:
         r = row(g, f"版本 {__version__}")
         self._update_button = flat_button(r, t, "检查更新", self._settings_check_update)
         place_button(self._update_button, t, side="right")
+        self._undo_button = flat_button(r, t, "退回上一版", self._settings_undo_update)
+        place_button(self._undo_button, t, side="right")
+        if update.latest_backup() is None:
+            self._undo_button.config(state="disabled")
         r = row(g, "白板")
         b = flat_button(r, t, "打开", self._open_board)
         place_button(b, t, side="right")

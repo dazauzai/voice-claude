@@ -1638,13 +1638,14 @@ class Switchboard:
         "apply": "要更新 voice-claude 吗？只换程序文件，模型和设置不动，之后要重启。",
         "download": "要下载 voice-claude 的新版吗？只下载程序文件（几 MB），现在什么都不换。",
         "from_zip": "要用这个压缩包准备 voice-claude 的新版吗？现在什么都不换，应用以后才换。",
+        "undo": "要把 voice-claude 退回到更新前的版本吗？只换程序文件，模型和设置不动，之后要重启。",
     }
 
     def _update_tool(self, line_id: str, mode: str, path: str) -> dict:
         """update: the window downloads / applies, after the user said yes (permission "update"; applying replaces the
         program's files, so 通透模式 still asks it)."""
         if mode not in self.UPDATE_QUESTIONS:
-            return {"ok": False, "message": "mode 只有 now（下载并换上）、download（只下载）、apply（换上下载好的）、from_zip（用压缩包）"}
+            return {"ok": False, "message": "mode 只有 now（下载并换上）、download（只下载）、apply（换上下载好的）、from_zip（用压缩包）、undo（退回更新前的版本）"}
         if mode == "from_zip":
             if not path:
                 return {"ok": False, "message": "from_zip 要给压缩包的路径（path）"}

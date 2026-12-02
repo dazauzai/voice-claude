@@ -241,6 +241,26 @@ def apply(staged: Path, root: Path = ROOT) -> dict:
     return {"version": version, "backup": backup, "requirements_changed": before_req != after_req}
 
 
+def latest_backup() -> Path | None:
+    """The backup apply() made last (update/backup-<version>), None before the first update."""
+    base = update_dir()
+    if not base.is_dir():
+        return None
+    backups = [p for p in base.glob("backup-*") if (p / "voiceclaude" / "__init__.py").is_file()]
+    if not backups:
+        return None
+    return max(backups, key=lambda p: (parse_version(p.name[len("backup-"):]), p.stat().st_mtime))
+
+
+def undo_latest(root: Path = ROOT) -> str:
+    """Put the last backup back; the version it holds. Raises when there is nothing to go back to."""
+    backup = latest_backup()
+    if backup is None:
+        raise FileNotFoundError("没有可以退回的版本：还没更新过，或备份已删除")
+    undo(backup, root)
+    return backup.name[len("backup-"):]
+
+
 def undo(backup: Path, root: Path = ROOT) -> None:
     """Put the backup back (the version from before apply)."""
     for name in PROGRAM:

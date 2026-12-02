@@ -189,6 +189,21 @@ func TestUnpackStripsTheTopFolderAndSwapsFolders(t *testing.T) {
 	}
 }
 
+func TestDiskSpaceIsCheckedBeforeTheFirstByte(t *testing.T) {
+	todo := []*Item{{Name: "program", Kind: KindZip, Size: 10 << 20}, {Name: "models", Kind: KindFiles, Size: 600 << 20}}
+	if got := NeededBytes(todo); got != 2*(10<<20)+600<<20+64<<20 {
+		t.Fatalf("needed = %d", got)
+	}
+	if err := CheckDiskSpace(t.TempDir(), todo); err != nil {
+		t.Fatalf("a 700 MB plan on this disk: %v", err)
+	}
+	huge := []*Item{{Name: "x", Kind: KindFiles, Size: 1 << 50}}
+	err := CheckDiskSpace(t.TempDir(), huge)
+	if err == nil || !strings.Contains(err.Error(), "磁盘空间不够") {
+		t.Fatalf("a petabyte should not fit: %v", err)
+	}
+}
+
 func TestConsoleRunAgainstALocalManifest(t *testing.T) {
 	// a whole run: a manifest on a local server, a program zip and a runtime zip, no launch
 	dir := t.TempDir()

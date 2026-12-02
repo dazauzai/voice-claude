@@ -69,7 +69,9 @@ English: [guide.en.md](guide.en.md)
 
 ## 安装
 
-需要 Windows 10/11、Python 3.11 以上，和约 1.2 GB 磁盘空间（另装 LiteLLM 再加约 550 MB）。安装 Python 时勾选 "Add python.exe to PATH"（[官网](https://www.python.org/downloads/windows/)，国内可用[镜像](https://registry.npmmirror.com/binary.html?path=python/)）。
+**用启动器（推荐）**：从 [最新 release](https://github.com/dazauzai/voice-claude/releases/latest) 下载 `voice-claude.exe`，放进一个新建的空文件夹双击。它把程序、Python 运行环境、语音模型和唤醒词模型（合计约 870 MB）下载到那个文件夹，逐项校验、解包，然后拉起程序；以后双击它就是启动，启动时顺手查更新。连不上 GitHub 时自动改走加速代理（ghfast、gh-proxy、jsDelivr、hf-mirror）。第一次运行 Windows 会弹「已保护你的电脑」，点「更多信息」→「仍要运行」（启动器没有代码签名）。中途断了再双击一次，下载好的部分不重下。装出来的文件夹里没有 `.venv`，`install.bat` 不适用；要修复就再双击 `voice-claude.exe`。不需要装 Python。
+
+**手动装**：需要 Windows 10/11、Python 3.11 以上，和约 1.2 GB 磁盘空间（另装 LiteLLM 再加约 550 MB）。安装 Python 时勾选 "Add python.exe to PATH"（[官网](https://www.python.org/downloads/windows/)，国内可用[镜像](https://registry.npmmirror.com/binary.html?path=python/)）。
 
 然后双击 `install.bat`（Windows 默认隐藏扩展名，它可能显示为 "install"，类型是"Windows 批处理文件"）。它依次：
 
@@ -224,7 +226,7 @@ scripts/     安装、下载模型、自检、前台假后台、截图
 
 ## 卸载
 
-删掉程序文件夹（里面有 `.venv` 和 `models`）和 `~/.voice-claude`。如果后台服务曾经经任务计划程序启动，再运行 `schtasks /delete /tn voice-claude-daemon /f`。
+删掉程序文件夹（启动器装的：exe 所在的整个文件夹；手动装的：里面有 `.venv` 和 `models`）和 `~/.voice-claude`。开过「开机自动进入值守」的，先在 设置 → 唤醒词 里关掉，或删掉「启动」文件夹（Win+R 输入 `shell:startup`）里的 `voice-claude 值守.lnk`。如果后台服务曾经经任务计划程序启动，再运行 `schtasks /delete /tn voice-claude-daemon /f`。
 
 ## 白板
 
@@ -282,6 +284,8 @@ scripts/     安装、下载模型、自检、前台假后台、截图
 ## 更新
 
 设置 → 高级 → 检查更新，有新版就点「更新到 X」；口头说"检查更新""更新一下"也行（动手前会问你一次）。只换程序文件（几 MB）：`.venv`、模型和你的设置不动，换之前整份备份到 `~/.voice-claude/update/backup-<旧版本>/`，重启生效；依赖有变化时会提示先双击 install.bat。
+
+退回去：设置 → 高级 → 「退回上一版」（没更新过时是灰的），或说"退回上一版""撤销更新"；线路也能用工具 `update(mode="undo")`。它把更新前的备份放回去，同样只动程序文件，重启生效。备份只留最近一次更新的；要回到更早的版本，去 [release 页](https://github.com/dazauzai/voice-claude/releases)下载那一版的 zip，说"用这个压缩包更新"（`update(mode="from_zip", path=…)`）。
 
 来源按顺序试，哪个通用哪个：版本号问 GitHub、jsDelivr、Gitee 镜像；程序包从 GitHub、GitHub 加速代理（`[update] proxy`，默认 ghfast.top 和 gh-proxy.com，可改可留空）、Gitee 镜像（`[update] mirror = "用户名/voice-claude"`，要你自己在 Gitee 建一个同步 GitHub 的镜像仓库）。拿到的包都核对版本号，有 release 校验和就比对，对不上就不用。都走不通，把别人下好的 GitHub zip 交给它，告诉它压缩包在哪里。
 

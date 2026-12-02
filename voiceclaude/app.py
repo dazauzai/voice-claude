@@ -642,6 +642,12 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin, Attachme
             if not self.turn_open:
                 self._after_turn()
             return None
+        if key == "undo_update":  # back to the version before the last update: the window asks, then does it
+            self._line("你", text)
+            self.ui_q.put(("call", self._settings_undo_update))
+            if not self.turn_open:
+                self._after_turn()
+            return None
         if key == "attach_clipboard":  # the clipboard: a window action, said back by the window
             self._line("你", text)
             self.ui_q.put(("call", lambda: self._attach_from_clipboard(spoken=True)))

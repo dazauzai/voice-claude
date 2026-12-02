@@ -22,7 +22,9 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 
 ## Install
 
-Requirements: Windows 10/11, Python 3.11 or newer (tick "Add python.exe to PATH" when installing it), and about 1.2 GB of disk space (LiteLLM adds about 550 MB).
+**With the launcher (recommended)**: download `voice-claude.exe` from the [latest release](https://github.com/dazauzai/voice-claude/releases/latest), put it in a new empty folder and double-click it. It downloads the program, a Python runtime, the speech models and the wake-word model (about 870 MB in all) into that folder, checks and unpacks each, then starts the program; later double-clicks start it and check for updates. When GitHub is out of reach it switches to relays (ghfast, gh-proxy, jsDelivr, hf-mirror). The first run shows Windows' "protected your PC" screen: click "More info" → "Run anyway" (the launcher is not code-signed). If it stops halfway, double-click again; finished downloads are kept. A folder installed this way has no `.venv`, so `install.bat` does not apply; to repair it, double-click `voice-claude.exe` again. No Python install needed.
+
+**By hand**: Windows 10/11, Python 3.11 or newer (tick "Add python.exe to PATH" when installing it), and about 1.2 GB of disk space (LiteLLM adds about 550 MB).
 
 Then double-click `install.bat` (Windows hides extensions, so it may show as "install", type "Windows Batch File"). It creates `.venv`, installs the packages, installs the Claude Code engine when the official Claude Code is not there (`claude-agent-sdk`, about 130 MB, a bundled copy of Claude Code that also runs DeepSeek and Kimi), downloads the speech models (about 640 MB: SenseVoice, Silero VAD, Kokoro; licenses in [NOTICE.md](../NOTICE.md)), and asks whether to add LiteLLM (about 550 MB; needed only for an OpenAI API key, not for the ChatGPT plan; later: `install.bat --with-gpt`). It picks download sources that answer: PyPI or the Tsinghua mirror, GitHub or hf-mirror.com (`--mirror` forces the mirrors). Run it again after a failure; finished steps are skipped.
 
@@ -171,6 +173,8 @@ A persona is a name, a reading engine and voice, a speaking style and a speed, k
 
 Settings → 高级 → 检查更新, then 「更新到 X」 when there is a newer version; saying "检查更新" / "更新一下" works too (it asks once before changing anything). Only the program files change (a few MB): `.venv`, the models and your settings stay, the old files are backed up to `~/.voice-claude/update/backup-<old version>/` first, and a restart makes it take effect; when the requirements changed it tells you to run install.bat first.
 
+Going back: Settings → 高级 → 「退回上一版」 (greyed out until the first update), or say "退回上一版" / "撤销更新"; a line can call `update(mode="undo")`. It puts the backup from before the last update back, again program files only, restart to take effect. Only the last update's backup is kept; for an older version download its zip from the [releases page](https://github.com/dazauzai/voice-claude/releases) and say "用这个压缩包更新" (`update(mode="from_zip", path=…)`).
+
 Sources are tried in order and the first that answers wins: the version from GitHub, jsDelivr or a Gitee mirror; the zip from GitHub, a GitHub relay (`[update] proxy`, by default ghfast.top and gh-proxy.com, editable or empty) or the Gitee mirror (`[update] mirror = "user/voice-claude"`, a mirror repository you create on Gitee yourself, synced from GitHub). Every zip is checked for the version number, and against the release checksum when there is one. Failing all of that, give it a GitHub zip someone downloaded and tell it where the file is.
 
 ## Licenses
@@ -181,7 +185,7 @@ This project was written with heavy use of Claude Code.
 
 ## Uninstall
 
-Delete the program folder (it holds `.venv` and `models`) and `~/.voice-claude`. If the background service was ever started through the Task Scheduler, also run `schtasks /delete /tn voice-claude-daemon /f`.
+Delete the program folder (launcher install: the whole folder the exe sits in; manual install: it holds `.venv` and `models`) and `~/.voice-claude`. If you turned on 开机自动进入值守 (standby at login), turn it off under Settings → 唤醒词 first, or delete `voice-claude 值守.lnk` from the Startup folder (Win+R, `shell:startup`). If the background service was ever started through the Task Scheduler, also run `schtasks /delete /tn voice-claude-daemon /f`.
 
 ## Documentation
 

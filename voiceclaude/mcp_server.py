@@ -127,7 +127,7 @@ def check_update() -> str:
 @server.tool()
 def update(mode: str = "now", path: str = "") -> str:
     """更新 voice-claude 本身：只换程序文件，模型、设置和对话都不动。mode："now" 下载并换上最新版（最常用）；"download" 只下载准备好，
-    什么都不换；"apply" 把下载好的换上；"from_zip" 用用户自己带来的压缩包，path 是它的路径（只准备，之后再 apply）。
+    什么都不换；"apply" 把下载好的换上；"from_zip" 用用户自己带来的压缩包，path 是它的路径（只准备，之后再 apply）；"undo" 退回到上次更新前的版本（用更新时留的备份）。
     会自动向用户口头申请，你不用先问。换上以后要重启 voice-claude 才生效，把这一点告诉用户。先用 check_update 看有没有新版。"""
     return call("update", mode=mode, path=path)
 
