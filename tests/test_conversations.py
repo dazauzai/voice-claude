@@ -36,8 +36,8 @@ class Scripted:
         self.line.on_session("ready", {"session_id": self.resume or "s-" + self.line.id})
 
     def send(self, text):
-        self.sent.append(text)
         self.turn_active = True
+        self.sent.append(text)
 
     def answers(self, text, status="ok"):
         self.line.on_session("text", text)

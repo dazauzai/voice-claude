@@ -44,8 +44,8 @@ class SlowToStop:
         self.line.on_session("ready", {"session_id": "s"})
 
     def send(self, text):
-        self.sent.append(text)
         self.turn_active = True
+        self.sent.append(text)
 
     def interrupt(self):
         threading.Timer(0.2, self.ends, args=("说到一半", "interrupted")).start()
@@ -110,6 +110,28 @@ class OneAfterAnotherTests(unittest.TestCase):
         said.join(5)
         self.assertEqual((self.line.session.sent[-1], self.line.state, self.line.quiet), ("二", WORKING, False))
         self.assertEqual(self.dones(), [("t1", "ok", False), ("t1", "ok", True)])
+
+    def test_stopped_while_it_waits_for_the_last_turn(self):
+        self.line.say("一", "t1")
+        self.line.session.interrupt = lambda: None  # this one takes its time
+        why = []
+
+        def say():
+            try:
+                self.line.say("二", "t2")
+            except RuntimeError as e:
+                why.append(str(e))
+        said = threading.Thread(target=say)
+        said.start()
+        time.sleep(0.05)
+        self.line.interrupt()
+        said.join(5)
+        self.assertEqual((why, self.line.session.sent, [e["turn"] for e in self.line.turn_log]), (["停了，这句没有发出去"], ["一"], ["t1"]))
+        self.assertTrue(self.line.in_turn)  # the first one still is
+        self.line.session.ends("")
+        self.assertFalse(self.line.in_turn)
+        self.line.say("三", "t3")
+        self.assertEqual(self.line.session.sent, ["一", "三"])
 
     def test_a_turn_that_never_ends_does_not_hold_the_next_sentence_for_good(self):
         self.line.END_WAIT = 0.05

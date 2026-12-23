@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import shutil
 import sys
 import threading
@@ -785,7 +786,8 @@ class Switchboard:
         self._emit_line(line)
 
     def _emit_line(self, line: Line) -> None:
-        self.emit("line", {"line": line.id, "name": line.name, "kind": line.kind, "state": line.state,
+        self.emit("line", {"line": line.id, "name": line.name, "kind": line.kind, "state": line.state, "busy": line.in_turn,
+                           "turn": self._turn_now(line) if line.in_turn and not line.quiet else "",
                            "active": line.id == self.active_id, "unread": len(line.unread()), "provider": line.provider,
                            "engine": line.engine})
 
@@ -1184,7 +1186,9 @@ class Switchboard:
 
     # ---------- talking ----------
 
-    def say(self, line_id: str, text: str) -> dict:
+    def say(self, line_id: str, text: str, turn: str = "") -> dict:
+        """Send the user's words to a line. turn: the id the front end gave this message, so that it can tell its events
+        from an older turn's; the reply has the id it got (a new one when none was given, or that one is taken)."""
         line = self.lines.get(line_id)
         if line is not None and line.state == DEAD and line.session is not None and not self.stopping:
             why = self._reconnect(line)  # its process went away: the next words bring it back
@@ -1198,10 +1202,12 @@ class Switchboard:
             return {"ok": False, "message": "正在撤回，稍等。"}
         if line.kind == MANAGER:
             self._manager_log("你", text)
-        turn = "t" + uuid.uuid4().hex[:10]  # this user message on this line, for rewinding to it
+        if not re.fullmatch(r"\w[\w-]{0,39}", turn, re.ASCII) or line.store.get_turn(turn) is not None:
+            turn = "t" + uuid.uuid4().hex[:10]  # this user message on this line, for rewinding to it
         try:
             line.say(text, turn)
         except RuntimeError as e:
+            self._emit_line(line)  # not busy any more, if this sentence was all it still had to do
             return {"ok": False, "message": str(e)}
         self.turn_started[line_id] = time.time()
         self._emit_line(line)
@@ -2344,7 +2350,8 @@ class Switchboard:
             self._on_gated_result(line_id, data)
             return
         if kind == "writing":  # a long tool call still being written: shown so nobody stops it thinking nothing happens
-            self.emit("writing", {"line": line_id, **{k: data.get(k) for k in ("tool", "chars", "seconds", "done")}})
+            self.emit("writing", {"line": line_id, "turn": self._turn_now(line),
+                                  **{k: data.get(k) for k in ("tool", "chars", "seconds", "done")}})
             return
         if kind == "usage":
             turn_tokens = data.get("tokens") or {}
@@ -2384,7 +2391,7 @@ class Switchboard:
                 return
             if data.get("busy"):
                 # the turn the window is waiting on will never finish: end it, or it stays on 思考中
-                self.emit("done", {"line": line_id, "status": "error", "last": "程序退出了"})
+                self.emit("done", {"line": line_id, "turn": self._turn_now(line), "status": "error", "last": "程序退出了"})
             self.emit("notice", {"text": f"{line.name}的程序退出了，下次说话时会重新连接。"})
             self._emit_line(line)
 

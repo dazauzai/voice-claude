@@ -65,7 +65,7 @@ class TypeBoxTests(unittest.TestCase):
     def test_typed_text_starts_a_turn(self):
         self.assertEqual(self.type_and_enter("帮我看一下 README"), "break")
         self.assertTrue(self.wait_for(lambda: self.app.client.say.called))
-        self.app.client.say.assert_called_with("p-1", "帮我看一下 README")
+        self.app.client.say.assert_called_with("p-1", "帮我看一下 README", mock.ANY)
         self.assertEqual(self.app.typebox.value(), "")  # taken: the box is empty again
         self.assertTrue(self.app.turn_open)
         self.pump()
@@ -231,15 +231,13 @@ class TypeBoxTests(unittest.TestCase):
     def test_a_late_failure_leaves_a_newer_turn_open(self):
         a = self.app
         with a.lock:
-            a._begin_turn()
-        old = a._turn_seq
-        with a.lock:
-            a._begin_turn()  # you said it again while the first send was still waiting
-        a._say_failed("（Codex 重新启动过，这句没有发出去）", "这句没有发出去", old)
+            old = a._begin_turn(["继续"])
+            a._begin_turn(["继续"])  # you said it again while the first send was still waiting
+        a._say_failed(old, "没发出去：timed out", "这句没有发出去")
         self.assertTrue(a.turn_open)
         self.assertNotIn(mock.call("这句没有发出去"), a.speaker.say.call_args_list)  # what you said since did go out
         self.pump()
-        self.assertIn("前面那句没有发出去", self.transcript())
+        self.assertIn("（前面那句没有发出去：timed out）", self.transcript())
 
     def test_a_composition_given_up_while_the_card_is_up_counts_as_clearing(self):
         box = self.app.typebox
@@ -303,14 +301,14 @@ class TypeBoxTests(unittest.TestCase):
         a._resolve_approval(True)
         t.join(15)
         self.assertTrue(self.wait_for(lambda: a.client.say.called))
-        a.client.say.assert_called_with("p-1", "改成用迭代")
+        a.client.say.assert_called_with("p-1", "改成用迭代", mock.ANY)
 
     def test_a_new_sentence_goes_after_what_still_waits(self):
         a = self.app
         a.queued = ["改成用迭代"]  # left over from a rewind
         self.type_and_enter("再加个测试")
         self.assertTrue(self.wait_for(lambda: a.client.say.called))
-        a.client.say.assert_called_with("p-1", "改成用迭代\n再加个测试")
+        a.client.say.assert_called_with("p-1", "改成用迭代\n再加个测试", mock.ANY)
 
     def test_send_now_waits_for_a_rewind(self):
         a = self.app
@@ -329,7 +327,7 @@ class TypeBoxTests(unittest.TestCase):
         self.assertFalse(a.client.say.called)
         a._rewound_here({"ok": True, "message": "", "text": "打开记事本"}, "打开记事本")
         self.assertTrue(self.wait_for(lambda: a.client.say.called))
-        a.client.say.assert_called_with("p-1", "打开画图")
+        a.client.say.assert_called_with("p-1", "打开画图", mock.ANY)
         self.assertEqual(a.typebox.value(), "")  # the old sentence does not come back over what you said meanwhile
 
     def test_a_typed_answer_to_a_question_is_the_whole_sentence(self):

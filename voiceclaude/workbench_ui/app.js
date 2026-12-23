@@ -84,7 +84,7 @@ const MD = {
     while (i < lines.length) {
       const from = i, l = lines[i];
       if (!l.trim()) { i++; continue; }
-      let m = l.match(/^ {0,3}(`{3,}|~{3,})\s*([^`]*)$/);
+      let m = l.match(/^ {0,3}(`{3,}|~{3,})(?!~)([^`]*)$/);
       if (m) {
         const close = new RegExp('^\\s{0,3}' + m[1][0] + '{' + m[1].length + ',}\\s*$');
         i++;
@@ -95,9 +95,16 @@ const MD = {
         add(from, () => MD.code(body.join('\n'), lang));
         continue;
       }
-      m = l.match(/^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
-      if (m) { i++; add(from, () => el('h' + Math.min(4, m[1].length), {}, MD.inline(m[2]))); continue; }
-      if (/^ {0,3}([-*_])( *\1){2,}\s*$/.test(l)) { i++; add(from, () => el('hr')); continue; }
+      m = l.match(/^ {0,3}(#{1,6})\s+(.*)$/s);
+      if (m) {
+        i++;
+        let words = m[2].trimEnd(), end = words.length;
+        while (end && words[end - 1] === '#') end--;
+        if (!end || /\s/.test(words[end - 1])) words = words.slice(0, end).trimEnd(); // the closing #s, not those of C#
+        add(from, () => el('h' + Math.min(4, m[1].length), {}, MD.inline(words)));
+        continue;
+      }
+      if (MD.RULE.test(l)) { i++; add(from, () => el('hr')); continue; }
       if (/^ {0,3}>/.test(l)) {
         const body = [];
         while (i < lines.length && lines[i].trim() && (/^ {0,3}>/.test(lines[i]) || !MD.starts(lines[i]))) body.push(lines[i++].replace(/^ {0,3}> ?/, ''));
@@ -111,7 +118,7 @@ const MD = {
         add(from, () => MD.list(body));
         continue;
       }
-      if (l.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1]) && MD.isTable(l, lines[i + 1])) {
+      if (l.includes('|') && i + 1 < lines.length && MD.isTable(l, lines[i + 1])) {
         const head = MD.cells(l), align = MD.cells(lines[i + 1]).map((c) => (/^:.*:$/.test(c) ? 'center' : /:$/.test(c) ? 'right' : ''));
         i += 2;
         const rows = [];
@@ -130,10 +137,20 @@ const MD = {
     return out;
   },
   ITEM: /^(\s*)([-*+]|\d{1,9}[.)、])\s+(?=\S)/,
-  starts: (l) => /^ {0,3}(#{1,6}\s|>|`{3,}|~{3,})/.test(l) || MD.ITEM.test(l),
-  nodes: (text) => MD.blocks(text).map((b) => b.make()),
+  RULE: /^ {0,3}([-*_])( *\1){2,}\s*$/,
+  starts: (l) => /^ {0,3}(#{1,6}\s|>|`{3,}|~{3,})/.test(l) || MD.ITEM.test(l) || MD.RULE.test(l),
+  deep: 0, // what is nested deeper than anybody reads is shown as it is written
+  within(text, make) {
+    if (MD.deep > 24) return [text];
+    MD.deep++;
+    try { return make(); } finally { MD.deep--; }
+  },
+  nodes: (text) => MD.within(text, () => MD.blocks(text).map((b) => b.make())),
   /** The line under a table's head may have a column too many or too few: models miscount. */
-  isTable: (head, under) => { const h = MD.cells(head).length, u = MD.cells(under).length; return h === u || h > 1 && u > 1; },
+  isTable(head, under) {
+    const h = MD.cells(head).length, u = under.includes('-') ? MD.cells(under) : [];
+    return u.length > 0 && u.every((c) => /^:?-+:?$/.test(c)) && (h === u.length || h > 1 && u.length > 1);
+  },
   cells(l) {
     return l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
   },
@@ -151,7 +168,7 @@ const MD = {
     if (ordered) box.start = parseInt(first[2], 10) || 1;
     for (const [head, ...rest] of items) {
       const li = el('li');
-      const task = head.match(/^\[([ xX])\]\s+(.*)$/);
+      const task = head.match(/^\[([ xX])\]\s+(.*)$/s);
       if (task) { li.className = 'task'; li.append(el('input', { type: 'checkbox', disabled: true, checked: task[1] !== ' ' }), ' '); }
       li.append(...MD.inline(task ? task[2] : head));
       const pad = Math.min(...rest.filter((r) => r.trim()).map((r) => r.match(/^\s*/)[0].length), 99);
@@ -167,10 +184,11 @@ const MD = {
     return el('div.block', {}, el('div.block-head', {}, el('span', {}, lang || '代码'), copy), el('pre', {}, el('code', {}, text)));
   },
   INLINE: new RegExp([
-    '(?<esc>\\\\[\\\\`*_~\\[\\]()#+\\-.!|>])', '(?<tick>`+)(?<code>.+?)(?<!`)\\k<tick>(?!`)', '\\*\\*(?<bold>(?=\\S).+?\\S?)\\*\\*(?!\\*)', '(?<![\\w])__(?<bold2>(?=\\S).+?)__(?![\\w])',
+    '(?<esc>\\\\[\\\\`*_~\\[\\]()#+\\-.!|>])', '(?<!`)(?<tick>`+)(?!`)(?<code>.+?)(?<!`)\\k<tick>(?!`)', '\\*\\*(?<bold>(?=\\S).+?\\S?)\\*\\*(?!\\*)', '(?<![\\w])__(?<bold2>(?=\\S).+?)__(?![\\w])',
     '~~(?<del>(?=\\S).+?)~~', '\\*(?<it>[^\\s*](?:[^*]*[^\\s*])?)\\*', '(?<![\\w])_(?<it2>[^\\s_](?:[^_]*[^\\s_])?)_(?![\\w])',
     '!?\\[(?<label>[^\\[\\]]*)\\]\\((?<href>[^\\s()]*(?:\\([^\\s()]*\\)[^\\s()]*)*)(?:\\s+"[^"]*")?\\)', '(?<url>https?://[^\\s<>"\'`，。；：、！？（）【】「」《》]+)'].join('|'), 'u'),
-  inline(text) {
+  inline: (text) => MD.within(text, () => MD.spans(text)),
+  spans(text) {
     const out = [];
     while (text) {
       const m = text.match(MD.INLINE);
@@ -324,6 +342,7 @@ class Turn {
     this.parts = [];
     this.running = running;
     this.rolledBack = !!rec.rolled_back;
+    this.old = !!rec.old; // put away because the conversation got long: read only
     this.body = el('div.body');
     this.tail = el('div');
     this.used = el('span.used');
@@ -351,7 +370,7 @@ class Turn {
     }
     if (at < text.length) t.write(at, text.slice(at).join(''));
     changes(() => true);  // kept before calls were noted with them
-    if (!t.running) t.end(rec.status);
+    if (!t.running) t.end(rec.status, rec.message);
     t.flush();
     return t;
   }
@@ -429,7 +448,8 @@ class Turn {
       const busy = [...this.steps.values()].some((s) => !s.over);
       if (this.writing) kids.push(el('div.wait', {}, el('i'), this.writing));
       else if (!busy && !(this.parts.length && this.parts[this.parts.length - 1].md)) kids.push(el('div.wait', {}, el('i'), '思考中…'));
-    } else if (this.status === 'failed') kids.push(el('div.bad', {}, this.message || '没发出去', ' ', el('button.act', { onclick: () => { setBox(this.said); this.drop(); } }, '改了再发')));
+    } else if (this.status === 'failed') kids.push(el('div.bad', {}, this.message || '没发出去', ' ', el('button.act', { onclick: () => this.again() }, '改了再发'),
+      el('button.act', { onclick: () => { api('unsent/take', { line: S.active, turn: this.id, drop: true }); this.drop(); } }, '去掉')));
     else if (this.status === 'interrupted') kids.push(el('div.cutoff', {}, '停了'));
     else if (this.status === 'error') kids.push(el('div.bad', {}, this.message || '出错了，没有答完'));
     else if (!this.text.length && !this.steps.size) kids.push(el('div.cutoff', {}, '没有回答'));
@@ -439,16 +459,22 @@ class Turn {
       const b = el('button.act', { onclick: () => copyText(this.text.join(''), b) }, svg('copy'), '复制');
       acts.push(b);
     }
-    if (!this.running && this.hasDiffs) {
+    if (!this.running && this.hasDiffs && !this.old) {
       acts.push(this.rolledBack ? el('span.used', {}, '文件已改回') : el('button.act', { onclick: () => this.rollBack() }, svg('back'), '改回文件'));
     }
     this.acts.replaceChildren(...acts, this.used);
-    this.saidActs.replaceChildren(...(this.running || this.status === 'failed' || !this.id ? [] : [
+    this.saidActs.replaceChildren(...(this.running || this.status === 'failed' || !this.id || this.old ? [] : [
       el('button.act', { title: '从这一句起撤回，文字回到输入框', onclick: () => this.rewind() }, svg('back'), '撤回重说')]));
   }
   drop() { S.turns = S.turns.filter((t) => t !== this); this.el.remove(); drawHello(); }
+  /** 改了再发: the words go back into the box, their files above it. */
+  async again() {
+    const r = await api('unsent/take', { line: S.active, turn: this.id });
+    setBox(r.ok ? r.text : this.said);
+    this.drop();
+  }
   async rewind() {
-    const after = S.turns.length - 1 - S.turns.indexOf(this);
+    const after = S.turns.slice(S.turns.indexOf(this) + 1).filter((t) => t.status !== 'failed').length;
     const a = await ask({ title: '撤回重说', text: after > 0 ? `这一句和后面 ${after} 轮都会撤回。` : '这一句和它的回答会撤回。', buttons: [['no', '取消'], ['yes', '撤回']] });
     if (a && a.button === 'yes') act('rewind', { line: S.active, turn: this.id, text: this.said });
   }
@@ -515,11 +541,13 @@ function showHistory(h) {
   S.historySeq = h ? h.seq || 0 : 0;
   S.active = h ? h.line : S.active;
   feed.replaceChildren();
+  if (h && h.earlier) feed.append(el('button.earlier', { onclick: (e) => showEarlier(h.line, e.currentTarget) }, `前面还有 ${h.earlier} 轮`));
   for (const rec of (h && h.turns) || []) {
     const t = Turn.stored(rec);
     S.turns.push(t);
     feed.append(t.el);
   }
+  for (const [name, d] of h ? recent : []) if (d.line === h.line && d.seq > S.historySeq) ON[name](d); // came while it was on its way
   feed.append(...said);
   S.chat = (h && h.chat) || null;
   drawHello();
@@ -527,6 +555,15 @@ function showHistory(h) {
   drawChats();
   toEnd();
   $('toEnd').hidden = true;
+}
+/** The turns of a long conversation that are kept apart. */
+async function showEarlier(line, button) {
+  const h = await api(`history?line=${encodeURIComponent(line)}&earlier=1`);
+  if (!h.ok) toast(h.message || '没有读到');
+  if (!h.ok || !button.isConnected) return;
+  const tallBefore = wrap.scrollHeight;
+  button.replaceWith(...h.turns.map((rec) => Turn.stored({ ...rec, old: true }).el));
+  wrap.scrollTop += wrap.scrollHeight - tallBefore; // what you were looking at stays where it was
 }
 /** What the window says itself: after the last answer, and over the page too when that is out of sight. */
 function aside(node, words) {
@@ -550,40 +587,28 @@ function reloadHistory(line) { // several reasons at once: one request
 }
 /** The turn an event belongs to; a turn this page has not seen begin is fetched. */
 function turnFor(d) {
-  let t = d.turn ? S.turns.find((x) => x.id === d.turn) : S.turns[S.turns.length - 1];
-  if (!t && d.turn) {
-    t = S.turns.find((x) => !x.id && x.running);
-    if (t) t.id = d.turn;
-  }
+  const t = d.turn ? S.turns.find((x) => x.id === d.turn) : S.turns[S.turns.length - 1];
   if (!t) reloadHistory(d.line);
   return t;
 }
 
 const ON = {
   turn_start(d) {
+    if (S.turns.some((x) => x.id === d.turn)) return;
     S.turns.filter((x) => x.running).forEach((x) => x.end('interrupted')); // stopped, and you said the next thing before its end came
-    const t = new Turn({ user: d.parts.join('\n'), files: d.files }, true);
+    const t = new Turn({ id: d.turn, user: d.parts.join('\n'), files: d.files }, true);
     S.turns.push(t);
     feed.append(t.el);
     drawHello();
     toEnd();
   },
-  turn_id(d) {
-    const t = S.turns.find((x) => x.id === d.turn) || S.turns.find((x) => !x.id && x.running);
-    if (t) t.id = d.turn;
-    else reloadHistory(d.line);
-  },
-  turn_failed(d) {
-    const t = [...S.turns].reverse().find((x) => x.running && (!x.id || x.said === d.text));
-    if (t) t.end('failed', d.message);
-    else toast(d.message);
-  },
+  turn_failed(d) { const t = turnFor(d); if (t) t.end('failed', d.message); },
   text(d) { const t = turnFor(d); if (t) { t.writing = ''; if (!t.write(d.at, d.text || '')) reloadHistory(d.line); } },
   tool(d) { if (d.action !== undefined) return; const t = turnFor(d); if (t) { t.writing = ''; t.step({ id: d.id, name: d.name, input: d.input }); t.drawTail(); } },
   tool_result(d) { const t = turnFor(d); if (t) { t.step({ id: d.id, name: d.name, input: d.input, output: d.output, ok: d.ok !== false, duration_ms: d.duration_ms }); t.drawTail(); } },
   diff(d) { const t = turnFor(d); if (t) t.diff(d); },
   writing(d) {
-    const t = S.turns[S.turns.length - 1];
+    const t = S.turns.find((x) => x.id === d.turn);
     if (!t || !t.running) return;
     t.writing = d.done ? '' : `正在写：${toolWords(d.tool || '').name}，${d.chars || 0} 字`;
     t.drawTail();
@@ -797,7 +822,7 @@ function drawVoice() {
   $('level').hidden = !lit;
   const q = $('queue');
   q.hidden = !(v.queue || []).length;
-  q.replaceChildren(...(v.queue || []).map((t) => el('div.queued', {}, el('em', {}, '排队'), el('span', { title: t }, t), iconBtn('pen', '拿回来改', async () => { const r = await act('queue/drop', { text: t }); if (r.ok) setBox(r.text); }),
+  q.replaceChildren(...(v.queue || []).map((t) => el('div.queued', {}, el('em', {}, '排队'), el('span', { title: t }, t), iconBtn('pen', '拿回来改', async () => { const r = await act('queue/drop', { text: t, back: true }); if (r.ok) setBox(r.text); }),
     iconBtn('x', '不发了', () => act('queue/drop', { text: t })))));
   gone(v.gone ? `后台服务断开了：${v.gone}` : '');
   drawSend();
@@ -1024,10 +1049,18 @@ const tight = () => document.documentElement.classList.contains('tight'); // the
 const showList = (on) => $('app').classList.toggle(tight() ? 'peek' : 'folded', on === undefined ? undefined : tight() ? on : !on);
 
 // ---------- events ----------
+const OF_TURNS = new Set(['turn_start', 'turn_failed', 'text', 'writing', 'tool', 'tool_result', 'diff', 'done', 'usage']);
+let recent = []; // the latest of these: a history that is just on its way may be older than they are
 function onEvent(name, d) {
   if (!S.loaded) { early.push([name, d]); return; }
   if (name in ON) {
-    if (d.line && d.line !== S.active) return; // it is in that conversation's history when you open it
+    if (OF_TURNS.has(name)) recent.push([name, d]);
+    if (recent.length > 6000) recent = recent.slice(-3000);
+    if (d.line && d.line !== S.active) { // it is in that conversation's history when you open it
+      const c = name === 'turn_failed' && S.chats.find((x) => x.line === d.line);
+      if (c) toast(`「${c.title}」有一句没发出去：${d.message}`);
+      return;
+    }
     if (d.seq <= S.historySeq && name !== 'note') return;
     grow(() => ON[name](d));
     return;
@@ -1044,7 +1077,7 @@ function onEvent(name, d) {
       break;
     case 'providers': S.providers = d; drawTop(); drawHello(); if (S.page === 'access') pageAccess(); break;
     case 'ask': S.ask = d; S.answering = ''; drawAsk(); break;
-    case 'ask_over': if (S.ask && S.ask.id === d.id) { S.ask = null; S.answering = ''; drawAsk(); } break;
+    case 'ask_over': $('saved').textContent = ''; if (S.ask && S.ask.id === d.id) { S.ask = null; S.answering = ''; drawAsk(); } break;
     case 'dialog': serverQuestion(d); break;
     case 'dialog_over':
       if (question && question.id === d.id) question.end(null);

@@ -28,7 +28,7 @@ class RewindTests(unittest.TestCase):
         a.ready = True
         a.client = mock.Mock(connected=True, active="p-1")
         self.turns = iter(["t1", "t2", "t3"])
-        a.client.say.side_effect = lambda line, text: {"ok": True, "turn": next(self.turns)}
+        a.client.say.side_effect = lambda line, text, turn: {"ok": True, "turn": next(self.turns)}
         a.client.rewind.return_value = {"ok": True, "message": "撤回到「打开记事本」之前。", "text": "打开记事本",
                                         "files_restored": 0}
         a.client.phrase.return_value = {"ok": True, "spoken": ""}
@@ -78,7 +78,7 @@ class RewindTests(unittest.TestCase):
         self.pump()
         a._on_daemon("done", {"line": "p-1", "status": "ok"})  # the line finished: the queue goes out as one turn
         self.pump(until=lambda: a._turns)
-        a.client.say.assert_called_with("p-1", "第一件事\n第二件事\n第二行")
+        a.client.say.assert_called_with("p-1", "第一件事\n第二件事\n第二行", mock.ANY)
         self.assertEqual(self.tag_of("第一件事"), "turn:p-1:t1")
         self.assertEqual(self.tag_of("第二件事"), "turn:p-1:t1")
 

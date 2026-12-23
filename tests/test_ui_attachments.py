@@ -89,6 +89,54 @@ class AttachmentRowTests(unittest.TestCase):
         self.assertIn("附件：a.png、b.md", shown)
         self.assertNotIn(self.tmp.name, shown, "the transcript shows names, not paths")
 
+    def test_a_file_goes_with_the_sentence_it_was_given_for(self):
+        """One given to a sentence that still waits; another one, chosen after it, stays for the next."""
+        a = self.app
+        with a.lock:
+            a._begin_turn(["先做的事"])
+        a._attach(self.files[:1])
+        self.type_and_enter("看这张图")
+        self.pump()
+        self.assertEqual((a.attachments, self.chips()), ([], []))
+        a._attach(self.files[1:])
+        a._on_daemon("done", {"line": "p-1", "status": "ok"})
+        self.assertTrue(self.wait_for(lambda: a.client.say.called))
+        self.assertEqual(a.client.say.call_args[0][1], "看这张图\n" + attachments.HEADER + "\n" + self.files[0])
+        self.assertEqual(a.attachments, self.files[1:])
+
+    def test_they_wait_again_when_it_did_not_go_out(self):
+        a = self.app
+        a.client.say.return_value = {"ok": False, "message": "没有余额"}
+        a._attach(self.files)
+        self.type_and_enter("看看这两个")
+        self.assertTrue(self.wait_for(lambda: a.client.say.called and a.attachments == self.files))
+        self.pump()
+        self.assertEqual(self.chips(), ["a.png", "b.md"])
+
+    def test_what_waited_when_the_service_went_away_is_in_the_box_again(self):
+        a = self.app
+        with a.lock:
+            a._begin_turn(["先做的事"])
+        a._attach(self.files[:1])
+        for text in ("看这张图", "再看别的"):
+            self.type_and_enter(text)
+        a._on_daemon("bye", {"reason": "连接断了"})
+        self.pump()
+        self.assertEqual(a.typebox.text.get("1.0", "end").strip(), "看这张图\n再看别的")
+        self.assertEqual(self.chips(), ["a.png"])
+
+    def test_sent_now(self):
+        a = self.app
+        with a.lock:
+            a._begin_turn(["先做的事"])
+        a._attach(self.files[:1])
+        for text in ("看这张图", "再看别的"):
+            self.type_and_enter(text)
+        a._on_send_now()
+        self.assertTrue(self.wait_for(lambda: a.client.say.called))
+        a.client.interrupt.assert_called_once_with("p-1")
+        self.assertEqual(a.client.say.call_args[0][1], "看这张图\n再看别的\n" + attachments.HEADER + "\n" + self.files[0])
+
     def test_the_cross_removes_one(self):
         a = self.app
         a._attach(self.files)

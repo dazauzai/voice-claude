@@ -32,7 +32,7 @@ class FakeClient:
         self.confirmed.append(lines_confirmed)
         return self.shutdown_reply
 
-    def say(self, line, text):
+    def say(self, line, text, turn=""):
         self.said.append((line, text))
         return {"ok": True}
 

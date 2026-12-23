@@ -13,17 +13,18 @@ import secrets
 import threading
 import time
 import uuid
+from collections import deque
 from pathlib import Path
 from typing import Any
 
 from . import __version__, access, attachments, audio, board_window, config, personas, standby, testing, \
     text as textmod, tts, update, usage_view, voices, web_search, webwindow
 from .app_attachments import AttachmentsMixin
-from .app_quit import APPROVING, BUSY, IDLE, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin
+from .app_quit import APPROVING, BUSY, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin
 from .app_requests import RequestsMixin
 from .settings_ops import SettingsOps
 from .ui_theme import classify_status, key_name, status_display
-from .voice_loop import NEW_CHAT, Silence, VoiceLoop
+from .voice_loop import NEW_CHAT, Sending, Silence, VoiceLoop, outgoing
 from .workbench_server import EventBus, make_http_server
 
 log = logging.getLogger("voiceclaude.workbench")
@@ -32,6 +33,7 @@ ICON = config.ROOT / "voiceclaude" / "assets" / "voice-claude.ico"
 MANAGER = "manager"  # its line id
 LINE_EVENTS = {"text", "writing", "tool", "tool_result", "diff", "done"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
+HALF_SAID = "（没说完）"
 # what the voice side also writes as notes for the classic window; the page shows each of these in its own way
 SHOWN_OTHERWISE = ("· ", "——", "附件：", "（申请）", "（问你）", "（你说：", "（按键：", "（点了：", "（输入：", "出错：", "（撤销了排队")
 
@@ -55,9 +57,10 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self.problem = ""  # why the service could not be reached
         self.card: dict | None = None  # the request being asked (the shared quit rules look at it too)
         self.parked: dict[str, list[str]] = {}  # queued in a conversation you left: sent there when its turn ends
+        self.outbox: dict[str, list[dict]] = {}  # per conversation: messages on their way, and those that did not go out
         self.dialogs: dict[str, dict] = {}
-        self._sending = ("", "")  # (line, text) of the message on its way
-        self._taken = self._stopped = ""  # the line whose turn was joined midway / was just stopped (_take_up)
+        self._taken = ""  # the line whose turn was joined midway (_take_up)
+        self._stopped: deque[str] = deque(maxlen=50)  # ids of the turns stopped here: they are not joined again
         self._status_raw = "正在连接后台服务…"
         self._lines_snapshot: tuple = ({}, "", "")
         self._devices = ("", "")
@@ -257,9 +260,6 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         if card is not None:
             self.bus.publish("ask_over", {"id": card["id"], "answer": answer, "text": text})
 
-    def _mark_turn(self, line: str, turn: str, parts: list[str]) -> None:
-        self.bus.publish("turn_id", {"line": line, "turn": turn})
-
     def _show_transparent(self, on: bool) -> None:
         self.transparent = on
         self.bus.publish("saved")
@@ -306,10 +306,17 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             files = list(self.attachments)
         return [{"path": f, "name": Path(f).name} for f in files]
 
+    @staticmethod
+    def _waits_as(part: str) -> str:
+        """A waiting sentence as the page shows it."""
+        said, files = attachments.split(part)
+        return f"{said}（附 {'、'.join(Path(f).name for f in files)}）" if files else said
+
     def voice(self) -> dict:
         """The state the page shows around the conversation: the status words, the buttons, the queue."""
         with self.lock:
-            state, queued, busy = self.state, list(self.queued) + [f"（没说完）{t}" for t in self.held], self.turn_open
+            state, busy = self.state, self.turn_open
+            queued = [self._waits_as(q) for q in self.queued] + [HALF_SAID + t for t in self.held]
         raw = self._status_raw
         key, text = classify_status(raw), raw
         if state == BUSY and self.conversation and self.player.ducked:
@@ -403,104 +410,129 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         super()._on_daemon(kind, data)
 
     def _line_event(self, kind: str, data: dict) -> None:
-        line = str(data.get("line") or self.client.active or "")
-        self.bus.publish(kind, {**data, "line": line})
-        if kind == "done" and line != self.client.active:
-            self._send_parked(line)
+        self.bus.publish(kind, {**data, "line": str(data.get("line") or self.client.active or "")})
 
     def _on_line(self, data: dict) -> None:
         line, old = data["line"], getattr(self, "turn_line", None)
-        moved = bool(data.get("active")) and old is not None and old != line
+        moved, in_turn = bool(data.get("active")) and old is not None and old != line, False
         if moved:
             with self.lock:
+                in_turn = self.turn_open  # its line event comes after its end
                 if self.queued:  # said to the conversation you are leaving: it still goes there
                     self.parked.setdefault(old, []).extend(self.queued)
                     self.queued.clear()
         super()._on_line(data)
         if data.get("active"):
-            self._take_up(line, data.get("state") == "working")
-        if moved and (self.lines.get(old) or {}).get("state") != "working":
+            self._take_up(line, bool(data.get("busy")), str(data.get("turn") or ""))
+        elif not data.get("busy"):
+            self._send_parked(line)
+        if moved and not in_turn and not (self.lines.get(old) or {}).get("busy"):
             self._send_parked(old)
 
-    def _take_up(self, line: str, working: bool) -> None:
+    def _take_up(self, line: str, busy: bool, turn: str) -> None:
         """The conversation in front may be in a turn this window did not start (you came back to it, the whiteboard
         was handed over, the window has just opened): what you say waits for its end, and the answer is read out."""
         over = False
         with self.lock:
             waiting = self.parked.pop(line, [])
-            if working:
-                if not self.turn_open and not self._rewinding and self._stopped != line and self.state in (IDLE, LISTENING):
+            if busy:
+                if not self.turn_open and not self._rewinding and turn not in self._stopped:
                     self.splitter = textmod.SentenceSplitter()
                     self.reply = ""
-                    self.turn_open = True
-                    self._turn_seq += 1
+                    self.turn_open, self._turn_id = True, turn
                     self._taken = line
-                    self.state = BUSY
-                    self._status("思考中…")
+                    if self.approval is not None:
+                        self.approval["prev"] = BUSY  # where it goes on once the request is answered
+                    elif self.state != RECORDING:
+                        self.state = BUSY
+                        self._status("思考中…")
             else:
                 if self._taken == line and self.turn_open:  # a turn of the service's own has no done
-                    self.turn_open, self.splitter, over = False, None, True
-                self._taken = self._stopped = ""
+                    self.turn_open, self._turn_id, self.splitter, over = False, "", None, True
+                self._taken = ""
             self.queued[:0] = waiting
         if over:
             self._check_turn_finished()
-        if not working and not self._rewinding:
+        if not busy:
             self._send_queued()
 
-    def _begin_turn(self, drop_reading: bool = True) -> bool:
-        self._taken = self._stopped = ""
-        return super()._begin_turn(drop_reading)
+    def _begin_turn(self, parts: list[str] | None = None, drop_reading: bool = True) -> Sending:
+        self._taken = ""
+        return super()._begin_turn(parts, drop_reading)
 
     def _stop_turn(self, why: str) -> None:
-        if self.turn_open:
-            self._stopped = self.client.active  # its last events must not open it again
+        if self._turn_id:
+            self._stopped.append(self._turn_id)  # its last events must not open it again
         super()._stop_turn(why)
 
     def _send_parked(self, line: str) -> None:
         with self.lock:
             parts = self.parked.pop(line, [])
-        if not parts:
-            return
-
-        def go():
-            self.bus.publish("turn_start", {"line": line, "parts": parts, "files": []})
-            try:
-                r = self.client.say(line, "\n".join(parts))
-            except Exception as e:
-                r = {"ok": False, "message": str(e)}
-            if r.get("ok"):
-                self.bus.publish("turn_id", {"line": line, "turn": str(r.get("turn") or "")})
-            else:
-                self.bus.publish("turn_failed", {"line": line, "text": "\n".join(parts), "message": str(r.get("message") or "没发出去")})
-        threading.Thread(target=go, daemon=True, name="wb-parked").start()
+        if parts:
+            threading.Thread(target=self._say, args=(outgoing(line, parts),), daemon=True, name="wb-parked").start()
 
     # ---------- what you say ----------
 
-    def _route(self, text: str) -> list[str] | None:
+    def _route(self, text: str) -> Sending | None:
         waiting = len(self.queued)
-        parts = super()._route(text)
-        if parts is None and len(self.queued) <= waiting:  # an order to voice-claude itself, not a message
+        out = super()._route(text)
+        if out is None and len(self.queued) <= waiting:  # an order to voice-claude itself, not a message
             self.bus.publish("order", {"line": self.client.active, "text": text})
             if textmod.fixed_phrase(text) == "open_access":
                 self._open_access()
-        return parts
+        return out
 
-    def _say(self, text: str, parts: list[str] | None = None) -> None:
-        line = self.client.active
-        self._sending = (line, "\n".join(parts or [text]))
-        self._push_voice()
-        self.bus.publish("turn_start", {"line": line, "parts": parts or [text], "files": [f["name"] for f in self._files()]})
-        super()._say(text, parts)
-
-    def _say_failed(self, note: str, spoken: str, seq: int | None = None) -> None:
-        line, text = self._sending
-        self.bus.publish("turn_failed", {"line": line, "text": text, "message": note.strip("（）")})
+    def _say(self, out: Sending) -> None:
         with self.lock:
-            if seq is not None and seq != self._turn_seq:
-                return
-            self.speaker.say(spoken)
-            self.turn_open = False
-            self._after_turn()
+            self.outbox.setdefault(out.line, []).append({"id": out.turn, "user": out.text, "files": out.files, "status": "running", "message": "",
+                                                         "at": time.time()})
+        self._push_voice()
+        self.bus.publish("turn_start", {"line": out.line, "turn": out.turn, "parts": out.parts, "files": [Path(f).name for f in out.files]})
+        super()._say(out)
+
+    def _went_out(self, out: Sending, turn: str) -> None:
+        self._take_out(out.line, out.turn)
+        if turn != out.turn:  # the service gave it another id
+            self.bus.publish("reload", {"line": out.line})
+
+    def _say_failed(self, out: Sending, why: str, spoken: str) -> None:
+        """It stays in its conversation, to be changed and sent again."""
+        with self.lock:
+            for m in self.outbox.get(out.line, []):
+                if m["id"] == out.turn:
+                    m.update(status="failed", message=why)
+            if out.line == self.client.active:
+                self._files_back(out.files)
+            if out.turn == self._turn_id:
+                self.speaker.say(spoken)
+                self.turn_open, self._turn_id = False, ""
+                self._after_turn()
+        self.bus.publish("turn_failed", {"line": out.line, "turn": out.turn, "text": out.text, "message": why})
+
+    def _take_out(self, line: str, turn: str) -> dict | None:
+        with self.lock:
+            m = next((m for m in self.outbox.get(line, []) if m["id"] == turn), None)
+            if m is not None:
+                self.outbox[line].remove(m)
+            return m
+
+    def take_unsent(self, d: dict) -> dict:
+        """改了再发: a message that did not go out goes back into the text box, its files with it. drop: it only goes."""
+        m = self._take_out(str(d.get("line") or ""), str(d.get("turn") or ""))
+        if m is None:
+            return {"ok": False, "message": "这句不在了"}
+        if not d.get("drop"):
+            with self.lock:
+                self._files_back(m["files"])
+        return {"ok": True, "text": m["user"]}
+
+    def _draft(self, text: str) -> None:
+        self.bus.publish("draft", {"text": text})
+
+    def _still_waiting(self) -> list[str]:
+        waiting = super()._still_waiting() + [p for parts in self.parked.values() for p in parts]
+        self.parked.clear()
+        return waiting
 
     def send(self, d: dict) -> dict:
         """The text box. answering: the id of the request on screen when you began to type, if it was one."""
@@ -530,21 +562,27 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                     if answer is not None:
                         self._resolve_approval(answer, via="typed", typed=text)
                         return {"ok": True}
-                self.queued.append(text)  # a message, begun before the request came up: it goes after the answer
+                self.queued.append(self._with_files(text))  # a message, begun before the request came up: it goes after the answer
                 return {"ok": True}
-            parts = self._route(text)
+            out = self._route(text)
             self.endpointer.reset()  # a sound picked up while you typed must not hold back the turn's requests
-        if parts:
-            threading.Thread(target=self._say, args=("\n".join(parts), parts), daemon=True).start()
+        if out:
+            threading.Thread(target=self._say, args=(out,), daemon=True).start()
         return {"ok": True}
 
     def drop_queued(self, d: dict) -> dict:
+        """不发了; back: 拿回来改, its files go back above the text box."""
+        text = str(d.get("text") or "")
         with self.lock:
-            text = str(d.get("text") or "")
-            if text not in self.queued:
+            shown = [self._waits_as(q) for q in self.queued] + [HALF_SAID + t for t in self.held]
+            if text not in shown:
                 return {"ok": False, "message": "这句已经发出去了"}
-            self.queued.remove(text)
-        return {"ok": True, "text": text}
+            i = shown.index(text)
+            part = self.queued.pop(i) if i < len(self.queued) else self.held.pop(i - len(self.queued))
+            said, files = attachments.split(part)
+            if d.get("back"):
+                self._files_back(files)
+        return {"ok": True, "text": said}
 
     def stop(self, d: dict) -> dict:
         """■ stops the answer (and drops what waits behind it), in the conversation in front."""
@@ -584,7 +622,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             self.speaker.say(said)
             self._note(f"（{said}）")
         if r.get("ok"):
-            self.bus.publish("draft", {"text": str(r.get("text") or text)})  # comes back to be changed and sent again
+            self._draft(str(r.get("text") or text))  # comes back to be changed and sent again
             self.bus.publish("reload", {"line": r.get("line") or self.client.active})
         self._send_queued()
 
@@ -633,11 +671,14 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             events.put(("caught_up", {"line": "", "done": done}))
             done.wait(2.0)
 
-    def history(self, line: str) -> dict:
-        """A conversation as the page shows it: the stored turns, the running one with what it has said so far. Events up
-        to seq are in it; later ones may be too, and say where they belong (a text's at, a tool's id)."""
+    def history(self, line: str, earlier: bool = False) -> dict:
+        """A conversation as the page shows it: the stored turns, the running one with what it has said so far, and what
+        did not go out. Events up to seq are in it; later ones may be too, and say where they belong (a text's at, a tool's
+        id). earlier: how many turns are kept apart because the conversation got long; with earlier=True, those turns."""
         seq = self.bus.seq
-        r = self.client.chat_history(line)
+        with self.lock:
+            out = [dict(m) for m in self.outbox.get(line, [])]
+        r = self.client.chat_history(line, earlier=earlier)
         if not r.get("ok"):
             return r
         turns = []
@@ -647,7 +688,11 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             if t.get("status") == "running":
                 t["assistant"] = str(r.get("reply") or "")
             turns.append(t)
-        return {"ok": True, "line": line, "chat": r.get("chat"), "turns": turns, "seq": seq}
+        for m in [] if earlier else out:
+            if all(t["id"] != m["id"] for t in turns):  # else it has got there meanwhile
+                i = next((i for i, t in enumerate(turns) if float(t.get("timestamp") or 0) > m["at"]), len(turns))
+                turns.insert(i, {**m, "files": [Path(f).name for f in m["files"]], "timestamp": m["at"]})
+        return {"ok": True, "line": line, "chat": r.get("chat"), "turns": turns, "seq": seq, "earlier": int(r.get("earlier") or 0)}
 
     def state_now(self, d: dict) -> dict:
         """Everything the page needs to draw itself."""
@@ -675,7 +720,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             r = self.client.list_chats()
             line = self._front(r)
             now = next((c for c in r.get("chats") or [] if c["line"] == line), None)
-            if now and not now.get("turn_count") and now.get("state") != "working" and provider in ("", now.get("provider")):
+            if now and not now.get("turn_count") and now.get("state") != "working" and provider in ("", now.get("provider")) \
+                    and not self.outbox.get(line):
                 return {"ok": True, "line": line, "history": self.history(line)}
         r = self.client.create_chat(title=NEW_CHAT, cwd=cwd, provider=provider)
         return self._chat_opened(r)
@@ -710,6 +756,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         r = self.client.delete_chat(line, force=bool(d.get("force")))
         if r.get("ok"):
             self.parked.pop(line, None)
+            self.outbox.pop(line, None)
             if not self.client.list_chats().get("chats"):
                 self._land()
             self._caught_up()
@@ -903,7 +950,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def _change_transparent(self, value) -> dict:
         """Turning it on is asked like the spoken 打开通透模式."""
         r = self.client.phrase("transparent_on" if value else "transparent_off")
-        return {"ok": bool(r.get("ok", True)), "message": "" if value else str(r.get("spoken") or "")}
+        return {"ok": bool(r.get("ok", True)), "message": str(r.get("spoken") or ("等你回答" if value else ""))}
 
     def _change_wake_word(self, value) -> dict:
         return self._req_set_wake_word({"keyword": str(value)})
@@ -959,7 +1006,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def routes(self) -> dict:
         return {
             "GET /api/state": self.state_now,
-            "GET /api/history": lambda d: self.history(str(d.get("line") or self.client.active)),
+            "GET /api/history": lambda d: self.history(str(d.get("line") or self.client.active), earlier=bool(d.get("earlier"))),
             "GET /api/settings": self.settings,
             "GET /api/devices": self.devices,
             "GET /api/usage": self.usage,
@@ -969,6 +1016,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/answer": self.answer,
             "POST /api/dialog": self.answer_dialog,
             "POST /api/queue/drop": self.drop_queued,
+            "POST /api/unsent/take": self.take_unsent,
             "POST /api/rewind": self.rewind,
             "POST /api/rollback": self.roll_back,
             "POST /api/chats/new": self.create_chat,

@@ -99,6 +99,8 @@ class Line:
         self._say_seq = 0
         self._say_lock = threading.RLock()  # one sentence goes out at a time
         self._running: object | None = None  # the turn the session is at; None once its `done` has been passed on
+        self._waiting: set[object] = set()  # sentences on their way to the session (behind a turn that still has to end)
+        self._stops = 0  # how often the user stopped this line: a sentence still on its way then does not go out
 
     # ---------- lifecycle ----------
 
@@ -114,22 +116,29 @@ class Line:
 
     END_WAIT = 30.0
 
-    def _let_it_end(self) -> None:
+    def _let_it_end(self, stops: int) -> None:
         """A turn that is still running (just stopped, or the service's own) ends first, its `done` passed on: what still
-        comes of it is its own, not the next sentence's."""
+        comes of it is its own, not the next sentence's. Raises when the user stops the line meanwhile."""
         until = time.monotonic() + self.END_WAIT
-        while getattr(self.session, "turn_active", False) and time.monotonic() < until:
+        while getattr(self.session, "turn_active", False) and time.monotonic() < until and self._stops == stops:
             time.sleep(0.01)
         until = time.monotonic() + 2.0
-        while self._running is not None and hasattr(self.session, "turn_active") and time.monotonic() < until:
+        while self._running is not None and hasattr(self.session, "turn_active") and time.monotonic() < until and self._stops == stops:
             time.sleep(0.01)
+        if self._stops != stops:
+            raise RuntimeError("停了，这句没有发出去")
 
     def say(self, text: str, turn: str | None = None) -> bool:
         """Send the user's words to Claude now. `turn` is the switchboard's id for this user message. If the session
         refuses (it is restarting), nothing is kept: no record entry, the state and the note for the model as before."""
-        with self._say_lock:
-            self._let_it_end()
-            return self._say(text, turn)
+        me, stops = object(), self._stops
+        self._waiting.add(me)
+        try:
+            with self._say_lock:
+                self._let_it_end(stops)
+                return self._say(text, turn)
+        finally:
+            self._waiting.discard(me)
 
     def _say(self, text: str, turn: str | None) -> bool:
         entry = {"turn": turn or "t" + uuid.uuid4().hex[:10], "text": text, "prompt": None, "last": None,
@@ -184,6 +193,7 @@ class Line:
         return True
 
     def interrupt(self) -> None:
+        self._stops += 1
         if self.session is not None:
             self.session.interrupt()
 
@@ -232,8 +242,9 @@ class Line:
 
     @property
     def in_turn(self) -> bool:
-        """The model is at it, also while a request waits for the user's answer."""
-        return self.state not in (DEAD, CLOSED) and (self.state == WORKING or bool(getattr(self.session, "turn_active", False)))
+        """The model is at it, also while a request waits for the user's answer; or it has the next sentence in a moment."""
+        return self.state not in (DEAD, CLOSED) and (self.state == WORKING or bool(self._waiting)
+                                                     or bool(getattr(self.session, "turn_active", False)))
 
     def _end_store_turn(self, reply: str, status: str) -> None:
         """The current turn's end in the line's own record (the native engine writes its own)."""

@@ -407,11 +407,11 @@ class SwitchboardTests(unittest.TestCase):
     def test_a_process_exit_mid_turn_ends_the_turn_and_the_next_words_reconnect(self):
         self.sb.switch_to_project("Beacon")  # no saved conversation
         line = self.sb.active()
-        self.sb.say(line.id, "x")
+        turn = self.sb.say(line.id, "x")["turn"]
         self.events.clear()
         line.on_session("exit", 1)
         self.assertEqual(line.state, switchboard.DEAD)
-        self.assertIn({"line": line.id, "status": "error", "last": "程序退出了"}, [d for k, d in self.events if k == "done"])
+        self.assertIn({"line": line.id, "turn": turn, "status": "error", "last": "程序退出了"}, [d for k, d in self.events if k == "done"])
         self.assertIn("Beacon的程序退出了，下次说话时会重新连接。", self.notices())
         self.assertNotIn(("restart", None, None, True), line.session.calls)  # nothing to resume: no fresh-start path
         r = self.sb.say(line.id, "y")
@@ -1775,8 +1775,18 @@ class SwitchboardTests(unittest.TestCase):
         self.sb.switch_to_project("Atlas")
         line = self.sb.active()
         line.on_session("writing", {"tool": "mcp__desktop__type_text", "chars": 1200, "seconds": 20, "done": False})
-        self.assertIn(("writing", {"line": line.id, "tool": "mcp__desktop__type_text", "chars": 1200, "seconds": 20,
+        self.assertIn(("writing", {"line": line.id, "turn": "", "tool": "mcp__desktop__type_text", "chars": 1200, "seconds": 20,
                                    "done": False}), self.events)
+
+    def test_the_window_may_name_the_turn(self):
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        self.assertEqual(self.sb.say(line.id, "一", "t-mine_1")["turn"], "t-mine_1")
+        line.session.turn_active = False
+        ids = [self.sb.say(line.id, "二", t)["turn"] for t in ("t-mine_1", "../x", "", "字", "t" * 41)]  # taken, or no id
+        self.assertEqual((len(set(ids)), [i for i in ids if not i.startswith("t") or len(i) != 11]), (5, []))
+        busy = [(d["busy"], d["turn"]) for k, d in self.events if k == "line" and d["line"] == line.id][-1]
+        self.assertEqual(busy, (True, ids[-1]))
 
     def test_the_same_words_said_again_are_noted_at_each_yes(self):
         """Two approvals of the same words to one session: the second is told it comes after the first, and a send that

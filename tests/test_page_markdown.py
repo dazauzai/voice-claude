@@ -1,0 +1,80 @@
+"""The page's Markdown (workbench_ui/app.js), run in Node with a stand-in for the elements: a model may write any
+characters in any number, and none of them may stop the page. Skipped where there is no Node."""
+from __future__ import annotations
+
+import json
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+
+NODE = shutil.which("node")
+SCRIPT = (Path(__file__).resolve().parent.parent / "voiceclaude" / "workbench_ui" / "app.js").read_text("utf-8")
+STAND_IN = """
+const el = (tag, props, ...kids) => { const e = { tag: tag.split('.')[0], kids: [], style: {}, append(...k) { this.kids.push(...k.flat(9)); } }; e.append(...kids); return e; };
+const copyText = () => {};
+const words = (n) => (typeof n === 'string' ? n : !n ? '' : n.tag === 'br' ? '\\n' : (n.kids || []).map(words).join(''));
+const shape = (n) => (typeof n === 'string' ? n : !n ? '' : n.tag + '(' + (n.kids || []).map(shape).join('') + ')');
+"""
+
+
+@unittest.skipUnless(NODE, "no Node here")
+class MarkdownTests(unittest.TestCase):
+    def run_js(self, code: str, timeout: float = 60):
+        start = SCRIPT.index("const MD = {")
+        md = SCRIPT[start:SCRIPT.index("\n};\n", start) + 4]
+        r = subprocess.run([NODE, "-"], input=STAND_IN + md + code, capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        return json.loads(r.stdout)
+
+    def shapes(self, *texts: str) -> list[str]:
+        return self.run_js(f"console.log(JSON.stringify({json.dumps(texts)}.map((t) => MD.nodes(t).map(shape).join(''))));")
+
+    def test_what_it_makes_of_things(self):
+        want = {
+            "# 标题": "h1(标题)", "## 标题 ##  ": "h2(标题)", "## 学 C# 和 F#": "h2(学 C# 和 F#)", "# C# #": "h1(C#)", "## ##": "h2()", "### a # b": "h3(a # b)", "####### x": "p(####### x)", "#标签": "p(#标签)",
+            "一\n二": "p(一br()二)", "- a\n- b": "ul(li(a)li(b))", "3. x\n4. y": "ol(li(x)li(y))", "> 引\n> 用": "blockquote(p(引br()用))",
+            "**粗** 和 `code` 和 *斜*": "p(strong(粗) 和 code(code) 和 em(斜))", "---": "hr()", "2 * 3 * 4": "p(2 * 3 * 4)",
+            "| a | b |\n|---|:-:|\n| 1 | 2 |": "div(table(thead(tr(th(a)th(b)))tbody(tr(td(1)td(2)))))",
+            "a | b\n还有": "p(a | bbr()还有)", "a | b\n---": "p(a | b)hr()", "- a\n---\nb": "ul(li(a))hr()p(b)",
+            "``a`b`` `c": "p(code(a`b) `c)", "~~~ js\nx\n~~~": "div(div(span(js)button(复制))pre(code(x)))", "~~删~~": "p(del(删))", "[官网](https://a.b/c)": "p(a(官网))", "看 https://a.b/c。": "p(看 a(https://a.b/c)。)",
+        }
+        self.assertEqual(dict(zip(want, self.shapes(*want))), want)
+
+    def test_any_characters_in_any_number(self):
+        """Each of them many times over, alone and as a line's beginning, middle and end. What takes a time that grows with
+        the square of the length takes seconds here, everything else a few milliseconds."""
+        units = ["#", " ", "\t", "*", "**", "_", "__", "`", "```", "~", "~~", ">", "> ", "|", "| ", "-", "- ", ":-", "1. ", "[", "](", "[a](", "(", ")", "!", "\\", "https://", ".",
+                 "**a ", "*a ", "_a ", "`a ", "~~a ", "<", "a", "字", "| - ", "|:-", "+ ", "\n", "\n> ", "\n- ", "\n  - ", "\n#", "# a", "\u3000"]
+        code = """
+const units = %s, slow = [];
+let n = 0;
+for (const u of units) for (const [a, z] of [['', ''], ['# a', 'b'], ['a', 'b'], ['a | b\\n', 'x'], ['- ', 'x'], ['**', '** x'], ['> ', '`']]) {
+  const text = a + u.repeat(Math.ceil(60000 / u.length)) + z, t = performance.now();
+  try { MD.nodes(text); } catch (e) { slow.push([a + u + z, String(e).slice(0, 80)]); }
+  const ms = performance.now() - t;
+  if (ms > 1000) slow.push([a + u + z, Math.round(ms)]);
+  n++;
+}
+console.log(JSON.stringify([n, slow]));""" % json.dumps(units)
+        n, slow = self.run_js(code)
+        self.assertEqual((n, slow), (len(units) * 7, []))
+
+    def test_nothing_is_lost_however_deep(self):
+        self.assertEqual(self.run_js("console.log(JSON.stringify(MD.nodes('> '.repeat(5000) + '底').map(words).join('').endsWith('底')));"), True)
+
+    def test_every_event_it_handles_is_sent(self):
+        """The names on both sides of the event stream (workbench.py publishes, the page listens)."""
+        root = Path(__file__).resolve().parent.parent / "voiceclaude"
+        sent = set(re.findall(r'bus\.publish\("(\w+)"', "".join((root / f"{n}.py").read_text("utf-8") for n in ("workbench", "workbench_server", "settings_ops"))))
+        on = SCRIPT[SCRIPT.index("const ON = {"):]
+        listens = set(re.findall(r"^  (\w+)\(d\)", on[:on.index("\n};\n")], re.M))
+        listens |= set(re.findall(r"^    case '(\w+)':", SCRIPT[SCRIPT.index("function onEvent"):], re.M))
+        from voiceclaude import workbench
+        self.assertEqual(sorted((sent | workbench.LINE_EVENTS) - listens), [])
+        self.assertEqual(sorted(listens - sent - workbench.LINE_EVENTS), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

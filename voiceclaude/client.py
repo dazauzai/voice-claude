@@ -93,8 +93,9 @@ class DaemonClient:
     # line up to 30 s for an interrupted turn. Giving up sooner would report "没发出去" while it still goes out.
     SAY_TIMEOUT = 120.0
 
-    def say(self, line: str, text: str) -> dict:
-        return self._call("say", timeout=self.SAY_TIMEOUT, line=line, text=text)
+    def say(self, line: str, text: str, turn: str = "") -> dict:
+        """turn: the id its turn gets; the reply has it (another one if that one could not be used)."""
+        return self._call("say", timeout=self.SAY_TIMEOUT, line=line, text=text, turn=turn)
 
     def interrupt(self, line: str) -> dict:
         return self._call("interrupt", line=line)

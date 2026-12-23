@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from voiceclaude import access, config, daemon, engine_native, paths, testing, workbench, workbench_server
+from voiceclaude import access, config, daemon, engine_native, paths, session_store, testing, workbench, workbench_server
 from voiceclaude.switchboard import MANAGER
 
 KEY = "sk-test-0123456789abcdef0123456789abcd"
@@ -174,8 +174,8 @@ class Scripted:
         self.line.on_session("ready", {"session_id": "s-" + self.line.id})
 
     def send(self, text):
-        self.sent.append(text)
         self.turn_active = True
+        self.sent.append(text)
 
     def says(self, text):
         self.line.on_session("text", text)
@@ -189,9 +189,13 @@ class Scripted:
         self.turn_active = False
         self.line.on_session("done", {"status": status, "message": self.line.reply})
 
+    stop_takes = 0.0
+
     def interrupt(self):
         self.calls.append("interrupt")
-        if self.turn_active:
+        if self.turn_active and self.stop_takes:
+            threading.Timer(self.stop_takes, self.done, args=("interrupted",)).start()
+        elif self.turn_active:
             self.done("interrupted")
 
     def restart(self, model=None, provider=None, fresh=False):
@@ -228,6 +232,7 @@ class Case(unittest.TestCase):
         self.server, self.sb, _, _ = daemon.build(
             self.cfg, session_factory=self.make_session, scan_projects=lambda: [], ask_timeout=20,
             detect_access=lambda cmd: access.AccessStatus(True, "deepseek_key", "测试", provider="deepseek", model="deepseek-flash"))
+        self.sb.SHUTDOWN_RECORD_WAIT = 0.2  # the scripted model never writes its record
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.addCleanup(lambda: self.assertTrue(self.server.finished.wait(15), "the service did not finish shutting down"))
         self.addCleanup(self.server.shutdown)
@@ -313,7 +318,7 @@ class TalkTests(Case):
         m.done()
         self.voice(busy=False)
         self.assertEqual(self.page.kinds("turn_start", "text", "tool", "tool_result", "done"), ["turn_start", "text", "tool", "tool_result", "text", "text", "done"])
-        ids = {d["turn"] for k, d in self.page.events if k in ("turn_id", "text", "tool", "tool_result", "done")}
+        ids = {d["turn"] for k, d in self.page.events if k in ("turn_start", "text", "tool", "tool_result", "done")}
         turn = self.page("state")["history"]["turns"][-1]
         self.assertEqual(ids, {turn["id"]})
         self.assertEqual((turn["user"], turn["status"], turn["tools"][0]["at"], turn["tools"][0]["output"]), ("你好", "ok", 5, "1\tx"))
@@ -344,6 +349,64 @@ class TalkTests(Case):
         self.say("换一个")  # and the next one goes out at once
         self.voice(busy=True)
 
+    def test_the_next_sentence_before_the_stopped_turn_has_ended(self):
+        """Esc and at once the next sentence; the vendor takes a moment to stop. Each turn gets what is its own."""
+        m = self.say("第一句")
+        m.says("从前")
+        m.stop_takes = 0.4
+        self.page("stop", {})
+        self.assertTrue(self.page("send", {"text": "第二句", "line": self.first})["ok"])
+        self.voice(busy=True)
+        self.page("send", {"text": "第三句", "line": self.first})  # waits like after any other
+        m.says("有座山")  # the last of the first one
+        self.assertTrue(until(lambda: len(m.sent) == 2))
+        m.stop_takes = 0
+        self.assertEqual((m.sent, self.voice(busy=True)["queue"]), (["第一句", "第二句"], ["第三句"]))
+        m.says("答二")
+        first, second = [d["turn"] for d in self.page.of("turn_start")]
+        self.assertEqual([(d["turn"], d["status"]) for d in self.page.of("done")], [(first, "interrupted")])
+        self.assertTrue(until(lambda: self.ctrl.reply == "答二"), self.ctrl.reply)
+        self.assertEqual([(t["id"], t["status"], t["assistant"]) for t in self.page("state")["history"]["turns"]],
+                         [(first, "interrupted", "从前有座山"), (second, "running", "答二")])
+        self.page("stop", {})  # and this one can be stopped as well
+        self.assertEqual(self.page("state")["history"]["turns"][-1]["status"], "interrupted")
+        self.voice(busy=False, queue=[])
+
+    def test_stopped_before_it_reached_the_model(self):
+        m = self.say("第一句")
+        m.stop_takes = 0.4
+        self.page("stop", {})
+        self.page("send", {"text": "第二句", "line": self.first})
+        self.assertTrue(until(lambda: self.sb.lines[self.first]._waiting))
+        self.page("stop", {})
+        d = self.page.got("turn_failed")
+        self.assertEqual((d["text"], d["message"], m.sent), ("第二句", "停了，这句没有发出去", ["第一句"]))
+        self.voice(busy=False)
+        self.assertTrue(until(lambda: not self.ctrl.lines[self.first]["busy"]))
+
+    def test_a_queued_sentence_keeps_its_file(self):
+        """It goes to its own conversation, also when you are in another one by then."""
+        f, g = self.work / "图.png", self.work / "表.csv"
+        f.write_bytes(b"\x89PNG")
+        g.write_text("a", "utf-8")
+        a = self.say("第一句")
+        self.ctrl.attach_paths([str(f)])
+        self.page("send", {"text": "看这张图", "line": self.first})
+        self.assertEqual((self.ctrl.voice()["queue"], self.page("state")["attachments"]), (["看这张图（附 图.png）"], []))
+        self.ctrl.attach_paths([str(g)])  # for what you write next
+        r = self.page("queue/drop", {"text": "看这张图（附 图.png）", "back": True})
+        self.assertEqual(r, {"ok": True, "text": "看这张图"})
+        self.assertEqual([x["name"] for x in self.page("state")["attachments"]], ["图.png", "表.csv"])
+        self.page("attach/remove", {"path": str(g)})
+        self.page("send", {"text": "看这张图", "line": self.first})
+        self.page("send", {"text": "还有这句", "line": self.first})
+        self.page("chats/new", {})
+        a.done()
+        self.assertTrue(until(lambda: len(a.sent) == 2))
+        self.assertEqual(a.sent[1], f"看这张图\n还有这句\n附件（文件路径，用 Read 读）：\n{f}")
+        b = self.say("别的事")
+        self.assertEqual(b.sent, ["别的事"])
+
     def test_an_order_is_not_a_message(self):
         self.page("send", {"text": "打开设置", "line": self.first})
         self.page("send", {"text": "取消排队", "line": self.first})
@@ -370,9 +433,33 @@ class TalkTests(Case):
             self.assertTrue(self.page("send", {"text": "你好", "line": self.first})["ok"])
             self.assertTrue(until(lambda: self.page.of("turn_failed")))
         d = self.page.of("turn_failed")[0]
-        self.assertEqual((d["line"], d["text"]), (self.first, "你好"))
+        self.assertEqual((d["line"], d["text"], d["turn"]), (self.first, "你好", self.page.of("turn_start")[0]["turn"]))
         self.assertIn("没有余额", d["message"])
         self.voice(busy=False)
+
+    def test_what_did_not_go_out_stays_until_it_is_taken_back(self):
+        f = self.work / "图.png"
+        f.write_bytes(b"\x89PNG")
+        self.say("第一句").done()
+        self.voice(busy=False)
+        for text, files in (("看这个", [str(f)]), ("算了", [])):
+            self.ctrl.attach_paths(files)
+            with mock.patch.object(self.ctrl.client, "say", return_value={"ok": False, "message": "没有余额"}):
+                self.page("send", {"text": text, "line": self.first})
+                self.assertTrue(until(lambda: text in [d["text"] for d in self.page.of("turn_failed")]))
+            self.assertEqual([x["path"] for x in self.page("state")["attachments"]], files)  # ready for the next try
+            self.page("attach/remove", {"path": str(f)})
+        self.voice(busy=False)
+        self.say("第二句").done()
+        turns = self.page("state")["history"]["turns"]
+        self.assertEqual([(t["user"], t["status"], t["files"]) for t in turns],
+                         [("第一句", "ok", []), ("看这个", "failed", ["图.png"]), ("算了", "failed", []), ("第二句", "ok", [])])
+        self.assertEqual(turns[1]["message"], "没有余额")
+        self.assertEqual(self.page("unsent/take", {"line": self.first, "turn": turns[1]["id"]}), {"ok": True, "text": "看这个"})
+        self.assertEqual([x["name"] for x in self.page("state")["attachments"]], ["图.png"])
+        self.assertTrue(self.page("unsent/take", {"line": self.first, "turn": turns[2]["id"], "drop": True})["ok"])
+        self.assertFalse(self.page("unsent/take", {"line": self.first, "turn": turns[2]["id"]})["ok"])
+        self.assertEqual([t["user"] for t in self.page("state")["history"]["turns"]], ["第一句", "第二句"])
 
     def test_nothing_is_lost_while_it_cannot_be_sent(self):
         self.ctrl.ready = False
@@ -518,6 +605,78 @@ class ConversationTests(Case):
         a.done()
         self.assertTrue(until(lambda: len(a.sent) == 3))
         self.assertEqual((a.sent[2], b.sent, other in self.sessions), ("第三件", ["快的"], True))
+
+    def test_leaving_one_that_asks(self):
+        """It waits for your answer in the middle of its turn: what you said to it still goes out after that turn."""
+        a = self.say("第一句")
+        self.page("send", {"text": "第二句", "line": self.first})
+        out = self.asks(line=self.first)
+        self.page("chats/new", {})
+        time.sleep(0.2)
+        self.assertEqual(a.sent, ["第一句"])
+        self.assertTrue(self.page("answer", {"id": self.ctrl.card["id"], "yes": True})["ok"])
+        self.assertTrue(until(lambda: out))
+        a.done()
+        self.assertTrue(until(lambda: len(a.sent) == 2))
+        self.assertEqual(a.sent[1], "第二句")
+
+    def test_coming_back_to_one_that_asks(self):
+        a = self.say("第一句")
+        b = self.page("chats/new", {})["line"]
+        out = self.asks("跑一遍测试？", "background_job", self.first)
+        self.page("chats/select", {"line": self.first})
+        self.page("send", {"text": "再加一句", "line": self.first})
+        self.voice(busy=True, queue=["再加一句"])
+        self.page("answer", {"id": self.ctrl.card["id"], "yes": True})
+        self.assertTrue(until(lambda: out))
+        time.sleep(0.2)
+        self.assertEqual((a.sent, self.ctrl.state), (["第一句"], "busy"))
+        a.says("好了。")
+        a.done()
+        self.assertTrue(until(lambda: len(a.sent) == 2))
+        self.assertEqual((a.sent[1], self.sessions[b].sent), ("再加一句", []))
+
+    def test_a_late_failure_belongs_to_its_own_conversation(self):
+        go, real = threading.Event(), self.ctrl.client.say
+
+        def say(line, text, turn=""):
+            if line != self.first:
+                return real(line, text, turn)
+            go.wait(15)
+            return {"ok": False, "message": "连不上 DeepSeek"}
+        with mock.patch.object(self.ctrl.client, "say", say):
+            self.page("send", {"text": "给A的", "line": self.first})
+            self.assertTrue(until(lambda: self.page.of("turn_start")))
+            self.assertEqual([(t["user"], t["status"]) for t in self.page("state")["history"]["turns"]], [("给A的", "running")])  # on its way
+            other = self.page("chats/new", {})["line"]
+            b = self.say("给B的")
+            go.set()
+            d = self.page.got("turn_failed")
+        self.assertEqual((d["line"], d["text"], d["message"]), (self.first, "给A的", "连不上 DeepSeek"))
+        self.voice(busy=True)  # B goes on
+        b.says("好。")
+        self.assertTrue(until(lambda: self.ctrl.reply == "好。"), self.ctrl.reply)
+        self.assertEqual(len(self.page.of("turn_failed")), 1)
+        r = self.page("chats/select", {"line": self.first})
+        self.assertEqual([(t["user"], t["status"]) for t in r["history"]["turns"]], [("给A的", "failed")])
+        self.assertNotEqual(other, self.first)
+
+    def test_a_new_one_is_empty(self):
+        with mock.patch.object(self.ctrl.client, "say", return_value={"ok": False, "message": "没有余额"}):
+            self.page("send", {"text": "你好", "line": self.first})
+            self.page.got("turn_failed")
+        self.voice(busy=False)
+        self.assertNotEqual(self.page("chats/new", {})["line"], self.first)  # what did not go out is still in that one
+
+    def test_the_first_turns_of_a_long_one(self):
+        self.patch(mock.patch.object(session_store, "MAX_STORED_TURNS", 2))
+        for i in range(4):
+            self.say(f"第{i}句").done()
+            self.voice(busy=False)
+        h = self.page("history?line=" + self.first)
+        self.assertEqual((h["earlier"], [t["user"] for t in h["turns"]]), (2, ["第2句", "第3句"]))
+        h = self.page(f"history?line={self.first}&earlier=1")
+        self.assertEqual((h["earlier"], [t["user"] for t in h["turns"]]), (0, ["第0句", "第1句"]))
 
     def test_a_new_one_by_voice(self):
         self.say("你好").done()
@@ -746,6 +905,29 @@ class WindowTests(Case):
         self.assertTrue(until(lambda: (self.page.of("voice") or [{}])[-1].get("gone")))
         self.assertTrue(self.page("state")["ok"])  # the page can still be loaded
         self.assertFalse(self.page("send", {"text": "你好", "line": self.first})["ok"])
+
+    def test_what_still_waits_when_it_goes_away_comes_back_into_the_box(self):
+        self.say("第一句")
+        self.page("send", {"text": "给第一个的", "line": self.first})
+        self.page("chats/new", {})
+        self.say("第二句")
+        f = self.work / "图.png"
+        f.write_bytes(b"\x89PNG")
+        self.ctrl.attach_paths([str(f)])
+        self.page("send", {"text": "排队的一大段", "line": self.ctrl.client.active})
+        self.ctrl.held.append("说了一半")
+        self.server.shutdown()
+        self.assertEqual(self.page.got("draft")["text"], "排队的一大段\n说了一半\n给第一个的")
+        self.assertEqual((self.ctrl.voice()["queue"], self.ctrl.parked), ([], {}))
+        self.assertEqual([x["name"] for x in self.ctrl._files()], ["图.png"])
+
+    def test_a_half_said_sentence_can_be_taken_back(self):
+        self.ctrl.held[:] = ["说了一半", "又一半"]
+        self.assertEqual(self.ctrl.voice()["queue"], ["（没说完）说了一半", "（没说完）又一半"])
+        self.assertEqual(self.page("queue/drop", {"text": "（没说完）又一半", "back": True}), {"ok": True, "text": "又一半"})
+        self.assertFalse(self.page("queue/drop", {"text": "说了一半"})["ok"])
+        self.page("stop", {})
+        self.assertEqual(self.ctrl.held, [])
 
     def test_notes_are_not_shown_twice(self):
         for text in ("（申请）打开？", "· 麦克风：x", "（你说：可以）", "（撤销了排队：x）", "—— 撤回 ——", ""):

@@ -82,8 +82,8 @@ class ReadingTests(unittest.TestCase):
         a._on_daemon("done", {"line": "p-1", "status": "ok"})
         self.assertEqual(a.speaker.said, ["很长的回答。", "还在念。"])  # still reading it out
         with a.lock:
-            parts = a._route("新的问题")
-        self.assertEqual(parts, ["新的问题"])
+            out = a._route("新的问题")
+        self.assertEqual((out.line, out.parts), ("p-1", ["新的问题"]))
         self.assertEqual(a.speaker.said, [])
         self.assertTrue(a.turn_open)
 

@@ -135,6 +135,8 @@ select.field { padding-right: .4rem; }
 .steps > :not(:first-child) { border-top: 1px solid var(--line); }
 .more { width: 100%; text-align: left; font-size: .87rem; color: var(--text-2); padding: .4rem .85rem; }
 .more:hover { background: var(--hover); }
+.earlier { display: block; margin: 0 auto 1.25rem; padding: .35rem .85rem; border: 1px solid var(--line); border-radius: 8px; font-size: .87rem; color: var(--text-2); }
+.earlier:hover { background: var(--hover); }
 .step-head { width: 100%; display: flex; align-items: center; gap: .55rem; padding: .42rem .85rem; font-size: .9rem; text-align: left; }
 .step-head:hover { background: var(--hover); }
 .step-head svg { color: var(--text-3); }
@@ -165,7 +167,8 @@ select.field { padding-right: .4rem; }
 /* below the conversation */
 .below { padding: 0 1.4rem 1.1rem; flex: none; position: relative; }
 .below > :not(.to-end) { max-width: 54rem; margin-left: auto; margin-right: auto; }
-.ask { border: 1.5px solid var(--amber-line); background: var(--amber-bg); border-radius: 13px; padding: .8rem 1rem; margin-bottom: .7rem; position: relative; overflow: hidden; }
+.ask { border: 1.5px solid var(--amber-line); background: var(--amber-bg); border-radius: 13px; padding: .8rem 1rem; margin-bottom: .7rem; position: relative; overflow: hidden;
+  z-index: 55; } /* over the settings too: it waits a minute for its answer */
 .ask b { display: block; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask pre { font: .88rem/1.5 var(--mono); color: var(--text-2); max-height: 11rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .4rem; }
 .ask .row { display: flex; gap: .5rem; margin-top: .7rem; align-items: center; }

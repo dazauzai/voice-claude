@@ -485,7 +485,7 @@ class DaemonServer:
         if name == "switch":
             return sb.switch(str(cmd.get("line", "")))
         if name == "say":
-            return sb.say(str(cmd.get("line", "")), str(cmd.get("text", "")))
+            return sb.say(str(cmd.get("line", "")), str(cmd.get("text", "")), str(cmd.get("turn") or ""))
         if name == "interrupt":
             return sb.interrupt(str(cmd.get("line", "")))
         if name == "usage":

@@ -13,6 +13,8 @@ import os
 import queue
 import threading
 import time
+import uuid
+from typing import NamedTuple
 
 import numpy as np
 
@@ -34,6 +36,25 @@ def missing_note(name: str) -> str:
 
 
 NEW_CHAT = "新对话"
+
+
+class Sending(NamedTuple):
+    """A message on its way to a line. The id is the one its turn gets: what comes of an older turn carries another."""
+    line: str
+    turn: str
+    parts: list[str]  # the sentences it is made of: several when some were waiting
+    files: list[str]
+
+    @property
+    def text(self) -> str:
+        return "\n".join(self.parts)
+
+
+def outgoing(line: str, parts: list[str]) -> Sending:
+    """parts: sentences as they wait, each with its own files (attachments.with_attachments)."""
+    split = [attachments.split(p) for p in parts]
+    return Sending(line, "t" + uuid.uuid4().hex[:10], [said for said, _ in split],
+                   list(dict.fromkeys(f for _, files in split for f in files)))
 
 
 class Silence:
@@ -79,7 +100,8 @@ class VoiceLoop:
         self.turn_open = False  # we said something to the active line and its `done` has not arrived yet
         self.splitter: textmod.SentenceSplitter | None = None
         self.reply = ""
-        self.queued: list[str] = []  # what you said while the line was busy; sent after its `done`
+        self._turn_id = ""  # the open turn's: what still comes of a turn stopped before carries another one
+        self.queued: list[str] = []  # what you said while the line was busy, with its files; sent after its `done`
         self._init_attachments()  # files and pictures waiting to go out with the next turn (app_attachments.py)
         self.transcribing = 0  # utterances handed to ASR whose text has not been handled yet
         self.muted = False  # microphone chunks are dropped (you went to watch a video)
@@ -106,11 +128,9 @@ class VoiceLoop:
         self.mic: audio.Microphone | None = None
         self.hotkey: HotkeyListener | None = None
         self.send_hotkey: HotkeyListener | None = None
-        self.done_event = threading.Event()  # set whenever a `done` for the active line arrives
         self._quit_requested = False  # 退出 voice-claude was chosen: the service's bye closes the window
         self.transparent = False  # 通透模式, as the service reports it (hello reply, 'transparent' events)
         self._rewinding = False  # a rewind is on its way (the service may be asking about files, then restarting)
-        self._turn_seq = 0  # counts turns opened, so a late reply to an old one leaves the newest alone
         self._new_players = 0  # fresh players given in a row because the sound card stopped taking audio
         self._stuck_player = None  # the stuck player kept once no new one was left to give
         self._stuck_progress = 0.0  # its progress_at then: if it moves, it played again
@@ -332,23 +352,21 @@ class VoiceLoop:
                 self._note("（撤回完成后马上发）")
                 self.speaker.say("撤回完成后马上发。")
                 return
-            text = "\n".join(self.queued)
+            parts, had_turn = list(self.queued), self.turn_open
             self.queued.clear()
-            had_turn = self.turn_open
-            self.done_event.clear()
             self._stop_turn("马上发排队的话")
-        threading.Thread(target=self._send_now, args=(text, had_turn), daemon=True).start()
+        threading.Thread(target=self._send_now, args=(parts, had_turn), daemon=True).start()
 
-    def _send_now(self, text: str, had_turn: bool):
+    def _send_now(self, parts: list[str], had_turn: bool):
         if had_turn:
-            self._safe(self.client.interrupt, self.client.active)
-            self.done_event.wait(3)  # let the interrupted turn's `done` land before opening the next one
+            self._safe(self.client.interrupt, self.client.active)  # (the service sends the next one after its end)
         with self.lock:
             if self._gone():
+                self._words_back(parts)
                 return
-            self._line("你", text)
-            self._begin_turn()
-        self._say(text)
+            self._line("你", "\n".join(attachments.split(p)[0] for p in parts))
+            out = self._begin_turn(parts)
+        self._say(out._replace(parts=[out.text]))  # one line in the transcript
 
     def _toggle_mute(self, via: str = "key"):
         """The send key's single tap and the 静音 button. During a yes/no request both mean 可以 (the talk key and
@@ -426,8 +444,9 @@ class VoiceLoop:
     def _stop_turn(self, why: str):
         """Drop speech, the queue and the open turn locally; the caller tells the daemon."""
         self.splitter = None
-        self.turn_open = False
+        self.turn_open, self._turn_id = False, ""
         self.queued.clear()
+        self.held.clear()
         self._resolve_approval(False)
         self.speaker.stop()
         self.player.duck(False)
@@ -560,7 +579,6 @@ class VoiceLoop:
             log.exception("asr failed")
             text = ""
         log.info("you: %s", text)
-        send = None
         with self.lock:
             if self.state != BUSY:
                 return
@@ -581,9 +599,9 @@ class VoiceLoop:
             text = self._collect(text)
             if text is None:
                 return
-            parts = self._route(text)
-        if parts:
-            self._say("\n".join(parts), parts)
+            out = self._route(text)
+        if out:
+            self._say(out)
 
     def _collect(self, text: str) -> str | None:
         """Lock held. 停顿模式: the text as it is. 说完了模式: a segment without a closing clause is held and listening
@@ -630,9 +648,13 @@ class VoiceLoop:
 
     # ---------- what you say goes to the line ----------
 
-    def _route(self, text: str) -> list[str] | None:
+    def _with_files(self, text: str) -> str:
+        """Lock held: what waits above the text box goes with this sentence, wherever and whenever that goes."""
+        return attachments.with_attachments(text, self._take_attachments())
+
+    def _route(self, text: str) -> Sending | None:
         """Lock held: what you said or typed. A fixed phrase, the queue while a turn is open, or a new turn; the
-        messages the caller must send to the line as one turn (outside the lock), else None."""
+        message the caller must send (_say, outside the lock), else None."""
         key = textmod.fixed_phrase(text)
         if key == "cancel_queue":
             self._line("你", text)
@@ -668,10 +690,9 @@ class VoiceLoop:
             said = self._set_end_by("phrase" if key == "end_by_phrase" else "pause")
             self.speaker.say(said)
             if key == "end_by_pause" and self.held and not self.turn_open:
-                parts, self.held = list(self.held), []
-                self._line("你", "\n".join(parts))
-                self._begin_turn(drop_reading=False)
-                return parts
+                text, self.held = "\n".join(self.held), []
+                self._line("你", text)
+                return self._begin_turn([self._with_files(text)], drop_reading=False)
             if not self.turn_open:
                 self._after_turn()
             return None
@@ -705,16 +726,15 @@ class VoiceLoop:
             self.speaker.say("好的。")
             return None
         if self.turn_open or self._rewinding:  # after the answer, or after the rewind (the line is restarting)
-            self.queued.append(text)
+            self.queued.append(self._with_files(text))
             self._line("你", f"（排队）{text}")
             if not self.turn_open:
                 self._after_turn()
             return None
-        parts = self.queued + [text]  # anything still waiting from a rewind goes first, in the same turn
+        parts = self.queued + [self._with_files(text)]  # anything still waiting from a rewind goes first, in the same turn
         self.queued.clear()
         self._line("你", text)
-        self._begin_turn()
-        return parts
+        return self._begin_turn(parts)
 
     def _after_turn(self):
         """Lock held: nothing in flight, go back to listening / idle."""
@@ -724,53 +744,74 @@ class VoiceLoop:
             self.state = IDLE
             self._status("空闲")
 
-    def _begin_turn(self, drop_reading: bool = True) -> bool:
-        """Lock held: open a turn on the active line. Whatever of the last reply is still being read out is dropped
-        (it stays on screen): the reading starts again with the new reply, not behind the old one. drop_reading
-        False: the caller has just said something (an error, a rewind's result) that must be heard first."""
+    def _begin_turn(self, parts: list[str] | None = None, drop_reading: bool = True) -> Sending:
+        """Lock held: open a turn on the active line, with these sentences; the caller sends the result (_say).
+        Whatever of the last reply is still being read out is dropped (it stays on screen): the reading starts again
+        with the new reply, not behind the old one. drop_reading False: the caller has just said something (an error, a
+        rewind's result) that must be heard first."""
+        out = outgoing(self.client.active, parts or [])
         self.splitter = textmod.SentenceSplitter()
         self.reply = ""
-        self.turn_open = True
-        self._turn_seq += 1
+        self.turn_open, self._turn_id = True, out.turn
         self.state = BUSY
         if drop_reading and self.speaker is not None:
             self.speaker.stop()
         self._status("思考中…")
         self._line("Claude", "")
-        return True
+        return out
 
-    def _say(self, text: str, parts: list[str] | None = None):
-        """Send to the active line. parts: the transcript lines the message is made of (queued sentences sent
-        together), for the turn id."""
-        line, seq = self.client.active, self._turn_seq  # the turn _begin_turn just opened for it
-        files = self._take_attachments()  # what you dropped, pasted or took from the clipboard goes with this turn
-        if files:
-            self._note(attachments.describe(files))
-            text = attachments.with_attachments(text, files)
+    def _say(self, out: Sending) -> None:
+        """Send a message to its line, which may take the service a while."""
+        if out.files:
+            self._note(attachments.describe(out.files))
         try:
-            r = self.client.say(line, text)
+            r = self.client.say(out.line, attachments.with_attachments(out.text, out.files), out.turn)
         except Exception as e:
             log.warning("say failed: %s", e)
-            self._say_failed(f"（没发出去：{e}）", "后台服务没有回应。", seq)
+            self._say_failed(out, f"没发出去：{e}", "后台服务没有回应。")
             return
-        if isinstance(r, dict) and r.get("ok") is False:  # e.g. the line is restarting after a rewind
+        if r.get("ok") is False:  # e.g. the line is restarting after a rewind
             why = str(r.get("message") or "没发出去")
-            self._say_failed(f"（{why}）", why, seq)
+            self._say_failed(out, why, why)
             return
-        turn = r.get("turn") if isinstance(r, dict) else None
-        if turn:  # after the 你 line itself in the UI queue
-            self.ui_q.put(("call", lambda: self._mark_turn(line, str(turn), parts or [text])))
+        turn = str(r.get("turn") or out.turn)
+        with self.lock:
+            if self._turn_id == out.turn:
+                self._turn_id = turn
+        self._went_out(out, turn)
 
-    def _say_failed(self, note: str, spoken: str, seq: int | None = None):
+    def _went_out(self, out: Sending, turn: str) -> None:
+        self.ui_q.put(("call", lambda: self._mark_turn(out.line, turn, out.parts)))  # after its 你 line in the UI queue
+
+    def _say_failed(self, out: Sending, why: str, spoken: str) -> None:
         """A late failure (a reply that took long) must not close a newer turn opened meanwhile."""
         with self.lock:
-            if seq is not None and seq != self._turn_seq:  # you have said something since, which did go out
-                self._note(f"（前面那句没有发出去：{note.strip('（）')}）")
+            if out.line == self.client.active:
+                self._files_back(out.files)
+            if out.turn != self._turn_id:  # you have said something since, or stopped it
+                self._note(f"（{why}）" if "没有发出去" in why else f"（前面那句没有发出去：{why.removeprefix('没发出去：')}）")
                 return
-            self._note(note)
+            self._note(f"（{why}）")
             self.speaker.say(spoken)
-            self.turn_open = False
+            self.turn_open, self._turn_id = False, ""
             self._after_turn()
+
+    def _files_back(self, files: list[str]) -> None:
+        """Lock held: the files of a sentence that does not go out wait above the text box again."""
+        back = [f for f in files if f not in self.attachments]
+        if back:
+            self.attachments[:0] = back
+            self.ui_q.put(("call", self._refresh_attach_row))
+
+    def _words_back(self, parts: list[str]) -> None:
+        """What was waiting to go out and cannot any more goes back into the text box, its files above it."""
+        out = outgoing("", parts)
+        with self.lock:
+            self._files_back(out.files)
+        self._draft(out.text)
+
+    def _draft(self, text: str) -> None:
+        self.ui_q.put(("call", lambda: self.typebox.put(text) or self._note(f"（没有发出去：{text}）")))
 
     def _send_text(self, text: str) -> tuple[bool, str]:
         """Send a sentence to the active line as if it had been recognised (the settings pages use it).
@@ -781,19 +822,18 @@ class VoiceLoop:
             if self.state not in (IDLE, LISTENING) or self.turn_open:
                 return False, "正在回答，请稍后再试"
             self._line("你", text)
-            self._begin_turn()
-        threading.Thread(target=self._say, args=(text,), daemon=True).start()
+            out = self._begin_turn([text])
+        threading.Thread(target=self._say, args=(out,), daemon=True).start()
         return True, ""
 
     def _send_queued(self) -> None:
         """What you said or typed while a rewind ran goes out now, as one turn."""
         with self.lock:
-            if not self.queued or self.turn_open or self._gone() or self.state in (RECORDING, APPROVING):
+            if not self.queued or self.turn_open or self._rewinding or self._gone() or self.state in (RECORDING, APPROVING):
                 return
-            parts = list(self.queued)
+            out = self._begin_turn(list(self.queued), drop_reading=False)  # the rewind's or the card's spoken result comes first
             self.queued.clear()
-            self._begin_turn(drop_reading=False)  # the rewind's or the card's spoken result comes first
-        threading.Thread(target=self._say, args=("\n".join(parts), parts), daemon=True).start()
+        threading.Thread(target=self._say, args=(out,), daemon=True).start()
 
     def _phrase(self, key: str):
         try:
@@ -926,8 +966,7 @@ class VoiceLoop:
         log.info("ask %r -> %s %r", question, answer, text)
         self._ask_over(answer, text)
         self._check_turn_finished()
-        if not self._rewinding:
-            self._send_queued()
+        self._send_queued()
         return answer is True, text
 
     def _asked(self, question: str, detail: str, kind: str) -> None:
@@ -1061,9 +1100,9 @@ class VoiceLoop:
                     log.info("second bye ignored: %s", data.get("reason", ""))
                     return
                 self.daemon_gone = data.get("reason", "") or "后台服务的连接断了"
-                self.turn_open = False
+                self.turn_open, self._turn_id = False, ""
                 self.splitter = None
-                self.queued.clear()
+                waiting = self._still_waiting()
                 self._resolve_approval(False)
                 self.conversation = False
                 self.state = IDLE
@@ -1072,14 +1111,16 @@ class VoiceLoop:
                 return
             self._status("后台服务已关掉" if "已关闭" in self.daemon_gone else "后台服务断开")
             self._note(f"后台服务断开了：{self.daemon_gone}。请重启程序。")
+            if waiting:
+                self._words_back(waiting)
             audio.tone("error")
             return
         if data.get("line") and data.get("line") != self.client.active:
             return  # another line's chatter goes to its mailbox in the daemon
-        send_queued = None
+        out, turn = None, str(data.get("turn") or "")
         with self.lock:
-            if not self.turn_open:
-                return  # stale: a turn we stopped or one we did not start
+            if not self.turn_open or (turn and self._turn_id and turn != self._turn_id):
+                return  # a turn we stopped (its end may come after the next one was opened), or one we did not start
             if kind == "text":
                 delta = data.get("text", "")
                 self._append(delta)
@@ -1109,13 +1150,12 @@ class VoiceLoop:
                 item = dict(data)
                 self.ui_q.put(("call", lambda it=item: self._insert_diff_notice(it)))
             elif kind == "done":
-                self.turn_open = False
-                self.done_event.set()
+                self.turn_open, self._turn_id = False, ""
                 status = data.get("status", "ok")
                 log.info("claude (%s): %s", status, self.reply.replace("\n", " ")[:2000])
-                # words waiting (and no card up: _ask sends them itself when it is answered): the rest of this
-                # reply is shown, not read, and the next turn opens now
-                queued_go = bool(self.queued) and self.state != APPROVING
+                # words waiting: the rest of this reply is shown, not read, and the next turn opens now. (Not over a card:
+                # _ask sends them when it is answered; nor over a recording: they go out with what it says.)
+                queued_go = bool(self.queued) and self.state not in (APPROVING, RECORDING)
                 if queued_go:
                     self.speaker.stop()
                 if status == "ok" and self.splitter and not queued_go:
@@ -1127,20 +1167,24 @@ class VoiceLoop:
                     self.speaker.say("这一轮出错了，看一下屏幕。")
                 self.splitter = None
                 if queued_go:
-                    send_queued = list(self.queued)
+                    out = self._begin_turn(list(self.queued), drop_reading=False)
                     self.queued.clear()
-                    self._begin_turn(drop_reading=False)
-        if send_queued:
-            threading.Thread(target=self._say, args=("\n".join(send_queued), send_queued), daemon=True).start()
+        if out:
+            threading.Thread(target=self._say, args=(out,), daemon=True).start()
         else:
             self._check_turn_finished()
+
+    def _still_waiting(self) -> list[str]:
+        """Lock held: the sentences that have not gone out, taken off the queue."""
+        waiting, self.queued, self.held = self.queued + self.held, [], []
+        return waiting
 
     def _on_line(self, data: dict):
         self.lines[data["line"]] = data
         if data.get("active"):
             with self.lock:
                 if self.turn_open and getattr(self, "turn_line", None) not in (None, data["line"]):
-                    self.turn_open = False  # the switchboard moved us while the old line was still talking
+                    self.turn_open, self._turn_id = False, ""  # the switchboard moved us while the old line was still talking
                     self.splitter = None
                     if self.queued:  # said for the old line: it must not go to this one
                         self._note(f"（撤销了排队的 {len(self.queued)} 句：换了线）")

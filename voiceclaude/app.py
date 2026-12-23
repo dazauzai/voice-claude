@@ -134,11 +134,11 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
                     return False
                 self._resolve_approval(answer, via="typed", typed=text)
                 return True
-            parts = self._route(text)
-            if parts and self.endpointer is not None:
+            out = self._route(text)
+            if out and self.endpointer is not None:
                 self.endpointer.reset()  # a sound picked up while you typed must not hold back the turn's requests
-        if parts:
-            threading.Thread(target=self._say, args=("\n".join(parts), parts), daemon=True).start()
+        if out:
+            threading.Thread(target=self._say, args=(out,), daemon=True).start()
         return True
 
     # ---------- window ----------
