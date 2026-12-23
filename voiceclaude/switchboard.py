@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, memory, money, native_tools, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, todos, ui_theme, usage, web_search
+from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, memory, money, native_tools, past, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, todos, ui_theme, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -68,7 +68,7 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
-           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "memories"}
+           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "memories", "export_chat"}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
@@ -877,6 +877,68 @@ class Switchboard:
                     line.pending_note = "\n".join(x for x in (left, prompts.STYLE_NOTES[markdown]) if x)
         return {"ok": True, "message": ""}
 
+    # ---------- what was said before, in any conversation (past.py) ----------
+
+    def _title(self, line_id: str, title: str) -> str:
+        return self._chat_record(self.lines.get(line_id), {"line_id": line_id, "title": title})["title"]
+
+    def search_chats(self, words: str, days: float = 0, but: str = "", **how: Any) -> list[dict]:
+        rows = past.search(words, days=days, skip=(MANAGER,), but=but, **how)
+        return [{**r, "title": self._title(r["line"], r["title"])} for r in rows]
+
+    def _document_of(self, line_id: str) -> tuple[str, str, str]:
+        """(its title, its folder, the whole of it as Markdown: "" when nothing was said)."""
+        line = self.lines.get(line_id)
+        meta = line.store.meta() if line is not None else next((m for m in session_store.list_all_sessions() if m["line_id"] == line_id), {})
+        title = self._title(line_id, str(meta.get("title") or ""))
+        return title, str(meta.get("cwd") or ""), past.document(line_id, title, lambda p: accessmod.vendor(p or self.provider, self.cfg)) if meta else ""
+
+    def export_chat(self, line_id: str, path: str = "") -> dict:
+        """The whole conversation as a document: where the user pointed, or a new file in its folder."""
+        title, cwd, words = self._document_of(line_id)
+        if not words:
+            return {"ok": False, "message": "这个对话里还没有说过什么。"}
+        target = Path(path) if path else past.place(cwd, title)
+        if target.suffix.lower() not in past.KINDS:
+            return {"ok": False, "message": "只能存成 Word（.docx）、.md 或 .txt。"}
+        try:
+            target.write_bytes(past.made(target, words))
+        except OSError as e:
+            log.warning("a conversation was not exported to %s: %s", target, e)
+            return {"ok": False, "message": f"没有存成：{target.name} 正开着，或者那个文件夹不让写。"}
+        return {"ok": True, "message": f"导出好了：{target.name}，在{target.parent.name or target.parent}里。", "path": str(target)}
+
+    def _past_tool(self, line_id: str, path: str, data: dict) -> dict:
+        line, chat, turn = self.lines.get(line_id), str(data.get("chat") or "").strip(), str(data.get("turn") or "").strip()
+        now = line.store_turn if line is not None else ""  # the turn that asks does not count
+        if path == "search_chats":
+            words = str(data.get("words") or "")
+            if not past.terms(words):
+                return {"ok": False, "message": "要给 words：一两个当时可能说过的词。"}
+            return {"ok": True, "message": past.listing(self.search_chats(words, float(data.get("days") or 0), now, chats=8, around=(40, 160)), words)}
+        if path == "read_chat":
+            ok, said = past.read(chat, turn, but=now)
+            return {"ok": ok, "message": said}
+        if path == "open_chat":
+            if line_id != self.active_id:
+                return {"ok": False, "message": "用户现在在别的对话里，没有打开。"}
+            if turn and not past.read(chat, turn)[0]:
+                return {"ok": False, "message": "那个对话里没有这一句。"}
+            r = self.select_chat(chat)
+            if r.get("ok") and turn:
+                self.emit("goto", {"line": chat, "turn": turn})
+            return {"ok": True, "message": "打开了，用户已经在那边了。"} if r.get("ok") else {"ok": False, "message": str(r.get("message") or "没有打开。")}
+        if line is None:
+            return {"ok": False, "message": "找不到当前线路"}
+        title, cwd, words = self._document_of(chat or line_id)
+        if not words:
+            return {"ok": False, "message": "没有这个对话，或者里面还没有说过什么。"}
+        target = str(data.get("path") or "").strip() or str(past.place(cwd, title))
+        if Path(target).suffix.lower() not in past.KINDS:
+            return {"ok": False, "message": "只能存成 Word（.docx）、.md 或 .txt，path 要带后缀。"}
+        ok, said, _ = self._toolbox(line).run(line.tool_job, "write_file", {"path": target, "content": words})
+        return {"ok": ok, "message": said}
+
     # ---------- memory (memory.py): what every conversation knows about the user ----------
 
     def _memory_block(self, folder: str = "") -> str:
@@ -1656,6 +1718,8 @@ class Switchboard:
             return {"ok": True, "spoken": self.progress_text(self.active_id or MANAGER)}
         if key == "memories":
             return {"ok": True, "spoken": memory.spoken() if self.cfg.memory else "记忆关着。"}
+        if key == "export_chat":
+            return {"ok": True, "spoken": self.export_chat(self.active_id or MANAGER)["message"]}
         if key == "shutdown_daemon":
             return self.request_shutdown()
         if key == "transparent_on":
@@ -2080,6 +2144,8 @@ class Switchboard:
             return self.record_topic(line_id, data)
         if path in ("remember", "forget", "memories", "set_memory"):
             return self._memory_tool(line_id, path, data)
+        if path in ("search_chats", "read_chat", "open_chat", "export_chat"):
+            return self._past_tool(line_id, path, data)
         if path in ("board_show", "board_look", "board_clear", "board_focus", "board_pan", "board_zoom",
                     "board_page_list", "board_page_new", "board_page_switch", "board_page_delete"):
             return self.board_tool(line_id, path, data)
@@ -2227,12 +2293,15 @@ class Switchboard:
         line = self.lines.get(line_id)
         if line is None:
             return {"ok": False, "message": "找不到当前线路"}
+        ok, message = self._toolbox(line).run_for_server(line.tool_job, name, data)
+        return {"ok": ok, "message": message}
+
+    def _toolbox(self, line: Line) -> native_tools.Toolbox:
+        """The native engine's file tools, for any line; line.tool_job is this turn's."""
         if line.tool_job is None or line.tool_job.id != line.store_turn:
             line.tool_job = native_tools.Job(line.store_turn)
-        box = native_tools.Toolbox(line.cwd, lambda *a: self.gate(line_id, *a), line.store,
-                                   lambda job, kind, d: line.on_event(line_id, kind, d), lambda: False, self.cfg)
-        ok, message = box.run_for_server(line.tool_job, name, data)
-        return {"ok": ok, "message": message}
+        return native_tools.Toolbox(line.cwd, lambda *a: self.gate(line.id, *a), line.store,
+                                    lambda job, kind, d: line.on_event(line.id, kind, d), lambda: False, self.cfg)
 
     UPDATE_QUESTIONS = {
         "now": "要更新 voice-claude 吗？只换程序文件，模型和设置不动，之后要重启。",

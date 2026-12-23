@@ -31,6 +31,10 @@ def read_text(path: Path, encoding: str = "utf-8") -> str:
     return _patiently(lambda: Path(path).read_text(encoding))
 
 
+def read_bytes(path: Path) -> bytes:
+    return _patiently(lambda: Path(path).read_bytes())
+
+
 def remove(path: Path) -> None:
     _patiently(lambda: Path(path).unlink(missing_ok=True))
 

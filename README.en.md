@@ -76,6 +76,7 @@ More, with the details in the [manual](docs/guide.en.md):
 - [The desktop](docs/guide.en.md#desktop-control): with [ok-use](https://github.com/ok-oldking/ok-use) installed it works windows and the browser in the background, leaving your mouse and keyboard alone.
 - [Reading aloud](docs/guide.en.md#reading-aloud): the local voice by default; for natural prosody switch to DeepSeek (the key that answers you, about ¥0.3 per 1000 characters), MiniMax, OpenAI or Fish Audio (a public voice library, searched by name). Switching tries one sentence first; when the online voice fails, the local one reads and the window says why.
 - [Whiteboard](docs/guide.en.md#whiteboard): one Excalidraw canvas per folder; mouse, touch and pen all draw.
+- [Earlier conversations](docs/guide.en.md#earlier-conversations): everything said can be searched, or just ask "上周那个表格放哪了" (where did that table go); a whole conversation exports to Word.
 - [Memory](docs/guide.en.md#memory): say "from now on, reports in SimSun 12" once and every conversation does so; see, change and delete what it remembers in the settings.
 - [Records](docs/guide.en.md#records): each folder keeps notes of what was done, why and how it turned out, read back next time.
 - [Standby and the wake word](docs/guide.en.md#standby-and-the-wake-word): double-click `standby.bat`, say "hi chat" and a small window opens listening.

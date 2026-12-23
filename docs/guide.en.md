@@ -13,8 +13,8 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 **On the left, the conversations.** Each has its own folder, model and context, and goes on where it left off.
 
 - ＋ 新对话 (Ctrl+N) starts one in the default working folder; the folder button next to it lets you pick a folder first. Files are read and written there, and commands run there.
-- Hover a conversation to rename or delete it. Deleting removes its history for good.
-- 搜索对话 (Ctrl+K) searches names and folders.
+- Hover a conversation to rename, export or delete it. Deleting removes its history for good.
+- 搜索对话 (Ctrl+K) looks through what was said too, see [earlier conversations](#earlier-conversations).
 - A blue dot means it is working, a number how many answers you have not seen. Work goes on while you look at another conversation.
 - Dark / light and settings (Ctrl+,) are at the top, running background jobs at the bottom.
 
@@ -65,6 +65,12 @@ The phrases the program handles itself, without the model, are listed in the [RE
 It keeps the old contents of every file it changes (up to 20 MB). 改回文件 under an answer, or "把文件改回去" for the latest one, puts them back; a file somebody changed since is left alone and named. A file it created is deleted. Changes made by commands are recognised for the common cases (delete, move, overwrite).
 
 "撤回上一句" goes back in the conversation: that sentence and its answer no longer count. If those turns changed files, it asks whether to put them back too.
+
+## Earlier conversations
+
+- Type a few words into 搜索对话: names, folders, what you said, the answers and the files made are all searched, and with several words all of them must be there. A click on a line found opens the conversation at that place; Enter opens the first.
+- Or ask: "上周那个表格放哪了" (where did that table from last week go) makes it look through the earlier conversations and answer; "带我过去" (take me there) opens the place.
+- "导出这个对话" (export this conversation) writes a Word file into its folder; the button in the list lets you choose the place, or .md and .txt. It has what you said, the answers, the files attached and changed, not the steps between.
 
 ## Word, Excel, PowerPoint, PDF
 
@@ -228,7 +234,7 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 ## Privacy
 
 - Recognition and the local voice run on your computer; recordings are not stored or uploaded. With an online voice, the text to be read goes to that company.
-- What you say, the files and pages it reads, the output of commands and what it remembers about you go to the provider that answers.
+- What you say, the files and pages it reads, the output of commands, what it remembers about you and what it finds in earlier conversations for you go to the provider that answers.
 - Screenshots the model takes go to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 to deny if you don't want it.
 - Searches go to Bing China or Baidu, or to Bocha if you entered a key.
 - The manager's prompt includes the project index from `~/.claude/projects`: paths, last use, aliases and the first lines of each `MEMORY.md`.

@@ -72,6 +72,32 @@ def set_memory(on: bool) -> str:
     return call("set_memory", on=bool(on))
 
 
+@tool
+def search_chats(words: str, days: int = 0) -> str:
+    """在以前所有的对话里找：说过的话、你的回答、做过的文件。用户问“上周那个表格放哪了”“上次是怎么说的”，或者缺一个以前说过的信息时，先用它找，
+    不要直接让用户再说一遍。words 是一两个当时最可能说过的词，空格隔开（每个都要有）；找不到就换个说法。days 是只找最近几天的，0 不限。"""
+    return call("search_chats", words=words, days=days)
+
+
+@tool
+def read_chat(chat: str, turn: str = "") -> str:
+    """看以前一个对话里说了什么。chat 和 turn 用 search_chats 给的；不给 turn 就从头看。"""
+    return call("read_chat", chat=chat, turn=turn)
+
+
+@tool
+def open_chat(chat: str, turn: str = "") -> str:
+    """把用户带到以前的一个对话（给了 turn 就停在那一句）。用户说“打开那个对话”“带我过去看”时才用；只是要个答案，直接告诉他。"""
+    return call("open_chat", chat=chat, turn=turn)
+
+
+@tool
+def export_chat(path: str = "", chat: str = "") -> str:
+    """把一个对话存成文件：你说的、我答的、改了哪些文件。默认是这个对话，存成 Word，放在它的文件夹里。path：用户要放在别处，或者要 .md、.txt，
+    给完整路径；chat：别的对话，用 search_chats 给的。用户说“把这个对话导出来”“存一份给同事看”时用。"""
+    return call("export_chat", path=path, chat=chat)
+
+
 def board_show(kind: str, content: str = "", path: str = "", title: str = "", near_id: str = "", shape: str = "", page: str = "",
                focus: bool = True) -> str:
     """把东西放到这个项目的白板上（无边界的画布，用户也能在上面画、写、贴）。kind：

@@ -76,6 +76,7 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 - [操作桌面](docs/guide.md#桌面控制)：装了 [ok-use](https://github.com/ok-oldking/ok-use) 就在后台操作窗口和浏览器，不占你的鼠标键盘。
 - [朗读](docs/guide.md#朗读)：默认本机声音；要真人语调换 DeepSeek（和回答用同一个 key，每千字约 0.3 元）、MiniMax、OpenAI 或 Fish Audio（公开音色库，报个名字就能搜）。切过去先试念一句，不能用就不换；读不出来时自动换回本机声音并说原因。
 - [白板](docs/guide.md#白板)：每个文件夹一块 Excalidraw 画布，鼠标、触屏、笔都能画。
+- [以前的对话](docs/guide.md#以前的对话)：说过的每一句都搜得到，也可以直接问"上周那个表格放哪了"；一整个对话能导出成 Word。
 - [记忆](docs/guide.md#记忆)：说一次"以后报告都用宋体小四"，每个对话都照着做；它记着什么，在设置里看、改、删。
 - [记录](docs/guide.md#记录)：每个文件夹一份，一个话题告一段落时记下做了什么、为什么、结果如何，下次开口它还记得。
 - [值守和唤醒词](docs/guide.md#值守和唤醒词)：双击 `standby.bat`，说"hi chat"就打开一个小窗口开始听。

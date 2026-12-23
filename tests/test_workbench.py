@@ -967,6 +967,28 @@ class SettingsTests(Case):
         self.assertTrue(self.page("settings", {"name": "memory", "value": False})["ok"])
         self.assertEqual(self.page("settings")["memory"], {"on": False, "list": []})
 
+    def test_what_was_said_is_found_and_exported(self):
+        store = self.sb.lines[self.first].store
+        turn = store.begin_turn("把工资表发我一份")
+        store.finish_turn(turn["id"], "做好了。")
+        r = self.page("chats/search", {"words": "工资表"})
+        self.assertEqual([(c["line"], c["hits"][0]["turn"], c["hits"][0]["text"]) for c in r["chats"]], [(self.first, turn["id"], "把工资表发我一份")])
+        self.assertEqual((r["cut"], self.page("chats/search", {"words": "没说过"})["chats"]), (False, []))
+        with mock.patch.object(paths, "known_folders", lambda: {"文档": self.tmp}):
+            r = self.page("chats/export", {"line": self.first, "title": "工资", "cwd": ""})
+        self.assertEqual((r["ok"], Path(r["path"]).name, Path(r["path"]).is_file()), (True, "工资.docx", True))
+        self.sb.emit("goto", {"line": self.first, "turn": turn["id"]})
+        self.assertEqual({k: self.page.got("goto")[k] for k in ("line", "turn")}, {"line": self.first, "turn": turn["id"]})
+
+    def test_the_save_dialog(self):
+        asked = []
+        self.ctrl.window = object()
+        self.ctrl._file_dialog = lambda kind, **how: asked.append((kind, how)) or []
+        self.assertEqual(self.page("chats/export", {"line": self.first, "title": "a/b", "cwd": str(self.tmp)}), {"ok": True})  # cancelled
+        self.assertEqual((asked[0][0], asked[0][1]["directory"], asked[0][1]["save_filename"]), ("SAVE", str(self.tmp), "a b.docx"))
+        for name in asked[0][1]["file_types"]:  # as pywebview wants them
+            self.assertRegex(name, r"^([\w ]+)\((\*(?:\.(?:\w+|\*))*(?:;\*(?:\.(?:\w+|\*))*)*)\)$")
+
     def test_the_pages_by_name(self):
         js = (workbench_server.UI_DIR / "app.js").read_text("utf-8")
         pages = dict(re.findall(r"(\w+): '([^']+)'", re.search(r"const PAGES = \{(.*?)\}", js).group(1)))

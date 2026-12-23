@@ -133,6 +133,19 @@ def fingerprint(path: Path) -> str:
         return "?"
 
 
+def kept_apart(raw: bytes, here: set[str]) -> list[dict[str, Any]]:
+    """The turns in an .earlier.jsonl, oldest first, without those that are still `here`."""
+    out: dict[str, dict] = {}
+    for line in raw.split(b"\n"):  # not splitlines() of the text: a page's U+2028 stands in it as it is
+        try:
+            t = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(t, dict) and t.get("id") and t["id"] not in here:
+            out[t["id"]] = t
+    return list(out.values())
+
+
 class SessionStore:
     """The record of one line. Safe to use from several threads."""
 
@@ -280,18 +293,9 @@ class SessionStore:
     def earlier(self) -> list[dict[str, Any]]:
         with self.lock:
             try:
-                lines = self.earlier_file.read_text("utf-8").splitlines()
-            except (OSError, ValueError):
+                return kept_apart(self.earlier_file.read_bytes(), {t["id"] for t in self.turns})
+            except OSError:
                 return []
-            here, out = {t["id"] for t in self.turns}, {}
-            for line in lines:
-                try:
-                    t = json.loads(line)
-                except ValueError:
-                    continue
-                if isinstance(t, dict) and t.get("id") and t["id"] not in here:
-                    out[t["id"]] = t
-            return list(out.values())
 
     # ---------- turns ----------
 

@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import config, files, memory, paths, testing, webwindow
+from . import config, files, memory, past, paths, testing, webwindow
 from .control import ControlServer
 from .jobs import Jobs
 from .switchboard import Switchboard
@@ -566,6 +566,11 @@ class DaemonServer:
             return sb.delete_chat(str(cmd.get("line", "") or ""), bool(cmd.get("force")))
         if name == "chat_history":
             return sb.chat_history(str(cmd.get("line", "") or ""), bool(cmd.get("earlier")))
+        if name == "search_chats":
+            rows = sb.search_chats(str(cmd.get("words", "") or ""))
+            return {"ok": True, "chats": rows, "cut": len(rows) >= past.CHATS}
+        if name == "export_chat":
+            return sb.export_chat(str(cmd.get("line", "") or ""), str(cmd.get("path", "") or ""))
         if name == "board_of":
             return sb.board_of(str(cmd.get("line", "") or ""))
         if name == "phrase":

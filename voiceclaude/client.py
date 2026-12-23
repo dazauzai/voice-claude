@@ -160,6 +160,12 @@ class DaemonClient:
     def chat_history(self, line: str, earlier: bool = False) -> dict:
         return self._call("chat_history", line=line, earlier=earlier)
 
+    def search_chats(self, words: str) -> dict:
+        return self._call("search_chats", timeout=60.0, words=words)
+
+    def export_chat(self, line: str, path: str = "") -> dict:
+        return self._call("export_chat", timeout=60.0, line=line, path=path)
+
     def board_of(self, line: str) -> dict:
         return self._call("board_of", line=line)
 

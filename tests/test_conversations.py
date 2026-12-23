@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import access, attachments, board, config, jobs, memory, native_api, paths, projects, prompts, records, self_dev, session_store, switchboard
+from voiceclaude import access, attachments, board, config, documents, jobs, memory, native_api, native_files, paths, projects, prompts, records, self_dev, session_store, switchboard
 from voiceclaude.line import CLOSED, DEAD, IDLE, WORKING
 from voiceclaude.projects import Project
 from voiceclaude.switchboard import MANAGER, Switchboard
@@ -394,6 +394,88 @@ class MemoryTests(Case):
         self.ask(self.line, "set_memory", on=True)
         self.assertIn("1. 叫我老张", self.other.pending_note)
         self.assertEqual(self.sb.phrase("memories")["spoken"], "记着 1 条。叫我老张。")
+
+
+class PastTests(Case):
+    """What was said in other conversations: found, read, opened, and put into a document (past.py)."""
+
+    def setUp(self):
+        super().setUp()
+        self.patch(mock.patch.object(paths, "known_folders", lambda: {"文档": self.tmp / "docs"}))
+        (self.tmp / "docs").mkdir()
+        self.old = self.sb.lines[self.sb.create_chat(title="三月工资", cwd=str(self.work))["line"]]
+        self.said(self.old, "把三月的工资表发我一份", "做好了：工资表.xlsx")
+        self.line = self.sb.lines[self.sb.create_chat(cwd=str(self.work))["line"]]
+        self.sb.say(self.line.id, "上个月那个工资表放哪了")
+        self.events.clear()
+
+    def said(self, line, words, answer):
+        self.sb.say(line.id, words)
+        line.session.answers(answer)
+
+    def ask(self, name, **data):
+        return self.sb.control_request(self.line.id, name, data)
+
+    def test_found_and_read(self):
+        said = self.ask("search_chats", words="工资表")["message"]
+        self.assertIn("「三月工资」", said)
+        self.assertIn(f"chat={self.old.id}", said)
+        self.assertNotIn("上个月那个", said)  # the question itself is no answer
+        self.assertIn("没有找到", self.ask("search_chats", words="没说过的")["message"])
+        self.assertFalse(self.ask("search_chats", words=" ，")["ok"])
+        turn = self.old.store.turns[0]["id"]
+        self.assertIn(f"turn={turn}", said)
+        self.assertIn("回答：做好了：工资表.xlsx", self.ask("read_chat", chat=self.old.id, turn=turn)["message"])
+        self.assertFalse(self.ask("read_chat", chat="nope")["ok"])
+
+    def test_the_same_ones_as_in_the_list(self):
+        self.sb.lines[MANAGER].store.begin_turn("工资表在哪个项目")
+        self.sb._ensure_scratch()
+        self.said(self.sb.lines[switchboard.SCRATCH], "工资表怎么打印", "点打印。")
+        found = self.sb.search_chats("工资表")
+        self.assertEqual([(r["line"], r["title"]) for r in found], [(c["line"], c["title"]) for c in self.sb.list_chats()["chats"]])
+        self.assertEqual(len(found), 3)
+
+    def test_opened_at_the_sentence(self):
+        turn = self.old.store.turns[0]["id"]
+        self.assertFalse(self.ask("open_chat", chat=self.old.id, turn="t-nope")["ok"])
+        self.assertFalse(self.ask("open_chat", chat="nope")["ok"])
+        self.assertEqual((self.sb.active_id, self.of("goto")), (self.line.id, []))
+        self.assertTrue(self.ask("open_chat", chat=self.old.id, turn=turn)["ok"])
+        self.assertEqual((self.sb.active_id, self.of("goto")), (self.old.id, [{"line": self.old.id, "turn": turn}]))
+        self.assertFalse(self.ask("open_chat", chat=self.line.id)["ok"])  # not in front any more: it moves nobody
+        self.assertEqual(self.sb.active_id, self.old.id)
+
+    def test_exported_by_a_phrase(self):
+        self.sb.switch(self.old.id)
+        self.assertEqual(self.sb.phrase("export_chat")["spoken"], "导出好了：三月工资.docx，在work里。")
+        self.assertEqual(self.sb.phrase("export_chat")["spoken"], "导出好了：三月工资 (2).docx，在work里。")  # nothing is written over
+        self.assertIn("把三月的工资表发我一份", documents.text(self.work / "三月工资.docx"))
+        self.sb.switch(MANAGER)
+        self.assertEqual(self.sb.phrase("export_chat")["spoken"], "这个对话里还没有说过什么。")
+
+    def test_exported_where_the_user_pointed(self):
+        md = self.tmp / "a.md"
+        r = self.sb.export_chat(self.old.id, str(md))
+        self.assertEqual((r["ok"], r["path"], md.read_bytes()[:14]), (True, str(md), "# 三月工资".encode()))
+        self.assertFalse(self.sb.export_chat(self.old.id, str(self.tmp / "a.pdf"))["ok"])
+        r = self.sb.export_chat(self.old.id, str(self.tmp / "没有这个文件夹" / "a.md"))
+        self.assertEqual((r["ok"], r["message"]), (False, "没有存成：a.md 正开着，或者那个文件夹不让写。"))
+        self.assertFalse(self.sb.export_chat("nope")["ok"])
+
+    def test_exported_by_the_model(self):
+        r = self.ask("export_chat", chat=self.old.id)
+        self.assertTrue(r["ok"], r)
+        self.assertTrue((self.work / "三月工资.docx").exists())
+        self.assertEqual(self.of("ask"), [])  # a new file in its own folder
+        self.assertEqual([Path(d["path"]).name for d in self.line.store.turns[-1]["diffs"]], ["三月工资.docx"])  # and it can be taken back
+        asked = self.answered(False)
+        with mock.patch.object(native_files, "outside", return_value=True):  # another folder: the user is asked
+            self.assertFalse(self.ask("export_chat", chat=self.old.id, path=str(self.tmp / "别处.md"))["ok"])
+        self.assertEqual((len(asked), (self.tmp / "别处.md").exists()), (1, False))
+        self.assertFalse(self.ask("export_chat", chat=self.old.id, path="a.pdf")["ok"])
+        self.assertFalse(self.ask("export_chat", chat="nope")["ok"])
+        self.assertFalse(self.ask("export_chat")["ok"])  # nothing finished in this one yet
 
 
 class ModelTests(Case):

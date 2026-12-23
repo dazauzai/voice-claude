@@ -52,7 +52,9 @@ class PhraseToolTests(unittest.TestCase):
                          {"关掉朗读": "read_aloud_off", "好，把朗读打开": "read_aloud_on", "开个新对话": "new_chat", "把文件改回去": "rollback_files"})
         self.assertEqual({w: text.fixed_phrase(w) for w in ("关掉通知", "别弹通知了", "好，打开通知")},
                          {"关掉通知": "notify_off", "别弹通知了": "notify_off", "好，打开通知": "notify_on"})
-        for w in ("做完了通知我", "不用通知他们", "通知怎么打开",
+        self.assertEqual([text.fixed_phrase(w) for w in ("导出这个对话", "帮我把这个对话导出来", "好，把这个对话存成Word。", "导出聊天记录")], ["export_chat"] * 4)
+        self.assertIn("export_chat", switchboard.PHRASES)
+        for w in ("导出这个表格", "把上周那个对话导出来", "别导出这个对话", "导出对话的功能在哪", "做完了通知我", "不用通知他们", "通知怎么打开",
                   "不要新对话", "新对话里说", "朗读的速度快一点", "别把文件改回去", "要不要关掉朗读", "等它做完再开新对话"):
             self.assertIsNone(text.fixed_phrase(w), w)
 

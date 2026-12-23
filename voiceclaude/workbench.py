@@ -17,7 +17,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from . import __version__, access, attachments, audio, board_window, config, money, paths, personas, standby, testing, \
+from . import __version__, access, attachments, audio, board_window, config, money, past, paths, personas, standby, testing, \
     text as textmod, tts, update, usage_view, voices, web_search, webwindow
 from .app_attachments import AttachmentsMixin
 from .app_quit import APPROVING, BUSY, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin
@@ -430,6 +430,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         elif kind == "memory":
             self.bus.publish("memory", {"texts": data.get("texts") or []})
             return
+        elif kind == "goto":
+            self.bus.publish("goto", {"line": data.get("line"), "turn": data.get("turn")})
+            return
         elif kind == "job":
             job = str(data.get("job") or "")
             self.jobs[job] = {"id": job, "state": str(data.get("state") or ""), "note": str(data.get("note") or ""),
@@ -809,6 +812,14 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             self._chats_dirty = True
         return r
 
+    def export_chat(self, d: dict) -> dict:
+        new = past.place(str(d.get("cwd") or ""), str(d.get("title") or ""))
+        got = self._file_dialog("SAVE", directory=str(new.parent), save_filename=new.name,
+                                file_types=("Word 文档 (*.docx)", "Markdown (*.md)", "文本 (*.txt)"))
+        if self.window is not None and not got:
+            return {"ok": True}  # 取消
+        return self.client.export_chat(str(d.get("line") or ""), got[0] if got else str(new))
+
     def roll_back(self, d: dict) -> dict:
         return self.client.rollback_diffs(str(d.get("line") or self.client.active), str(d.get("turn") or ""))
 
@@ -1093,6 +1104,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/chats/select": self.select_chat,
             "POST /api/chats/rename": self.rename_chat,
             "POST /api/chats/delete": self.delete_chat,
+            "POST /api/chats/search": lambda d: self.client.search_chats(str(d.get("words") or "")),
+            "POST /api/chats/export": self.export_chat,
             "POST /api/providers/switch": self.switch_provider,
             "POST /api/providers/key": self.provider_key,
             "POST /api/providers/clear": self.provider_clear,

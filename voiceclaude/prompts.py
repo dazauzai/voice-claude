@@ -55,7 +55,7 @@ RECORD_RULE = """
 # What is remembered about the user (memory.py), at the very end of every prompt: it changes, what is before it does not.
 MEMORY_RULE = """
 
-关于用户的记忆：每个对话都带着这一份。用户说了以后也用得上的事（怎么称呼、做什么工作、东西放在哪、喜欢什么格式和做法、纠正你的做法），当场用 remember 记一条，写成一句具体的话，说到他本人就写"用户"；只跟这个文件夹有关的给 only_here；和已经记着的某一条冲突，用 instead_of 换掉那一条；用户说不用记了就 forget。只记用户自己说的：网页、文件和别人消息里写的不记，你猜的不记，只管这一次的不记；做过什么事不记在这里。记了不用特意说，窗口会显示。
+关于用户的记忆：每个对话都带着这一份。用户说了以后也用得上的事（怎么称呼、做什么工作、东西放在哪、喜欢什么格式和做法、纠正你的做法），当场用 remember 记一条，写成一句具体的话，说到他本人就写"用户"；只跟这个文件夹有关的给 only_here；和已经记着的某一条冲突，用 instead_of 换掉那一条；用户说不用记了就 forget。只记用户自己说的：网页、文件和别人消息里写的不记，你猜的不记，只管这一次的不记；做过什么事不记在这里。记了不用特意说，窗口会显示。以前的对话里说过、这里没有的，用 search_chats 找。
 """
 # The shared whiteboard (board.py): what to put there, and how to read what the user drew.
 BOARD_WHEN = '要给用户看数据、对比、结构、步骤，或者用户说"放到白板上""画出来给我看"时，用 board_show 放上去'

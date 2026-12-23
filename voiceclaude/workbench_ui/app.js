@@ -16,7 +16,7 @@ const ICONS = {
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1', back: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3', down: 'M12 5v14M6 13l6 6 6-6', file: 'M6 3h8l4 4v14H6zM14 3v4h4',
   run: 'M5 7l5 5-5 5M12 17h7', look: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4.5 4.5', globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',
   list: 'M10 6h11M10 12h11M10 18h11M3 6l1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17', ok: 'M5 12.5l4.5 4.5L19 7.5', open: 'M6 9l6 6 6-6',
-  keep: 'M7 4h10v16l-5-4-5 4z', screen: 'M3 5h18v11H3zM8 20h8M12 16v4', tool: 'M14.5 6a4 4 0 0 0-5 5L4 16.5 7.5 20 13 14.5a4 4 0 0 0 5-5L15.5 12 12 8.5z',
+  keep: 'M7 4h10v16l-5-4-5 4z', save: 'M12 4v11M7 10l5 5 5-5M4 20h16', screen: 'M3 5h18v11H3zM8 20h8M12 16v4', tool: 'M14.5 6a4 4 0 0 0-5 5L4 16.5 7.5 20 13 14.5a4 4 0 0 0 5-5L15.5 12 12 8.5z',
 };
 const svg = (name) => {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -45,7 +45,7 @@ const iconBtn = (icon, title, onclick) => el('button.icon-btn', { title, 'aria-l
 
 // ---------- the controller ----------
 const S = { loaded: false, ready: false, active: '', chats: [], providers: { providers: [] }, voice: {}, keys: {}, asks: [], attachments: [], jobs: [],
-  turns: [], remembered: [], historySeq: 0, theme: 'auto', page: null, answering: '', query: '', folded: false };
+  turns: [], remembered: [], historySeq: 0, theme: 'auto', page: null, answering: '', query: '', found: null, looking: false, goto: null, folded: false };
 let early = []; // events that came while the state was being loaded
 
 async function api(path, body) {
@@ -252,12 +252,13 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^board_show$/, '放上白板', 'screen'], [/^board_look$/, '看白板', 'screen'], [/^board_(clear|page_delete)$/, '清白板', 'screen'],
   [/^open_board$/, '打开白板', 'screen'], [/^board_/, '白板', 'screen'], [/^record$/, '记下来', 'file'],
   [/^remember$/, '记一条', 'keep'], [/^forget$/, '不记了', 'keep'], [/^memories$/, '看记忆', 'keep'],
+  [/^search_chats$/, '找以前的对话', 'look'], [/^read_chat$/, '看以前的对话', 'look'], [/^export_chat$/, '导出对话', 'save'],
   [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'],
   [/^read_document$/, '读文件', 'file'], [/^write_document$/, '写文件', 'pen'], [/^edit_(document|sheet)$/, '改文件', 'pen'],
   [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
   [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
   [/^usage_/, '看用量', 'tool'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],
-  [/^(switch_model|switch_provider)$/, '换模型', 'tool'], [/^(switch_line|switch_to|new_chat|new_project|list_projects)$/, '换对话', 'tool'],
+  [/^(switch_model|switch_provider)$/, '换模型', 'tool'], [/^(switch_line|switch_to|new_chat|open_chat|new_project|list_projects)$/, '换对话', 'tool'],
   [/^ask_user$/, '问你', 'tool'], [/^open_settings$/, '打开设置', 'tool'], [/^(get_|list_|tts_ready|provider_ready)/, '看设置', 'tool'], [/./, '改设置', 'tool'],
 ];
 function toolWords(name) {
@@ -274,6 +275,7 @@ function toolArg(input) {
   if (path === '.' && S.chat && S.chat.cwd) path = S.chat.cwd;
   if (path) return baseName(path);
   if (Array.isArray(input.files)) return input.files.map(baseName).join('、');
+  if (input.chat) return (S.chats.find((c) => c.line === input.chat) || {}).title || '';
   const v = input.command || input.query || input.pattern || input.url || input.title || input.content || input.description || input.name || input.target || input.text
     || Object.values(input).find((x) => typeof x === 'string');
   return Array.isArray(v) ? v.join(' ') : String(v ?? '');
@@ -379,6 +381,7 @@ class Turn {
     this.acts = el('div.acts');
     this.el = el('section.turn', {}, this.said || (rec.files || []).length ? el('div.said', {}, this.said && el('div.bubble', {}, this.said),
       (rec.files || []).length > 0 && el('div.with', {}, svg('clip'), rec.files.join('、')), this.saidActs) : null, this.body, this.tail, this.acts);
+    this.el.dataset.turn = this.id;
     this.status = rec.status || 'running';
     this.message = '';
     this.drawTail();
@@ -594,6 +597,21 @@ function showHistory(h) {
   drawSpent(h && h.spent);
   toEnd();
   $('toEnd').hidden = true;
+  arrive();
+}
+/** At the sentence you looked for, its words marked. */
+async function arrive() {
+  const want = S.goto, there = () => [...feed.querySelectorAll('.turn')].find((t) => t.dataset.turn === want.turn);
+  if (!want || want.line !== S.shown) return;
+  S.goto = null;
+  const earlier = feed.querySelector('.earlier');
+  if (!there() && earlier) await showEarlier(want.line, earlier);
+  const turn = there();
+  if (!turn) return;
+  stuck = false;
+  const place = markWords(turn, wordsOf(want.words || '')).map((r) => r.startContainer.parentElement).find((e) => e.offsetParent);
+  (place || turn).scrollIntoView({ block: place ? 'center' : 'start' });
+  $('toEnd').hidden = atEnd();
 }
 /** 第 3 步，共 6 步：画图: above the box, as long as there is a list; a click opens it. */
 function drawTodos(d) {
@@ -692,12 +710,57 @@ function timeOf(ts) {
   const d = new Date(ts * 1000);
   return dayOf(ts) === '今天' || dayOf(ts) === '昨天' ? d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }) : `${d.getMonth() + 1}月${d.getDate()}日`;
 }
+// ---------- looking for what was said: the service finds it, the list shows it under each conversation ----------
+const wordsOf = (q) => [...new Set(q.toLowerCase().split(/[\s，,、；;]+/).filter(Boolean))].slice(0, 8);
+const WHO = { you: '你：', answer: '回答：', file: '文件：' };
+let looking = 0;
+function lookUp() {
+  const q = S.query.trim();
+  clearTimeout(looking);
+  S.looking = q.length > 1 || /[^\x00-\x7f]/.test(q); // not for a single letter
+  if (!S.looking) { S.found = null; markWords(null, []); return; }
+  looking = setTimeout(async () => {
+    const r = await api('chats/search', { words: q });
+    if (S.query.trim() !== q) return;
+    S.looking = false;
+    S.found = { by: new Map((r.chats || []).map((c) => [c.line, c])), cut: r.cut };
+    drawChats();
+  }, 250);
+}
+function marked(text, words) {
+  if (!words.length) return [text];
+  const re = new RegExp(`(${words.map((w) => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|')})`, 'gi');
+  return text.split(re).map((s, i) => (i % 2 ? el('mark', {}, s) : s));
+}
+/** The words marked in what is already drawn; where they are, from the top. */
+function markWords(node, words) {
+  if (!window.Highlight || !CSS.highlights) return [];
+  CSS.highlights.delete('found');
+  if (!node || !words.length) return [];
+  const ranges = [], walk = document.createTreeWalker(node, NodeFilter.SHOW_TEXT);
+  while (walk.nextNode()) {
+    const text = walk.currentNode, low = text.data.toLowerCase(), here = [];
+    for (const w of words) for (let i = low.indexOf(w); i >= 0; i = low.indexOf(w, i + w.length)) here.push([i, i + w.length]);
+    for (const [a, b] of here.sort((x, y) => x[0] - y[0])) { const r = new Range(); r.setStart(text, a); r.setEnd(text, b); ranges.push(r); }
+  }
+  if (ranges.length) CSS.highlights.set('found', new Highlight(...ranges));
+  return ranges;
+}
+function openHit(line, turn) {
+  S.goto = { line, turn, words: S.query };
+  if (line === S.active) { $('app').classList.remove('peek'); arrive(); } else openChat(line);
+}
+const hitsOf = (c, words) => {
+  const f = S.query.trim() && S.found && S.found.by.get(c.line);
+  return f && f.hits.length ? el('div.hits', {}, f.hits.map((h) => el('button.hit', { onclick: () => openHit(c.line, h.turn) }, WHO[h.who], marked(h.text, words))),
+    f.more > 0 && el('div.hit-more', {}, `还有 ${f.more} 处`)) : null;
+};
 let renaming = '';
 function drawChats() {
   const box = $('chats');
   if (renaming && box.querySelector('input')) return;
-  const q = S.query.trim().toLowerCase();
-  const list = S.chats.filter((c) => !isManager(c) && (!q || `${c.title} ${c.cwd}`.toLowerCase().includes(q)));
+  const q = S.query.trim().toLowerCase(), words = wordsOf(q);
+  const list = S.chats.filter((c) => !isManager(c) && (!q || `${c.title} ${c.cwd}`.toLowerCase().includes(q) || (S.found && S.found.by.has(c.line))));
   const kids = [];
   let day = '';
   for (const c of list) {
@@ -708,12 +771,18 @@ function drawChats() {
         el('span.chat-name', {}, c.state === 'working' && el('i.dot.work', { title: '在做' }), c.state === 'waiting' && el('i.dot.asks-you', { title: '等你回答' }), el('b', {}, c.title), c.unread > 0 && el('span.count', { title: '没看的' }, String(c.unread))),
         el('div.chat-sub', {}, [vendorName(c.provider), timeOf(c.updated_at)].filter(Boolean).join(' · '))),
       el('div.ops', { onclick: (e) => e.stopPropagation() }, iconBtn('pen', '改名', () => { renaming = c.line; box.replaceChildren(); drawChats(); box.querySelector('input').select(); }),
-        iconBtn('trash', '删除', () => removeChat(c)))));
+        c.turn_count > 0 && iconBtn('save', '导出', () => exportChat(c)), iconBtn('trash', '删除', () => removeChat(c)))), hitsOf(c, words));
   }
-  if (!kids.length) kids.push(el('div.none', {}, q ? '没有找到' : '还没有对话'));
+  if (q && S.looking) kids.push(el('div.none', {}, '正在找…'));
+  else if (!kids.length) kids.push(el('div.none', {}, q ? '没有找到' : '还没有对话'));
+  else if (q && S.found && S.found.cut) kids.push(el('div.none', {}, '更早的没有列出'));
   const top = box.scrollTop;
-  box.replaceChildren(...kids);
+  box.replaceChildren(...kids.filter(Boolean));
   box.scrollTop = top;
+}
+async function exportChat(c) {
+  const r = await act('chats/export', { line: c.line, title: c.title, cwd: c.cwd });
+  if (r.ok && r.path) toast(`存好了：${r.path}`);
 }
 function renameRow(c) {
   let over = false;
@@ -1222,6 +1291,7 @@ function onEvent(name, d) {
       S.turns.forEach((t) => t.steps.forEach((s) => s.kept && s.draw()));
       if (S.page === 'memory') pageChanged();
       break;
+    case 'goto': S.goto = d; arrive(); break;
     case 'usage_changed': if (S.page === 'usage') drawPage(true); break;
     case 'reload': if (d.line) reloadHistory(d.line); else reloadAll(); break;
     case 'closing': gone('正在退出…'); if (events) events.close(); break;
@@ -1257,7 +1327,7 @@ function connect() {
   events = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
   events.addEventListener('hello', () => { clearTimeout(lost); lost = 0; reloadAll(); });
   for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_heard', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'draft', 'font', 'theme', 'saved', 'show_page',
-    'usage_changed', 'memory', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
+    'usage_changed', 'memory', 'goto', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
   events.onerror = () => { if (!lost) lost = setTimeout(() => gone('连不上 voice-claude'), 2500); };
 }
 
@@ -1290,7 +1360,13 @@ $('talk').onclick = () => act('voice/tap');
 $('conv').onclick = () => act('voice/talk');
 $('mute').onclick = () => act('voice/mute');
 $('aloud').onclick = () => act('settings', { name: 'read_aloud', value: !S.voice.read_aloud });
-$('search').addEventListener('input', (e) => { S.query = e.target.value; drawChats(); });
+$('search').addEventListener('input', (e) => { S.query = e.target.value; lookUp(); drawChats(); });
+$('search').addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  const first = $('chats').querySelector('.hit') || $('chats').querySelector('.chat-main');
+  if (e.key === 'Enter' && S.query.trim() && first) first.click();
+  if (e.key === 'Escape') { e.stopPropagation(); if (!S.query) $('box').focus(); } // it does not stop the work
+});
 $('model').addEventListener('change', async (e) => {
   const [provider, model] = e.target.value.split('|');
   e.target.blur();

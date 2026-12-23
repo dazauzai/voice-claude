@@ -52,10 +52,11 @@ Before a line starts on a vendor, a 3-second TLS probe (`access.reachable`) tell
 
 ## A conversation on disk
 
-`session_store.py` keeps `~/.voice-claude/sessions/<line>.json`: the latest 120 turns, every tool call with its output, every file change with its diff; older turns move to `<line>.earlier.jsonl`, where the window can still read them. `<line>.context.jsonl` beside it is the native engine's: the same conversation as the model was given it, with every tool result and its thinking. What a file was before a change is kept beside it by its hash (files up to 20 MB). Every file of our own is written whole (`files.py`); a conversation that cannot be read is left alone, not started over. It is the same whichever engine answers, and three things read it:
+`session_store.py` keeps `~/.voice-claude/sessions/<line>.json`: the latest 120 turns, every tool call with its output, every file change with its diff; older turns move to `<line>.earlier.jsonl`, where the window can still read them. `<line>.context.jsonl` beside it is the native engine's: the same conversation as the model was given it, with every tool result and its thinking. What a file was before a change is kept beside it by its hash (files up to 20 MB). Every file of our own is written whole (`files.py`); a conversation that cannot be read is left alone, not started over. It is the same whichever engine answers, and four things read it:
 
 - the window, to show a conversation;
 - an engine that takes over after a change of provider: the native one gets the latest turns as messages (its own conversation with that vendor goes on with all details, plus what was said elsewhere meanwhile), Claude Code and Codex get them in words;
+- `past.py`, which finds words in all of them, in what was said, answered and made (the window's search box; `search_chats` for the model, which is told that these are no requests of now), and writes one of them as a document;
 - 改回文件 (`rollback_turn`), which never touches a file that somebody changed since. The model hears of it with your next words (`Line.pending_note`).
 
 Claude Code and Codex also keep their own session ids (`lines.json` for projects, the store for workbench conversations), so their conversations resume. Project records (`records.py`) and whiteboards (`board.py`) belong to the folder, not to the conversation.
