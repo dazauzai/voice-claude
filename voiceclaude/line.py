@@ -25,6 +25,14 @@ def last_sentence(text: str, limit: int = 80) -> str:
     return s[:limit]
 
 
+def why_failed(message: str, reply: str, limit: int = 300) -> str:
+    """The reason the engine gave for a turn that failed, from its first word on; "" when all it gave was the answer."""
+    s = " ".join(message.split())
+    if not s or message.strip() in reply:
+        return ""
+    return s if len(s) <= limit else s[:limit] + "…"
+
+
 def classify_done(status: str, reply: str) -> str | None:
     """What a finished turn means for someone who was not listening: 'error' / 'needs_you' / 'report' / None."""
     if status == "interrupted":
@@ -392,9 +400,11 @@ class Line:
             self.on_event(self.id, "diff", data)
         elif kind == "done":
             status = "error" if self.api_error else data.get("status", "ok")
-            last = self.api_error or last_sentence(data.get("message") or self.reply)
-            what = classify_done(status, data.get("message") or self.reply)
-            self._end_store_turn(self.reply or str(data.get("message") or ""), status)
+            message = str(data.get("message") or "")
+            why = (self.api_error or why_failed(message, self.reply)) if status == "error" else ""
+            last = why or last_sentence(message or self.reply)
+            what = classify_done(status, message or self.reply)
+            self._end_store_turn(self.reply or message, status)
             if self.state != DEAD:  # a turn ending after its process went away: the line stays dead (and reconnects)
                 self.state = WAITING if what == "needs_you" else IDLE
             self.busy_since = None
@@ -402,9 +412,11 @@ class Line:
                 e = self.turn_log[-1]
                 e["hashes"] = {f: file_hash(os.path.join(self.cwd, f)) for f in e["files"]}
             if what and self.kind != "manager":  # the manager's replies are conversation, not news to keep
-                self.post(what, last if what != "error" or self.api_error else f"出错了：{(data.get('message') or '')[:80]}")
-            api = {"api_status": int(data["api_status"])} if data.get("api_status") else {}  # the vendor refused
-            self.on_event(self.id, "done", {"status": status, "last": last, "kind": what, **api})
+                self.post(what, last if what != "error" or self.api_error else f"出错了：{why[:80] or last}")
+            more = {"why": why} if why else {}
+            if data.get("api_status"):  # the vendor refused
+                more["api_status"] = int(data["api_status"])
+            self.on_event(self.id, "done", {"status": status, "last": last, "kind": what, **more})
         elif kind == "usage":
             self.on_event(self.id, "usage", {**data, "turn": self.turn_log[-1]["turn"] if self.turn_log else None})
         elif kind in ("limits", "gated_result", "writing"):

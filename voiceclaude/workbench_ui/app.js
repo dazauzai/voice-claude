@@ -616,7 +616,7 @@ const ON = {
   done(d) {
     const t = turnFor(d);
     if (!t) return;
-    t.end(d.status, d.status === 'error' ? (t.text.length ? '出错了，没有答完' : d.last) : '');
+    t.end(d.status, d.status !== 'error' ? '' : d.why ? `${t.text.length ? '没有答完' : '出错了'}：${d.why}` : t.text.length ? '' : d.last);
     if (d.status === 'error' && t.text.join('').trimEnd().endsWith(String(d.last || '').trim())) { t.status = 'ok'; t.drawTail(); } // the answer is the vendor's refusal, in words
   },
   usage(d) { const t = S.turns.find((x) => x.id === d.turn); if (t) t.used.textContent = String(d.text || '').replace(/^· 本轮用量：/, ''); },
@@ -952,16 +952,17 @@ const action = async (name, more = {}) => { const r = await act('action', { name
 
 const DRAW = {
   access() {
+    const any = () => S.providers.providers.some((x) => x.ok);
     return byVendor().map((p) => {
       const said = el('small'), say = (r) => { said.textContent = r.message || (r.ok ? '好了' : '没成'); said.className = r.ok ? '' : 'bad-word'; };
       const run = (word, fn) => async (e) => { const b = e.currentTarget, was = b.textContent; b.disabled = true; b.textContent = word; const r = await fn(); if (b.isConnected) { b.disabled = false; b.textContent = was; } if (r) say(r); };
       const f = el('input.field', { type: 'password', placeholder: p.configured ? p.account || '已填' : `API key（${p.key_prefix}…）`, 'aria-label': `${p.name} API key`, autocomplete: 'off', spellcheck: false });
-      const save = el('button.btn' + (p.configured ? '' : '.primary'), { onclick: run('保存中…', async () => { if (!f.value.trim()) { f.focus(); return null; } const r = await api('providers/key', { provider: p.id, key: f.value.trim(), switch: !S.providers.providers.some((x) => x.ok) }); if (r.ok) { f.value = ''; f.blur(); pageChanged(); } return r; }) }, '保存');
+      const save = el('button.btn' + (p.configured ? '' : '.primary'), { onclick: run('保存中…', async () => { if (!f.value.trim()) { f.focus(); return null; } const r = await api('providers/key', { provider: p.id, key: f.value.trim(), switch: !any() }); if (r.ok) { f.value = ''; f.blur(); pageChanged(); } return r; }) }, '保存');
       f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) save.click(); });
       said.textContent = p.ok || p.configured || p.login_state === 'not_installed' ? p.message || '' : ''; // nothing filled in yet: the box says it
       if (!p.ok && p.configured) said.className = 'bad-word';
       const login = p.methods.includes('login');
-      return el('div.set.stack', {}, el('h4', {}, p.name, p.is_default && el('span.badge', {}, '新对话用它'), p.ok && el('span.badge.good', {}, '已接入')), el('div.what', {}, said),
+      return el('div.set.stack', {}, el('h4', {}, p.name, any() && p.is_default && el('span.badge', {}, '新对话用它'), p.ok && el('span.badge.good', {}, '已接入')), el('div.what', {}, said),
         el('div.how', {}, f, save, p.configured && el('button.btn.quiet', { onclick: run('清除中…', () => api('providers/clear', { provider: p.id })) }, '清除')),
         el('div.how', {}, p.ok && !p.is_default && el('button.btn', { onclick: run('切换中…', () => api('providers/switch', { provider: p.id })) }, '新对话用它'),
           p.ok && el('button.btn', { onclick: run('测试中…', () => api('providers/test', { provider: p.id })) }, '测试'),

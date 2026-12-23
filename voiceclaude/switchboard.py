@@ -30,10 +30,7 @@ DESKTOP_ACTIONS = {"screenshot", "click", "type", "hotkey", "scroll", "open_app"
 POLICY_RANK = {"allow": 0, "ask": 1, "deny": 2}
 # Spoken name -> what Claude Code is given. Fable is slow and expensive, so its approval question says so.
 MODELS = dict(accessmod.CLAUDE_MODELS)  # one source; [providers.claude] models may override the ids
-MODEL_ALIASES = {"opus": "opus", "sonnet": "sonnet", "fable": "fable", "fable5": "fable", "fable5.1": "fable",
-                 "飞宝": "fable", "飞five": "fable", "飞五": "fable", "飞5": "fable", "菲宝": "fable",
-                 "claude-fable-5-1": "fable", "claude-opus-5-5": "opus", "claude-sonnet-5-5": "sonnet",
-                 "opus5.5": "opus", "sonnet5.5": "sonnet"}
+MODEL_ALIASES = {"飞宝": "fable", "飞five": "fable", "飞五": "fable", "飞5": "fable", "菲宝": "fable"}
 MODEL_NOTES = {"fable": "Fable 回答慢、额度贵。"}
 # Spoken name -> provider id (who answers). Keys are compared without spaces, lower-case.
 PROVIDER_ALIASES = {"claude": "claude", "克劳德": "claude", "anthropic": "claude", "cloud": "claude",
@@ -63,9 +60,10 @@ def normalize_provider(text: str) -> str | None:
 
 
 def normalize_model(text: str) -> str | None:
-    """'飞 five' / 'Fable 5' / 'claude-fable-5-1' -> 'fable'; unknown -> None."""
+    """'飞 five' / 'Fable 5' / 'claude-fable-5-2' -> 'fable', whatever its version; unknown -> None."""
     t = str(text).strip().lower().replace(" ", "").replace("　", "")
-    return MODEL_ALIASES.get(t)
+    named = re.fullmatch(r"(?:claude-?)?(opus|sonnet|fable)[-.\d]*", t)
+    return named[1] if named else MODEL_ALIASES.get(t)
 FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_microphone", "set_speaker",
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine", "set_read_aloud", "set_theme",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
@@ -2348,7 +2346,7 @@ class Switchboard:
             if line.kind == MANAGER:
                 self._manager_log("总机", line.reply)
             self.emit("done", {"line": line_id, "turn": self._turn_now(line), "status": data.get("status"),
-                               "last": data.get("last", "")})
+                               "last": data.get("last", ""), **({"why": data["why"]} if data.get("why") else {})})
             if line_id == self.active_id:
                 line.mark_read()  # the user was listening
             elif data.get("kind") in ("needs_you", "error"):

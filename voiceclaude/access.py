@@ -105,7 +105,7 @@ def api_key() -> str:
 
 DEEPSEEK_ANTHROPIC_URL = "https://api.deepseek.com/anthropic"
 PROVIDER_ORDER = ("claude", "deepseek", "kimi", "openai")
-CLAUDE_MODELS = {"opus": "opus", "sonnet": "sonnet", "fable": "claude-fable-5-1"}  # spoken name -> Claude Code model
+CLAUDE_MODELS = {"opus": "opus", "sonnet": "sonnet", "fable": "claude-fable-5-2"}  # spoken name -> Claude Code model
 GATEWAY_MIN_VERSION = "1.106.2"  # LiteLLM; far above the 1.82.7 / 1.82.8 supply-chain incident of March 2026
 
 

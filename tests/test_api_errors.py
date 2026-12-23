@@ -84,6 +84,11 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(self.kinds(), ["api_error", "done"])
         self.assertEqual((self.events[1][1]["status"], self.events[1][1]["api_status"]), ("error", 401))
 
+    def test_a_turn_that_fails_for_another_reason_brings_it_along(self):
+        s = self.session()
+        s._handle({"type": "result", "subtype": "error_during_execution", "is_error": True, "errors": ["spawn failed", "EPERM"], "usage": {}})
+        self.assertEqual((self.kinds(), self.events[-1][1]["message"]), (["done"], "spawn failed；EPERM"))
+
     def test_a_rate_limit_is_told_once_and_retried(self):
         s = self.session()
         for n in (1, 2, 3):
@@ -160,7 +165,8 @@ class LineTests(unittest.TestCase):
         self.line.on_session("done", {"status": "error", "message": "API Error: 402 Insufficient Balance", "api_status": 402})
         self.assertIn(("text", {"text": "DeepSeek 余额不足，充值后再说。", "at": 0}), self.events)
         done = [d for k, d in self.events if k == "done"][-1]
-        self.assertEqual(done, {"status": "error", "last": "DeepSeek 余额不足，充值后再说。", "kind": "error", "api_status": 402})
+        why = "DeepSeek 余额不足，充值后再说。"
+        self.assertEqual(done, {"status": "error", "last": why, "why": why, "kind": "error", "api_status": 402})
         self.assertEqual(self.line.reply, "DeepSeek 余额不足，充值后再说。")
         self.assertIn("DeepSeek 余额不足，充值后再说。", str(self.line.mailbox[-1]))  # not "出错了：API Error: 402 ..."
 

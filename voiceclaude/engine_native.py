@@ -508,7 +508,7 @@ class NativeSession:
             self._emit(turn, "api_error", {"status": e.status, "kind": "api_error", "text": message, "final": True})
         except Exception as e:
             log.exception("[%s] native turn failed", self.line_id)
-            status, message = "error", f"出错了：{e}"
+            status, message = "error", str(e) or type(e).__name__
         finally:
             _consistent(messages)
             if any(tokens.values()):

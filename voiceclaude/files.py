@@ -1,7 +1,8 @@
 """voice-claude's own files (settings, keys, conversations, jobs): written whole or not at all.
 
 Windows refuses to replace a file that anyone has open (our own window reading it, a virus scanner, an editor), and to
-open one that is just being replaced. Both pass in a moment, so both are tried again for about a second.
+open one that is just being replaced. Both pass in a moment, so both are tried again: for about three seconds, as a
+moment is long on a busy computer.
 """
 from __future__ import annotations
 
@@ -14,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable, TypeVar
 
 T = TypeVar("T")
-WAITS = (0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.4)  # seconds between the tries
+WAITS = (0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8)  # seconds between the tries
 
 
 def _patiently(do: Callable[[], T]) -> T:

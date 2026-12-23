@@ -231,7 +231,7 @@ class SettingsOps:
     def _wake_problem(self) -> str:
         """Why standby could not listen for the wake word, or ""."""
         if not wake.model_ready():
-            return "唤醒词模型没下载"
+            return f"唤醒词模型没下载，{paths.repair_hint()}"
         keyword, threshold = self.wake_settings()
         try:
             wake.keyword_lines(keyword, threshold)

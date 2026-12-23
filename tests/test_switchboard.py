@@ -1149,8 +1149,10 @@ class SwitchboardTests(unittest.TestCase):
     def test_switch_to_fable_by_spoken_alias(self):
         self.sb.switch_to_project("Atlas")
         line = self.sb.active()
-        for alias in ("飞 five", "Fable 5", "飞五", "claude-fable-5-1"):
+        for alias in ("飞 five", "Fable 5", "飞五", "claude-fable-5-2", "claude-fable-5-1", "Claude Fable 5.2"):
             self.assertEqual(switchboard.normalize_model(alias), "fable", alias)
+        self.assertEqual([switchboard.normalize_model(x) for x in ("Opus 5.6", "claude-sonnet-5-6", "opus", "haiku", "opusplan", "flash", "")],
+                         ["opus", "sonnet", "opus", None, None, None, None])
         self.assertIsNone(switchboard.normalize_model("gpt"))
         results = {}
         threading.Thread(target=lambda: results.update(r=self.sb.control_request(line.id, "switch_model", {"model": "飞 five"})),
@@ -1162,9 +1164,9 @@ class SwitchboardTests(unittest.TestCase):
         self.sb.answer(ask["request"], True)
         self.assertTrue(self._wait(lambda: "r" in results))
         self.assertTrue(results["r"]["ok"], results["r"])
-        self.assertEqual(line.pending_model, "claude-fable-5-1")
-        self.assertEqual(self.cfg.model, "claude-fable-5-1")
-        line.session.model = "claude-fable-5-1"  # as it is once the turn ends and the line restarts
+        self.assertEqual(line.pending_model, "claude-fable-5-2")
+        self.assertEqual(self.cfg.model, "claude-fable-5-2")
+        line.session.model = "claude-fable-5-2"  # as it is once the turn ends and the line restarts
         self.assertIn("现在用的就是 fable", self.sb.control_request(line.id, "switch_model", {"model": "飞宝"})["message"])
         self.assertIn("只能是", self.sb.control_request(line.id, "switch_model", {"model": "gpt"})["message"])
 
@@ -1176,13 +1178,13 @@ class SwitchboardTests(unittest.TestCase):
         r = self.sb.control_request(MANAGER, "switch_model", {"model": "fable"})
         self.assertTrue(r["ok"], r)
         self.assertIn("总机自己不换", r["message"])
-        self.assertEqual(self.cfg.model, "claude-fable-5-1")
-        self.assertEqual(atlas.pending_model, "claude-fable-5-1")
+        self.assertEqual(self.cfg.model, "claude-fable-5-2")
+        self.assertEqual(atlas.pending_model, "claude-fable-5-2")
         self.assertIsNone(getattr(self.sb.lines[MANAGER], "pending_model", None))
         self.sb.tick()  # idle project line restarts on the new model right away; the manager does not
-        self.assertIn(("restart", "claude-fable-5-1"), atlas.session.calls)
-        self.assertNotIn(("restart", "claude-fable-5-1"), self.sb.lines[MANAGER].session.calls)
-        atlas.session.model = "claude-fable-5-1"
+        self.assertIn(("restart", "claude-fable-5-2"), atlas.session.calls)
+        self.assertNotIn(("restart", "claude-fable-5-2"), self.sb.lines[MANAGER].session.calls)
+        atlas.session.model = "claude-fable-5-2"
         self.assertIn("现在用的就是 fable", self.sb.control_request(MANAGER, "switch_model", {"model": "飞五"})["message"])
 
     def test_no_access_means_no_lines_until_a_key_arrives(self):

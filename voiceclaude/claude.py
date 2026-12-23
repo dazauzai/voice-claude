@@ -687,6 +687,8 @@ class ClaudeSession:
             self._report_usage(d)
             status = "interrupted" if self.interrupted else ("error" if d.get("is_error") else "ok")
             message = d.get("result") if isinstance(d.get("result"), str) else ""
+            if d.get("is_error") and not message and isinstance(d.get("errors"), list):
+                message = "；".join(str(x) for x in d["errors"])
             if d.get("is_error") and not self.api_status and (d.get("api_error_status") or d.get("terminal_reason") == "api_error"):
                 # the vendor refused (402 balance, say): Claude Code's whole answer is "API Error: 402 ...", never streamed
                 self._api_error(int(d.get("api_error_status") or 0), "", message or "", retrying=False)

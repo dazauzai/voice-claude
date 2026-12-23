@@ -256,6 +256,26 @@ class LineTests(unittest.TestCase):
         self.assertEqual(self.line.state, DEAD)
         self.assertEqual(self.events[-1][1:], ("dead", {"code": 1, "busy": False}))  # it was idle
 
+    def test_a_turn_that_failed_says_why_from_the_first_word(self):
+        why = "stream closed: is the proxy running? (10054; retried 5 times)\n  see the log"
+        self.line.say("hi")
+        self.line.on_session("text", "先看一下。")
+        self.line.on_session("done", {"status": "error", "message": why})
+        said = "stream closed: is the proxy running? (10054; retried 5 times) see the log"
+        self.assertEqual(self.events[-1][1:], ("done", {"status": "error", "last": said, "kind": "error", "why": said}))
+        self.assertEqual(self.line.mailbox[-1]["text"], "出错了：" + said)
+        self.line.say("hi")
+        self.line.on_session("done", {"status": "error", "message": "x" * 5000})
+        self.assertEqual(len(self.events[-1][2]["why"]), 301)
+
+    def test_a_failed_turn_without_a_reason_repeats_only_its_last_words(self):
+        for message in ("", "先看一下。再改。"):  # Claude Code sends the answer itself again
+            self.line.say("hi")
+            self.line.on_session("text", "先看一下。再改。")
+            self.line.on_session("done", {"status": "error", "message": message})
+            self.assertEqual(self.events[-1][1:], ("done", {"status": "error", "last": "再改", "kind": "error"}))
+            self.assertEqual(self.line.mailbox[-1]["text"], "出错了：再改")
+
     def test_exit_mid_turn_says_so_and_remembers_the_words(self):
         self.assertEqual((self.line.started_resume, self.line.ready_seen), ("s-9", True))  # this fake reports ready at once
         self.line.say("打开记事本")
