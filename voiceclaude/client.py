@@ -127,6 +127,21 @@ class DaemonClient:
     def rollback_diffs(self, line: str = "", turn_id: str = "") -> dict:
         return self._call("rollback_diffs", timeout=120.0, line=line, turn_id=turn_id)
 
+    def list_chats(self) -> dict:
+        return self._call("list_chats")
+
+    def create_chat(self, title: str = "", cwd: str = "", provider: str = "") -> dict:
+        return self._call("create_chat", timeout=60.0, title=title, cwd=cwd, provider=provider)
+
+    def select_chat(self, line: str) -> dict:
+        return self._call("select_chat", timeout=60.0, line=line)
+
+    def rename_chat(self, line: str, title: str) -> dict:
+        return self._call("rename_chat", line=line, title=title)
+
+    def delete_chat(self, line: str) -> dict:
+        return self._call("delete_chat", line=line)
+
     def status(self) -> dict:
         return self._call("status")
 

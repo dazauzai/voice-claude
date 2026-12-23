@@ -26,6 +26,7 @@ def main():
     ap = argparse.ArgumentParser(prog="voiceclaude")
     ap.add_argument("--woken", action="store_true", help="started by the wake word: listen as soon as it is ready")
     ap.add_argument("--standby", action="store_true", help="started by standby: go back to it after a few idle minutes")
+    ap.add_argument("--classic", action="store_true", help="launch the legacy compact Tk floating window instead of the modern workbench")
     args, _ = ap.parse_known_args()
     from .standby import WINDOW_MUTEX, hold_mutex
     window_mutex = hold_mutex(WINDOW_MUTEX)  # noqa: F841  kept for the process's life: standby leaves the mic alone
@@ -34,13 +35,22 @@ def main():
         handlers.insert(0, logging.StreamHandler(sys.stdout))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
     logging.getLogger("sherpa_onnx").setLevel(logging.WARNING)
+    use_workbench = not args.classic and not args.standby
     try:
-        from .app import App  # after the log is set up: a broken install must leave a trace (run.bat has no console)
-    except Exception as e:
-        logging.exception("startup failed")
-        from tkinter import messagebox
-        messagebox.showerror("voice-claude", f"启动失败：{e}\n{paths.repair_hint()}。")
-        sys.exit(1)
+        if use_workbench:
+            import webview  # noqa: F401
+            from .workbench import WorkbenchApp as LauncherApp
+        else:
+            from .app import App as LauncherApp
+    except Exception:
+        logging.warning("modern workbench unavailable; falling back to classic Tk window", exc_info=True)
+        try:
+            from .app import App as LauncherApp
+        except Exception as e:
+            logging.exception("startup failed")
+            from tkinter import messagebox
+            messagebox.showerror("voice-claude", f"启动失败：{e}\n{paths.repair_hint()}。")
+            sys.exit(1)
     try:
         cfg = config.load()
     except Exception as e:  # a hand-edited config: tomllib errors carry the line and column
@@ -52,7 +62,7 @@ def main():
         sys.exit(1)
     failed = False
     try:
-        App(cfg, woken=args.woken, from_standby=args.standby).run()
+        LauncherApp(cfg, woken=args.woken, from_standby=args.standby).run()
     except BaseException:  # pythonw has no stderr: the traceback goes to the log (Ctrl+C in a console included)
         failed = True
         logging.exception("the window stopped on an error")

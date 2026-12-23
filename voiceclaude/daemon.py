@@ -527,6 +527,16 @@ class DaemonServer:
         if name == "rollback_diffs":
             lid = str(cmd.get("line", "") or sb.active_id or "")
             return sb.control_request(lid, "rollback_diffs", {"turn_id": str(cmd.get("turn_id", "") or "")})
+        if name == "list_chats":
+            return sb.list_chats()
+        if name == "create_chat":
+            return sb.create_chat(str(cmd.get("title", "") or ""), str(cmd.get("cwd", "") or ""), str(cmd.get("provider", "") or ""))
+        if name == "select_chat":
+            return sb.select_chat(str(cmd.get("line", "") or ""))
+        if name == "rename_chat":
+            return sb.rename_chat(str(cmd.get("line", "") or ""), str(cmd.get("title", "") or ""))
+        if name == "delete_chat":
+            return sb.delete_chat(str(cmd.get("line", "") or ""))
         if name == "phrase":
             r = sb.phrase(str(cmd.get("key", "")))
             if r.get("shutdown"):

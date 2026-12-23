@@ -83,7 +83,36 @@ class SessionStore:
                     return d
             except (OSError, json.JSONDecodeError):
                 log.warning("session store unreadable (%s); starting fresh", self.path)
-        return {"line_id": self.line_id, "version": 1, "updated_at": time.time(), "turns": []}
+        now = time.time()
+        return {
+            "line_id": self.line_id, "version": 1, "title": "", "cwd": "", "provider": "",
+            "created_at": now, "updated_at": now, "turns": [],
+        }
+
+    def set_meta(self, *, title: str | None = None, cwd: str | None = None, provider: str | None = None) -> None:
+        changed = False
+        if title is not None and self.data.get("title") != title:
+            self.data["title"] = title
+            changed = True
+        if cwd is not None and self.data.get("cwd") != cwd:
+            self.data["cwd"] = cwd
+            changed = True
+        if provider is not None and self.data.get("provider") != provider:
+            self.data["provider"] = provider
+            changed = True
+        if changed:
+            self.save()
+
+    def meta(self) -> dict[str, Any]:
+        return {
+            "line_id": str(self.data.get("line_id") or self.line_id),
+            "title": str(self.data.get("title") or ""),
+            "cwd": str(self.data.get("cwd") or ""),
+            "provider": str(self.data.get("provider") or ""),
+            "created_at": float(self.data.get("created_at") or self.data.get("updated_at") or 0),
+            "updated_at": float(self.data.get("updated_at") or 0),
+            "turn_count": len(self.turns),
+        }
 
     def save(self) -> None:
         self.data["updated_at"] = time.time()
@@ -100,6 +129,11 @@ class SessionStore:
 
     def begin_turn(self, user_text: str, *, provider: str = "", model: str = "", turn_id: str = "") -> dict[str, Any]:
         tid = turn_id or ("t" + uuid.uuid4().hex[:10])
+        if user_text.strip() and (not self.data.get("title") or self.data.get("title") == "新对话"):
+            first_line = " ".join(user_text.strip().splitlines()[0].split())
+            self.data["title"] = first_line[:28] + ("…" if len(first_line) > 28 else "")
+        if provider:
+            self.data["provider"] = provider
         entry = {
             "id": tid,
             "timestamp": time.time(),
@@ -300,3 +334,39 @@ class SessionStore:
     def clear(self) -> None:
         self.data["turns"] = []
         self.save()
+
+    def delete_file(self) -> None:
+        try:
+            self.path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def list_all_sessions() -> list[dict[str, Any]]:
+    """Return metadata for every persisted session JSON under ~/.voice-claude/sessions/."""
+    d = sessions_dir()
+    items: list[dict[str, Any]] = []
+    for fp in d.glob("*.json"):
+        try:
+            raw = json.loads(fp.read_text("utf-8"))
+            if not isinstance(raw, dict):
+                continue
+            lid = str(raw.get("line_id") or fp.stem)
+            turns = raw.get("turns") if isinstance(raw.get("turns"), list) else []
+            title = str(raw.get("title") or "")
+            if not title and turns:
+                first_u = str(turns[0].get("user") or "").strip()
+                title = (" ".join(first_u.split())[:28]) if first_u else lid
+            items.append({
+                "line_id": lid,
+                "title": title or lid,
+                "cwd": str(raw.get("cwd") or ""),
+                "provider": str(raw.get("provider") or ""),
+                "created_at": float(raw.get("created_at") or raw.get("updated_at") or fp.stat().st_mtime),
+                "updated_at": float(raw.get("updated_at") or fp.stat().st_mtime),
+                "turn_count": len(turns),
+            })
+        except Exception:
+            continue
+    items.sort(key=lambda x: x.get("updated_at", 0), reverse=True)
+    return items

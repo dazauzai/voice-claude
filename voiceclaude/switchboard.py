@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access as accessmod, board, engine_native, gateway, managers, paths, personas, projects, prompts, records, relay, risk, self_dev, testing, usage, web_search
+from . import access as accessmod, board, engine_native, gateway, managers, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, Config, normalize_permission_value, save as config_save
@@ -445,6 +445,130 @@ class Switchboard:
         if line is None or line.state in (DEAD, CLOSED):
             line = self.open_line(SCRATCH, "杂项", str(paths.SCRATCH_DIR), SCRATCH)
         return line
+
+    # ---------- modern workbench direct chat management (create / list / select / rename / delete) ----------
+
+    def _chat_record(self, line: Line | None, meta: dict | None = None) -> dict:
+        m = meta or (line.store.meta() if line is not None else {})
+        lid = line.id if line is not None else str(m.get("line_id") or "")
+        title = (str(m.get("title") or "") or (line.name if line is not None else lid))
+        if lid == MANAGER:
+            title = "总机"
+        elif lid == SCRATCH and not m.get("title"):
+            title = "杂项"
+        return {
+            "line": lid,
+            "title": title or "新对话",
+            "cwd": (line.cwd if line is not None else str(m.get("cwd") or "")),
+            "provider": (line.provider if line is not None else str(m.get("provider") or self.provider)),
+            "engine": (line.engine if line is not None else ""),
+            "state": (line.state if line is not None else CLOSED),
+            "active": lid == self.active_id,
+            "kind": (line.kind if line is not None else ("manager" if lid == MANAGER else "chat")),
+            "updated_at": float(m.get("updated_at") or 0),
+            "turn_count": int(m.get("turn_count") or (len(line.store.turns) if line is not None else 0)),
+        }
+
+    def list_chats(self) -> dict:
+        """All conversations (persisted sessions + currently open lines), ordered by recent activity."""
+        by_id: dict[str, dict] = {}
+        for m in session_store.list_all_sessions():
+            lid = str(m.get("line_id") or "")
+            if not lid or lid == MANAGER:
+                continue
+            by_id[lid] = self._chat_record(self.lines.get(lid), m)
+        with self.lock:
+            open_lines = list(self.lines.values())
+        for ln in open_lines:
+            if ln.kind == MANAGER or ln.state == CLOSED:
+                continue
+            if ln.id not in by_id:
+                by_id[ln.id] = self._chat_record(ln)
+            else:
+                by_id[ln.id].update(self._chat_record(ln, ln.store.meta()))
+        chats = sorted(by_id.values(), key=lambda c: (not c["active"], -c.get("updated_at", 0)))
+        # Ensure active line's turns are easy to fetch
+        return {"ok": True, "active": self.active_id, "chats": chats}
+
+    def create_chat(self, title: str = "", cwd: str = "", provider: str = "") -> dict:
+        """Create and immediately activate a brand-new conversation (no manager detour)."""
+        clean_title = " ".join((title or "").split())[:40] or "新对话"
+        target_cwd = os.path.abspath(os.path.expanduser(cwd.strip() or self.cfg.working_directory or "~"))
+        prov = normalize_provider(provider) or (provider.strip().lower() if provider.strip() else self.provider)
+        if not accessmod.known_provider(prov):
+            prov = self.provider
+        lid = "chat-" + uuid.uuid4().hex[:8]
+        with self.lock:
+            self._make_room()
+        old_default = self.provider
+        try:
+            self.provider = prov
+            line = self.open_line(lid, clean_title, target_cwd, "project", resume="")
+        finally:
+            self.provider = old_default
+        line.store.set_meta(title=clean_title, cwd=target_cwd, provider=prov)
+        self.switch(lid)
+        return {"ok": True, "line": lid, "chat": self._chat_record(line), "turns": list(line.store.turns)}
+
+    def select_chat(self, line_id: str) -> dict:
+        """Open (if needed), activate, and return the full unified history of a conversation."""
+        lid = (line_id or "").strip()
+        if not lid:
+            return {"ok": False, "message": "缺少对话 ID"}
+        line = self.lines.get(lid)
+        if line is None or line.state in (DEAD, CLOSED):
+            st = session_store.SessionStore(lid)
+            meta = st.meta()
+            target_cwd = meta.get("cwd") or (str(paths.SCRATCH_DIR) if lid == SCRATCH else os.path.abspath(os.path.expanduser(self.cfg.working_directory or "~")))
+            prov = meta.get("provider") or self.provider
+            if not accessmod.known_provider(prov):
+                prov = self.provider
+            with self.lock:
+                self._make_room()
+            old_default = self.provider
+            try:
+                self.provider = prov
+                line = self.open_line(lid, meta.get("title") or lid, target_cwd, "scratch" if lid == SCRATCH else "project", resume="")
+            finally:
+                self.provider = old_default
+            line.store.set_meta(title=meta.get("title") or line.name, cwd=target_cwd, provider=prov)
+        self.switch(lid)
+        return {"ok": True, "line": lid, "chat": self._chat_record(line), "turns": list(line.store.turns)}
+
+    def rename_chat(self, line_id: str, title: str) -> dict:
+        lid = (line_id or "").strip()
+        clean = " ".join((title or "").split())[:40]
+        if not lid or not clean:
+            return {"ok": False, "message": "对话 ID 和新名称不能为空"}
+        line = self.lines.get(lid)
+        if line is not None:
+            line.name = clean
+            line.store.set_meta(title=clean)
+            self._emit_line(line)
+        else:
+            session_store.SessionStore(lid).set_meta(title=clean)
+        return {"ok": True, "line": lid, "title": clean}
+
+    def delete_chat(self, line_id: str) -> dict:
+        lid = (line_id or "").strip()
+        if not lid or lid == MANAGER:
+            return {"ok": False, "message": "不能删除总机线路"}
+        line = self.lines.get(lid)
+        if line is not None:
+            try:
+                line.close()
+            except Exception:
+                pass
+            with self.lock:
+                self.lines.pop(lid, None)
+        session_store.SessionStore(lid).delete_file()
+        if self.active_id == lid:
+            remaining = self.list_chats()["chats"]
+            if remaining:
+                self.select_chat(remaining[0]["line"])
+            else:
+                self.active_id = MANAGER if MANAGER in self.lines else ""
+        return {"ok": True, "line": lid, "active": self.active_id}
 
     def refresh_index(self) -> list[Project]:
         try:

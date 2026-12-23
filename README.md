@@ -69,6 +69,7 @@
 
 - [朗读](docs/guide.md#朗读)：默认本机声音；要真人语调换 MiniMax、OpenAI 或 Fish Audio（公开音色库，报个名字就能搜）。切过去先试念一句，不能用就不换；读不出来时自动换回本机声音并说原因。
 - [白板](docs/guide.md#白板)：每个项目一块 Excalidraw 画布，鼠标、触屏、笔都能画。
+- **现代桌面工作台（默认界面）**：基于 `pywebview` 渲染，类 Claude / ChatGPT 桌面端体验——左侧常驻对话栏与显眼的「+ 新建对话」/选项目目录按钮、一键切换历史对话、浅色/深色主题切换、Markdown 代码高亮、内联可折叠工具卡与彩色 Diff 回滚卡，同时完整保留本地语音和全局快捷键（如需退回原版轻量浮窗，运行 `python -m voiceclaude --classic`）。
 - **统一底座（v2 Harness）**：跨模型统一会话历史（`~/.voice-claude/sessions/`，切模型自动交接上下文）、点击工具行可展开完整入参/输出、文件写入/修改自动记录 unified diff 支持弹窗查看与一键回滚，并内置国内直连网页搜索（Bing 中国 / 百度 / 可选 Bocha）。
 - **ok-use 桌面与浏览器控制**：默认通过 [`ok-use`](https://github.com/ok-oldking/ok-use) MCP 替代传统截图点击（后台不抢键鼠、支持 UIA 控件树、Playwright 浏览器和 UAC），仅高危操作（删文件、运行系统命令、结束进程）弹窗/口头确认，常规操作自动执行。
 - **安全自我修改接口（`self_dev` + 看门狗）**：直接让它修改自身功能时，自动在隔离 `git worktree` 中修改并强制跑 `py_compile` + 单元测试验收，确认后由不可变看门狗 `scripts/watchdog.py` 重启（15 秒未报健康心跳自动回滚到安全版本）；受保护内核文件（风险门、密钥、看门狗）禁止静默自改。
