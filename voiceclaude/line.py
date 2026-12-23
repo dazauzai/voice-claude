@@ -201,6 +201,12 @@ class Line:
             self.log_from_start, self.base_point = False, None  # the oldest turns are no longer known
         return True
 
+    def words_wait(self, turn: str) -> None:
+        """You have said more while it works on `turn` ("" = nothing waits any more). The native engine ends the turn after
+        the step it is at, and they go in with all it has done; the others take them at the end of the work."""
+        if hasattr(self.session, "words_for"):
+            self.session.words_for = turn
+
     def interrupt(self) -> None:
         self._stops += 1
         if self.session is not None:
@@ -404,7 +410,7 @@ class Line:
             message = str(data.get("message") or "")
             why = (self.api_error or why_failed(message, self.reply)) if status == "error" else ""
             last = why or last_sentence(message or self.reply)
-            what = classify_done(status, message or self.reply)
+            what = None if data.get("goes_on") else classify_done(status, message or self.reply)
             self._end_store_turn(self.reply or ("" if why else message), status, why)
             if self.state != DEAD:  # a turn ending after its process went away: the line stays dead (and reconnects)
                 self.state = WAITING if what == "needs_you" else IDLE
@@ -417,6 +423,8 @@ class Line:
             more = {"why": why} if why else {}
             if data.get("api_status"):  # the vendor refused
                 more["api_status"] = int(data["api_status"])
+            if data.get("goes_on"):  # not the end of the work: it stops for what you have said meanwhile
+                more["goes_on"] = True
             self.on_event(self.id, "done", {"status": status, "last": last, "kind": what, **more})
         elif kind == "usage":
             self.on_event(self.id, "usage", {**data, "turn": self.turn_log[-1]["turn"] if self.turn_log else None})

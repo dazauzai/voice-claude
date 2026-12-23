@@ -25,7 +25,7 @@ from .app_requests import RequestsMixin
 from .settings_ops import SettingsOps
 from .ui_theme import classify_status, key_name, status_display
 from .voice_asks import Ask, Given
-from .voice_loop import NEW_CHAT, Sending, Silence, VoiceLoop, outgoing
+from .voice_loop import GO_ON, NEW_CHAT, Sending, Silence, VoiceLoop, outgoing
 from .workbench_server import EventBus, make_http_server
 
 log = logging.getLogger("voiceclaude.workbench")
@@ -196,6 +196,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self._tick_wake(now)
         self._tick_asks(now)
         self._tick_notify()
+        self._tick_words()
         self._end_stuck_turn()
         if self.from_standby and self._maybe_back_to_standby(now):
             return
@@ -475,6 +476,14 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         if self._turn_id:
             self._stopped.append(self._turn_id)  # its last events must not open it again
         super()._stop_turn(why)
+
+    def _words_waiting(self) -> dict[str, str]:
+        parked = {line: str((self.lines.get(line) or {}).get("turn") or "") for line in self.parked}
+        return {**{line: turn for line, turn in parked.items() if turn}, **super()._words_waiting()}
+
+    def _stopped_behind(self, line: str) -> None:
+        with self.lock:
+            self.parked.setdefault(line, [GO_ON])  # the words for it go out with its next `line` event
 
     def _send_parked(self, line: str) -> None:
         with self.lock:

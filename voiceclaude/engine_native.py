@@ -44,6 +44,7 @@ SUM_UP = """（这不是用户说的。对话太长，放不下了：这之前�
 没有的跳过，不知道的不要编。用户的原话会另外附上，不用抄。）"""
 SUMMED = "（对话太长，前面的换成了这份摘要。文件和命令的输出都还在电脑上，要用就再看一遍。）"
 GARBLED = "（你把工具调用写成了文字，没有执行。用工具调用的方式再做一次。）"
+MEANWHILE = "（用户在你做事的时候说了下面这句。前面没做完的接着做完，除非他要你停下或者改了主意。）"
 STUCK = "（先停下来，别再用工具了。用一两句话告诉用户：做到哪一步，卡在哪里，要他做什么。）"
 
 
@@ -59,6 +60,7 @@ class _Turn(native_tools.Job):
         self.retry_said = False
         self.repeats = native_calls.Repeats()
         self.stuck = False
+        self.goes_on = False  # it ended in the middle of the work, for the user's next words
 
 
 class NativeSession:
@@ -97,6 +99,7 @@ class NativeSession:
         self._alive = False
         self._turn: _Turn | None = None
         self.interrupted = False
+        self.words_for = ""  # the turn during which the user has said more: it ends after the step it is at
         self.turn_done = threading.Event()
         self.turn_done.set()
 
@@ -317,10 +320,11 @@ class NativeSession:
         status, message, refusal, api_status, refused = "ok", "", "", 0, False
         tokens, ctx = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, turn.ctx
         try:
+            meanwhile = MEANWHILE if self.store.unfinished() and not turn.quiet else ""
             if not turn.quiet:
                 self.store.begin_turn(user_text, provider=self.provider, model=self.model, turn_id=turn.id)
                 self._emit(turn, "mark", {"native_turn": turn.id})
-            ctx.add(turn.id, {"role": "user", "content": "\n".join(x for x in (self._now(), note, user_text) if x)})
+            ctx.add(turn.id, {"role": "user", "content": "\n".join(x for x in (self._now(), note, meanwhile, user_text) if x)})
             self._converse(turn, ctx, tokens)
             if turn.stop.is_set():
                 status = "interrupted"
@@ -340,12 +344,12 @@ class NativeSession:
             if not turn.dead:
                 try:
                     if not turn.quiet:
-                        self.store.finish_turn(turn.id, turn.text or refusal, status=status, why=message, refused=refused)
+                        self.store.finish_turn(turn.id, turn.text or refusal, status=status, why=message, refused=refused, goes_on=turn.goes_on)
                 except Exception:  # whatever went wrong there, the window is waiting for the end of the turn
                     log.exception("[%s] could not note the end of the turn", self.line_id)
                 self.turn_done.set()
                 done = {"status": status, "message": message or turn.text, "turn_id": turn.id}
-                self.on_event("done", {**done, "api_status": api_status} if api_status else done)
+                self.on_event("done", {**done, **({"api_status": api_status} if api_status else {}), **({"goes_on": True} if turn.goes_on else {})})
 
     def _api_words(self, e: native_api.ApiError) -> str:
         v = access.vendor(self.provider, self.cfg)
@@ -469,6 +473,9 @@ class NativeSession:
             if pictures:  # vendors that take pictures only from the user
                 ctx.add(turn.id, {"role": "user", "content": [{"type": "text", "text": "（上面的工具返回的图）"}] + [
                     {"type": "image_url", "image_url": {"url": u}} for u in pictures]})
+            if self.words_for == turn.id and not turn.stop.is_set():
+                turn.goes_on = True
+                return
             if turn.stuck and not turn.stop.is_set():
                 ctx.add(turn.id, {"role": "user", "content": STUCK})
                 last_words = True

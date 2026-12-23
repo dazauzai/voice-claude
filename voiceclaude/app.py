@@ -641,6 +641,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         self._tick_wake(now)
         self._tick_asks(now)
         self._tick_notify()
+        self._tick_words()
         self._end_stuck_turn()
         if self._aside and self.state != BUSY and not (self.state == APPROVING and self.turn_open):
             self._come_back()  # the desktop work is over (a card asked mid-work: the approved step comes next)

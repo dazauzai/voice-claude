@@ -1499,6 +1499,13 @@ class Switchboard:
         self._cancel_pending(line_id)
         return {"ok": True, "message": ""}
 
+    def words_wait(self, line_id: str, turn: str) -> dict:
+        """The front end holds words for this line until this turn is over ("" = no more): it may end it at its next step."""
+        line = self.lines.get(line_id)
+        if line is not None:
+            line.words_wait(turn)
+        return {"ok": True, "message": ""}
+
     def stop_all(self) -> dict:
         """The emergency brake: every line's turn and tool; the Claude process is killed if it does not stop.
         A line waiting for an approval is mid-turn too: its request is answered no and its turn is stopped."""
@@ -2470,7 +2477,7 @@ class Switchboard:
                 self._manager_log("总机", line.reply)
             self.emit("done", {"line": line_id, "turn": self._turn_now(line), "status": data.get("status"),
                                "last": data.get("last", ""), "kind": data.get("kind") or "",
-                               **({"why": data["why"]} if data.get("why") else {})})
+                               **({"why": data["why"]} if data.get("why") else {}), **({"goes_on": True} if data.get("goes_on") else {})})
             if line_id == self.active_id:
                 line.mark_read()  # the user was listening
             elif data.get("kind") in ("needs_you", "error"):

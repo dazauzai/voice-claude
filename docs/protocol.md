@@ -25,6 +25,7 @@ client.close()                           # 只断开连接；后台服务和线�
 # 说话
 client.say(line, text, turn="")          # 把用户的一句话发给一条线；turn = 窗口给这一轮起的编号，应答里的 "turn" 是实际用的
 client.interrupt(line)                   # 打断这条线正在答的这一轮
+client.words_wait(line, turn)            # 窗口里有话等着这一轮结束（turn 为空 = 没有了），见第 6 节
 client.stop_all()                        # 所有线路的当前一轮和工具一起停（脱离运行的后台任务不停）
 client.answer(request, yes, text="", always=False, picked=None)   # 回答一个 'ask'：yes；拒绝时附带的话、提问类的回答放 text；always = 点了「都允许」；picked = 选了第几个（从 0 数）
 client.phrase(key)                       # 窗口听出的固定说法（第 5 节）；返回 {"ok", "spoken": 要念的话}
@@ -70,7 +71,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `tool_result` | `{"line", "turn", "id", "name", "ok", "output", …}` | 那个工具做完了 |
 | `diff` | `{"line", "turn", "id", "path", "action", "diff"}` | 自己的引擎改了一个文件（紧跟在改它的那次 `tool` 后面）；`action` = 新建、修改还是删除 |
 | `writing` | `{"line", "turn", "tool", "chars", "seconds", "done"}` | 一个很长的工具参数还在写（比如写一个大文件），免得人以为卡住了 |
-| `done` | `{"line", "turn", "status": "ok"/"error"/"interrupted", "last": 最后一句, "kind": "needs_you"（它在问你）/"error"/""}` | 这一轮结束：念完剩余，把排队的话 `say` 出去。每一轮一定有一个，而且在下一轮开始之前到 |
+| `done` | `{"line", "turn", "status": "ok"/"error"/"interrupted", "last": 最后一句, "kind": "needs_you"（它在问你）/"error"/""}` | 这一轮结束：念完剩余，把排队的话 `say` 出去。每一轮一定有一个，而且在下一轮开始之前到。带 `"goes_on": true` 时活还没做完，是为排队的话停下的：队里没有话了，就 `say` 一句"（接着做）" |
 | `ask` | `{"request", "line", "line_name", "action", "question", "detail", "kind": "approve"/"choose"/"question", "always", "options": […], "many": bool, "seconds", "background": bool}` | 出一张卡片并念 `question`，听答复，`client.answer(request, …)`。`always` 不空 = 多一个按钮，写这几个字（「都允许」）。`choose`：从 `options` 里选（`many` = 能选几个），也可以自己说一句；`question`：把用户整句话作为 `text` 送回。`seconds` = 后台等多久，0 = 一直等。同时可以有好几个。刚连上时，还没答的重新发一遍，带 `"again": true` |
 | `ask_closed` | `{"request"}` | 那个申请不用答了（过了时间、那条线停了或关了）：收起卡片 |
 | `allowed` | `{"line", "name"}` | 用户点了「都允许」：这个对话里以后不问 `name` |
@@ -164,7 +165,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 ## 6. 三级打断在接口上的样子
 
-- ①（开口）：全在窗口里：压低、停朗读、排队；**不发任何命令**。这一轮的 `done` 到了再把排队的话 `say` 出去。
+- ①（开口）：全在窗口里：压低、停朗读、排队，这一轮的 `done` 到了再把排队的话 `say` 出去。窗口只告诉后台有话在等（`client.words_wait`，撤销了就用空的 `turn` 再说一次）：DeepSeek、Kimi、OpenAI key 的对话做完手上这一步就结束这一轮，听完接着做；Claude Code 和 Codex 等这一轮自己做完。
 - ②（右 Ctrl 单按）：`client.interrupt(client.active)`，本地清空排队和朗读。
 - ③（按住右 Ctrl）：本地立刻停朗读，然后 `client.stop_all()`。后台对每条线发打断，0.5 秒还没停就杀掉它的进程、下次接着原来的对话，然后发 `notice`"已紧急停止"；若有后台任务在跑，再用一个 `ask` 问要不要停。
 

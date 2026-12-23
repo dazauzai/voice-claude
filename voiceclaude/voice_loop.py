@@ -39,6 +39,7 @@ def missing_note(name: str) -> str:
 
 
 NEW_CHAT = "新对话"
+GO_ON = "（接着做）"  # said for you when you took back the words it had stopped for
 
 
 class Sending(NamedTuple):
@@ -105,6 +106,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         self.reply = ""
         self._turn_id = ""  # the open turn's: what still comes of a turn stopped before carries another one
         self.queued: list[str] = []  # what you said while the line was busy, with its files; sent after its `done`
+        self._told_waiting: dict[str, str] = {}  # line -> the turn it was told your words wait for
         self._init_attachments()  # files and pictures waiting to go out with the next turn (app_attachments.py)
         self.transcribing = 0  # utterances handed to ASR whose text has not been handled yet
         self.muted = False  # microphone chunks are dropped (you went to watch a video)
@@ -767,7 +769,8 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         Whatever of the last reply is still being read out is dropped (it stays on screen): the reading starts again
         with the new reply, not behind the old one. drop_reading False: the caller has just said something (an error, a
         rewind's result) that must be heard first."""
-        out = outgoing(self.client.active, parts or [])
+        parts = parts or []
+        out = outgoing(self.client.active, [p for p in parts if p != GO_ON] or parts)
         self._hush()  # a question of another conversation: its card waits
         self.splitter = textmod.SentenceSplitter()
         self.reply = ""
@@ -844,6 +847,23 @@ class VoiceLoop(AsksMixin, NotifyMixin):
             out = self._begin_turn([text])
         threading.Thread(target=self._say, args=(out,), daemon=True).start()
         return True, ""
+
+    def _words_waiting(self) -> dict[str, str]:
+        """Lock held: line -> its turn that your words wait for."""
+        return {self.client.active: self._turn_id} if self.queued and self.turn_open and self._turn_id else {}
+
+    def _tick_words(self) -> None:
+        """Tells the lines when words begin or cease to wait: DeepSeek, Kimi and GPT take them after the step they are at."""
+        with self.lock:
+            now, told = self._words_waiting(), self._told_waiting
+            news = {line: now.get(line, "") for line in {*now, *told} if now.get(line, "") != told.get(line, "")}
+            self._told_waiting = now
+        for line, turn in news.items():
+            threading.Thread(target=self._safe, args=(self.client.words_wait, line, turn), daemon=True, name="words-wait").start()
+
+    def _stopped_behind(self, line: str) -> None:
+        """A conversation you have left ended its turn for your words, and they were dropped when you left."""
+        threading.Thread(target=self._say, args=(outgoing(line, [GO_ON]),), daemon=True).start()
 
     def _send_queued(self) -> None:
         """What you said or typed while a rewind ran goes out now, as one turn."""
@@ -1015,6 +1035,8 @@ class VoiceLoop(AsksMixin, NotifyMixin):
             audio.tone("error")
             return
         if data.get("line") and data.get("line") != self.client.active:
+            if data.get("goes_on"):
+                self._stopped_behind(str(data["line"]))
             return  # another line's chatter goes to its mailbox in the daemon
         out, turn = None, str(data.get("turn") or "")
         with self.lock:
@@ -1054,6 +1076,8 @@ class VoiceLoop(AsksMixin, NotifyMixin):
                 log.info("claude (%s): %s", status, self.reply.replace("\n", " ")[:2000])
                 # words waiting: the rest of this reply is shown, not read, and the next turn opens now. (Not over a
                 # question: _let_go sends them after it; nor over a recording: they go out with what it says.)
+                if data.get("goes_on") and not self.queued:
+                    self.queued.append(GO_ON)
                 queued_go = bool(self.queued) and self.state not in (APPROVING, RECORDING)
                 if queued_go:
                     self.speaker.stop()

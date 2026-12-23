@@ -522,6 +522,34 @@ class TalkTests(Case):
         self.assertTrue(self.s.turn_done.wait(15))
         self.assertEqual([d["status"] for d in self.of("done")], ["interrupted", "ok"])
 
+    def test_what_you_say_while_it_works_goes_in_after_the_step(self):
+        (self.tmp / "a.txt").write_text("甲", "utf-8")
+
+        def two_steps(on_delta, stop):
+            self.s.words_for = "t1"  # you say something while it writes this
+            return tools(call("read_file", "c1", path="a.txt"), call("list_dir", "c2", path="."), content="先看看。")
+        d = self.turn("整理一下", two_steps, turn_id="t1")
+        self.assertEqual((d["status"], d["goes_on"], len(self.payloads)), ("ok", True, 1))  # both steps done, nothing asked after them
+        self.assertEqual([r["ok"] for r in self.of("tool_result")], [True, True])
+        self.assertEqual((self.store.turns[-1]["assistant"], self.store.turns[-1]["status"]), ("先看看。", "ok"))
+        d = self.turn("对了，标题用红色", says("好，接着做。"), turn_id="t2")
+        self.assertNotIn("goes_on", d)
+        sent = self.payloads[-1]["messages"]
+        self.assertEqual([m["role"] for m in sent], ["system", "user", "assistant", "tool", "tool", "user"])
+        self.assertIn("前面没做完的接着做完", sent[-1]["content"])
+        self.assertTrue(sent[-1]["content"].endswith("对了，标题用红色"))
+        self.assertEqual(self.store.in_words()[1][1]["content"], "先看看。\n（做到这里用户说了下一句，剩下的还没做）")  # for another engine
+        self.turn("谢谢", says("不客气"))
+        self.assertNotIn("前面没做完的", self.payloads[-1]["messages"][-1]["content"])  # said once
+        self.assertEqual(self.store.turns[-2]["user"], "对了，标题用红色")  # not in your own words
+
+    def test_words_taken_back_in_time_change_nothing(self):
+        (self.tmp / "a.txt").write_text("甲", "utf-8")
+        self.s.words_for = "another-turn"
+        d = self.turn("读", tools(call("read_file", path="a.txt")), says("是甲"), turn_id="t1")
+        self.assertNotIn("goes_on", d)
+        self.assertEqual(self.store.turns[-1]["assistant"], "是甲")
+
     def test_a_key_in_a_tools_output_is_hidden(self):
         with mock.patch.object(access, "load_auth", return_value={"deepseek_api_key": "sk-0123456789abcdef"}):
             (self.tmp / "log.txt").write_text("key sk-0123456789abcdef", "utf-8")

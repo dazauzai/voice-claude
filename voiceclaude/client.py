@@ -100,6 +100,10 @@ class DaemonClient:
     def interrupt(self, line: str) -> dict:
         return self._call("interrupt", line=line)
 
+    def words_wait(self, line: str, turn: str) -> dict:
+        """Words wait here for the end of this turn ("" = none any more): the line may end it at its next step for them."""
+        return self._call("words_wait", line=line, turn=turn)
+
     def usage(self) -> dict:
         """Token use and quotas: ok, today / since_start ({provider: totals}), limits ({provider: snapshot or None}),
         last_turn ({line: its latest usage event})."""

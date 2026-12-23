@@ -339,9 +339,10 @@ class SessionStore:
             self.save(soon=True)
             return rec
 
-    def finish_turn(self, turn_id: str, assistant_text: str, status: str = "ok", why: str = "", refused: bool = False) -> None:
+    def finish_turn(self, turn_id: str, assistant_text: str, status: str = "ok", why: str = "", refused: bool = False,
+                    goes_on: bool = False) -> None:
         """why: the reason it failed, for whoever opens the conversation again. refused: the vendor does not take these
-        words, so no engine is given them again."""
+        words, so no engine is given them again. goes_on: it ended in the middle of the work, for the user's next words."""
         with self.lock:
             turn = self.get_turn(turn_id)
             if turn is not None:
@@ -350,7 +351,14 @@ class SessionStore:
                     turn["why"] = why[:500]
                 if refused:
                     turn["refused"] = True
+                if goes_on:
+                    turn["goes_on"] = True
                 self.save()
+
+    def unfinished(self) -> bool:
+        """Did the last turn end in the middle of the work, for the user's next words?"""
+        with self.lock:
+            return bool(self.turns and self.turns[-1].get("goes_on"))
 
     def truncate_before(self, turn_id: str) -> list[dict[str, Any]]:
         """Drop `turn_id` and every turn after it; the dropped turns."""
@@ -546,6 +554,8 @@ class SessionStore:
             undone = "、".join(dict.fromkeys(d["path"] for d in diffs if d.get("undone")))
             if t.get("status") in ("interrupted", "error") or not a:
                 a = (a + "\n" if a else "") + ("（这一句没有答完：被打断了）" if t.get("status") != "error" else "（这一句没有答成）")
+            elif t.get("goes_on"):
+                a += "\n（做到这里用户说了下一句，剩下的还没做）"
             if changed:
                 a += f"\n（这一轮改了文件：{changed}" + (f"；后来改回去了：{undone}" if undone else "") + "）"
             total += len(u) + len(a)

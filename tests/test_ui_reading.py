@@ -1,11 +1,19 @@
 """Reading out: a new message of yours drops whatever of the old reply is still being read, so the reading starts
 with the new reply instead of queueing behind the old one. The window is built hidden; no daemon, microphone or
 model is used."""
+import time
 import tkinter as tk
 import unittest
 from unittest import mock
 
 from voiceclaude import app as appmod, config
+
+
+def until(pred, seconds: float = 10.0) -> bool:
+    end = time.monotonic() + seconds
+    while time.monotonic() < end and not pred():
+        time.sleep(0.01)
+    return bool(pred())
 
 
 class FakeSpeaker:
@@ -73,6 +81,27 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(a.speaker.stops, 1)
         self.assertTrue(a.turn_open)  # the new turn is open
         self.assertEqual(a.queued, [])
+
+    def test_the_line_hears_that_words_wait(self):
+        """And that they do not any more. A turn that ended for them goes on also when there are none left."""
+        a = self.app
+        with a.lock:
+            turn = a._begin_turn().turn
+        a._tick_words()
+        a.client.words_wait.assert_not_called()
+        with a.lock:
+            a._route("对了，标题用红色")
+        a._tick_words()
+        a._tick_words()
+        self.assertTrue(until(lambda: a.client.words_wait.call_args_list == [mock.call("p-1", turn)]))
+        with a.lock:
+            a._cancel_queue()
+        a._tick_words()
+        self.assertTrue(until(lambda: a.client.words_wait.call_args_list[1:] == [mock.call("p-1", "")]))
+        a._on_daemon("done", {"line": "p-1", "status": "ok", "goes_on": True})  # it had stopped for them in that moment
+        self.assertTrue(until(lambda: a.client.say.call_count == 1))
+        self.assertEqual(a.client.say.call_args.args[:2], ("p-1", "（接着做）"))
+        self.assertTrue(a.turn_open)
 
     def test_a_new_question_stops_the_old_reply_being_read(self):
         a = self.app

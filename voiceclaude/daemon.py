@@ -488,6 +488,8 @@ class DaemonServer:
             return sb.say(str(cmd.get("line", "")), str(cmd.get("text", "")), str(cmd.get("turn") or ""))
         if name == "interrupt":
             return sb.interrupt(str(cmd.get("line", "")))
+        if name == "words_wait":
+            return sb.words_wait(str(cmd.get("line", "")), str(cmd.get("turn") or ""))
         if name == "usage":
             return sb.usage_report()
         if name == "rewind":

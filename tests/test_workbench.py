@@ -169,6 +169,7 @@ class Scripted:
         self.line, self.resume, self.sent, self.calls = line, resume, [], []
         self.model = "deepseek-flash"
         self.turn_active = False
+        self.words_for = ""
 
     def start(self):
         self.line.on_session("ready", {"session_id": "s-" + self.line.id})
@@ -185,9 +186,9 @@ class Scripted:
         if output is not None:
             self.line.on_session("tool_result", {"id": _id, "name": name, "input": args, "output": output, "ok": ok, "duration_ms": 5})
 
-    def done(self, status="ok"):
+    def done(self, status="ok", **more):
         self.turn_active = False
-        self.line.on_session("done", {"status": status, "message": self.line.reply})
+        self.line.on_session("done", {"status": status, "message": self.line.reply, **more})
 
     stop_takes = 0.0
 
@@ -411,6 +412,30 @@ class TalkTests(Case):
         self.assertEqual(a.sent[1], f"看这张图\n还有这句\n附件（文件路径，用读文件的工具打开）：\n{f}")
         b = self.say("别的事")
         self.assertEqual(b.sent, ["别的事"])
+
+    def test_words_for_a_model_at_work(self):
+        """It hears that they wait, and ends its turn for them, also in a conversation you have left. If you have taken
+        them back in that moment, it goes on by itself."""
+        a = self.say("整理一下")
+        turn = self.ctrl._turn_id
+        self.page("send", {"text": "标题用红色", "line": self.first})
+        self.assertTrue(until(lambda: a.words_for == turn), a.words_for)
+        self.page("queue/drop", {"text": "标题用红色"})
+        self.assertTrue(until(lambda: a.words_for == ""))
+        a.says("先看看。")
+        a.done(goes_on=True)
+        self.assertTrue(until(lambda: len(a.sent) == 2))
+        self.assertEqual(a.sent[1], "（接着做）")
+        self.page("send", {"text": "标题用红色", "line": self.first})
+        self.page("chats/new", {})
+        self.assertTrue(until(lambda: a.words_for not in ("", turn)))
+        a.done(goes_on=True)
+        self.assertTrue(until(lambda: len(a.sent) == 3))
+        self.assertEqual(a.sent[2], "标题用红色")
+        a.done(goes_on=True)  # nothing waits for it here
+        self.assertTrue(until(lambda: len(a.sent) == 4))
+        self.assertEqual(a.sent[3], "（接着做）")
+        self.assertEqual([m for m in self.sb.lines[self.first].mailbox if m["kind"] != "info"], [])  # no news: it is still at work
 
     def test_an_order_is_not_a_message(self):
         self.page("send", {"text": "打开设置", "line": self.first})

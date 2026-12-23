@@ -28,7 +28,7 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 - With DeepSeek, Kimi or an OpenAI key, a conversation that no longer fits the model is summed up (整理前文; open the line to read the summary). What you said stays word for word, so do the latest steps, and the window still shows everything.
 - An answer that breaks off with the connection goes on by itself, and a busy vendor is asked again for up to two minutes. When the same step gets nowhere again and again, it stops and tells you where it is stuck.
 
-**The box.** Enter sends, Shift+Enter starts a new line; drop files on the window or paste them with Ctrl+V. Below it are attachments, talk, continuous conversation, mute and the read-aloud switch, and what it is doing now. What you send while it answers waits its turn; when the arrow is a square, it stops.
+**The box.** Enter sends, Shift+Enter starts a new line; drop files on the window or paste them with Ctrl+V. Below it are attachments, talk, continuous conversation, mute and the read-aloud switch, and what it is doing now. What you send while it works is queued: with a DeepSeek, Kimi or OpenAI key it is read after the step it is at, and the work goes on; Claude Code and Codex read it when the turn is over. When the arrow is a square, it stops.
 
 Shortcuts: Ctrl+N, Ctrl+K, Ctrl+, and Esc (closes the settings; stops when you are not typing).
 

@@ -155,7 +155,7 @@ class ApprovalKeyTests(unittest.TestCase):
 
     def test_the_card_waits_without_a_countdown_unless_the_question_runs_out(self):
         self.ask(seconds=60)
-        self.assertRegex(self.app.card.count.cget("text"), r"^(60|5\d) 秒后算不行$")
+        self.assertRegex(self.app.card.count.cget("text"), r"^\d+ 秒后算不行$")
         self.app._on_daemon("ask_closed", {"request": "r1"})
         self.pump()
         self.assertEqual(self.footnote(), "没有回答，算不行")

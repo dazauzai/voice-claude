@@ -259,7 +259,7 @@ class NotifyMixin:
                 self._busy_since.pop(line, None)
         elif kind == "ask":
             return "等你回答", Ask.of(data).aloud()
-        elif kind == "done":
+        elif kind == "done" and not data.get("goes_on"):
             long = time.monotonic() - self._busy_since.pop(line, 0.0) >= self.LONG_TURN
             if data.get("status") == "error":
                 return "出错了", str(data.get("why") or data.get("last") or "")
