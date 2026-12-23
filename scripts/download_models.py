@@ -17,6 +17,7 @@ import shutil
 import sys
 import tarfile
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -183,7 +184,8 @@ def from_hf(target: str, dest_root: Path, host: str) -> None:
     for i, (path, size) in enumerate(files, 1):
         out = tmpdir / path
         if not (out.exists() and out.stat().st_size == size):
-            fetch(f"{host}/{repo}/resolve/main/{path}", out, size, show=size > (8 << 20))
+            encoded = urllib.parse.quote(path, safe="/")
+            fetch(f"{host}/{repo}/resolve/main/{encoded}", out, size, show=size > (8 << 20))
         done += size
         sys.stdout.write(f"\r  {i}/{len(files)} 个文件，{done >> 20} / {total >> 20} MB")
         sys.stdout.flush()
