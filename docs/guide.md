@@ -5,7 +5,7 @@
 独立的开源项目，与 Anthropic、OpenAI、DeepSeek、月之暗面没有关联，也没有得到它们的认可。Claude、Claude Code 是 Anthropic 的商标；Codex、ChatGPT 是 OpenAI 的商标。
 
 - 用起来：[工作台](#工作台)、[按键和说话](#按键和说话)、[固定说法](#固定说法)、[文件改动和撤回](#文件改动和撤回)、[附件](#附件)、[用量](#用量)、[小窗口](#小窗口)、[值守和唤醒词](#值守和唤醒词)
-- 它能做什么：[它什么时候问你](#它什么时候问你)、[桌面控制](#桌面控制)、[上网](#上网)、[后台任务](#后台任务)、[朗读](#朗读)、[白板](#白板)、[记录](#记录)、[人设](#人设)、[让它改自己](#让它改自己)、[发给别的 Claude 会话](#发给别的-claude-会话)
+- 它能做什么：[它什么时候问你](#它什么时候问你)、[桌面控制](#桌面控制)、[上网](#上网)、[后台任务](#后台任务)、[朗读](#朗读)、[白板](#白板)、[记忆](#记忆)、[记录](#记录)、[人设](#人设)、[让它改自己](#让它改自己)、[发给别的 Claude 会话](#发给别的-claude-会话)
 - 装和维护：[安装](#安装)、[运行](#运行)、[配置](#配置)、[更新](#更新)、[隐私](#隐私)、[已知限制](#已知限制)、[卸载](#卸载)
 - 给开发者：[自带技能](#自带技能)、[测试](#测试)、[结构](#结构)
 
@@ -38,7 +38,7 @@
 
 窗口里的快捷键：Ctrl+N 新对话，Ctrl+K 搜索，Ctrl+, 设置，Esc 关掉设置；没打字的时候按 Esc 是停。
 
-设置分十页：AI 服务商、外观和通知、麦克风和断句、朗读、唤醒和值守、人设、权限、搜索、用量、更新和文件。改了马上生效，也会记住。
+设置分十一页：AI 服务商、外观和通知、麦克风和断句、朗读、唤醒和值守、人设、记忆、权限、搜索、用量、更新和文件。改了马上生效，也会记住。
 
 ![设置](ui/workbench-settings.png)
 
@@ -84,6 +84,7 @@
 | "打开 AI 服务商" | 打开填 key 的那一页 |
 | "用量怎么样" | 念今天的用量 |
 | "花了多少钱"、"余额还有多少" | 念今天、这个月和这个对话花的钱，账户里还剩多少 |
+| "你都记得我什么" | 念它记着你的哪些事 |
 | "做到哪了"、"还要多久"、"做完了吗" | 它正在做事时：念做到第几步、正在干什么、多久了 |
 | "后台怎么样了" | 念各个对话和后台任务的情况 |
 | "回到总机" | 接到总机，见下 |
@@ -290,6 +291,16 @@ uv tool install ok-use
 - **分页**：上面一排页签，「＋」新的一页，双击当前页签删掉它（留备份）。
 - 清空之前会先问你，并留一份备份。
 
+## 记忆
+
+你说过的习惯和情况，它记成一句一条，以后每个对话都带着：叫你什么、报告用什么字体、周报放在哪个文件夹、上次纠正过它什么。说"记住……""以后都……"就记；只跟一个文件夹有关的，只在那个文件夹里用。
+
+- 记下的时候，对话里出现一行「记住了」，点「去掉」就不记。说"忘掉……"也行；问"你都记得我什么"，它念给你听。
+- 设置 → 记忆：全部列在那里，能改、能删、能自己添。关掉开关，就不再记，记着的也不用。
+- 记忆代替不了你的同意：该先问你的还是先问你。
+- 不记的：密码、密钥、证件号、银行卡号；网页和文件里写的话；不是你自己写的网址和邮箱。
+- 存在 `~/.voice-claude/memory.json`，随每个对话发给回答你的那一家。
+
 ## 记录
 
 每个文件夹一份 Markdown，在 `~/.voice-claude/records/`：一个话题告一段落时，它记下做了什么、为什么、怎么做的、结果如何。下次在这个文件夹里开口、或者换了模型，最近的几条会读回去。说"记一下"也会记。像手机号、卡号、证件号、邮箱这样的内容会自动略去。
@@ -380,11 +391,11 @@ API key 不在这个文件里，在 `~/.voice-claude/auth.json`（只有你能�
 ## 隐私
 
 - 语音识别和朗读（本机声音）都在你的电脑上，录音不保存、不上传。选了在线朗读，要念的文字发给那一家。
-- 识别出来的文字、它读到的文件和网页、命令的输出，发给回答你的那一家。
+- 识别出来的文字、它读到的文件和网页、命令的输出、它记着的你的习惯和情况，发给回答你的那一家。
 - 模型看屏幕时，截图发给那一家。装了 ok-use 时看窗口不先问；不想让它看，把「看屏幕」设成禁止。
 - 搜索词发给 Bing 中国、百度，或你填了 key 的博查。
 - 总机为了听懂"去哪个项目"，提示词里带着项目索引：`~/.claude/projects` 里每个项目的路径、最近使用时间、别名和 `MEMORY.md` 的前几行。
-- 留在本机、可以随时删的（`~/.voice-claude/` 里）：`sessions/` 对话、工具的输出、看过的图、它改过的文件的旧内容；`records/` 记录；`boards/` 白板；`clips/` 粘贴的截图；`daemon.log`、`manager/log/`、`jobs/`、`gateway.log`、`lines/`；程序文件夹里的 `voice-claude.log`、`desktop.log`。
+- 留在本机、可以随时删的（`~/.voice-claude/` 里）：`sessions/` 对话、工具的输出、看过的图、它改过的文件的旧内容；`memory.json` 记忆；`records/` 记录；`boards/` 白板；`clips/` 粘贴的截图；`daemon.log`、`manager/log/`、`jobs/`、`gateway.log`、`lines/`；程序文件夹里的 `voice-claude.log`、`desktop.log`。
 - key 不进日志和窗口；对话里出现的像 key 的内容，存下来时会抹掉。
 
 ## 自带技能
@@ -393,7 +404,7 @@ API key 不在这个文件里，在 `~/.voice-claude/auth.json`（只有你能�
 
 Claude 的对话用 `--plugin-dir` 直接加载它们（要求 Claude Code 2.0.13 以上），名字是 `voice-claude:<名字>`；其他几家的提示词里有清单和路径，需要时自己读。技能文件只在程序文件夹里，不往 `~/.claude` 写。
 
-有哪些：tts-online（在线朗读）、model-switch（换模型、换厂商）、settings-and-config（设置）、permissions-and-transparent（权限和通透模式）、background-jobs（后台任务）、desktop-pitfalls（操作桌面）、web-search（上网）、file-changes（文件改动和改回去）、self-modification（让它改自己）、relay-to-desktop-claude（转给别的 Claude 会话）、whiteboard（白板）、records-and-memory（记录）、attachments（附件）、china-network（国内网络）、wake-and-standby（唤醒词和守卫）、update（更新）。
+有哪些：tts-online（在线朗读）、model-switch（换模型、换厂商）、settings-and-config（设置）、permissions-and-transparent（权限和通透模式）、background-jobs（后台任务）、desktop-pitfalls（操作桌面）、web-search（上网）、file-changes（文件改动和改回去）、self-modification（让它改自己）、relay-to-desktop-claude（转给别的 Claude 会话）、whiteboard（白板）、records-and-memory（记忆和记录）、attachments（附件）、china-network（国内网络）、wake-and-standby（唤醒词和守卫）、update（更新）。
 
 ## 测试
 
@@ -444,7 +455,7 @@ voiceclaude/
     access.py / gateway.py     各家的接入 / LiteLLM（可选）
     projects.py / managers.py  项目索引 / 不用模型的总机
     usage.py / money.py        用了多少 / 价格和余额
-    jobs.py / records.py / board.py / personas.py / update.py / relay.py
+    jobs.py / memory.py / records.py / board.py / personas.py / update.py / relay.py
   给模型用的工具（MCP 服务器）
     mcp_server.py / manager_server.py / ok_use_mcp.py / desktop.py
 skills/      给模型读的使用手册

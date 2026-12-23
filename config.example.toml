@@ -148,6 +148,10 @@ aside_for_desktop = true
 # 退出时守卫（听唤醒词的那个）怎么办：ask 每次问，keep 保留不问，stop 关掉不问。
 standby_on_quit = "ask"
 
+[memory]
+# 记住你说过的习惯和情况，每个对话都带着。在设置 → 记忆里看、改、删。false = 不记，也不用已经记着的。
+on = true
+
 [search]
 # 上网搜索用谁：auto（有博查的 key 就先用博查，否则 Bing 中国，再百度）/ bing_cn / baidu / bocha。
 # 博查的 key 在设置的「搜索」里填，不写在这个文件里。

@@ -70,6 +70,7 @@ server = MCPServer("desktop", instructions=(
     "桌面控制：截图、点击、输入文字、按键、滚动、打开程序。每个工具会先向用户口头申请，用户说“可以”才执行；"
     "你不用先问用户，直接调用，被拒绝就不要重试同一个动作。坐标按最近一次截图的像素给。"
     "输入文字前先确认前台窗口是对的（open_app 的结果和 screenshot 都会告诉你）。"))
+tool = server.tool(structured_output=False)  # answers are words: with a declared shape Claude Code hands them on wrapped in JSON
 
 
 # ---------- the gate ----------
@@ -1384,14 +1385,14 @@ def _run(plan: Plan | str, purpose: str = ""):
 
 # ---------- the tools ----------
 
-@server.tool(structured_output=False)
+@tool
 def screenshot(purpose: str = ""):
     """截一张整个屏幕的图（缩小到宽 1280 像素）。之后 click / scroll 的坐标按这张图上的像素给。
     purpose：一句话说明目的（会念给用户听，可省略）。执行前会向用户口头申请。"""
     return _run(plan_screenshot(), purpose)
 
 
-@server.tool()
+@tool
 def click(x: int, y: int, target: str, button: str = "left", double: bool = False, purpose: str = "") -> str:
     """点击屏幕。x, y 是最近一次截图上的像素坐标（截图是缩小过的，直接用图上的坐标）。
     target：用一句话说清点的是什么，比如“记事本的保存按钮”，会念给用户听（必填，光给坐标用户听不懂）。
@@ -1399,7 +1400,7 @@ def click(x: int, y: int, target: str, button: str = "left", double: bool = Fals
     return _run(plan_click(x, y, target, button, double), purpose)
 
 
-@server.tool()
+@tool
 def type_text(text: str, purpose: str = "") -> str:
     """在当前前台窗口的光标位置输入文字（中英文都行；换行写 \\n）。申请时会念出目标窗口的名字和完整内容，
     用户同意后才输入。长文字（超过约 300 字）或多行文字（终端以外）会用一次粘贴放进去，不一个字一个字敲，所以长文字
@@ -1408,28 +1409,28 @@ def type_text(text: str, purpose: str = "") -> str:
     return _run(plan_type(text), purpose)
 
 
-@server.tool()
+@tool
 def press_keys(keys: str, purpose: str = "") -> str:
     """按一个键或快捷键，比如 "enter"、"ctrl+s"、"alt+f4"、"win+r"。申请时会念出目标窗口的名字。
     purpose：一句话说明目的（可省略）。执行前会向用户口头申请。"""
     return _run(plan_press(keys), purpose)
 
 
-@server.tool()
+@tool
 def scroll(amount: int, target: str, x: int | None = None, y: int | None = None, purpose: str = "") -> str:
     """滚动鼠标滚轮。amount 正数向上、负数向下（一格约三行，一般 5 到 10）。target：说清在哪里滚，比如“浏览器页面”，
     会念给用户听。x, y 可选，是最近一次截图上的位置，不给就在鼠标当前位置滚。执行前会向用户口头申请。"""
     return _run(plan_scroll(amount, target, x, y), purpose)
 
 
-@server.tool()
+@tool
 def open_app(name: str, purpose: str = "") -> str:
     """打开一个程序。name 用程序的名字：记事本、计算器、画图、文件管理器、浏览器、终端、设置 等
     （清单在 config.toml 的 [desktop.apps] 里，用户可以加）。purpose：一句话说明目的（可省略）。执行前会向用户口头申请。"""
     return _run(plan_open(name), purpose)
 
 
-@server.tool()
+@tool
 def open_path(path: str, purpose: str = "") -> str:
     """打开一个文件夹或文档（用系统默认程序），path 是完整路径。一次申请：念的是"打开文件夹 XX / 打开文件 XX"，完整路径显示在窗口里。
     打开文件夹、打开某个文档一律用这个，不要用 open_app 文件管理器 + 按键 + 输入路径那样分三步。
@@ -1442,7 +1443,7 @@ _PLANNERS = {"open_app": plan_open, "open_path": plan_open_path, "type_text": pl
              "click": plan_click, "scroll": plan_scroll}
 
 
-@server.tool()
+@tool
 def run_steps(steps: list[dict], purpose: str = "") -> str:
     """把几步连起来做，只向用户申请一次（用户在权限表里允许“一次批准一串步骤”时；否则自动退回每步都问）。
     一件事要两步以上的桌面操作，就用它一次交上去，不要一步一步分别申请；只有中间必须截图看结果才拆开。

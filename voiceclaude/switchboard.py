@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, money, native_tools, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, todos, ui_theme, usage, web_search
+from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, memory, money, native_tools, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, todos, ui_theme, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -68,7 +68,7 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
-           "forget_allowed", "rewind_last", "usage_status", "money", "progress"}
+           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "memories"}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
@@ -562,13 +562,13 @@ class Switchboard:
             return {"ok": True, "line": line_id, "turns": st.earlier()}
         if line is not None:  # reply: what the turn that is still running has said so far (the store gets it at the end)
             return {"ok": True, "line": line_id, "chat": self._chat_record(line), "turns": list(line.store.turns),
-                    "earlier": line.store.earlier_count, "todos": todos.at(line.store.turns), "spent_cny": line.store.spent_cny,
+                    "earlier": line.store.earlier_count, "todos": todos.at(line.store.turns), "spent_cny": line.store.spent_cny, "remembered": memory.texts(),
                     "reply": line.reply if line.in_turn and not line.quiet else ""}
         if not session_store.session_file(line_id).exists():
             return {"ok": False, "message": "没有这个对话"}
         st = session_store.SessionStore(line_id)
         return {"ok": True, "line": line_id, "chat": self._chat_record(None, st.meta()), "turns": list(st.turns),
-                "earlier": st.earlier_count, "todos": todos.at(st.turns), "spent_cny": st.spent_cny}
+                "earlier": st.earlier_count, "todos": todos.at(st.turns), "spent_cny": st.spent_cny, "remembered": memory.texts()}
 
     def select_chat(self, line_id: str) -> dict:
         """Open (if needed), activate, and return the full unified history of a conversation."""
@@ -661,7 +661,7 @@ class Switchboard:
 
     def _claude_session(self, line: Line, resume: str):
         if line.kind == MANAGER:
-            prompt = prompts.manager_prompt(projects.index_text(self.index)) + personas.style_block()
+            prompt = prompts.manager_prompt(projects.index_text(self.index)) + personas.style_block() + self._memory_block()
             servers = {MANAGER_SERVER: server_spec("manager_server.py"), SETTINGS_SERVER: server_spec("mcp_server.py")}
             # [manager] model is a Claude name; on another provider the manager uses that provider's model
             model = str(getattr(self.cfg, "manager_model", "sonnet") or "sonnet") if line.provider == "claude" else None
@@ -850,7 +850,7 @@ class Switchboard:
 
     def _line_prompt(self, line: Line) -> str:
         """A line's system prompt; a project line's carries its latest records and where the rest are; every line's
-        carries the persona's style while one is on."""
+        carries the persona's style while one is on, and what is remembered about the user."""
         prompt = prompts.SCRATCH_PROMPT if line.kind == SCRATCH else prompts.PROJECT_PROMPT
         if self.markdown:
             prompt = prompts.for_page(prompt)
@@ -860,7 +860,7 @@ class Switchboard:
                 prompt += records.prompt_block(name, key)
             except Exception:  # a records problem never stops a line
                 log.exception("[%s] could not read the records", line.id)
-        return prompt + personas.style_block()
+        return prompt + personas.style_block() + self._memory_block(line.cwd)
 
     def set_answer_style(self, markdown: bool) -> dict:
         """markdown: the window in front draws it and reads nothing out (the workbench with 朗读 off); otherwise answers
@@ -876,6 +876,52 @@ class Switchboard:
                     left = "\n".join(x for x in line.pending_note.split("\n") if x not in prompts.STYLE_NOTES.values())
                     line.pending_note = "\n".join(x for x in (left, prompts.STYLE_NOTES[markdown]) if x)
         return {"ok": True, "message": ""}
+
+    # ---------- memory (memory.py): what every conversation knows about the user ----------
+
+    def _memory_block(self, folder: str = "") -> str:
+        return prompts.MEMORY_RULE + memory.for_prompt(folder) if self.cfg.memory else ""
+
+    def _memory_tool(self, line_id: str, path: str, data: dict) -> dict:
+        if path == "set_memory":
+            return self.set_memory(bool(data.get("on")))
+        if path == "forget":
+            return self.forget(str(data.get("what") or ""), by=line_id)
+        if not self.cfg.memory:
+            return {"ok": False, "message": (memory.NOT if path == "remember" else "") + "记忆关着。"}
+        if path == "memories":
+            return {"ok": True, "message": memory.listing()}
+        line, text = self.lines.get(line_id), str(data.get("text") or "")
+        address = memory.address(text)
+        if address and line is not None and not any(address in str(t.get("user") or "") for t in line.store.turns):
+            return {"ok": False, "message": f"{memory.NOT}{address} 不是用户自己写的。"}
+        return self.remember(text, line.cwd if line is not None and data.get("only_here") else "", str(data.get("instead_of") or ""), by=line_id)
+
+    def remember(self, text: str, folder: str = "", instead_of: str = "", by: str = "") -> dict:
+        ok, said = memory.add(text, folder, instead_of)
+        if said.startswith(memory.KEPT):
+            self._memory_changed(said, by, folder)
+        return {"ok": ok, "message": said}
+
+    def forget(self, what: str, by: str = "") -> dict:
+        ok, said = memory.forget(what)
+        if ok:
+            self._memory_changed(said, by)
+        return {"ok": ok, "message": said}
+
+    def set_memory(self, on: bool) -> dict:
+        self.cfg.memory = on
+        config_save("memory", "on", on)
+        self._memory_changed("用户打开了记忆。" + memory.listing() if on else "用户关掉了记忆：记着的不要再用，也不要再记。", switched=True)
+        return {"ok": True, "message": "记忆打开了。" if on else "记忆关掉了。"}
+
+    def _memory_changed(self, said: str, by: str = "", folder: str = "", switched: bool = False) -> None:
+        """The page hears what is remembered now; the open conversations hear of the change with the user's next words. Their
+        prompt stays as it is until they start again: a changed one makes the vendor read everything anew, at the full price."""
+        self.emit("memory", {"on": self.cfg.memory, "texts": memory.texts()})
+        for line in list(self.lines.values()) if self.cfg.memory or switched else []:
+            if line.id != by and line.session is not None and (not folder or projects.norm_key(line.cwd) == projects.norm_key(folder)):
+                line.pending_note = "\n".join(x for x in (line.pending_note, f"（关于用户的记忆变了：{said}）") if x)
 
     # ---------- personas (personas.py): the user's own, none bundled ----------
 
@@ -1608,6 +1654,8 @@ class Switchboard:
             return {"ok": True, "spoken": self.background_status_text()}
         if key == "progress":
             return {"ok": True, "spoken": self.progress_text(self.active_id or MANAGER)}
+        if key == "memories":
+            return {"ok": True, "spoken": memory.spoken() if self.cfg.memory else "记忆关着。"}
         if key == "shutdown_daemon":
             return self.request_shutdown()
         if key == "transparent_on":
@@ -2030,6 +2078,8 @@ class Switchboard:
             return {"ok": ok, "message": why}
         if path == "record":
             return self.record_topic(line_id, data)
+        if path in ("remember", "forget", "memories", "set_memory"):
+            return self._memory_tool(line_id, path, data)
         if path in ("board_show", "board_look", "board_clear", "board_focus", "board_pan", "board_zoom",
                     "board_page_list", "board_page_new", "board_page_switch", "board_page_delete"):
             return self.board_tool(line_id, path, data)

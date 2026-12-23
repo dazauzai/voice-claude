@@ -35,7 +35,7 @@ client.reply(request, result)            # 回应一个 'request' 事件（第 4
 client.list_chats()                      # {"active", "chats": [一项一个对话，最近用过的在前]}；不含总机
 client.create_chat(title="", cwd="", provider="")   # 新建并切过去；cwd 空 = 默认文件夹；返回 {"line", "chat", "turns"}
 client.select_chat(line)                 # 切过去（没开着就打开）；返回 {"line", "chat", "turns"}
-client.chat_history(line, earlier=False) # 只看，不切换也不打开；最近 120 轮在 "turns"，更早的有 "earlier" 轮（earlier=True 只取它们）；正在答的那一轮已经说出的话在 "reply"，没做完的步骤在 "todos"
+client.chat_history(line, earlier=False) # 只看，不切换也不打开；最近 120 轮在 "turns"，更早的有 "earlier" 轮（earlier=True 只取它们）；正在答的那一轮已经说出的话在 "reply"，没做完的步骤在 "todos"，现在记着用户的哪些事在 "remembered"
 client.rename_chat(line, title)
 client.delete_chat(line, force=False)    # 正在做事时不删，返回 "busy": True；force=True 照删
 client.switch(line)                      # 换到一条开着的线（窗口的线路列表用）
@@ -48,7 +48,10 @@ client.board_of(line)                    # 这条线的白板：{"project": 打�
 client.status()                          # {"active", "access", "transparent", "lines": [...], "jobs": [...], "unread": n}
 client.usage()                           # 用量（5c）
 client.spoke(line, provider, chars, cny) # 用要花钱的声音给这个对话念了多少字、多少元（5c）
-client.service_settings()                # {"permissions": {键: ask/allow/deny}, "transparent", "search", "allowed": 前面那个对话里点过的「都允许」, "allowed_in": 它的名字}
+client.service_settings()                # {"permissions": {键: ask/allow/deny}, "transparent", "search", "allowed": 前面那个对话里点过的「都允许」, "allowed_in": 它的名字, "memory": {"on", "list": [{"text", "folder"（空 = 哪里都算）, "at"}]}}
+client.remember(text, instead_of="")     # 设置页里添一条记忆，或改一条（instead_of = 原来那条的原话）
+client.forget(what)                      # 去掉一条：原话，或其中几个字
+client.set_memory(on)
 client.set_permission(name, value)       # 在窗口里点的，不再问
 client.forget_allowed(what="", line="")  # 收回「都允许」：what = 其中一项的 what，空 = 全部
 client.set_search_provider(provider)     # auto / bing_cn / baidu / bocha
@@ -81,6 +84,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `notice` | `{"text"}`，刚连上时的开场白另有 `"greeting": true` | 念出来并显示（"接到 Atlas 项目"、"后台任务 3 做完了"） |
 | `job` | `{"job", "line", "state": "running"/"done"/"failed"/"cancelled", "note", "tail"}` | 更新任务列表；要不要念由后台决定（会另发 `notice`） |
 | `usage`、`spent`、`limits`、`balance` | 见 5c | 用量 |
+| `memory` | `{"on": bool, "texts": […]}` | 记着的事变了：现在有这些。模型记下一条时，对话里那次 `remember` 的结果是 `记住了：……`；它的原话不在 `texts` 里，就是去掉了 |
 | `rewound` | `{"line", "turn", "text"}` | 对话退回到这一句之前了，不管是谁发起的 |
 | `rolled_back` | `{"line", "turn"}` | 这一轮改的文件改回去了（对话不变） |
 | `transparent` | `{"on": bool}` | 通透模式开了或关了 |
@@ -117,6 +121,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `usage_status` | 用量怎么样 | 念一句总结 |
 | `money` | 花了多少钱、余额还有多少 | 念今天、这个月、当前线花的钱，账户余额 |
 | `forget_allowed` | 以后还是问我 | 收回当前线里的「都允许」 |
+| `memories` | 你都记得我什么 | 念记着用户的哪些事 |
 | `transparent_on` / `transparent_off` | 打开 / 关闭通透模式 | 见 5a |
 
 这些由窗口自己做：新对话、把文件改回去、打开 / 关掉朗读、打开 / 关掉通知、再问一遍、撤销排队、看我剪贴板、打开白板、打开接入页、退回上一版、说完了模式 / 停顿模式。"结束对话"也是窗口自己处理。

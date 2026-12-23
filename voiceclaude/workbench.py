@@ -33,6 +33,8 @@ log = logging.getLogger("voiceclaude.workbench")
 MANAGER = "manager"  # its line id
 LINE_EVENTS = {"text", "writing", "tool", "tool_result", "todos", "diff", "done"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
+SETTINGS_PAGES = {"access": "AI 服务商", "look": "外观和通知", "listen": "麦克风和断句", "aloud": "朗读", "wake": "唤醒和值守", "persona": "人设",
+                  "memory": "记忆", "permissions": "权限", "search": "搜索", "usage": "用量", "about": "更新和文件"}  # as in app.js
 HALF_SAID = "（没说完）"
 # what the voice side also writes as notes for the classic window; the page shows each of these in its own way
 SHOWN_OTHERWISE = ("· ", "——", "附件：", "出错：", "（撤销了排队")
@@ -297,6 +299,13 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def _open_settings(self) -> None:
         self.bus.publish("show_page", {"page": "settings"})
 
+    def _req_open_settings(self, args: dict) -> dict:
+        page = str(args.get("page") or "").strip().lower()
+        if page not in SETTINGS_PAGES:
+            return super()._req_open_settings(args)
+        self.bus.publish("show_page", {"page": page})
+        return {"ok": True, "message": f"设置的「{SETTINGS_PAGES[page]}」打开了"}
+
     def _insert_labelled(self, kind: str, label: str, text: str) -> None:
         self.bus.publish("relay", {"line": self.client.active, "who": label, "text": text})
 
@@ -417,6 +426,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         elif kind == "spent":
             self.bus.publish("spent", {"line": data.get("line"), "spent": usage_view.chat_money(data.get("chat_cny"))})
             self._usage_changed()
+            return
+        elif kind == "memory":
+            self.bus.publish("memory", {"texts": data.get("texts") or []})
             return
         elif kind == "job":
             job = str(data.get("job") or "")
@@ -726,7 +738,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 i = next((i for i, t in enumerate(turns) if float(t.get("timestamp") or 0) > m["at"]), len(turns))
                 turns.insert(i, {**m, "files": [Path(f).name for f in m["files"]], "timestamp": m["at"]})
         return {"ok": True, "line": line, "chat": r.get("chat"), "turns": turns, "seq": seq, "earlier": int(r.get("earlier") or 0),
-                "todos": r.get("todos") or {}, "spent": usage_view.chat_money(r.get("spent_cny"))}
+                "todos": r.get("todos") or {}, "spent": usage_view.chat_money(r.get("spent_cny")), "remembered": r.get("remembered") or []}
 
     def state_now(self, d: dict) -> dict:
         """Everything the page needs to draw itself."""
@@ -891,6 +903,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 "permissions": [{"id": k, "name": label, "value": (service.get("permissions") or {}).get(k, "ask")}
                                 for k, label in config.PERMISSION_LABELS.items()],
                 "transparent": bool(service.get("transparent", self.transparent)),
+                "memory": service.get("memory") or {"on": False, "list": []},
                 "allowed": [{"what": a["what"], "name": a["name"]} for a in service.get("allowed") or []],
                 "wake": {"keyword": keyword, "problem": self._wake_problem(), "running": standby.standby_running(),
                          "autostart": standby.autostart_enabled(), "on_quit": self.cfg.standby_on_quit,
@@ -993,6 +1006,16 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     def _change_forget_allowed(self, value) -> dict:
         return self.client.forget_allowed(str(value or ""))
+
+    def _change_memory(self, value) -> dict:
+        return self.client.set_memory(bool(value))
+
+    def _change_remember(self, value) -> dict:
+        v = value if isinstance(value, dict) else {}
+        return self.client.remember(str(v.get("text") or ""), str(v.get("instead_of") or ""))
+
+    def _change_forget(self, value) -> dict:
+        return self.client.forget(str(value or ""))
 
     def _change_transparent(self, value) -> dict:
         """Turning it on is asked like the spoken 打开通透模式."""

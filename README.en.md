@@ -76,6 +76,7 @@ More, with the details in the [manual](docs/guide.en.md):
 - [The desktop](docs/guide.en.md#desktop-control): with [ok-use](https://github.com/ok-oldking/ok-use) installed it works windows and the browser in the background, leaving your mouse and keyboard alone.
 - [Reading aloud](docs/guide.en.md#reading-aloud): the local voice by default; for natural prosody switch to DeepSeek (the key that answers you, about ¥0.3 per 1000 characters), MiniMax, OpenAI or Fish Audio (a public voice library, searched by name). Switching tries one sentence first; when the online voice fails, the local one reads and the window says why.
 - [Whiteboard](docs/guide.en.md#whiteboard): one Excalidraw canvas per folder; mouse, touch and pen all draw.
+- [Memory](docs/guide.en.md#memory): say "from now on, reports in SimSun 12" once and every conversation does so; see, change and delete what it remembers in the settings.
 - [Records](docs/guide.en.md#records): each folder keeps notes of what was done, why and how it turned out, read back next time.
 - [Standby and the wake word](docs/guide.en.md#standby-and-the-wake-word): double-click `standby.bat`, say "hi chat" and a small window opens listening.
 - [Personas](docs/guide.en.md#personas): a name, a voice and a speaking style; none bundled, it builds yours with you.
@@ -112,11 +113,11 @@ Everything lives in `~/.voice-claude/config.toml`, created from `config.example.
 ## Privacy
 
 - Audio stays on your computer. Recordings are not stored or uploaded.
-- The recognized text and the files and pages it reads go to the provider you chose.
+- The recognized text, the files and pages it reads and what it remembers about you go to the provider you chose.
 - Searches go to Bing China or Baidu (to Bocha first if you entered its key); pages are opened directly from your computer.
 - When the model looks at the screen, the screenshot goes to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 (look at the screen) to deny if you don't want it.
 - The manager's prompt includes a project index: each project's path from `~/.claude/projects`, when it was last used, its aliases and the first lines of its `MEMORY.md`.
-- Conversations, the old contents of files it changed, and logs are local files you can delete: `sessions/`, `records/`, `daemon.log`, `manager/log/` and `jobs/` in `~/.voice-claude/`; `voice-claude.log` and `desktop.log` in the program folder. API keys never appear in logs.
+- Conversations, the old contents of files it changed, and logs are local files you can delete: `sessions/`, `memory.json`, `records/`, `daemon.log`, `manager/log/` and `jobs/` in `~/.voice-claude/`; `voice-claude.log` and `desktop.log` in the program folder. API keys never appear in logs.
 - Attachments travel as paths, never as copies; the model reads them itself. Only a screenshot pasted from the clipboard is written to a PNG under `~/.voice-claude/clips/`, which you can delete.
 
 ## Known limits

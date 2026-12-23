@@ -15,7 +15,7 @@ description: 用户要改 voice-claude 自己的设置（颜色、字号、麦�
 | "别弹通知了 / 打开通知" | `set_notify` false / true |
 | "换麦克风 / 扬声器" | `list_devices` → `set_microphone` / `set_speaker` 名字的一部分 |
 | "换个声音 / 女声 / 说快点" | `list_voices` → `set_voice`（本机认名字编号，在线认 id 或"女声 / 男声"）；`set_speed` 当前 ±0.2 |
-| "打开设置 / 打开 AI 服务商页" | `open_settings` settings / access |
+| "打开设置 / 打开权限那一页" | `open_settings`，page 给页名（access、memory、permissions、usage……） |
 | "回到总机 / 去杂项线" | `switch_line` manager / scratch |
 | "进入后台模式 / 后台怎么样了" | `background` on / status |
 | "今天用了多少 / 花了多少钱 / 余额还有多少" | `usage_status` |
@@ -40,6 +40,7 @@ description: 用户要改 voice-claude 自己的设置（颜色、字号、麦�
 | 搜索引擎 | `set_search`（博查的 key 用户在设置页填） | 立刻 |
 | 停顿几秒算说完 / 断句方式 | `set_silence_seconds` / `set_end_by` | 立刻 |
 | 模型、厂商、权限、通透模式 | 见 model-switch、permissions-and-transparent | 立刻或下一轮 |
+| 记不记用户的习惯和情况 | 见 records-and-memory | 立刻 |
 | 唤醒词、开机值守 | 见 wake-and-standby | 立刻 |
 | 快捷键、灵敏度、耳机打断、后台服务、总机、默认工作文件夹、桌面开关、错词替换 | 改配置文件 | 重启后 |
 | API key、GroupId | 用户在设置页填 | 立刻 |

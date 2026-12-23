@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import config, files, paths, testing, webwindow
+from . import config, files, memory, paths, testing, webwindow
 from .control import ControlServer
 from .jobs import Jobs
 from .switchboard import Switchboard
@@ -531,11 +531,17 @@ class DaemonServer:
             return sb.set_search_provider(str(cmd.get("provider", "")))
         if name == "answer_style":
             return sb.set_answer_style(bool(cmd.get("markdown")))
+        if name == "remember":  # the settings page of a window: typed there, or changed (instead_of)
+            return sb.remember(str(cmd.get("text", "")), instead_of=str(cmd.get("instead_of", "") or ""))
+        if name == "forget":
+            return sb.forget(str(cmd.get("what", "")))
+        if name == "set_memory":
+            return sb.set_memory(bool(cmd.get("on")))
         if name == "service_settings":  # what the settings page shows of the service's own settings
             line = sb.active()
             return {"ok": True, "message": "", "permissions": dict(sb.cfg.permissions), "transparent": bool(sb.cfg.transparent),
                     "allowed": line.store.allowed() if line else [], "allowed_in": line.name if line else "",
-                    "search": str((sb.cfg.search or {}).get("provider") or "auto")}
+                    "search": str((sb.cfg.search or {}).get("provider") or "auto"), "memory": {"on": sb.cfg.memory, "list": memory.load()}}
         if name == "login_provider":
             return sb.login_provider(str(cmd.get("provider", "")), str(cmd.get("mode", "browser") or "browser"))
         if name == "logout_provider":

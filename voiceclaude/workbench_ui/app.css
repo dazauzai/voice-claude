@@ -141,11 +141,14 @@ select.field { padding-right: .4rem; }
 .more:hover { background: var(--hover); }
 .earlier { display: block; margin: 0 auto 1.25rem; padding: .35rem .85rem; border: 1px solid var(--line); border-radius: 8px; font-size: .87rem; color: var(--text-2); }
 .earlier:hover { background: var(--hover); }
-.step-head { width: 100%; display: flex; align-items: center; gap: .55rem; padding: .42rem .85rem; font-size: .9rem; text-align: left; }
+.step-row { display: flex; align-items: center; }
+.step-row .act { flex: none; margin-right: .5rem; }
+.step-head { flex: 1; min-width: 0; display: flex; align-items: center; gap: .55rem; padding: .42rem .85rem; font-size: .9rem; text-align: left; }
 .step-head:hover { background: var(--hover); }
 .step-head svg { color: var(--text-3); }
 .step-name { font-weight: 600; white-space: nowrap; }
 .step-arg { flex: 1; min-width: 0; color: var(--text-2); font: .85rem var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.step-arg.words { font-family: inherit; }
 .step-state { font-size: .8rem; color: var(--text-3); white-space: nowrap; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
 .step-state.bad-word { color: var(--red); }
 .step-state.run { color: var(--accent); }

@@ -60,6 +60,8 @@ Before a line starts on a vendor, a 3-second TLS probe (`access.reachable`) tell
 
 Claude Code and Codex also keep their own session ids (`lines.json` for projects, the store for workbench conversations), so their conversations resume. Project records (`records.py`) and whiteboards (`board.py`) belong to the folder, not to the conversation.
 
+What is remembered about the user (`memory.py`) belongs to neither: a few sentences in one file, at the very end of every line's prompt. A change while conversations are open does not touch their prompts, which would make the vendor read them anew at the full price; they hear of it with your next words. The text is written by the model from what you said, so it may only inform: no permission depends on it, and an address you never wrote is refused.
+
 ## Turns
 
 A line does one turn at a time, and every turn ends with exactly one `done` before the next begins (`line.py`). The window chooses the turn's id when it sends the words (`voice_loop.Sending`: the conversation, the id, the sentences, their files), the service uses it, and every event of the turn carries it. That is what keeps an answer that was stopped apart from the next one, although some of it still arrives. Words said while a line is busy wait in the window; a sentence that could not be sent stays there with its files, to be sent again or dropped.
@@ -107,7 +109,7 @@ Both:
 
 ## Files
 
-- `~/.voice-claude/`: `config.toml` (the user's settings, created from `config.example.toml`), `auth.json` (keys), `daemon.json` (port and token of the running service), `daemon.log`, `standby.log`, `sessions/` (conversations and the old contents of changed files), `records/` (project records), `boards/` (whiteboards), `lines.json`, `projects.toml`, `personas/`, `jobs/`, `clips/` (pasted pictures), `usage.json`, `self-dev/`, `manager/` (the manager's working folder and log), `scratch/`, `manager-prompt.md` (optional: your own prompt for the manager).
+- `~/.voice-claude/`: `config.toml` (the user's settings, created from `config.example.toml`), `auth.json` (keys), `daemon.json` (port and token of the running service), `daemon.log`, `standby.log`, `sessions/` (conversations and the old contents of changed files), `memory.json` (what is remembered about you), `records/` (project records), `boards/` (whiteboards), `lines.json`, `projects.toml`, `personas/`, `jobs/`, `clips/` (pasted pictures), `usage.json`, `self-dev/`, `manager/` (the manager's working folder and log), `scratch/`, `manager-prompt.md` (optional: your own prompt for the manager).
 - The program's folder: `voice-claude.log` (the window's log), `models/` (downloaded speech models), `.venv/`.
 
 ## Tests

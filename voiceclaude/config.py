@@ -133,6 +133,7 @@ class Config:
     desktop_backend: str = "ok-use"  # "ok-use" (Windows background + UIA + Playwright) or "legacy" (desktop.py)
     desktop_beat_seconds: float = 0.0  # [desktop] beat_seconds: optional pause before legacy desktop steps (0 = off)
     desktop_apps: dict[str, str] = field(default_factory=dict)  # [desktop.apps]: name -> command, added to the built-in list
+    memory: bool = True  # [memory] on: what the user said about themselves goes into every conversation (memory.py)
     search: dict[str, str] = field(default_factory=dict)  # [search]: provider ("auto" | "bing_cn" | "baidu" | "bocha")
     replacements: dict[str, str] = field(default_factory=dict)
     update_proxy: list[str] = field(default_factory=lambda: list(UPDATE_PROXIES))  # [update] proxy: prefixes put before a GitHub url
@@ -209,6 +210,7 @@ def load(path: Path | None = None) -> Config:
     c.desktop_backend = backend if backend in ("ok-use", "legacy") else "ok-use"
     c.desktop_beat_seconds = min(max(float(dt.get("beat_seconds", c.desktop_beat_seconds)), 0.0), 3.0)
     c.desktop_apps = {str(k): str(v) for k, v in dt.get("apps", {}).items()}
+    c.memory = bool((data.get("memory") or {}).get("on", c.memory))
     sc = data.get("search", {})
     c.search = {str(k): str(v) for k, v in sc.items()} if isinstance(sc, dict) else {}
     c.replacements = {str(k): str(v) for k, v in data.get("replacements", {}).items()}

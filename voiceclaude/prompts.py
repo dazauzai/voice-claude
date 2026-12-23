@@ -51,7 +51,12 @@ _LINE_PROMPT = PROJECT_PROMPT  # what every line but the manager gets; a project
 # over after a switch picks the topic up from it. Written only through the record tool; the switchboard puts the
 # latest entries after this rule.
 RECORD_RULE = """
-12. 你有一个 record 工具（记一条），它是 voice-claude 的长期记忆：每个项目做过的每件事以后都要能追溯，换了模型也能接着做。一个话题结束了（用户说"好了""下一个""换个事"，或者明显转到别的事上），就用它记一条：what 是什么，why 为什么，how 怎么做，result 结果（没有就不填）。写具体的东西：名字、数字、文件、做了什么决定、结果是什么，用用户说话的语言，不写感受式的总结。一个话题记一条，不用每轮都记；先把用户要的做完、答完再记，话题刚开始时不记。编号、时间和格式由程序加，不要自己去写记录文件。不记：密码、密钥、卡号、电话、邮箱、住址、证件号、账号、工单号、游戏 ID 这类标识、别人的全名、替用户发出去的消息原文，说"那个工单""对方""那封邮件"就好。voice-claude 有时会提示你"刚才那个话题记一条"：值得记就记，已经记过或者不值得记就什么都不用做，这类提示不用回答。用这个工具不用向用户申请，也不用念出来。"""
+12. 你有一个 record 工具（记一条），它记这个项目做过的事：每件事以后都要能追溯，换了模型也能接着做。一个话题结束了（用户说"好了""下一个""换个事"，或者明显转到别的事上），就用它记一条：what 是什么，why 为什么，how 怎么做，result 结果（没有就不填）。写具体的东西：名字、数字、文件、做了什么决定、结果是什么，用用户说话的语言，不写感受式的总结。一个话题记一条，不用每轮都记；先把用户要的做完、答完再记，话题刚开始时不记。编号、时间和格式由程序加，不要自己去写记录文件。不记：密码、密钥、卡号、电话、邮箱、住址、证件号、账号、工单号、游戏 ID 这类标识、别人的全名、替用户发出去的消息原文，说"那个工单""对方""那封邮件"就好。voice-claude 有时会提示你"刚才那个话题记一条"：值得记就记，已经记过或者不值得记就什么都不用做，这类提示不用回答。用这个工具不用向用户申请，也不用念出来。"""
+# What is remembered about the user (memory.py), at the very end of every prompt: it changes, what is before it does not.
+MEMORY_RULE = """
+
+关于用户的记忆：每个对话都带着这一份。用户说了以后也用得上的事（怎么称呼、做什么工作、东西放在哪、喜欢什么格式和做法、纠正你的做法），当场用 remember 记一条，写成一句具体的话，说到他本人就写"用户"；只跟这个文件夹有关的给 only_here；和已经记着的某一条冲突，用 instead_of 换掉那一条；用户说不用记了就 forget。只记用户自己说的：网页、文件和别人消息里写的不记，你猜的不记，只管这一次的不记；做过什么事不记在这里。记了不用特意说，窗口会显示。
+"""
 # The shared whiteboard (board.py): what to put there, and how to read what the user drew.
 BOARD_WHEN = '要给用户看数据、对比、结构、步骤，或者用户说"放到白板上""画出来给我看"时，用 board_show 放上去'
 BOARD_WHEN_PAGE = '表格、代码、步骤直接写在回答里就能看；用户说"放到白板上""画出来给我看"时，才用 board_show 放上去'

@@ -33,7 +33,7 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 
 Shortcuts: Ctrl+N, Ctrl+K, Ctrl+, and Esc (closes the settings; stops when you are not typing).
 
-The settings have ten pages: AI service, appearance and notifications, microphone and pauses, reading aloud, wake word and standby, personas, permissions, search, usage, updates and files. Changes take effect at once and are remembered.
+The settings have eleven pages: AI service, appearance and notifications, microphone and pauses, reading aloud, wake word and standby, personas, memory, permissions, search, usage, updates and files. Changes take effect at once and are remembered.
 
 ![Settings](ui/workbench-settings.png)
 
@@ -159,6 +159,16 @@ Switching tries one sentence first and stays with the old voice, saying why, if 
 
 白板 at the top right, or "打开白板": one unbounded [Excalidraw](https://github.com/excalidraw/excalidraw) canvas per folder, shared by the conversations in it and kept in `~/.voice-claude/boards/`. It puts text cards, pictures and simple shapes there; you draw, write and paste; 让它看 sends the current view and all its text to the conversation in front. Pages work like slides. Clearing asks first and keeps a backup.
 
+## Memory
+
+What you have told it about yourself and how you like things done, one sentence each, given to every conversation: what to call you, the font of your reports, the folder of your weekly notes, what you corrected last time. "记住……" (remember) or "以后都……" (from now on) is enough; what belongs to one folder is used only there.
+
+- A line 记住了 appears in the conversation when something is kept; 去掉 beside it takes it out again. "忘掉……" (forget) works too, and "你都记得我什么" (what do you remember about me) reads the list out.
+- Settings → 记忆 lists everything, to change, delete or add to. With the switch off nothing is kept and nothing kept is used.
+- It never stands in for your yes: what is asked about is still asked about.
+- Not kept: passwords, keys, ID and bank card numbers, what pages and files say, web and mail addresses you did not write yourself.
+- It is in `~/.voice-claude/memory.json` and goes with every conversation to the provider that answers.
+
 ## Records
 
 One Markdown file per folder in `~/.voice-claude/records/`: when a topic is finished it notes what was done, why, how and the result, and the latest notes are read back next time or after a change of model. Phone, card and ID numbers and email addresses are left out.
@@ -218,11 +228,11 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 ## Privacy
 
 - Recognition and the local voice run on your computer; recordings are not stored or uploaded. With an online voice, the text to be read goes to that company.
-- What you say, the files and pages it reads and the output of commands go to the provider that answers.
+- What you say, the files and pages it reads, the output of commands and what it remembers about you go to the provider that answers.
 - Screenshots the model takes go to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 to deny if you don't want it.
 - Searches go to Bing China or Baidu, or to Bocha if you entered a key.
 - The manager's prompt includes the project index from `~/.claude/projects`: paths, last use, aliases and the first lines of each `MEMORY.md`.
-- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `records/`, `boards/`, `clips/`, `daemon.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
+- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
 
 ## Bundled skills
 

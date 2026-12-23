@@ -916,6 +916,16 @@ class SettingsTests(Case):
         self.assertGreater(len(asked), 20)
         self.assertEqual(asked - routes, set())
 
+    def test_every_event_is_listened_to(self):
+        js = (workbench_server.UI_DIR / "app.js").read_text("utf-8")
+        of_turns = set(re.findall(r"^  (\w+)\(d\) \{", re.search(r"^const ON = \{(.*?)^\};", js, re.S | re.M).group(1), re.M))
+        others = set(re.findall(r"'(\w+)'", re.search(r"for \(const n of \[\.\.\.Object\.keys\(ON\)(.*?)\]\) events", js, re.S).group(1)))
+        here = Path(workbench.__file__).parent
+        sent = {n for f in ("workbench.py", "workbench_server.py") for n in re.findall(r'(?:bus\.publish\(|q\.put\(\()"(\w+)"', (here / f).read_text("utf-8"))}
+        self.assertGreater(len(sent), 20)
+        self.assertEqual((sent | workbench.LINE_EVENTS) - {"hello"} - of_turns - others, set())
+        self.assertEqual(others - set(re.findall(r"^    case '(\w+)':", js, re.M)), set())
+
     def test_changing_them(self):
         self.assertTrue(self.page("settings", {"name": "theme", "value": "dark"})["ok"])
         self.assertIn(("ui", "theme", "dark"), self.saved)
@@ -942,6 +952,29 @@ class SettingsTests(Case):
         self.assertFalse(self.page("settings", {"name": "permission", "value": {"id": "open_app", "value": "maybe"}})["ok"])
         self.assertFalse(self.page("settings", {"name": "permission", "value": {"id": "fly", "value": "allow"}})["ok"])
         self.assertIsNone(self.card)  # the click is the yes
+
+    def test_what_is_remembered(self):
+        self.assertEqual(self.page("settings")["memory"], {"on": True, "list": []})
+        self.assertEqual(self.page("settings", {"name": "remember", "value": {"text": "报告用宋体小四"}})["message"], "记住了：报告用宋体小四")
+        self.assertTrue(until(lambda: self.page.of("memory")))
+        self.assertEqual(self.page.of("memory")[-1]["texts"], ["报告用宋体小四"])
+        self.assertEqual(self.page(f"history?line={self.first}")["remembered"], ["报告用宋体小四"])
+        self.assertTrue(self.page("settings", {"name": "remember", "value": {"text": "报告用仿宋", "instead_of": "报告用宋体小四"}})["ok"])
+        self.assertEqual([(m["text"], m["folder"]) for m in self.page("settings")["memory"]["list"]], [("报告用仿宋", "")])
+        self.assertFalse(self.page("settings", {"name": "remember", "value": {"text": "密码是 hunter2"}})["ok"])
+        self.assertTrue(self.page("settings", {"name": "forget", "value": "报告用仿宋"})["ok"])
+        self.assertFalse(self.page("settings", {"name": "forget", "value": "报告用仿宋"})["ok"])
+        self.assertTrue(self.page("settings", {"name": "memory", "value": False})["ok"])
+        self.assertEqual(self.page("settings")["memory"], {"on": False, "list": []})
+
+    def test_the_pages_by_name(self):
+        js = (workbench_server.UI_DIR / "app.js").read_text("utf-8")
+        pages = dict(re.findall(r"(\w+): '([^']+)'", re.search(r"const PAGES = \{(.*?)\}", js).group(1)))
+        self.assertEqual(pages, workbench.SETTINGS_PAGES)
+        self.assertEqual(self.ctrl._req_open_settings({"page": "memory"})["message"], "设置的「记忆」打开了")
+        self.assertTrue(until(lambda: [d["page"] for d in self.page.of("show_page")] == ["memory"]))
+        self.assertTrue(self.ctrl._req_open_settings({})["ok"])
+        self.assertTrue(until(lambda: self.page.of("show_page")[-1]["page"] == "settings"))
 
     def test_search(self):
         self.assertFalse(self.page("settings", {"name": "search", "value": "bocha"})["ok"])  # no key yet

@@ -1006,6 +1006,8 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         if kind in ("limits", "balance", "spent"):
             self._usage_changed()
             return
+        if kind == "memory":  # the answer says what was remembered; the page keeps the list (workbench)
+            return
         if kind == "relay_waiting":
             self._relays_waiting.add(self._relay_key(data))
             return

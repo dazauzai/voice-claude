@@ -217,8 +217,18 @@ class DaemonClient:
         self.markdown = bool(markdown)
         return self._call("answer_style", markdown=self.markdown)
 
+    def remember(self, text: str, instead_of: str = "") -> dict:
+        """One more thing about the user, or one changed."""
+        return self._call("remember", text=text, instead_of=instead_of)
+
+    def forget(self, what: str) -> dict:
+        return self._call("forget", what=what)
+
+    def set_memory(self, on: bool) -> dict:
+        return self._call("set_memory", on=bool(on))
+
     def service_settings(self) -> dict:
-        """The permission table, 通透模式 and the search engine as the service has them."""
+        """The permission table, 通透模式, the search engine and what is remembered, as the service has them."""
         return self._call("service_settings")
 
     def login_provider(self, provider: str, mode: str = "browser") -> dict:
