@@ -617,7 +617,7 @@ const ON = {
     const t = turnFor(d);
     if (!t) return;
     t.end(d.status, d.status !== 'error' ? '' : d.why ? `${t.text.length ? '没有答完' : '出错了'}：${d.why}` : t.text.length ? '' : d.last);
-    if (d.status === 'error' && t.text.join('').trimEnd().endsWith(String(d.last || '').trim())) { t.status = 'ok'; t.drawTail(); } // the answer is the vendor's refusal, in words
+    if (d.why && t.text.join('').trimEnd().endsWith(d.why)) { t.status = 'ok'; t.drawTail(); } // the answer is the vendor's refusal, in words
   },
   usage(d) { const t = S.turns.find((x) => x.id === d.turn); if (t) t.used.textContent = String(d.text || '').replace(/^· 本轮用量：/, ''); },
   note(d) { aside(el('div.note', {}, d.text), d.text); },
