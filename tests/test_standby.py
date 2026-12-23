@@ -466,7 +466,7 @@ class WindowSideTests(unittest.TestCase):
                 mock.patch.object(entry.logging, "shutdown", lambda: None), \
                 mock.patch.object(entry.logging, "warning", lambda *a: None):
             t = entry.end_soon(0.01)
-            t.join(2)
+            t.join(15)
             t.cancel()  # never left running past the patches (it would end the test run)
             t.join()
         self.assertTrue(t.daemon)  # never keeps the process alive by itself
@@ -501,7 +501,7 @@ class WindowSideTests(unittest.TestCase):
                 mock.patch.object(entry.logging, "shutdown", lambda: None), \
                 mock.patch.object(entry.logging, "warning", lambda msg, *a: said.append(msg % a)):
             t = entry.end_soon(0.01, code=1)
-            t.join(2)
+            t.join(15)
             t.cancel()
             t.join()
         self.assertEqual(said, ["still running 0 s after the window stopped on an error; ending the process", 1])

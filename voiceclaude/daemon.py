@@ -538,7 +538,7 @@ class DaemonServer:
             return sb.control_request(lid, "session_diffs", {"limit": int(cmd.get("limit") or 10)})
         if name == "rollback_diffs":
             lid = str(cmd.get("line", "") or sb.active_id or "")
-            return sb.control_request(lid, "rollback_diffs", {"turn_id": str(cmd.get("turn_id", "") or "")})
+            return sb.roll_back_files(lid, str(cmd.get("turn_id", "") or ""))
         if name == "list_chats":
             return sb.list_chats()
         if name == "create_chat":
@@ -551,6 +551,8 @@ class DaemonServer:
             return sb.delete_chat(str(cmd.get("line", "") or ""), bool(cmd.get("force")))
         if name == "chat_history":
             return sb.chat_history(str(cmd.get("line", "") or ""))
+        if name == "board_of":
+            return sb.board_of(str(cmd.get("line", "") or ""))
         if name == "phrase":
             r = sb.phrase(str(cmd.get("key", "")))
             if r.get("shutdown"):

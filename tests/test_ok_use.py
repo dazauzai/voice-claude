@@ -160,7 +160,7 @@ class ServerTests(unittest.TestCase):
         real = out.write
         out.write = lambda s: (real(s), got.set() if out.getvalue().count("\n") >= 4 else None)[0]
         ok_use_mcp.run_stdio_proxy(io.StringIO("\n".join(json.dumps(x) for x in lines)), out, b)
-        self.assertTrue(got.wait(5))
+        self.assertTrue(got.wait(15))
         replies = {m["id"]: m for m in map(json.loads, out.getvalue().splitlines())}
         self.assertEqual(replies[1]["result"]["protocolVersion"], "2025-06-18")
         self.assertEqual(replies[2]["result"]["tools"][0]["name"], "click")

@@ -304,7 +304,8 @@ class NativeSession:
         self.provider = provider or "deepseek"
         self.model = model or access.provider_for(self.provider, cfg).model
         self.effort = cfg.effort if effort is None else effort
-        self.ask = ask or (lambda action, question, detail="", facts=None: (False, "现在问不到用户，没有执行。"))
+        self._gate = ask or (lambda action, question, detail="", facts=None: (False, "现在问不到用户，没有执行。"))
+        self._asking_s = 0.0  # spent waiting for answers, all together: no part of what a tool took
         self.desktop_check = desktop_check or (lambda kinds: (True, ""))
         self.servers = servers or {}  # name -> how to start it, as for Claude Code (claude.server_spec)
         self.store = store or session_store.SessionStore(line_id)
@@ -320,6 +321,13 @@ class NativeSession:
         self.interrupted = False
         self.turn_done = threading.Event()
         self.turn_done.set()
+
+    def ask(self, action: str, question: str, detail: str = "", facts: dict | None = None) -> tuple[bool, str]:
+        t0 = time.monotonic()
+        try:
+            return self._gate(action, question, detail, facts)
+        finally:
+            self._asking_s += time.monotonic() - t0
 
     @property
     def alive(self) -> bool:
@@ -418,7 +426,7 @@ class NativeSession:
         for name, spec in self.servers.items():
             script = str((spec.get("args") or [""])[-1])
             if script.endswith("ok_use_mcp.py"):
-                self.clients[name] = ok_use_mcp.OkUseBridge(ask_fn=lambda a, q, d="", f=None: self.ask(a, q, d, f),
+                self.clients[name] = ok_use_mcp.OkUseBridge(ask_fn=self.ask,
                                                             check_fn=lambda kinds: self.desktop_check(kinds))
             else:
                 self.clients[name] = mcp_client.McpClient(
@@ -620,7 +628,7 @@ class NativeSession:
         self._emit(turn, "tool", {"id": call_id, "name": name, "input": shown})
         if not turn.quiet:
             self.store.record_tool_call(turn.id, tool_id=call_id, name=name, arguments=shown, at=len(turn.text))
-        t0, pictures = time.monotonic(), []
+        t0, asked, pictures = time.monotonic(), self._asking_s, []
         if args is None:
             ok, out = False, "参数不是完整的 JSON，没有执行。"
         else:
@@ -636,7 +644,7 @@ class NativeSession:
         out = access.redact(out)
         if len(out) > MAX_TOOL_RESULT_CHARS:
             out = out[:MAX_TOOL_RESULT_CHARS] + f"\n…（太长，后面 {len(out) - MAX_TOOL_RESULT_CHARS} 字没有显示）"
-        ms = int((time.monotonic() - t0) * 1000)
+        ms = max(0, int((time.monotonic() - t0 - (self._asking_s - asked)) * 1000))
         if not turn.quiet:
             self.store.record_tool_call(turn.id, tool_id=call_id, name=name, arguments=shown, output=out, ok=ok, duration_ms=ms)
         self._emit(turn, "tool_result", {"id": call_id, "name": name, "input": shown, "output": out[:8000], "ok": ok, "duration_ms": ms})

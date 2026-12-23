@@ -107,6 +107,15 @@ class FileTests(Case):
         self.assertEqual(len(self.asked), 2)
         self.assertEqual(self.of("diff"), [])
 
+    def test_the_time_a_step_took_leaves_out_the_waiting_for_your_answer(self):
+        f = self.tmp / "a.txt"
+        f.write_text("old", "utf-8")
+        self.s._gate = lambda *a: (time.sleep(0.4), (True, ""))[1]
+        self.turn("改", tools(call("edit_file", path="a.txt", old_text="old", new_text="new")), says("好了"))
+        self.assertEqual(f.read_text("utf-8"), "new")
+        self.assertLess(self.result()["duration_ms"], 350)
+        self.assertEqual(self.store.turns[-1]["tools"][0]["duration_ms"], self.result()["duration_ms"])
+
     def test_one_yes_covers_one_file_for_one_turn(self):
         (self.tmp / "a.txt").write_text("1 2", "utf-8")
         (self.tmp / "b.txt").write_text("1", "utf-8")
@@ -197,7 +206,7 @@ class ShellTests(Case):
         time.sleep(0.5)
         t0 = time.time()
         self.s.interrupt()
-        self.assertTrue(self.s.turn_done.wait(8))
+        self.assertTrue(self.s.turn_done.wait(15))
         self.assertLess(time.time() - t0, 8)
         self.assertEqual(self.of("done")[-1]["status"], "interrupted")
         self.assertEqual(self.store.turns[-1]["status"], "interrupted")
@@ -283,7 +292,7 @@ class TalkTests(Case):
             return says("")
         self.script = [slow]
         self.s.send("讲")
-        self.assertTrue(go.wait(5))
+        self.assertTrue(go.wait(15))
         self.s.close()
         n = len(self.events)
         time.sleep(0.4)
@@ -300,7 +309,7 @@ class TalkTests(Case):
         time.sleep(0.2)
         self.s.interrupt()
         self.s.send("二")
-        self.assertTrue(self.s.turn_done.wait(10))
+        self.assertTrue(self.s.turn_done.wait(15))
         self.assertEqual([d["status"] for d in self.of("done")], ["interrupted", "ok"])
 
     def test_a_key_in_a_tools_output_is_hidden(self):

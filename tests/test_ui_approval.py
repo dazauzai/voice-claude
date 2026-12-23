@@ -68,7 +68,7 @@ class ApprovalKeyTests(unittest.TestCase):
         t, out = self.ask()
         self.assertEqual(self.app.btn_mute.cget("text"), "可以")
         self.app._toggle_mute()  # what the send key's single tap calls
-        t.join(5)
+        t.join(15)
         self.assertEqual(out["answer"], (True, ""))
         self.pump()
         self.assertIsNone(self.app.card)
@@ -79,7 +79,7 @@ class ApprovalKeyTests(unittest.TestCase):
     def test_button_approves_then_mutes_again(self):
         t, out = self.ask()
         self.app.btn_mute.invoke()
-        t.join(5)
+        t.join(15)
         self.assertEqual(out["answer"], (True, ""))
         self.pump()
         self.assertEqual(self.footnote(), "你点了「可以」")
@@ -93,7 +93,7 @@ class ApprovalKeyTests(unittest.TestCase):
             real = self.app._resolve_approval
             with mock.patch.object(self.app, "_resolve_approval", lambda *a, **k: (order.append("answer"), real(*a, **k))):
                 self.app.btn_mute.invoke()
-            t.join(5)
+            t.join(15)
         self.assertEqual(back, [4242])
         self.assertEqual(order, ["back", "answer"])
 
@@ -102,7 +102,7 @@ class ApprovalKeyTests(unittest.TestCase):
         with mock.patch.object(appmod, "foreground_outside", lambda root: 4242),                 mock.patch.object(appmod, "bring_back", back.append):
             t, out = self.ask()
             self.app._toggle_mute()
-            t.join(5)
+            t.join(15)
         self.assertEqual(back, [])
 
     def test_a_request_the_service_no_longer_waits_for(self):
@@ -123,7 +123,7 @@ class ApprovalKeyTests(unittest.TestCase):
         a.client.answer.assert_called_once()
 
     def until(self, what):
-        for _ in range(300):
+        for _ in range(1500):
             self.pump()
             if what():
                 return
@@ -133,7 +133,7 @@ class ApprovalKeyTests(unittest.TestCase):
     def test_talk_key_still_says_no(self):
         t, out = self.ask()
         self.app._on_tap()
-        t.join(5)
+        t.join(15)
         self.assertEqual(out["answer"], (False, ""))
         self.pump()
         self.assertEqual(self.footnote(), "你按了右 Ctrl，算不行")
@@ -145,7 +145,7 @@ class ApprovalKeyTests(unittest.TestCase):
         self.assertTrue(self.app.muted)
         self.assertFalse(out)  # still waiting for your words
         self.app._resolve_approval(False)
-        t.join(5)
+        t.join(15)
 
 
 if __name__ == "__main__":

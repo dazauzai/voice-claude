@@ -286,15 +286,18 @@ class SettingsOps:
     # ---------- things that open ----------
 
     def _open_board(self, line: str = ""):
-        """The whiteboard of a project line (the active one unless given), in its own window. 打开白板, the settings
-        row, or a line asking to look at a board nobody shows."""
+        """The whiteboard of a conversation's project (the active one unless given), in its own window. 打开白板, the
+        settings row, or a line asking to look at a board nobody shows."""
         line = line or str(getattr(self.client, "active", "") or "")
         if not line or self._gone():
             self._note("（没有连上后台服务，白板打不开）")
             return "没有连上后台服务，白板打不开"
-        name = str((self.lines.get(line) or {}).get("name") or "")
         try:
-            outcome = board_window.open_board(line, name)
+            b = self.client.board_of(line)
+            if not b.get("ok"):
+                self._note(f"（{b.get('message') or '白板打不开'}）")
+                return str(b.get("message") or "白板打不开")
+            outcome = board_window.open_board(str(b["project"]), str(b["name"]))
             if outcome in (board_window.OPENED, board_window.FRONT, board_window.COMING):
                 self._yield_to_board()
             return outcome

@@ -218,6 +218,13 @@ async function showPage(id, list) {
   paintTabs();
 }
 
+/** A page you have not moved around on yet (a line put things on it): show what is there. */
+function firstLook(appState) {
+  if (appState && (appState.scrollX || appState.scrollY)) return;  // where you were
+  const all = api.getSceneElements().filter(e => !e.isDeleted);
+  if (all.length) api.scrollToContent(all, { fitToContent: true });
+}
+
 async function reload() {
   const r = await call("GET", "/board/api/scene");
   version = r.version;
@@ -228,6 +235,7 @@ async function reload() {
   api.updateScene({ elements, appState: r.scene.appState || {} });
   if (r.scene.files) api.addFiles(Object.values(r.scene.files));
   signature = sceneSignature(elements, api.getAppState());
+  firstLook(r.scene.appState);
 }
 
 let lost = false;  // the last poll failed and the state line says so
@@ -276,6 +284,7 @@ async function main() {
     excalidrawAPI: (a) => {
       api = a;
       signature = sceneSignature(api.getSceneElements(), api.getAppState());
+      setTimeout(() => firstLook(initial.appState), 0);
       poll();
     },
     onChange: () => { if (api) scheduleSave(); },

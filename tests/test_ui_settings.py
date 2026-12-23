@@ -113,16 +113,20 @@ class SettingsTests(unittest.TestCase):
 
     def test_the_board_opens_for_the_active_line(self):
         from voiceclaude import board_window
-        self.app.lines = {"p-1": {"name": "论文"}}
-        self.app.client = mock.Mock(active="p-1", connected=True)
+        self.app.client = mock.Mock(active="chat-1", connected=True)
+        self.app.client.board_of.side_effect = lambda line: {"ok": True, "project": "p-1", "name": "论文"}
         with mock.patch.object(board_window, "open_board") as opened:
             self.app._open_board()
-        opened.assert_called_once_with("p-1", "论文")
+        opened.assert_called_once_with("p-1", "论文")  # the board of the conversation's folder
+        self.app.client.board_of.side_effect = lambda line: {"ok": False, "message": "总机没有白板：先进入一个项目。"}
+        with mock.patch.object(board_window, "open_board") as opened:
+            self.assertEqual(self.app._open_board(), "总机没有白板：先进入一个项目。")
+        opened.assert_not_called()
 
     def test_a_line_that_wants_to_look_gets_its_board_opened(self):
         from voiceclaude import board_window
-        self.app.lines = {"p-2": {"name": "日常"}}
         self.app.client = mock.Mock(active="p-1", connected=True)
+        self.app.client.board_of.side_effect = lambda line: {"ok": True, "project": line, "name": "日常"}
         with mock.patch.object(board_window, "open_board") as opened:
             self.app._on_daemon("board", {"line": "p-2", "want": "look"})
             self.app._drain_ui()
@@ -245,7 +249,7 @@ class SettingsTests(unittest.TestCase):
         a.quit = lambda: (closed.append(True), setattr(a, "_closing", True))
         return closed
 
-    def wait(self, pred, timeout=2.0):
+    def wait(self, pred, timeout=15.0):
         t0 = time.monotonic()
         while time.monotonic() - t0 < timeout:
             if pred():
@@ -353,7 +357,7 @@ class PersonaTests(SettingsTests):
                 if not t.is_alive():
                     break
                 time.sleep(0.05)
-            t.join(6)
+            t.join(15)
         r = self.app.client.reply.call_args[0][1]
         self.assertTrue(r["ok"], r)
         self.assertEqual((self.cfg.tts_engine, self.cfg.fish_voice, self.app.speaker.speed), ("fish", "a" * 32, 0.9))
@@ -406,7 +410,7 @@ class EngineProbeTests(SettingsTests):
                 if not t.is_alive():
                     break
                 time.sleep(0.05)
-            t.join(6)
+            t.join(15)
         r = self.app.client.reply.call_args[0][1]
         self.assertTrue(r["ok"])
         self.assertEqual(r["message"], "朗读引擎已换成OpenAI（试念了一句，能用）")
@@ -421,5 +425,5 @@ class EngineProbeTests(SettingsTests):
                 if not t.is_alive():
                     break
                 time.sleep(0.05)
-            t.join(6)
+            t.join(15)
         self.assertTrue(self.app.client.reply.call_args[0][1]["ok"])

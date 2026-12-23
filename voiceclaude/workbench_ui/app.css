@@ -159,12 +159,12 @@ select.field { padding-right: .4rem; }
 .starts { display: grid; grid-template-columns: 1fr 1fr; gap: .7rem; }
 .start { padding: .85rem 1rem; border-radius: 12px; border: 1px solid var(--line); background: var(--card); text-align: left; }
 .start:hover { border-color: var(--accent); }
-.to-end { position: absolute; left: 50%; transform: translateX(-50%); bottom: 11.5rem; width: 2.3rem; height: 2.3rem; border-radius: 50%; background: var(--card);
+.to-end { position: absolute; left: 50%; transform: translateX(-50%); bottom: calc(100% + .5rem); width: 2.3rem; height: 2.3rem; border-radius: 50%; background: var(--card);
   border: 1px solid var(--line-2); box-shadow: var(--shadow); display: flex; align-items: center; justify-content: center; z-index: 5; }
 
 /* below the conversation */
-.below { padding: 0 1.4rem 1.1rem; flex: none; }
-.below > * { max-width: 54rem; margin-left: auto; margin-right: auto; }
+.below { padding: 0 1.4rem 1.1rem; flex: none; position: relative; }
+.below > :not(.to-end) { max-width: 54rem; margin-left: auto; margin-right: auto; }
 .ask { border: 1.5px solid var(--amber-line); background: var(--amber-bg); border-radius: 13px; padding: .8rem 1rem; margin-bottom: .7rem; position: relative; overflow: hidden; }
 .ask b { display: block; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask pre { font: .88rem/1.5 var(--mono); color: var(--text-2); max-height: 11rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .4rem; }
@@ -234,10 +234,30 @@ select.field { padding-right: .4rem; }
 .switch::after { content: ""; position: absolute; top: .19rem; left: .19rem; width: 1.12rem; height: 1.12rem; border-radius: 50%; background: #fff; transition: transform .15s; }
 .switch[aria-checked="true"] { background: var(--accent); }
 .switch[aria-checked="true"]::after { transform: translateX(1.2rem); }
-.toast { position: fixed; left: 50%; bottom: 10.5rem; transform: translateX(-50%); max-width: 40rem; background: var(--text); color: var(--bg); border-radius: 10px; padding: .55rem 1.1rem;
+.toast { position: fixed; left: 50%; bottom: calc(var(--below, 9rem) + .5rem); transform: translateX(-50%); max-width: 40rem; background: var(--text); color: var(--bg); border-radius: 10px; padding: .55rem 1.1rem;
   box-shadow: var(--shadow-2); z-index: 80; overflow-wrap: anywhere; }
 .gone { position: fixed; left: 0; right: 0; top: 0; background: var(--red); color: #fff; text-align: center; padding: .5rem; z-index: 90; }
 .drop { position: fixed; inset: .7rem; border: 2px dashed var(--accent); border-radius: 18px; background: color-mix(in srgb, var(--bg) 85%, transparent); display: flex;
   align-items: center; justify-content: center; font-size: 1.3rem; z-index: 40; pointer-events: none; }
-@media (max-width: 900px) { .starts { grid-template-columns: 1fr; } .btn.quiet .word { display: none; } .sidebar { width: 15.5rem; } .set .field { min-width: 9rem; } }
+
+/* little room for the letter size, by a small window or a large font (app.js fit) */
+.narrow .starts { grid-template-columns: 1fr; }
+.narrow .btn.quiet .word { display: none; }
+.narrow .sidebar { width: 15.5rem; }
+.narrow .set .field { min-width: 9rem; }
+/* less still: the list of conversations slides over */
+.tight .sidebar { display: none; position: absolute; left: 0; top: 0; bottom: 0; z-index: 30; max-width: 85vw; box-shadow: var(--shadow-2); }
+.tight .app.peek .sidebar { display: flex; }
+.tight #cwd { display: none; }
+.tight .model { max-width: 45%; }
+.tight .feed-wrap { padding-left: calc(1rem - 10px); padding-right: calc(1rem - 10px); }
+.tight .below { padding-left: 1rem; padding-right: 1rem; }
+.tight .mask { padding: .7rem; }
+.tight .panel.wide { flex-direction: column; }
+.tight .tabs { width: auto; display: flex; gap: .2rem; padding: .5rem; overflow: auto hidden; }
+.tight .tab { width: auto; flex: none; white-space: nowrap; }
+.tight .page-head { padding: .6rem .6rem .4rem 1rem; }
+.tight .page-body { padding: .2rem 1rem 1.2rem; }
+.tight .set { flex-wrap: wrap; gap: .4rem 1rem; }
+.tight .set > .what { flex-basis: 10rem; }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

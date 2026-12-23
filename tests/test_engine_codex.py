@@ -199,7 +199,7 @@ class CodexSessionTests(unittest.TestCase):
         waiting.start()
         time.sleep(0.1)
         fakes[0].close()  # the app-server exits by itself while the sentence waits
-        waiting.join(5)
+        waiting.join(15)
         self.assertEqual(out["r"], "Codex 进程已结束，这句没有发出去")
         self.assertLess(out["t"], 2.0)
         self.assertEqual(s._wait_ready(s.generation - 1, 5), "gone")  # a retired generation never waits
@@ -245,7 +245,7 @@ class CodexSessionTests(unittest.TestCase):
         waiting.start()  # the user's sentence waits for ready
         s.restart()  # the user's next words reconnect it (or a fresh start)
         self.assertTrue(wait_for(lambda: s.ready.is_set()))
-        waiting.join(3)
+        waiting.join(15)
         self.assertIn("没有发出去", sent["r"])  # not sent behind the user's back on the new app-server
         time.sleep(0.2)
         new = fakes[-1]

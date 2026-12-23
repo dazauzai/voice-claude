@@ -146,6 +146,9 @@ class DaemonClient:
     def chat_history(self, line: str) -> dict:
         return self._call("chat_history", line=line)
 
+    def board_of(self, line: str) -> dict:
+        return self._call("board_of", line=line)
+
     def status(self) -> dict:
         return self._call("status")
 

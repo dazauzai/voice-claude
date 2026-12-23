@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access as accessmod, board, engine_native, files, gateway, managers, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, usage, web_search
+from . import access as accessmod, attachments, board, engine_native, files, gateway, managers, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, Config, normalize_permission_value, save as config_save
@@ -269,7 +269,7 @@ class Switchboard:
             login_state = ""
         d.update(configured=bool(accessmod.provider_key(pid)), account=st.account, ok=st.ok, message=st.message,
                  is_default=pid == self.provider, model=st.model or d["model"], login_state=login_state,
-                 engine="codex" if st.method == "codex_login" else "claude")
+                 engine="codex" if st.method == "codex_login" else "native" if p.via == "native" else "claude")
         return d
 
     def login_provider(self, pid: str, mode: str = "browser") -> dict:
@@ -467,14 +467,14 @@ class Switchboard:
     def _chat_record(self, line: Line | None, meta: dict | None = None) -> dict:
         m = meta or (line.store.meta() if line is not None else {})
         lid = line.id if line is not None else str(m.get("line_id") or "")
-        title = (str(m.get("title") or "") or (line.name if line is not None else lid))
+        title = str(m.get("title") or "") or (line.name if line is not None else "")
         if lid == MANAGER:
             title = "总机"
-        elif lid == SCRATCH and not m.get("title"):
+        elif lid == SCRATCH and title in ("", session_store.UNTITLED):
             title = "杂项"
         return {
             "line": lid,
-            "title": title or "新对话",
+            "title": title or session_store.UNTITLED,
             "cwd": (line.cwd if line is not None else str(m.get("cwd") or "")),
             "provider": (line.provider if line is not None else str(m.get("provider") or self.provider)),
             "engine": (line.engine if line is not None else ""),
@@ -509,7 +509,7 @@ class Switchboard:
 
     def create_chat(self, title: str = "", cwd: str = "", provider: str = "") -> dict:
         """Create and immediately activate a brand-new conversation (no manager detour)."""
-        clean_title = " ".join((title or "").split())[:40] or "新对话"
+        clean_title = " ".join((title or "").split())[:40] or session_store.UNTITLED
         target_cwd = os.path.abspath(os.path.expanduser(cwd.strip() or self.cfg.working_directory or "~"))
         prov = normalize_provider(provider) or (provider.strip().lower() if provider.strip() else self.provider)
         if not accessmod.known_provider(prov):
@@ -565,7 +565,8 @@ class Switchboard:
             with self.lock:
                 self._make_room()
             saved = st.data.get("session") if isinstance(st.data.get("session"), dict) else {}
-            line = self.open_line(lid, meta.get("title") or lid, target_cwd, SCRATCH if lid == SCRATCH else "project",
+            line = self.open_line(lid, meta.get("title") or ("杂项" if lid == SCRATCH else session_store.UNTITLED), target_cwd,
+                                  SCRATCH if lid == SCRATCH else "project",
                                   resume=str(saved.get("id") or ""), resume_engine=str(saved.get("engine") or ""),
                                   resume_fork=saved.get("fork_at"), provider=prov)
             line.store.set_meta(title=meta.get("title") or line.name, cwd=target_cwd, provider=prov)
@@ -813,7 +814,8 @@ class Switchboard:
             prompt = prompts.for_page(prompt)
         if line.kind != SCRATCH:
             try:
-                prompt += records.prompt_block(line.name, self._record_key(line))
+                key, name = self._project(line)
+                prompt += records.prompt_block(name, key)
             except Exception:  # a records problem never stops a line
                 log.exception("[%s] could not read the records", line.id)
         return prompt + personas.style_block()
@@ -860,11 +862,19 @@ class Switchboard:
                 self._fresh_prompt(line)
         return {"ok": ok, "message": msg}
 
-    @staticmethod
-    def _record_key(line: Line) -> str:
-        """The project's records file goes by this as well as its name: the name can change (a second Atlas, a
-        renamed folder), this cannot (the line id is a hash of the project's key)."""
-        return line.id.removeprefix("p-")
+    def _project(self, line: Line) -> tuple[str, str]:
+        return self._project_at(line.id, line.name, line.cwd)
+
+    def _project_at(self, line_id: str, name: str, cwd: str) -> tuple[str, str]:
+        """(key, name) of the project a conversation's records and whiteboard belong to: its folder's, so every
+        conversation in a folder has the same ones. One that has its own from before that keeps them."""
+        if line_id.startswith("p-"):  # the project's own line: its id is made from the folder
+            return line_id[2:], name
+        if self.boards.has(line_id) or records.has(line_id):
+            return line_id, name
+        folder = projects.norm_key(cwd)
+        p = next((p for p in self.index if p.key == folder), None)
+        return self._project_line_id(folder)[2:], p.display_name if p is not None else Path(cwd).name or cwd
 
     def _fresh_prompt(self, line: Line) -> None:
         """Before a restart (a model or provider switch, a reconnect): the records as they are now."""
@@ -896,14 +906,14 @@ class Switchboard:
         if line is None or line.kind != "project":
             return {"ok": False, "message": "这条线不记记录（只有项目线记，总机和杂项不记）。"}
         try:
-            n, path = records.append(line.name, str(data.get("what") or ""), str(data.get("why") or ""),
-                                     str(data.get("how") or ""), str(data.get("result") or ""), str(data.get("title") or ""),
-                                     key=self._record_key(line))
+            key, name = self._project(line)
+            n, path = records.append(name, str(data.get("what") or ""), str(data.get("why") or ""),
+                                     str(data.get("how") or ""), str(data.get("result") or ""), str(data.get("title") or ""), key=key)
         except (ValueError, OSError) as e:
             return {"ok": False, "message": str(e)}
         line.turns_since_record, line.record_asked = 0, False
         log.info("[%s] record %d written", line.id, n)
-        return {"ok": True, "message": f"记好了：{line.name}的第 {n} 条。"}
+        return {"ok": True, "message": f"记好了：{name}的第 {n} 条。"}
 
     # ---------- the shared whiteboard (board.py): the line's tools ----------
 
@@ -928,7 +938,8 @@ class Switchboard:
         how many elements? Read only: nothing is opened, moved or written. `which`: a line id or project name, else the
         asking line's own."""
         if which:
-            line = self.lines.get(which) or next((l for l in self.lines.values() if l.name.lower() == which.lower()), None)
+            line = self.lines.get(which) or next((l for l in self.lines.values() if which.lower() in (
+                l.name.lower(), self._project(l)[1].lower() if l.kind == "project" else "")), None)
             if line is None:
                 return {"ok": False, "message": f"没有叫“{which}”的项目线。"}
         else:
@@ -936,10 +947,10 @@ class Switchboard:
         if line is None or line.kind != "project":
             return {"ok": False, "message": f"{board.NO_BOARD.get(line.id if line else line_id, '这条线')}没有白板：先进入一个项目。"}
         from . import board_window  # the window's own title; imported here: board_window imports the daemon
-        key = self._record_key(line)
-        scene, _, _ = self.boards.scene(key, line.name)
+        key, name = self._project(line)
+        scene, _, _ = self.boards.scene(key, name)
         n = sum(1 for e in scene.get("elements") or [] if not e.get("isDeleted"))
-        there, front = _board_window(board_window.title(line.name))
+        there, front = _board_window(board_window.title(name))
         if self.boards.is_open(key):
             state = "白板开着，" + ("在最前" if front else "不在最前")
         else:
@@ -959,25 +970,46 @@ class Switchboard:
         return (f"白板截图在 {snap['png']}（用 Read 打开看图；文字另存在 {snap['txt']}）。"
                 f"白板上的文字，按位置从上到下，原文：{listed}")
 
+    def board_of(self, line_id: str) -> dict:
+        """For the window that opens it: the board a conversation has (`project`: what the board's page is opened with)."""
+        line = self.lines.get(line_id or self.active_id or "")
+        if line is None or line.kind != "project":
+            return {"ok": False, "message": f"{board.NO_BOARD.get(line.id if line else line_id, '这条线')}没有白板：先进入一个项目。"}
+        key, name = self._project(line)
+        return {"ok": True, "message": "", "project": "p-" + key, "name": name}
+
+    def _line_of_board(self, key: str) -> Line | None:
+        """Who is shown a board: the conversation in front when it has this board, else the last one that had it."""
+        have = [l for l in list(self.lines.values())
+                if l.kind == "project" and l.state not in (DEAD, CLOSED) and self._project(l)[0] == key]
+        if have:
+            return max(have, key=lambda l: (l.id == self.active_id, l.last_used))
+        for c in self.list_chats()["chats"]:  # latest first
+            if c["line"] != SCRATCH and self._project_at(c["line"], c["title"], c["cwd"])[0] == key:
+                r = self.select_chat(c["line"])
+                if not r["ok"]:
+                    raise RuntimeError(r["message"])
+                return self.lines[c["line"]]
+        p = next((p for p in self.index if self._project_line_id(p.key) == "p-" + key), None)
+        return self.line_for_project(p) if p is not None else None
+
     def board_shown_by_user(self, key: str, snap: dict) -> None:
-        """The user pressed 让它看 in the board window: the board's own project line gets it as the user's words (it
-        is put in front first, so its answer is heard). No question: the user asked for it."""
-        line_id = "p-" + key
-        line = self.lines.get(line_id)
-        if line is None or line.state in (DEAD, CLOSED):
-            p = next((p for p in self.index if "p-" + hashlib.sha1(p.key.encode("utf-8")).hexdigest()[:8] == line_id), None)
-            if p is None:
-                self.emit("notice", {"text": "这块白板的项目找不到了，白板没有交出去。"})
-                return
-            try:
-                line = self.line_for_project(p)
-            except Exception as e:
-                log.exception("board %s: could not open its project", key)
-                self.emit("notice", {"text": f"白板没有交出去：{e}"})
-                return
+        """The user pressed 让它看 in a board window: a conversation of its project gets it as the user's words (it is
+        put in front first, so its answer is heard). No question: the user asked for it."""
+        try:
+            line = self._line_of_board(key)
+        except Exception as e:
+            log.exception("board %s: could not open its project", key)
+            self.emit("notice", {"text": f"白板没有交出去：{e}"})
+            return
+        if line is None:
+            self.emit("notice", {"text": "这块白板的项目找不到了，白板没有交出去。"})
+            return
         if self.active_id != line.id:
             self.switch(line.id, announce=f"接到{line.name}，把白板给它看。")
-        r = self.say(line.id, "（用户在白板窗口里按了“让它看”）" + self.board_message(snap) + "\n请根据用户画的、写的、贴的来回答。")
+        words = "".join("\n- " + t.replace("\n", "\n  ") for t in snap.get("texts") or [])
+        r = self.say(line.id, attachments.with_attachments(
+            "看看白板，按我画的、写的、贴的来回答。" + (f"\n白板上的文字，从上到下：{words}" if words else ""), [snap["png"], snap["txt"]]))
         if not r.get("ok", True):
             self.emit("notice", {"text": f"白板没有交给{line.name}：{r.get('message', '')}"})
 
@@ -985,7 +1017,7 @@ class Switchboard:
         line = self.lines.get(line_id)
         if line is None or line.kind != "project":
             return {"ok": False, "message": "白板只在项目线上用（总机和杂项没有白板）。"}
-        key, name = self._record_key(line), line.name
+        key, name = self._project(line)
         if tool == "board_show":
             kind = str(data.get("kind") or "text").strip().lower()
             title, near = str(data.get("title") or ""), str(data.get("near_id") or "")
@@ -1278,6 +1310,7 @@ class Switchboard:
                 return self._rewind_no(f"文件已改回去，但对话没撤回：{e}。", restored)
             return self._rewind_no(f"撤回没成功：{e}。对话保持原样。")
         line.store.truncate_before(first["turn"])  # what the window shows and a later engine is told
+        self._unnamed(line)
         self.rewound_backup[line.id] = (dropped, restored)  # put back if the engine refuses the truncated conversation
         line.turn_log[:] = [e for e in line.turn_log if not any(e is d for d in dropped)]  # only these: not words said since
         if not self._busy(line):
@@ -1288,6 +1321,12 @@ class Switchboard:
         log.info("[%s] rewound %d turn(s) to before %s; %s", line.id, len(dropped), first["turn"], note or "no files")
         return {"ok": True, "message": f"撤回到「{self._short(first['text'])}」之前。" + note, "text": first["text"],
                 "files_restored": restored}
+
+    @staticmethod
+    def _unnamed(line: Line) -> None:
+        """The first sentence, which had named the conversation, is taken back: the next one names it."""
+        if line.id.startswith("chat-") and not line.store.meta()["title"]:
+            line.name = session_store.UNTITLED
 
     def _rewind_native(self, line: Line, turn: str | None, steps: int) -> dict:
         """The same for the native engine: its conversation and its file copies are the line's own store, so this
@@ -1321,6 +1360,7 @@ class Switchboard:
         except Exception as e:
             log.warning("[%s] rewind failed: %s", line.id, e)
             return self._rewind_no(f"撤回没成功：{e}。对话保持原样。", restored)
+        self._unnamed(line)
         line.turn_log[:] = [e for e in line.turn_log if e["turn"] not in ids]
         line.state, line.reply, line.pending_note = IDLE, "", ""
         text = str(first.get("user") or "")
@@ -1328,6 +1368,28 @@ class Switchboard:
         self._emit_line(line)
         log.info("[%s] rewound %d turn(s) to before %s; %s", line.id, len(dropped), first["id"], note or "no files")
         return {"ok": True, "message": f"撤回到「{self._short(text)}」之前。" + note, "text": text, "files_restored": restored}
+
+    def roll_back_files(self, line_id: str, turn_id: str = "", may: Callable[[str, str, dict], tuple[bool, str]] | None = None) -> dict:
+        """Put back what one turn did to files (without an id: the latest one not put back yet). One question first: a
+        line's own wish goes through the permission table (`may`), the user's click or words are only confirmed."""
+        line = self.lines.get(line_id)
+        if line is None:
+            return {"ok": False, "message": "找不到当前线路"}
+        plan = line.store.rollback_turn(turn_id.strip() or None, dry_run=True)
+        if not plan.get("ok"):
+            return {"ok": False, "message": plan.get("message", "没有可以回滚的文件改动。")}
+        question, detail = f"要把文件改回去吗？{plan['message']}", "\n".join(plan["restored"] + [p + "（会被删掉）" for p in plan["deleted"]])
+        if may:
+            ok, why = may(question, detail, {"kind": "file_change", "changes": [
+                {"path": p, "kind": k} for k, files in (("update", plan["restored"]), ("delete", plan["deleted"])) for p in files]})
+        else:
+            ok, why = self.ask_frontend(line_id, "rewind_files", question, detail) is True, "文件没有改。"
+        if not ok:
+            return {"ok": False, "message": why}
+        res = line.store.rollback_turn(plan["turn_id"], dry_run=False)
+        if res.get("ok"):
+            self.emit("rolled_back", {"line": line_id, "turn": res.get("turn_id")})
+        return {**res, "ok": bool(res.get("ok")), "message": str(res.get("message") or "")}
 
     @staticmethod
     def _short(text: str) -> str:
@@ -1903,23 +1965,8 @@ class Switchboard:
             summary = "\n\n".join(f"[{d['turn_id']}] {d['path']} ({d['action']})\n{d['diff'][:1000]}" for d in diffs)
             return {"ok": True, "message": summary, "diffs": diffs}
         if path == "rollback_diffs":
-            line = self.lines.get(line_id)
-            if line is None:
-                return {"ok": False, "message": "找不到当前线路"}
-            tid = str(data.get("turn_id") or "").strip() or None
-            preview = line.store.rollback_turn(tid, dry_run=True)
-            if not preview.get("ok"):
-                return {"ok": False, "message": preview.get("message", "没有可以回滚的文件改动。")}
-            files = [(p, "update") for p in preview["restored"]] + [(p, "delete") for p in preview["deleted"]]
-            ok, why = self.gate(line_id, "native_write", f"要把文件改回去吗？{preview['message']}",
-                                "\n".join(p + ("（会被删掉）" if k == "delete" else "") for p, k in files),
-                                {"kind": "file_change", "changes": [{"path": p, "kind": k} for p, k in files]})
-            if not ok:
-                return {"ok": False, "message": why}
-            res = line.store.rollback_turn(preview.get("turn_id") or tid, dry_run=False)
-            if res.get("ok"):
-                self.emit("rolled_back", {"line": line_id, "turn": res.get("turn_id")})
-            return {"ok": bool(res.get("ok")), "message": str(res.get("message") or ""), **res}
+            return self.roll_back_files(line_id, str(data.get("turn_id") or ""),
+                                        lambda question, detail, facts: self.gate(line_id, "native_write", question, detail, facts))
         if path == "self_dev_start":
             return self_dev.start(str(data.get("goal") or "self-update"))
         if path == "self_dev_diff":

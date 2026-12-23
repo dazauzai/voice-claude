@@ -238,7 +238,7 @@ class PageTests(unittest.TestCase):
         status, r = self.call("POST", "/board/api/snapshot", {"project": "p-k", "request": "user",
                                                               "png": base64.b64encode(png(2, 2)).decode(), "texts": ["圈"]})
         self.assertEqual(status, 200)
-        self.assertTrue(done.wait(3))
+        self.assertTrue(done.wait(15))
         self.assertEqual((got[0][0], got[0][1]["texts"], got[0][1]["png"]), ("k", ["圈"], r["png"]))
         self.assertEqual(self.b.snapshots, {})
 

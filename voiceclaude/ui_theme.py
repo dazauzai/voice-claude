@@ -38,6 +38,16 @@ _TOOL_EXACT = {
 }
 
 
+# our own tools (mcp_server.py, manager_server.py), by how their names start; the rest of them are settings
+_TOOL_OWN = (
+    (("board_", "open_board"), "正在用白板…"), (("record",), "正在记下来…"), (("web_",), "正在查网页…"),
+    (("run_in_background", "job_", "background"), "正在看后台任务…"), (("usage_",), "正在看用量…"),
+    (("session_diffs", "rollback_"), "正在看改动…"), (("self_dev",), "正在改 voice-claude…"),
+    (("check_update", "update"), "正在看更新…"), (("clipboard",), "正在看剪贴板…"),
+    (("switch_line", "switch_to", "new_chat", "new_project", "list_projects"), "正在换对话…"),
+    (("get_", "list_", "tts_ready", "provider_ready"), "正在看设置…"),
+)
+
 _DESKTOP_WORDS = ("desktop", "computer", "screenshot", "click", "type", "hotkey", "scroll", "open_app")
 
 
@@ -53,6 +63,9 @@ def tool_word(name: str) -> str:
     low = n.lower()
     if low in _TOOL_EXACT:
         return _TOOL_EXACT[low]
+    own = low.removeprefix("mcp__voiceclaude__").removeprefix("mcp__manager__")
+    if own != low:
+        return next((word for starts, word in _TOOL_OWN if own.startswith(starts)), "正在改设置…")
     if is_desktop_tool(low):
         return "正在操作桌面…"
     if "voiceclaude" in low or "manager" in low or "setting" in low or "permission" in low:

@@ -30,9 +30,9 @@ log = logging.getLogger("voiceclaude.workbench")
 
 ICON = config.ROOT / "voiceclaude" / "assets" / "voice-claude.ico"
 LINE_EVENTS = {"text", "writing", "tool", "tool_result", "diff", "done"}  # shown in the conversation they belong to
-# what the voice side also writes as notes for the classic window; the page shows each of these in its own way
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
-SHOWN_OTHERWISE = ("· ", "——", "（申请）", "（问你）", "（你说：", "（按键：", "（点了：", "（输入：", "出错：", "（撤销了排队")
+# what the voice side also writes as notes for the classic window; the page shows each of these in its own way
+SHOWN_OTHERWISE = ("· ", "——", "附件：", "（申请）", "（问你）", "（你说：", "（按键：", "（点了：", "（输入：", "出错：", "（撤销了排队")
 
 
 class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, AttachmentsMixin):
@@ -247,7 +247,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self.bus.publish("note", {"line": self.client.active, "text": text})
 
     def _asked(self, question: str, detail: str, kind: str) -> None:
-        self.card = {"id": uuid.uuid4().hex[:8], "question": question, "detail": detail, "kind": kind,
+        self.card = {"id": uuid.uuid4().hex[:8], "question": question, "detail": detail, "kind": kind, "action": str(self._asking.get("action") or ""),
                      "line": str(self._asking.get("line") or ""), "seconds": self.ASK_SECONDS, "until": time.time() + self.ASK_SECONDS}
         self.bus.publish("ask", self.card)
 

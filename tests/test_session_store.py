@@ -50,6 +50,16 @@ class RollbackTests(StoreCase):
         self.assertTrue(self.store.rollback_turn(t["id"], dry_run=True)["ok"])
         self.assertEqual((self.tmp / "a.txt").read_bytes(), b"2")
 
+    def test_a_change_is_kept_with_the_call_that_made_it(self):
+        t = self.store.begin_turn("改")
+        self.assertEqual(self.change(t, "a.txt", b"1")["call"], "")
+        for call, name in (("c1", "a.txt"), ("c2", "b.txt")):
+            self.store.record_tool_call(t["id"], tool_id=call, name="run_shell", arguments={"command": "…"})
+            self.change(t, name, b"2")
+            self.store.record_tool_call(t["id"], tool_id=call, name="run_shell", arguments={}, output="好了")
+        self.assertEqual([(d["call"], Path(d["path"]).name) for d in self.again().turns[0]["diffs"]],
+                         [("", "a.txt"), ("c1", "a.txt"), ("c2", "b.txt")])
+
     def test_a_binary_file_that_was_there_is_never_deleted(self):
         (self.tmp / "p.bin").write_bytes(b"\x00\x01old")
         t = self.store.begin_turn("改")

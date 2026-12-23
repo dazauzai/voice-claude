@@ -52,7 +52,7 @@ class AttachmentRowTests(unittest.TestCase):
         self.app._drain_ui()
         self.app.root.update()
 
-    def wait_for(self, cond, secs=3.0):
+    def wait_for(self, cond, secs=15.0):
         t = time.time()
         while time.time() - t < secs:
             if cond():

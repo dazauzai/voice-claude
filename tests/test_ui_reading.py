@@ -92,6 +92,7 @@ class ReadingTests(unittest.TestCase):
         call open_board a second time for the same words."""
         a = self.app
         from voiceclaude import board_window
+        a.client.board_of.return_value = {"ok": True, "project": "p-1", "name": "论文"}
         with mock.patch.object(board_window, "open_board") as opened:
             with a.lock:
                 self.assertIsNone(a._route("打开白板"))

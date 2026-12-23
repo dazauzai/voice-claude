@@ -149,6 +149,8 @@ class Line:
             raise
         self.sending = False
         self.pending_note = ""
+        if self.name == session_store.UNTITLED:  # called what the list calls it
+            self.name = session_store.title_from(text) or self.name
         self.last_used = self.now()
         self.turns += 1
         self.turns_since_record += 1

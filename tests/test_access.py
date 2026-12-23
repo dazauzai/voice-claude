@@ -241,7 +241,7 @@ class ProviderTests(unittest.TestCase):
                 mock.patch.object(engine_codex, "codex_shim", lambda: ""):
             st = access.detect_provider("openai", find=lambda c: r"C:\claude.exe")
             self.assertFalse(st.ok)
-            self.assertIn("装 OpenAI 的官方 Windows 版 Codex（codex.exe）", st.message)
+            self.assertIn("装 OpenAI 官方的 Windows 版 Codex（codex.exe）", st.message)
         with mock.patch.object(access, "codex_login_state", lambda: ("not_installed", "", "")), \
                 mock.patch.object(engine_codex, "codex_shim", lambda: r"C:\Users\you\AppData\Roaming\npm\codex.CMD"):
             st = access.detect_provider("openai", find=lambda c: r"C:\claude.exe")

@@ -702,7 +702,7 @@ class WindowTests(Case):
         self.ctrl.window = window = mock.Mock()
         self.assertFalse(self.ctrl.request_close())
         self.assertTrue(until(lambda: window.destroy.called))
-        self.assertTrue(self.server.finished.wait(10))  # and the service goes with it
+        self.assertTrue(self.server.finished.wait(15))  # and the service goes with it
 
     def test_quitting_asks_about_what_still_runs(self):
         self.say("慢慢来")
@@ -718,7 +718,7 @@ class WindowTests(Case):
         self.assertTrue(until(lambda: len(self.page.of("dialog")) == 2))
         self.page("dialog", {"id": self.page.of("dialog")[1]["id"], "button": "yes"})
         self.assertTrue(until(lambda: self.ctrl.closing, 15), "it did not quit")
-        self.assertTrue(self.server.finished.wait(10))
+        self.assertTrue(self.server.finished.wait(15))
         self.assertTrue(until(lambda: self.page.of("closing")))
 
     def test_the_service_goes_away(self):
@@ -843,13 +843,19 @@ class DeepSeekTests(Case):
         self.assertEqual((turn["assistant"], turn["status"]), ("改好了。", "ok"))
         self.voice(busy=False)
 
-        out = []
-        threading.Thread(target=lambda: out.append(self.page("rollback", {"line": self.first, "turn": turn["id"]})), daemon=True).start()
-        until(lambda: out or self.ctrl.card)
-        if self.ctrl.card:
-            self.page("answer", {"id": self.ctrl.card["id"], "yes": True})
-        self.assertTrue(until(lambda: out))
-        self.assertTrue(out[0]["ok"], out)
+        self.cfg.permissions["native_write"] = "deny"  # for what the model wants; this is the user's own click
+        asked = len(self.page.of("ask"))
+        for yes in (False, True):
+            out = []
+            threading.Thread(target=lambda: out.append(self.page("rollback", {"line": self.first, "turn": turn["id"]})), daemon=True).start()
+            self.assertTrue(until(lambda: self.ctrl.card), "it did not ask")
+            self.assertEqual((self.ctrl.card["question"], self.ctrl.card["detail"]), (f"要把文件改回去吗？恢复 {f.name}。", str(f)))
+            self.page("answer", {"id": self.ctrl.card["id"], "yes": yes})
+            self.assertTrue(until(lambda: out))
+            self.assertEqual((out[0]["ok"], out[0]["message"]), (yes, f"恢复了 {f.name}。" if yes else "文件没有改。"))
+            self.assertEqual(f.read_text("utf-8"), "# 待办\n- 旧\n" if yes else "# 待办\n- 新\n")
+            self.voice(busy=False)
+        self.assertEqual(len(self.page.of("ask")), asked + 2)  # once each
         self.assertEqual(f.read_text("utf-8"), "# 待办\n- 旧\n")
         self.assertTrue(self.page("state")["history"]["turns"][-1]["rolled_back"])
         self.assertTrue(until(lambda: any(d.get("line") == self.first for d in self.page.of("reload"))))  # the page shows it

@@ -226,6 +226,9 @@ class Boards:
     def _file(self, key: str) -> Path:
         return self.folder / f"{re.sub(r'[^A-Za-z0-9_-]', '_', key)}.json"
 
+    def has(self, key: str) -> bool:
+        return self._file(key).exists()
+
     @staticmethod
     def _new_page(title: str) -> dict:
         return {"title": title, "scene": empty_scene(), "version": 0, "cursor": None, "added": {}}

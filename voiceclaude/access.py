@@ -592,10 +592,10 @@ def detect_provider(pid: str, command: str = "claude", *, cfg=None, find=find_cl
                 from . import engine_codex
                 shim = engine_codex.codex_shim()
                 how = (f"（找到的 {Path(shim).name} 是 npm 装的脚本版，用不了）" if shim else "") + \
-                    "装 OpenAI 的官方 Windows 版 Codex（codex.exe）后在「AI 服务商」页点“登录”"
+                    "先装 OpenAI 官方的 Windows 版 Codex（codex.exe），再在「AI 服务商」页用 ChatGPT 登录"
             else:
-                how = "在「AI 服务商」页点“登录”（codex login）"
-            return AccessStatus(False, "none", f"GPT 还没接入：{how}用 ChatGPT 订阅，或者填一个 OpenAI API key。", **base)
+                how = "在「AI 服务商」页用 ChatGPT 登录"
+            return AccessStatus(False, "none", f"GPT 还没接入：{how}，或者填一个 OpenAI API key。", **base)
         return AccessStatus(False, "none", f"还没填 {p.name} 的 API key。", **base)
     if not valid_provider_key(pid, key):
         return AccessStatus(False, "none", f"{p.name} 的 key 样子不对（应以 {p.key_prefix} 开头），请重新粘贴。", **base)

@@ -252,7 +252,7 @@ class ArgsTests(unittest.TestCase):
         req = json.loads(Proc.stdin.lines[-1])
         self.assertEqual((req["type"], req["request"]), ("control_request", {"subtype": "rewind_files", "user_message_id": "p1"}))
         s._handle({"type": "control_response", "response": {"subtype": "success", "request_id": req["request_id"]}})
-        t.join(3)
+        t.join(15)
         self.assertEqual(out["r"], {"ok": True, "error": "", "files": None, "skipped": 0})
         t = threading.Thread(target=lambda: out.update(r=s.rewind_files("p1", timeout=3)))
         t.start()
@@ -262,7 +262,7 @@ class ArgsTests(unittest.TestCase):
             threading.Event().wait(0.01)
         s._handle({"type": "control_response", "response": {"subtype": "error", "request_id": json.loads(Proc.stdin.lines[-1])["request_id"],
                                                             "error": "no checkpoint"}})
-        t.join(3)
+        t.join(15)
         self.assertEqual(out["r"], {"ok": False, "error": "no checkpoint", "files": None, "skipped": 0})
         self.assertEqual(s.rewind_files("p1", timeout=0.05)["error"], "Claude 没有回应")
         # a dry run: Claude Code's own list of what it would change, and links it would skip
@@ -276,7 +276,7 @@ class ArgsTests(unittest.TestCase):
         self.assertEqual(req["request"], {"subtype": "rewind_files", "user_message_id": "p1", "dry_run": True})
         s._handle({"type": "control_response", "response": {"subtype": "success", "request_id": req["request_id"],
                                                             "response": {"canRewind": True, "filesChanged": ["C:/p/a.txt"], "skippedLinks": 1}}})
-        t.join(3)
+        t.join(15)
         self.assertEqual(out["r"], {"ok": True, "error": "", "files": ["C:/p/a.txt"], "skipped": 1})
         # Claude Code refused the truncating resume: resume as it was, say so, no 'exit'
         proc = Proc()

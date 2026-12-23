@@ -228,18 +228,31 @@ const TOOLS = [
   [/^(web_fetch|webfetch)$/i, '读网页', 'globe'], [/^(agent|task)$/i, '派出子任务', 'tool'], [/^todo/i, '列待办', 'tool'], [/^skill$/i, '看技能说明', 'file'],
   [/ok.?use/i, '操作桌面', 'screen'], [/self_dev/i, '改 voice-claude 自己', 'tool'],
 ];
+const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
+  [/^board_show$/, '放上白板', 'screen'], [/^board_look$/, '看白板', 'screen'], [/^board_(clear|page_delete)$/, '清白板', 'screen'],
+  [/^open_board$/, '打开白板', 'screen'], [/^board_/, '白板', 'screen'], [/^record$/, '记下来', 'file'],
+  [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'],
+  [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
+  [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
+  [/^usage_/, '看用量', 'tool'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],
+  [/^(switch_model|switch_provider)$/, '换模型', 'tool'], [/^(switch_line|switch_to|new_chat|new_project|list_projects)$/, '换对话', 'tool'],
+  [/^open_settings$/, '打开设置', 'tool'], [/^(get_|list_|tts_ready|provider_ready)/, '看设置', 'tool'], [/./, '改设置', 'tool'],
+];
 function toolWords(name) {
   const short = name.replace(/^mcp__.+?__/, '');
+  const ours = /^mcp__(voiceclaude|manager)__/.test(name) && OURS.find(([re]) => re.test(short));
+  if (ours) return { name: ours[1], icon: ours[2], extra: '' };
   const hit = TOOLS.find(([re]) => re.test(short)) || (short !== name && TOOLS.find(([re]) => re.test(name)));
   return hit ? { name: hit[1], icon: hit[2], extra: /^mcp__/.test(name) && !/web_|self_dev/.test(short) ? short : '' } : { name: short || '工具', icon: 'tool', extra: '' };
 }
 const baseName = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
 function toolArg(input) {
   if (input === null || typeof input !== 'object') return String(input ?? '');
-  const path = input.file_path || input.path || input.notebook_path;
+  let path = input.file_path || input.path || input.notebook_path;
+  if (path === '.' && S.chat && S.chat.cwd) path = S.chat.cwd;
   if (path) return baseName(path);
   if (Array.isArray(input.files)) return input.files.map(baseName).join('、');
-  const v = input.command || input.query || input.pattern || input.url || input.description || input.name || input.target || input.text
+  const v = input.command || input.query || input.pattern || input.url || input.title || input.content || input.description || input.name || input.target || input.text
     || Object.values(input).find((x) => typeof x === 'string');
   return Array.isArray(v) ? v.join(' ') : String(v ?? '');
 }
@@ -324,7 +337,8 @@ class Turn {
   }
   static stored(rec) {
     const t = new Turn(rec, rec.status === 'running');
-    const text = chars(rec.assistant || '');
+    const text = chars(rec.assistant || ''), diffs = rec.diffs || [], placed = new Set();
+    const changes = (of) => diffs.forEach((d) => { if (!placed.has(d) && of(d)) { placed.add(d); t.diff(d); } });
     let at = 0;
     for (const c of (rec.tools || []).map((c, i) => ({ ...c, i })).sort((a, b) => (a.at || 0) - (b.at || 0) || a.i - b.i)) {
       const to = Math.min(c.at || 0, text.length);
@@ -333,9 +347,10 @@ class Turn {
       if (rec.status === 'running' && !('output' in c)) delete r.ok;
       else r.ok = c.ok !== false;
       t.step(r);
+      changes((d) => d.call && d.call === c.id);
     }
     if (at < text.length) t.write(at, text.slice(at).join(''));
-    for (const d of rec.diffs || []) t.diff(d);
+    changes(() => true);  // kept before calls were noted with them
     if (!t.running) t.end(rec.status);
     t.flush();
     return t;
@@ -437,13 +452,13 @@ class Turn {
     const a = await ask({ title: '撤回重说', text: after > 0 ? `这一句和后面 ${after} 轮都会撤回。` : '这一句和它的回答会撤回。', buttons: [['no', '取消'], ['yes', '撤回']] });
     if (a && a.button === 'yes') act('rewind', { line: S.active, turn: this.id, text: this.said });
   }
+  /** The service asks, on the card above the box, and names the files. */
   async rollBack() {
-    const files = [...new Set([...this.steps.values()].filter((s) => s.rec.diff).map((s) => baseName(s.rec.path)))];
-    const a = await ask({ title: '改回文件', text: `这一轮改过的 ${files.length} 个文件改回原样：${files.join('、')}`, buttons: [['no', '取消'], ['yes', '改回']] });
-    if (a && a.button === 'yes') {
-      const r = await act('rollback', { line: S.active, turn: this.id });
-      if (r.ok) toast(r.message || '改回了');
-    }
+    if (this.asked) return;
+    this.asked = true;
+    const r = await act('rollback', { line: S.active, turn: this.id });
+    this.asked = false;
+    if (r.ok) toast(r.message || '改回了');
   }
 }
 const waiting = new Set();
@@ -466,6 +481,7 @@ const atEnd = () => wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 90;
 let stuck = true; // at the end when you last scrolled: a request card or a taller box must not hide it
 function toEnd() { wrap.scrollTop = wrap.scrollHeight; stuck = true; }
 new ResizeObserver(() => { if (stuck) toEnd(); }).observe(wrap);
+new ResizeObserver(() => document.documentElement.style.setProperty('--below', $('below').offsetHeight + 'px')).observe($('below')); // toasts stay clear of it
 /** Change the conversation, staying at its end if you were there. */
 function grow(fn) {
   const stick = atEnd();
@@ -485,6 +501,10 @@ function drawHello() {
   feed.prepend(el('div.hello', {}, kids));
 }
 function showHistory(h) {
+  const line = h ? h.line : '', were = [...feed.children];
+  // what the window itself said since the last answer stays: it is in no history
+  const said = line && line === S.shown ? were.slice(were.findLastIndex((e) => e.matches('.turn, .hello')) + 1) : [];
+  S.shown = line;
   S.turns = [];
   waiting.clear();
   S.historySeq = h ? h.seq || 0 : 0;
@@ -495,12 +515,19 @@ function showHistory(h) {
     S.turns.push(t);
     feed.append(t.el);
   }
+  feed.append(...said);
   S.chat = (h && h.chat) || null;
   drawHello();
   drawTop();
   drawChats();
   toEnd();
   $('toEnd').hidden = true;
+}
+/** What the window says itself: after the last answer, and over the page too when that is out of sight. */
+function aside(node, words) {
+  const seen = atEnd() && $('settings').hidden;
+  feed.append(node);
+  if (!seen) toast(words);
 }
 let reloading = 0;
 function reloadHistory(line) { // several reasons at once: one request
@@ -563,7 +590,7 @@ const ON = {
     if (d.status === 'error' && t.text.join('').trimEnd().endsWith(String(d.last || '').trim())) { t.status = 'ok'; t.drawTail(); } // the answer is the vendor's refusal, in words
   },
   usage(d) { const t = S.turns.find((x) => x.id === d.turn); if (t) t.used.textContent = String(d.text || '').replace(/^· 本轮用量：/, ''); },
-  note(d) { feed.append(el('div.note', {}, d.text)); },
+  note(d) { aside(el('div.note', {}, d.text), d.text); },
   order(d) { feed.append(el('div.order', {}, d.text)); },
   relay(d) { const m = el('div.md'); MD.draw(m, d.text || ''); feed.append(el('div.relay', {}, el('b', {}, d.who), m)); },
 };
@@ -618,6 +645,7 @@ function renameRow(c) {
   return el('div.chat', {}, input);
 }
 async function openChat(line) {
+  $('app').classList.remove('peek');
   if (line === S.active) { $('box').focus(); return; }
   S.opening = line;
   const r = await act('chats/select', { line });
@@ -626,6 +654,7 @@ async function openChat(line) {
   if (r.ok) opened(r);
 }
 function opened(r) {
+  $('app').classList.remove('peek');
   if (r.history && r.history.ok) { S.active = r.line; showHistory(r.history); }
   else reloadAll();
   $('box').focus();
@@ -639,16 +668,18 @@ async function newInFolder() {
   if (r.ok && r.path) newChat({ cwd: r.path });
 }
 async function removeChat(c) {
-  let a = await ask({ title: `删除「${c.title}」`, text: '对话记录会一起删除，找不回来。', buttons: [['no', '取消'], ['yes', '删除']] });
+  const busy = c.state === 'working' || c.state === 'waiting';
+  let a = await ask({ title: `删除「${c.title}」`, text: (busy ? '它还在做事，会一起停下。' : '') + '对话记录找不回来。', buttons: [['no', '取消'], ['yes', busy ? '停下并删除' : '删除']] });
   if (!a || a.button !== 'yes') return;
-  let r = await api('chats/delete', { line: c.line });
-  if (r.busy) {
+  let r = await api('chats/delete', { line: c.line, force: busy });
+  if (r.busy) { // it began meanwhile
     a = await ask({ title: `「${c.title}」还在做事`, text: '停下它并删除？', buttons: [['no', '取消'], ['yes', '停下并删除']] });
     if (!a || a.button !== 'yes') return;
     r = await api('chats/delete', { line: c.line, force: true });
   }
   if (!r.ok) toast(r.message || '没有删掉');
   else reloadAll();
+  box.focus();
 }
 function drawTop() {
   const c = S.chats.find((x) => x.line === S.active) || S.chat;
@@ -719,7 +750,7 @@ box.addEventListener('paste', (e) => {
   const d = e.clipboardData;
   if (d && !d.types.includes('text/plain') && [...d.items].some((i) => i.kind === 'file')) { e.preventDefault(); act('attach/clipboard'); }
 });
-$('send').onclick = () => ($('send').classList.contains('stop') ? act('stop') : send());
+$('send').onclick = () => { $('send').classList.contains('stop') ? act('stop') : send(); box.focus(); };
 
 function drawFiles() {
   const f = $('files');
@@ -766,18 +797,26 @@ function drawVoice() {
   drawSend();
 }
 let askTimer = 0;
+const ANSWERS = { rewind_files: ['不改', '改回去'], stop_jobs: ['不停', '停掉'], shutdown: ['不关', '关掉'], switch_to: ['不接', '接过去'] };
 function drawAsk() {
   const box2 = $('ask'), a = S.ask;
   clearInterval(askTimer);
-  box2.hidden = !a;
-  if (!a) { box2.replaceChildren(); box.placeholder = '发消息'; return; }
+  if (!a) {
+    const here = box2.contains(document.activeElement);  // it goes away with the button or the field: type on in the box
+    box2.hidden = true;
+    box2.replaceChildren();
+    if (here) box.focus();
+    return;
+  }
+  box2.hidden = false;
   const chat = a.line && a.line !== S.active && S.chats.find((c) => c.line === a.line);
   const answer = (yes, text) => act('answer', { id: a.id, yes, text });
   const bar = el('i.bar');
   const field = a.kind === 'question' && el('input.field', { placeholder: '回答', 'aria-label': '回答', onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) answer(true, field.value); } });
-  const no = el('button.btn', { onclick: () => answer(false) }, a.kind === 'question' ? '不回答' : '不允许');
-  const yes = el('button.btn.primary', { onclick: () => answer(true, field ? field.value : '') }, field ? '回答' : '允许');
-  box2.replaceChildren(chat ? el('small', {}, chat.title) : '', el('b', {}, a.question), a.detail ? el('pre', {}, a.detail) : '',
+  const words = field ? ['不回答', '回答'] : ANSWERS[a.action] || ['不允许', '允许'], detail = (a.detail || '').trim();
+  const no = el('button.btn', { onclick: () => answer(false) }, words[0]);
+  const yes = el('button.btn.primary', { onclick: () => answer(true, field ? field.value : '') }, words[1]);
+  box2.replaceChildren(chat ? el('small', {}, chat.title) : '', el('b', {}, a.question), detail && !a.question.includes(detail) ? el('pre', {}, detail) : '',
     el('div.row', {}, field || el('span.grow'), no, yes), bar);
   const tick = () => { bar.style.width = Math.max(0, Math.min(100, (a.until - Date.now() / 1000) / a.seconds * 100)) + '%'; };
   tick();
@@ -831,6 +870,7 @@ async function openSettings(page) {
   S.page = page && PAGES[page] ? page : S.page || 'access';
   $('settings').hidden = false;
   $('tabs').replaceChildren(...Object.entries(PAGES).map(([id, name]) => el('button.tab' + (id === S.page ? '.now' : ''), { onclick: () => openSettings(id) }, name)));
+  $('tabs').querySelector('.now').scrollIntoView({ block: 'nearest', inline: 'nearest' });
   $('pageTitle').textContent = PAGES[S.page];
   $('saved').textContent = '';
   $('pageBody').replaceChildren();
@@ -840,7 +880,7 @@ function closeSettings() { $('settings').hidden = true; S.page = null; box.focus
 async function drawPage(fresh) {
   const page = S.page;
   if (!page) return;
-  if (page === 'access') await api('providers/refresh', {});
+  if (page === 'access') { if (fresh) api('providers/refresh', {}); } // what is known already is shown at once; the rest comes as an event
   else if (page !== 'usage' || fresh) set = await api('settings');
   if (S.page !== page) return;
   const body = $('pageBody'), typing = body.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),textarea');
@@ -887,7 +927,7 @@ const DRAW = {
       const f = el('input.field', { type: 'password', placeholder: p.configured ? p.account || '已填' : `API key（${p.key_prefix}…）`, 'aria-label': `${p.name} API key`, autocomplete: 'off', spellcheck: false });
       const save = el('button.btn' + (p.configured ? '' : '.primary'), { onclick: run('保存中…', async () => { if (!f.value.trim()) { f.focus(); return null; } const r = await api('providers/key', { provider: p.id, key: f.value.trim(), switch: !S.providers.providers.some((x) => x.ok) }); if (r.ok) { f.value = ''; f.blur(); pageChanged(); } return r; }) }, '保存');
       f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) save.click(); });
-      said.textContent = p.message || '';
+      said.textContent = p.ok || p.configured || p.login_state === 'not_installed' ? p.message || '' : ''; // nothing filled in yet: the box says it
       if (!p.ok && p.configured) said.className = 'bad-word';
       const login = p.methods.includes('login');
       return el('div.set.stack', {}, el('h4', {}, p.name, p.is_default && el('span.badge', {}, '新对话用它'), p.ok && el('span.badge.good', {}, '已接入')), el('div.what', {}, said),
@@ -966,7 +1006,16 @@ function setTheme(t) {
   $('themeBtn').replaceChildren(svg(on ? 'sun' : 'moon'));
 }
 dark.addEventListener('change', () => setTheme(S.theme));
-const setSize = (n) => { document.documentElement.style.setProperty('--zoom', Math.max(0.8, Math.min(2, n / 11))); fitBox(); };
+const setSize = (n) => { document.documentElement.style.setProperty('--zoom', Math.max(0.8, Math.min(2, n / 11))); fit(); fitBox(); };
+/** How many letters fit side by side: a large font leaves as little room as a small window. */
+function fit() {
+  const root = document.documentElement, wide = innerWidth / parseFloat(getComputedStyle(root).fontSize);
+  root.classList.toggle('narrow', wide < 64);
+  root.classList.toggle('tight', wide < 44);
+}
+addEventListener('resize', fit);
+const tight = () => document.documentElement.classList.contains('tight'); // the conversations slide over then
+const showList = (on) => $('app').classList.toggle(tight() ? 'peek' : 'folded', on === undefined ? undefined : tight() ? on : !on);
 
 // ---------- events ----------
 function onEvent(name, d) {
@@ -1053,13 +1102,14 @@ $('newChat').onclick = () => newChat();
 $('newInFolder').append(svg('folder'));
 $('newInFolder').onclick = newInFolder;
 $('sideBtn').append(svg('side'));
-$('sideBtn').onclick = () => $('app').classList.toggle('folded');
+$('sideBtn').onclick = () => showList();
+document.querySelector('.main').addEventListener('mousedown', (e) => { if (!e.target.closest('#sideBtn')) $('app').classList.remove('peek'); });
 $('boardBtn').append(svg('board'), el('span.word', {}, '白板'));
 $('boardBtn').title = '白板';
 $('boardBtn').onclick = () => action('board', { line: S.active });
 $('cwd').onclick = () => action('folder', { line: S.active });
 $('attach').append(svg('clip'));
-$('attach').onclick = () => act('attach/pick');
+$('attach').onclick = async () => { await act('attach/pick'); box.focus(); };
 $('toEnd').append(svg('down'));
 $('toEnd').title = '到最新';
 $('toEnd').setAttribute('aria-label', '到最新');
@@ -1083,9 +1133,10 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (question) question.end(null);
     else if (!$('settings').hidden) closeSettings();
+    else if ($('app').classList.contains('peek')) $('app').classList.remove('peek');
     else if (S.voice.busy && !box.value.trim()) act('stop');
   } else if (mod && key === 'n') { e.preventDefault(); newChat(); }
-  else if (mod && key === 'k') { e.preventDefault(); $('app').classList.remove('folded'); $('search').focus(); }
+  else if (mod && key === 'k') { e.preventDefault(); showList(true); $('search').focus(); }
   else if (mod && key === ',') { e.preventDefault(); openSettings(); }
 });
 drawVoice();

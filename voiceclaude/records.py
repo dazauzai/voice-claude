@@ -10,8 +10,8 @@ latest entries go back into a project line's prompt when it starts, resumes or c
     **怎么做：** ...
     **结果：** ...          (only when there is one)
 
-The file is "<project name>-<key>.md": the key (the project line's id) stays when the name changes (a second Atlas, a
-renamed folder), and the file is renamed to the new name."""
+The file is "<project name>-<key>.md": the key (made from the project's folder) stays when the name changes (a second
+Atlas), and the file is renamed to the new name. Every conversation in the folder reads and writes the same file."""
 from __future__ import annotations
 
 import re
@@ -66,6 +66,10 @@ def path_for(project: str, key: str = "") -> Path:
             except OSError:
                 return old[0]
     return want
+
+
+def has(key: str) -> bool:
+    return any(paths.RECORDS_DIR.glob(f"*-{_safe(key)}.md"))
 
 
 def _read(path: Path) -> str:

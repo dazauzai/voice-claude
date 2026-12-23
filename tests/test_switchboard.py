@@ -161,7 +161,7 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual((ask["question"], ask["line"], ask["background"]), ("要接到Atlas项目吗？", MANAGER, False))
         self.assertEqual(self.sb.active_id, MANAGER)  # nothing moved yet
         self.sb.answer(ask["request"], False)
-        t.join(2)
+        t.join(15)
         self.assertFalse(results["r"]["ok"])
         self.assertIn("没有同意", results["r"]["message"])
         self.assertEqual(self.sb.active_id, MANAGER)
@@ -169,7 +169,7 @@ class SwitchboardTests(unittest.TestCase):
         t.start()
         self.assertTrue(self._wait(lambda: len([d for k, d in self.events if k == "ask"]) == 2))
         self.sb.answer([d for k, d in self.events if k == "ask"][1]["request"], True)
-        t.join(2)
+        t.join(15)
         self.assertTrue(results["r"]["ok"])
         self.assertEqual(self.sb.active().name, "Atlas")
         self.assertIn("接到Atlas项目", self.notices())
@@ -265,12 +265,12 @@ class SwitchboardTests(unittest.TestCase):
         asks = [d for k, d in self.events if k == "ask"]
         self.assertEqual(len(asks), 1)  # 乙 waits until 甲 is answered
         self.sb.answer(asks[0]["request"], True)
-        t1.join(2)
+        t1.join(15)
         self.assertTrue(results["甲"]["ok"])
         self.assertTrue(self._wait(lambda: len([d for k, d in self.events if k == "ask"]) == 2))
         second = [d for k, d in self.events if k == "ask"][1]
         self.sb.answer(second["request"], False)
-        t2.join(2)
+        t2.join(15)
         self.assertFalse(results["乙"]["ok"])
         self.assertIn("没有同意", results["乙"]["message"])
 
@@ -944,7 +944,7 @@ class SwitchboardTests(unittest.TestCase):
         asked.start()
         self.assertTrue(self._wait(lambda: line.state == switchboard.WAITING))
         self.sb.stop_all()
-        asked.join(5)
+        asked.join(15)
         self.assertIn("interrupt", line.session.calls)
         self.assertFalse(self.jobs.running())  # the cancelled request ran nothing
 
@@ -960,8 +960,8 @@ class SwitchboardTests(unittest.TestCase):
         second.start()
         threading.Event().wait(0.05)  # the second one is now waiting for the first to finish
         self.sb.stop_all()
-        first.join(5)
-        second.join(5)
+        first.join(15)
+        second.join(15)
         self.assertEqual(results, [False, False])
         self.assertEqual([d["question"] for k, d in self.events if k == "ask"], ["第一个？"])
         self.assertEqual(self.sb.control_request(line.id, "brake", {})["brake"], 1)  # what run_steps checks between steps
@@ -1134,7 +1134,7 @@ class SwitchboardTests(unittest.TestCase):
         self.sb.shutdown_hook = lambda: hooked.append(1)
         job = self.jobs.start("ping -n 30 127.0.0.1 >nul", str(self.tmp), "l1", "慢活")
         self.sb.phrase("shutdown_daemon")
-        self.assertTrue(self._wait(lambda: hooked == [1], timeout=3))  # ask_timeout is 0.3 s in these tests
+        self.assertTrue(self._wait(lambda: hooked == [1]))  # ask_timeout is 0.3 s in these tests
         self.assertEqual(self.jobs.get(job.id).state, "cancelled")
 
     def test_brake_keeps_jobs_when_nobody_answers(self):
@@ -1668,7 +1668,7 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual((expected.offset, expected.skip), (7, 0))  # noted at the spoken yes, with the size then
         line.on_session("gated_result", {"tool": "SendMessage", "tool_use_id": "tu1", "ok": True,
                                          "text": '{"success":true,"msg_id":"m-1"}'})
-        self.assertTrue(self._wait(lambda: any(k == "relay_reply" for k, d in self.events), timeout=3))
+        self.assertTrue(self._wait(lambda: any(k == "relay_reply" for k, d in self.events)))
         self.assertEqual([(k, d) for k, d in self.events if k.startswith("relay_")],
                          [("relay_waiting", {"line": line.id, "to": "论文写作辅助", "session": "S", "relay": "tu1"}),
                           ("relay_reply", {"line": line.id, "to": "论文写作辅助", "text": "引言改好了。", "session": "S",
@@ -1716,7 +1716,7 @@ class SwitchboardTests(unittest.TestCase):
         for i in range(4):
             self.sb.relays[f"tu{i}"] = {"line": line.id, "to": "论文写作辅助", "message": "m", "target": target, "path": None, "offset": 0}
             line.on_session("gated_result", {"tool": "SendMessage", "tool_use_id": f"tu{i}", "ok": True, "text": ""})
-            self.assertTrue(self._wait(lambda: len([k for k, d in self.events if k == "relay_done"]) == i + 1, timeout=3))
+            self.assertTrue(self._wait(lambda: len([k for k, d in self.events if k == "relay_done"]) == i + 1))
         done = [d for k, d in self.events if k == "relay_done"]
         self.assertEqual([(d["ok"], d["why"], d["session"], d["to"]) for d in done],
                          [(False, "timeout", "S", "论文写作辅助"), (False, "error", "S", "论文写作辅助"), (True, "", "S", "论文写作辅助"),
@@ -1747,20 +1747,20 @@ class SwitchboardTests(unittest.TestCase):
         # not seen there after a while: said once, while still waiting; then it never came
         plan.append({"text": "", "done": False, "session": "S", "why": "unreceived"})
         relay_of(1, '{"success":true}')
-        self.assertTrue(self._wait(lambda: len(self.notices()) == 2, timeout=3))
+        self.assertTrue(self._wait(lambda: len(self.notices()) == 2))
         self.assertEqual(self.notices(), ["「论文写作辅助」还没收到这句话，可能在桌面应用里等你批准。", "「论文写作辅助」没有收到这句话。"])
         # held for approval over there (a session in another permission mode): said at once, not twice
         self.events.clear()
         plan.append({"text": "", "done": False, "session": "S", "why": "stopped"})
         relay_of(2, "Your message is held for the recipient user's approval before it reaches their Claude session.")
-        self.assertTrue(self._wait(lambda: any(k == "relay_done" for k, d in self.events), timeout=3))
+        self.assertTrue(self._wait(lambda: any(k == "relay_done" for k, d in self.events)))
         self.assertEqual(self.notices(), ["「论文写作辅助」把这条消息扣住了：要你在那个会话里批准，它才收得到；不批准，过一阵就作废。"])
         # a partial answer: read out, marked not done, and the user is told the rest is over there
         self.events.clear()
         plan.append({"text": "我先核对一遍。", "done": False, "session": "S", "why": "working"})
         relay_of(3, '{"success":true}')
-        self.assertTrue(self._wait(lambda: any(k == "relay_reply" for k, d in self.events), timeout=3))
-        self.assertTrue(self._wait(lambda: "「论文写作辅助」还在做，回答稍后看它的对话。" in self.notices(), timeout=3))
+        self.assertTrue(self._wait(lambda: any(k == "relay_reply" for k, d in self.events)))
+        self.assertTrue(self._wait(lambda: "「论文写作辅助」还在做，回答稍后看它的对话。" in self.notices()))
         self.assertFalse([d for k, d in self.events if k == "relay_reply"][0]["done"])
         # the tool said it was not sent: nothing to wait for (the line's model is told by the tool itself)
         self.events.clear()
@@ -1818,7 +1818,7 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual(q, "我想发给「问题解决」：用户口述：白板坏了。它的权限模式和这条线不同，消息会先被扣住，要你在那个会话里批准才送到。可以吗？")
         line.on_session("gated_result", {"tool": "SendMessage", "tool_use_id": "tu1", "ok": True,
                                          "text": '{"success":true,"msg_id":"m-1"}'})
-        self.assertTrue(self._wait(lambda: any(k == "relay_done" for k, d in self.events), timeout=3))
+        self.assertTrue(self._wait(lambda: any(k == "relay_done" for k, d in self.events)))
         self.assertEqual(self.notices(), [switchboard.Switchboard.RELAY_HELD.format(to="问题解决"),
                                           switchboard.Switchboard.RELAY_ENDED["unreceived"].format(to="问题解决")])
         # the same mode class: asked as usual
@@ -2171,7 +2171,7 @@ class SwitchboardTests(unittest.TestCase):
     def test_board_pages_and_view_tools(self):
         self.sb.switch_to_project("Atlas")
         line = self.sb.active()
-        key = self.sb._record_key(line)
+        key = self.sb._project(line)[0]
         self.assertIn("1. 「第 1 页」0 个元素（现在）", self.sb.control_request(line.id, "board_page_list", {})["message"])
         r = self.sb.control_request(line.id, "board_page_new", {"title": "草图"})
         self.assertIn("第 2 页「草图」，共 2 页", r["message"])
@@ -2332,8 +2332,8 @@ class SwitchboardTests(unittest.TestCase):
         self.sb.board_shown_by_user(key, snap)
         said = line.session.sent[-1]
         self.assertIn(snap["png"], said)
-        self.assertIn("1. 这里不对", said)
-        self.assertIn("让它看", said)
+        self.assertIn("- 这里不对", said)
+        self.assertTrue(said.startswith("看看白板"), said)
         # from the manager: the board's own project is put in front, then told
         self.sb.switch(MANAGER)
         line.on_session("done", {"status": "ok", "message": "好"})

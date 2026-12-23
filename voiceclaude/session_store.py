@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import files, paths
+from . import attachments, files, paths
 
 log = logging.getLogger(__name__)
 
@@ -32,6 +32,13 @@ SAVE_EVERY = 2.0  # seconds: tool calls in quick succession are written together
 UNTITLED = "新对话"
 # what looks like a key in a tool's arguments or output is not kept
 _KEYS = re.compile(r"\b(sk-(?:ant-|proj-)?|ghp_|gho_|github_pat_|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{12,}")
+
+
+def title_from(said: str) -> str:
+    """What a conversation without a name of its own goes by: its first sentence (or the files you gave it)."""
+    words, given = attachments.split(said)
+    first = " ".join((words.strip().splitlines() or [""])[0].split()) or "、".join(Path(f).name for f in given)
+    return first[:28] + ("…" if len(first) > 28 else "")
 
 
 def sessions_dir() -> Path:
@@ -208,9 +215,8 @@ class SessionStore:
 
     def begin_turn(self, user_text: str, *, provider: str = "", model: str = "", turn_id: str = "") -> dict[str, Any]:
         with self.lock:
-            if user_text.strip() and self.data.get("title") in ("", None, UNTITLED):
-                first = " ".join(user_text.strip().splitlines()[0].split())
-                self.data["title"] = first[:28] + ("…" if len(first) > 28 else "")
+            if self.data.get("title") in ("", None, UNTITLED):
+                self.data["title"] = title_from(user_text) or self.data.get("title")
             if provider:
                 self.data["provider"] = provider
             if turn_id:  # said again (its first try went to a process that went away)
@@ -262,6 +268,8 @@ class SessionStore:
                 return []
             dropped = self.turns[idx:]
             del self.turns[idx:]
+            if not self.turns and self.data.get("title") == title_from(str(dropped[0].get("user") or "")):
+                self.data["title"] = ""  # the next first sentence names it
             self._drop_unused_files()
             self.save()
             return dropped
@@ -300,7 +308,8 @@ class SessionStore:
     def record_file_diff(self, turn_id: str, path: str, before: str | bytes | None, after: str | bytes | None,
                          *, existed: bool | None = None) -> dict[str, Any]:
         """A file written, changed or deleted by this turn. before / after: its content, None = not there. existed:
-        the file was there although `before` could not be kept (too large)."""
+        the file was there although `before` could not be kept (too large). call: the tool call that did it (they run
+        one at a time), so the page can show it in its place."""
         b, a = _as_bytes(before), _as_bytes(after)
         existed = b is not None if existed is None else existed
         with self.lock:
@@ -308,6 +317,7 @@ class SessionStore:
             old, new = _as_text(b), _as_text(a)
             readable = (old is not None or not existed) and (new is not None or a is None)
             rec = {"id": "d" + uuid.uuid4().hex[:8], "path": os.path.abspath(path),
+                   "call": turn["tools"][-1]["id"] if turn.get("tools") else "",
                    "action": "delete" if a is None else "edit" if existed else "create",
                    "before_file": self._keep(b), "after_file": self._keep(a),
                    "after_hash": hashlib.sha256(a).hexdigest() if a is not None else "",
@@ -363,11 +373,13 @@ class SessionStore:
                         skipped.append(str(p))
                         continue
                 (deleted if created else restored).append(str(p))
-        parts = [f"恢复 {len(restored)} 个文件"] if restored else []
+        def names(some: list[str]) -> str:
+            return "、".join(Path(x).name for x in some) if len(some) <= 2 else f"{len(some)} 个文件"
+        parts = [("恢复 " if dry_run else "恢复了 ") + names(restored)] if restored else []
         if deleted:
-            parts.append(f"删除新建的 {len(deleted)} 个文件")
+            parts.append(("删除新建的 " if dry_run else "删掉了新建的 ") + names(deleted))
         if changed:
-            parts.append(f"{'、'.join(Path(x).name for x in changed[:3])}{'等' if len(changed) > 3 else ''}后来又被改过，不动")
+            parts.append(f"{names(changed)} 后来又被改过，不动")
         if skipped:
             parts.append(f"{len(skipped)} 个文件没有留底，恢复不了")
         return {"ok": bool(restored or deleted), "restored": restored, "deleted": deleted, "changed": changed, "skipped": skipped,
@@ -470,7 +482,7 @@ def list_all_sessions() -> list[dict[str, Any]]:
             raw = json.loads(files.read_text(fp))
             turns = raw["turns"] if isinstance(raw.get("turns"), list) else []
             lid = str(raw.get("line_id") or fp.stem)
-            title = str(raw.get("title") or "") or " ".join(str(turns[0].get("user") or "").split())[:28] if turns else str(raw.get("title") or "")
+            title = str(raw.get("title") or "") or (title_from(str(turns[0].get("user") or "")) if turns else "")
             mtime = st.st_mtime
             items.append({"line_id": lid, "title": title or UNTITLED, "cwd": str(raw.get("cwd") or ""),
                           "provider": str(raw.get("provider") or ""), "created_at": float(raw.get("created_at") or raw.get("updated_at") or mtime),

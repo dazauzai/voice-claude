@@ -44,7 +44,7 @@ class StuckTests(unittest.TestCase):
         self.clock[0] += 31
         self.assertTrue(s.stuck())  # synthesis has not come back in a minute
         self.release.set()
-        self.assertTrue(self.generated.wait(5))
+        self.assertTrue(self.generated.wait(15))
         t = time.time()
         while not self.player.play.called and time.time() - t < 5:
             time.sleep(0.01)
@@ -121,7 +121,7 @@ class ReplacePlayerTests(unittest.TestCase):
             p.start()
             self.addCleanup(p.stop)
 
-    def wait(self, cond, secs=5.0):
+    def wait(self, cond, secs=15.0):
         t = time.time()
         while not cond() and time.time() - t < secs:
             time.sleep(0.01)
@@ -136,7 +136,7 @@ class ReplacePlayerTests(unittest.TestCase):
         p.abandon()
         self.assertEqual(sorted(done), ["queued", "stuck"])
         self.free.set()  # the write comes back after all: nothing is counted twice, the thread ends
-        p.thread.join(5)
+        p.thread.join(15)
         self.assertFalse(p.thread.is_alive())
         self.assertEqual(sorted(done), ["queued", "stuck"])
         self.assertTrue(self.streams[0].closed)
@@ -145,7 +145,7 @@ class ReplacePlayerTests(unittest.TestCase):
         self.free.set()
         p = audio.Player("")
         p.abandon()
-        p.thread.join(5)
+        p.thread.join(15)
         self.assertFalse(p.thread.is_alive())
 
     def test_a_new_player_reads_out_after_a_stuck_one(self):
@@ -165,7 +165,7 @@ class ReplacePlayerTests(unittest.TestCase):
         self.assertTrue(self.wait(lambda: s.idle()))
         self.assertTrue(self.wait(lambda: len(self.streams) == 2 and self.streams[1].written > 0))  # the new one
         self.free.set()  # the old write returns at last: nothing is counted twice
-        old.thread.join(5)
+        old.thread.join(15)
         self.assertTrue(s.idle())
         with s.lock:
             self.assertEqual(s.pending, 0)

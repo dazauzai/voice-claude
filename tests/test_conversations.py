@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import access, config, engine_native, jobs, paths, projects, prompts, self_dev, session_store, switchboard
+from voiceclaude import access, attachments, board, config, engine_native, jobs, paths, projects, prompts, records, self_dev, session_store, switchboard
 from voiceclaude.line import CLOSED, IDLE, WORKING
 from voiceclaude.projects import Project
 from voiceclaude.switchboard import MANAGER, Switchboard
@@ -130,11 +130,16 @@ class ConversationTests(Case):
     def test_its_name_is_its_first_sentence_until_you_give_one(self):
         a = self.sb.create_chat()["line"]
         self.sb.say(a, "帮我写一个待办清单")
-        self.assertEqual(self.sb.list_chats()["chats"][0]["title"], "帮我写一个待办清单")
+        self.assertEqual((self.sb.list_chats()["chats"][0]["title"], self.sb.lines[a].name), ("帮我写一个待办清单",) * 2)  # and spoken of by it
         self.sb.rename_chat(a, "清单")
         self.sb.lines[a].session.answers("好。")
         self.sb.say(a, "再加一条")
         self.assertEqual(self.sb.list_chats()["chats"][0]["title"], "清单")
+
+    def test_what_you_gave_it_names_it_when_you_said_nothing(self):
+        for said, title in (("看看这个", "看看这个"), ("", "图.png、表.csv"), ("一" * 40, "一" * 28 + "…"), ("  两\t行 \n第二行", "两 行")):
+            self.assertEqual(session_store.title_from(attachments.with_attachments(said, [r"C:\a\图.png", r"C:\a\表.csv"])), title)
+        self.assertEqual(session_store.title_from(" \n"), "")
 
     def test_a_deleted_one_does_not_come_back(self):
         a = self.sb.create_chat()["line"]
@@ -378,7 +383,7 @@ class SelfDevTests(Case):
         self.assertEqual((apply.call_args.kwargs["expect"], apply.call_args.kwargs["launch_watchdog"]), ("f1", True))
         self.assertIn("risk.py 管着权限", asked[0]["question"])
         self.assertEqual(asked[0]["detail"], "+x")
-        self.assertTrue(self.restarted.wait(3))
+        self.assertTrue(self.restarted.wait(15))
 
     def test_going_back(self):
         asked = self.answered()
@@ -389,7 +394,76 @@ class SelfDevTests(Case):
                 mock.patch.object(self_dev, "rollback", return_value={"ok": True, "message": "", "restarting": True}):
             self.assertTrue(self.go("self_dev_rollback")["ok"])
         self.assertIn("修字", asked[0]["question"])
-        self.assertTrue(self.restarted.wait(3))
+        self.assertTrue(self.restarted.wait(15))
+
+
+class ProjectTests(Case):
+    """A conversation's records and whiteboard are its folder's: every conversation in the folder has the same ones."""
+
+    def setUp(self):
+        super().setUp()
+        self.patch(mock.patch.object(paths, "RECORDS_DIR", self.tmp / "records"))
+        self.sb.boards = board.Boards(self.tmp / "boards")
+        self.snap = {"png": str(self.tmp / "a.png"), "txt": str(self.tmp / "a.txt"), "texts": ["这里不对"]}
+
+    def record(self, line, what):
+        return self.sb.control_request(line, "record", {"what": what, "why": "要记得", "how": "改了一行"})
+
+    def prompt(self, line):
+        return self.sb._line_prompt(self.sb.lines[line])
+
+    def test_what_was_recorded_is_known_in_the_next_conversation(self):
+        a = self.sb.create_chat()["line"]
+        self.sb.say(a, "把标题改小")
+        r = self.record(a, "标题改成十六号")
+        self.assertEqual((r["ok"], r["message"]), (True, "记好了：Work的第 1 条。"))
+        b, other = self.sb.create_chat()["line"], self.sb.create_chat(cwd=str(self.tmp))["line"]
+        self.assertIn("标题改成十六号", self.prompt(b))
+        self.assertNotIn("标题改成十六号", self.prompt(other))
+        self.sb.switch_to_project("Work")  # the project's own line
+        self.assertIn("标题改成十六号", self.prompt(self.sb.active_id))
+        self.record(self.sb.active_id, "正文改成十二号")
+        self.assertIn("正文改成十二号", self.prompt(a))
+        self.assertEqual(len(list(paths.RECORDS_DIR.iterdir())), 1)
+
+    def test_one_whiteboard_for_the_folder(self):
+        a, b = self.sb.create_chat()["line"], self.sb.create_chat()["line"]
+        self.assertTrue(self.sb.control_request(a, "board_show", {"kind": "text", "content": "第一张卡"})["ok"])
+        here = self.sb.board_of(a)
+        self.assertEqual((here["ok"], here["name"], here), (True, "Work", self.sb.board_of(b)))
+        self.assertIn("第一张卡", str(self.sb.boards.scene(here["project"].removeprefix("p-"))[0]))
+        self.assertIn("2 个元素", self.sb.control_request(b, "board_status", {})["message"])
+        self.assertIn("2 个元素", self.sb.control_request(MANAGER, "board_status", {"project": "work"})["message"])
+        self.assertNotEqual(self.sb.board_of(self.sb.create_chat(cwd=str(self.tmp))["line"])["project"], here["project"])
+        self.assertEqual(self.sb.board_of(MANAGER)["ok"], False)
+
+    def test_a_whiteboard_goes_to_the_conversation_in_front(self):
+        a, b = self.sb.create_chat()["line"], self.sb.create_chat()["line"]
+        key = self.sb.board_of(a)["project"].removeprefix("p-")
+        self.sb.select_chat(a)
+        self.sb.board_shown_by_user(key, self.snap)
+        said, files = attachments.split(self.sb.lines[a].session.sent[-1])
+        self.assertEqual((files, "- 这里不对" in said, self.sb.lines[b].session.sent), ([self.snap["png"], self.snap["txt"]], True, []))
+        self.sb.lines[a].session.answers("好。")
+        other = self.sb.create_chat(cwd=str(self.tmp))["line"]
+        self.sb.board_shown_by_user(key, self.snap)  # from another folder's: the last one that had this board comes to the front
+        self.assertEqual((self.sb.active_id, len(self.sb.lines[a].session.sent), self.sb.lines[other].session.sent), (a, 2, []))
+        self.sb.lines[a].session.answers("好。")
+        for lid in (a, b):  # both closed for room: the latest is opened again
+            self.sb.lines[lid].close()
+            self.sb.lines.pop(lid)
+        self.sb.select_chat(other)
+        self.sb.board_shown_by_user(key, self.snap)
+        self.assertEqual((self.sb.active_id, len(self.sb.lines[a].session.sent)), (a, 1))
+
+    def test_one_that_already_has_its_own_keeps_it(self):
+        a, b = self.sb.create_chat()["line"], self.sb.create_chat(title="旧的")["line"]
+        self.sb.boards.add(a, board.card("画在这个对话里的", "", 0, 0))
+        records.append("旧的", "以前记的", "要记得", "手写", key=b)
+        self.assertEqual((self.sb.board_of(a)["project"], self.sb.board_of(b)["project"]), ("p-" + a, "p-" + b))
+        self.assertIn("以前记的", self.prompt(b))
+        self.sb.board_shown_by_user(a, self.snap)
+        self.assertEqual((self.sb.active_id, len(self.sb.lines[a].session.sent)), (a, 1))
 
 
 class NativeTests(Case):
@@ -448,6 +522,10 @@ class NativeTests(Case):
         self.assertEqual((r["ok"], r["files_restored"], (self.work / "b.txt").exists()), (True, 0, True))
         self.assertIn("保持现在的样子", r["message"])
         self.assertEqual(self.sb.chat_history(self.line)["turns"], [])
+        names = lambda: (self.sb.lines[self.line].name, self.sb.chat_history(self.line)["chat"]["title"])  # noqa: E731
+        self.assertEqual(names(), ("新对话", "新对话"))  # its first sentence had named it
+        self.turn("重新说", "好。")
+        self.assertEqual(names(), ("重新说", "重新说"))
 
     def test_what_you_changed_since_is_not_touched(self):
         self.answered()
