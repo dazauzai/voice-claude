@@ -744,6 +744,11 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual((rep["balances"]["deepseek"]["amount"], rep["month"]["deepseek"]["cost_cny"]), (1.5, 0.25))
         self.assertEqual([d["amount"] for k, d in self.events if k == "balance"], [1.5])
         self.assertEqual([n for n in self.notices() if "余额" in n], ["DeepSeek 的余额只剩 1.5 元。"])
+        self.assertTrue(self.sb.spoke(line.id, "deepseek", 40, 0.012)["ok"])  # the window read an answer aloud
+        self.assertEqual([d for k, d in self.events if k == "spent"], [{"line": line.id, "chat_cny": 0.262}])
+        self.assertTrue(self.sb.spoke("gone", "deepseek", 10, 0.003)["ok"])
+        today = self.sb.usage_report()["today"]["deepseek"]
+        self.assertEqual((today["read_aloud"], today["cost_cny"], today["turns"], line.store.spent_cny), (50, 0.265, 2, 0.262))
         self.sb._key_changed("deepseek")
         self.assertEqual(self.sb.usage.balances()["deepseek"], {})
 
@@ -1101,7 +1106,14 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual(r["ok"], True)
         self.assertIn("免费模型", r["message"])
         r = self.sb.control_request("", "tts_ready", {"engine": "espeak"})
-        self.assertEqual(r, {"ok": False, "message": "朗读引擎只有四种：kokoro（本机）、minimax、openai、fish（Fish Audio）"})
+        self.assertEqual(r, {"ok": False, "message": "朗读引擎只有这几种：kokoro（本机）、deepseek、minimax、openai、fish（Fish Audio）"})
+        r = self.sb.control_request("", "tts_ready", {"engine": "deepseek"})
+        self.assertEqual(r, {"ok": False, "message": "DeepSeek：没填 API key：设置 → AI 服务商 → DeepSeek，粘进 API key 框。"})
+        self.assertTrue(access.set_provider_key("deepseek", "sk-" + "d" * 32)[0])
+        r = self.sb.control_request("", "tts_ready", {"engine": "deepseek"})
+        self.assertEqual(r, {"ok": True, "message": "DeepSeek：API key 填了。朗读每千字约 0.3 元。"})
+        with mock.patch.dict(self.sb.cfg.providers, {"deepseek": {"base_url": "https://relay.example.com/v1"}}):
+            self.assertFalse(self.sb.control_request("", "tts_ready", {"engine": "deepseek"})["ok"])
         self.assertEqual(self.forwarded, [])  # answered here, never by the window
 
     def test_what_a_phrase_does_a_line_can_do_with_a_tool(self):

@@ -12,14 +12,13 @@ import tomllib
 from pathlib import Path
 
 from . import files, paths
-from .config import TTS_ENGINES
+from .config import TTS_ENGINES, TTS_ENGINES_ARE
 
 log = logging.getLogger(__name__)
 
 NAME_MAX = 20
 STYLE_MAX = 600
 SPEED_MIN, SPEED_MAX = 0.6, 1.6
-ENGINE_NAMES = {"kokoro": "本机（Kokoro）", "minimax": "MiniMax", "openai": "OpenAI", "fish": "Fish Audio"}
 
 
 def file() -> Path:
@@ -79,7 +78,7 @@ def current() -> tuple[str, dict | None]:
 def describe(name: str, p: dict) -> str:
     voice = f"，音色 {p['voice']}" if p["voice"] else ""
     style = f"，风格：{p['style'][:40]}{'…' if len(p['style']) > 40 else ''}" if p["style"] else ""
-    return f"「{name}」：{ENGINE_NAMES.get(p['engine'], p['engine'])}{voice}，语速 {p['speed']:g}{style}"
+    return f"「{name}」：{TTS_ENGINES.get(p['engine'], p['engine'])}{voice}，语速 {p['speed']:g}{style}"
 
 
 def listing() -> str:
@@ -97,7 +96,7 @@ def create(name: str, engine: str, voice: str = "", style: str = "", speed=1.0) 
         return False, f"人设要有名字（最多 {NAME_MAX} 字）"
     engine = str(engine or "").strip().lower()
     if engine not in TTS_ENGINES:
-        return False, "引擎只有四种：kokoro（本机）、minimax、openai、fish（Fish Audio）"
+        return False, TTS_ENGINES_ARE
     try:
         speed = float(speed)
     except (TypeError, ValueError):
@@ -121,7 +120,7 @@ def switch(name: str) -> tuple[bool, str, dict | None]:
     save(data)
     p = data["personas"][name]
     log.info("persona switched to %s", name)
-    return True, f"现在是「{name}」（{ENGINE_NAMES.get(p['engine'], p['engine'])}，语速 {p['speed']:g}）。", p
+    return True, f"现在是「{name}」（{TTS_ENGINES.get(p['engine'], p['engine'])}，语速 {p['speed']:g}）。", p
 
 
 def clear() -> str:

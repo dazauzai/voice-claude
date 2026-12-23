@@ -193,7 +193,7 @@ def list_voices() -> str:
 
 @server.tool()
 def set_voice(name: str) -> str:
-    """换朗读的声音。本机：名字（比如 "小山"）或编号（0–102）；MiniMax / OpenAI：声音 id 或描述或"女声/男声"；Fish Audio：音色库的 32 位
+    """换朗读的声音。本机：名字（比如 "小山"）或编号（0–102）；DeepSeek / MiniMax / OpenAI：声音 id 或描述或"女声/男声"；Fish Audio：音色库的 32 位
     reference_id，或一个名字（角色、作者）由窗口去音色库搜用得最多的那个。用户说"把声音换成小山"就直接换，不需要确认。"""
     return call("set_voice", name=name)
 
@@ -275,15 +275,15 @@ def set_notify(on: bool) -> str:
 
 @server.tool()
 def set_tts_engine(engine: str) -> str:
-    """换朗读引擎：kokoro（本机）、minimax、openai、fish（Fish Audio，公开音色库）。用户说"用 OpenAI 的声音""换回本机声音"就直接换，
-    不需要确认。切到在线引擎时窗口先试念一句：能用才换、回"能用"；余额不足、key 无效、连不上时不换，回原因。"""
+    """换朗读引擎：kokoro（本机）、deepseek（和回答用同一个 key，每千字约 0.3 元）、minimax、openai、fish（Fish Audio，公开音色库）。
+    用户说"用 DeepSeek 的声音""换回本机声音"就直接换，不需要确认。切到在线引擎时窗口先试念一句：能用才换、回"能用"；余额不足、key 无效、连不上时不换，回原因。"""
     return call("set_tts_engine", engine=engine)
 
 
 @server.tool()
 def tts_ready(engine: str) -> str:
-    """看一个朗读引擎的 key 齐不齐（只看，不改）：kokoro 本机，不要 key；minimax 要 key 和 GroupId；openai 要 GPT 那一格的
-    API key；fish 要 Fish Audio 的 key（免费模型不用 API 额度）。不会给出 key。齐了再用 set_tts_engine 换：它会试念一句，
+    """看一个朗读引擎的 key 齐不齐（只看，不改）：kokoro 本机，不要 key；deepseek 和 openai 要「AI 服务商」里 DeepSeek、GPT
+    那一格的 API key；minimax 要 key 和 GroupId；fish 要 Fish Audio 的 key（免费模型不用 API 额度）。不会给出 key。齐了再用 set_tts_engine 换：它会试念一句，
     回"能用"才算成功。"""
     return call("tts_ready", engine=engine)
 
@@ -391,7 +391,7 @@ def persona_list() -> str:
 
 @server.tool()
 def persona_create(name: str, engine: str, voice: str = "", style: str = "", speed: float = 1.0) -> str:
-    """建或改一个人设。name 名字（最多 20 字）；engine 朗读引擎 kokoro / minimax / openai / fish；voice 那个引擎的音色（Fish Audio 是音色库的
+    """建或改一个人设。name 名字（最多 20 字）；engine 朗读引擎 kokoro / deepseek / minimax / openai / fish；voice 那个引擎的音色（Fish Audio 是音色库的
     32 位 reference_id，本机是声音编号，留空 = 引擎默认）；style 说话风格，几句中文，切到这个人设后会进系统提示；speed 语速 0.6–1.6。
     先用 set_voice / tts_ready 把声音试通再建。建好不自动切，要用 persona_switch。不用确认。"""
     return call("persona_create", name=name, engine=engine, voice=voice, style=style, speed=speed)

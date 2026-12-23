@@ -96,8 +96,7 @@ class SettingsPageMixin(SettingsOps):
         if ok:
             self.fish_key_entry.delete(0, "end")
             self._show_saved()
-            if self.cfg.tts_engine == "fish" and self.speaker is not None:
-                self.speaker.online = self._online_engine()
+            self._voice_again("fish")
 
     def _save_fish_voice(self) -> None:
         """The settings page's voice box: an id is kept as is; a name is searched in the library (off the Tk thread)."""
@@ -134,8 +133,7 @@ class SettingsPageMixin(SettingsOps):
         if ok:
             self.minimax_key_entry.delete(0, "end")
             self._show_saved()
-            if self.cfg.tts_engine == "minimax" and self.speaker is not None:
-                self.speaker.online = self._online_engine()
+            self._voice_again("minimax")
 
     def _yield_to_board(self) -> None:
         """The board was just put in front: the main window is topmost and would sit on it, so it stops
@@ -426,7 +424,7 @@ class SettingsPageMixin(SettingsOps):
     def _build_access(self):
         self.access_page = AccessPage(self.card_frame, self.theme, self.client, lambda fn: self.ui_q.put(("call", fn)),
                                       self._access_back, self._on_access_info,
-                                      lambda text: self.speaker.say(text) if self.speaker is not None else None)
+                                      lambda text: self.speaker.say(text) if self.speaker is not None else None, self._voice_again)
         self.pages["access"] = self.access_page
 
     def _rebuild_settings_area(self):

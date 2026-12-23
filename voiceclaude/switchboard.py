@@ -18,7 +18,7 @@ from typing import Any, Callable, NamedTuple
 from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, money, native_tools, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, todos, ui_theme, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
-from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, Config, normalize_permission_value, save as config_save
+from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
 from .jobs import Job, Jobs, looks_endless
 from .line import CLOSED, DEAD, IDLE, WAITING, WORKING, Line, file_hash, for_how_long
 from .projects import Project
@@ -2265,6 +2265,12 @@ class Switchboard:
             if missing:
                 return {"ok": False, "message": f"MiniMax：没填 {' 和 '.join(missing)}：设置 → 朗读，粘进 MiniMax 那两格。"}
             return {"ok": True, "message": "MiniMax：key 和 GroupId 都填了。"}
+        if engine == "deepseek":
+            if not accessmod.provider_key("deepseek"):
+                return {"ok": False, "message": "DeepSeek：没填 API key：设置 → AI 服务商 → DeepSeek，粘进 API key 框。"}
+            if money.site("deepseek", self.cfg) != "api.deepseek.com":
+                return {"ok": False, "message": "DeepSeek：现在的 key 不是官网的，它的声音用不了。"}
+            return {"ok": True, "message": f"DeepSeek：API key 填了。朗读{money.reading_words('deepseek')}。"}
         if engine == "openai":
             if not accessmod.provider_key("openai"):
                 return {"ok": False, "message": "OpenAI：没填 API key：设置 → AI 服务商 → GPT，粘进 API key 框。"}
@@ -2273,7 +2279,7 @@ class Switchboard:
             if not accessmod.fish_key():
                 return {"ok": False, "message": "Fish Audio：没填 key：设置 → 朗读，粘进 Fish Audio key 那格。"}
             return {"ok": True, "message": "Fish Audio：key 填了（默认用免费模型，不用 API 额度）。"}
-        return {"ok": False, "message": "朗读引擎只有四种：kokoro（本机）、minimax、openai、fish（Fish Audio）"}
+        return {"ok": False, "message": TTS_ENGINES_ARE}
 
     def _switch_model(self, line_id: str, text: str) -> dict:
         line = self.lines.get(line_id)
@@ -2722,6 +2728,15 @@ class Switchboard:
         self.emit("limits", snap)
         if snap["status"] in ("allowed_warning", "rejected") and snap["status"] != before:
             self.emit("notice", {"text": usage.limit_notice(snap, now)})
+
+    def spoke(self, line_id: str, provider: str, chars: int, cny: float) -> dict:
+        """The window has read this much of a conversation aloud with a voice that costs money."""
+        self.usage.add_reading(provider, chars, cny)
+        line = self.lines.get(line_id)
+        if line is not None:
+            self.emit("spent", {"line": line_id, "chat_cny": line.store.spend(cny)})
+        self.balances.soon(provider, older=1200)
+        return {"ok": True, "message": ""}
 
     def _balance_came(self, provider: str) -> None:
         self.emit("balance", {"provider": provider, **(self.usage.balances().get(provider) or {})})

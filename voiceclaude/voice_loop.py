@@ -19,7 +19,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import __version__, attachments, audio, paths, self_dev, testing, text as textmod, todos, tts, usage_view, wake
+from . import __version__, attachments, audio, money, paths, self_dev, testing, text as textmod, todos, tts, usage_view, wake
 from .app_quit import APPROVING, BUSY, IDLE, LISTENING, RECORDING
 from .asr import Recognizer
 from .client import DaemonClient
@@ -168,7 +168,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         player = audio.Player(self.cfg.speaker, fallback=True)
         audio.OUTPUT_DEVICE = player.device
         speaker = Speaker(self.cfg.voice, self.cfg.speed, player, self._on_speech_idle,
-                          online=self._online_engine(), on_problem=self._tts_problem, on_play=self._on_play)
+                          online=self._online_engine(), on_problem=self._tts_problem, on_play=self._on_play, on_read=self._on_read)
         speaker.quiet = not self.cfg.read_aloud
         recognizer = Recognizer(self.cfg.replacements)
         gate = dict(min_level=self.cfg.min_level, level_ratio=self.cfg.level_ratio)
@@ -648,6 +648,18 @@ class VoiceLoop(AsksMixin, NotifyMixin):
             self._note(f"（{e}，先用本机声音）")
             return None
 
+    def _on_read(self, online, text: str) -> None:
+        """tts thread: an online voice has read this; the service keeps the books, for the conversation in front."""
+        cny = money.reading(online.provider, text)
+
+        def tell(line=self.client.active):
+            try:
+                self.client.spoke(line, online.provider, len(text), cny)
+            except (OSError, RuntimeError) as e:  # ConnectionError and TimeoutError are OSErrors
+                log.warning("not counted: %d characters read aloud (%s)", len(text), e)
+        if cny:
+            threading.Thread(target=tell, daemon=True).start()
+
     def _on_speech_idle(self):
         self._check_turn_finished()
 
@@ -991,7 +1003,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
                 self._note("· 本轮用量：" + usage_view.turn_line(data))
             self._usage_changed()
             return
-        if kind in ("limits", "balance"):
+        if kind in ("limits", "balance", "spent"):
             self._usage_changed()
             return
         if kind == "relay_waiting":

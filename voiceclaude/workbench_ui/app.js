@@ -665,6 +665,7 @@ const ON = {
     t.finished(d.status, d.why, d.status === 'error' && !t.text.length ? d.last : '');
   },
   usage(d) { const t = S.turns.find((x) => x.id === d.turn); if (t) t.used.textContent = d.text; drawSpent(d.spent); },
+  spent(d) { drawSpent(d.spent); },
   note(d) { aside(el('div.note', {}, d.text), d.text); },
   order(d) { feed.append(el('div.order', {}, d.text)); },
   relay(d) { const m = el('div.md'); MD.draw(m, d.text || ''); feed.append(el('div.relay', {}, el('b', {}, d.who), m)); },
@@ -1085,7 +1086,7 @@ const DRAW = {
     const k = set.keys, group = el('input.field.short', { placeholder: 'GroupId', value: k.group || '', 'aria-label': 'MiniMax GroupId' });
     const find = el('input.field', { placeholder: '名字或 ID', 'aria-label': 'Fish Audio 声音' });
     const out = [row('朗读回答', toggle(set.read_aloud, 'read_aloud', '朗读回答')),
-      row('用谁念', pick(set.engine, set.engines, (v) => change('engine', v), '用谁念')),
+      row('用谁念', pick(set.engine, set.engines, (v) => change('engine', v), '用谁念'), set.engine_price),
       row('声音', pick(set.voice, set.voices, (v) => change('voice', v), '声音'))];
     if (set.engine === 'fish') out.push(row('找别的声音', [find, el('button.btn', { onclick: () => find.value.trim() && change('voice', find.value.trim()) }, '找')]));
     out.push(row('语速', stepper(set.speed, 0.1, 0.6, 1.6, (v) => change('speed', v))),
@@ -1141,7 +1142,7 @@ const tight = () => document.documentElement.classList.contains('tight'); // the
 const showList = (on) => $('app').classList.toggle(tight() ? 'peek' : 'folded', on === undefined ? undefined : tight() ? on : !on);
 
 // ---------- events ----------
-const OF_TURNS = new Set(['turn_start', 'turn_failed', 'text', 'writing', 'tool', 'tool_result', 'todos', 'diff', 'done', 'usage']);
+const OF_TURNS = new Set(['turn_start', 'turn_failed', 'text', 'writing', 'tool', 'tool_result', 'todos', 'diff', 'done', 'usage', 'spent']);
 let recent = []; // the latest of these: a history that is just on its way may be older than they are
 function onEvent(name, d) {
   if (!S.loaded) { early.push([name, d]); return; }

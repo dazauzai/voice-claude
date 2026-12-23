@@ -358,15 +358,20 @@ class SessionStore:
     def note_used(self, turn_id: str, tokens: dict, cost_usd: float | None, cost_cny: float | None) -> float:
         """What a turn used, kept with it; the yuan of the whole conversation so far (a turn taken back was paid for)."""
         with self.lock:
-            total = round(self.spent_cny + float(cost_cny or 0), 6)
-            if cost_cny:
-                self.data["spent_cny"] = total
+            total = self.spend(cost_cny)
             turn = self.get_turn(turn_id)
             if turn is not None:
                 turn["used"] = {"tokens": dict(tokens), "cost_usd": cost_usd, "cost_cny": cost_cny, "chat_cny": total}
-            if turn is not None or cost_cny:
                 self.save(soon=True)
             return total
+
+    def spend(self, cny: float | None) -> float:
+        """Added to what the conversation has cost; the sum."""
+        with self.lock:
+            if cny:
+                self.data["spent_cny"] = round(self.spent_cny + float(cny), 6)
+                self.save(soon=True)
+            return self.spent_cny
 
     @property
     def spent_cny(self) -> float:

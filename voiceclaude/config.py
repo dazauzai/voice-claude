@@ -73,7 +73,9 @@ def normalize_permission_value(value: str) -> str | None:
 
 
 END_BY = ("pause", "phrase")  # [audio] end_by
-TTS_ENGINES = ("kokoro", "minimax", "openai", "fish")  # [tts] engine
+# [tts] engine, and what each is called in the window: the voice on this machine, then those with a key
+TTS_ENGINES = {"kokoro": "本机（Kokoro）", "deepseek": "DeepSeek", "minimax": "MiniMax", "openai": "OpenAI", "fish": "Fish Audio"}
+TTS_ENGINES_ARE = "朗读引擎只有这几种：kokoro（本机）、deepseek、minimax、openai、fish（Fish Audio）"
 THEMES = ("auto", "light", "dark")  # [ui] theme
 STANDBY_ON_QUIT = ("ask", "keep", "stop")  # [ui] standby_on_quit
 UPDATE_PROXIES = ("https://gh-proxy.com/", "https://ghproxy.net/")  # [update] proxy: GitHub through a relay, for China
@@ -112,7 +114,8 @@ class Config:
     providers: dict[str, dict] = field(default_factory=dict)  # [providers.<id>] overrides: model, models, thinking, ...
     voice: int = 3
     speed: float = 1.0
-    tts_engine: str = "kokoro"  # [tts] engine: kokoro (on this machine) / minimax / openai (in the cloud, with a key)
+    tts_engine: str = "kokoro"  # [tts] engine: one of TTS_ENGINES
+    deepseek_voice: str = "stella"
     minimax_voice: str = ""  # MiniMax's voice id ("" = its default)
     openai_voice: str = "alloy"
     fish_voice: str = ""  # Fish Audio: a voice's reference_id from its library ("" = its default voice)
@@ -195,6 +198,7 @@ def load(path: Path | None = None) -> Config:
     if c.tts_engine not in TTS_ENGINES:
         c.tts_engine = "kokoro"
     c.read_aloud = bool(tts.get("read_aloud", c.read_aloud))
+    c.deepseek_voice = str(tts.get("deepseek_voice", c.deepseek_voice)).strip() or "stella"
     c.minimax_voice = str(tts.get("minimax_voice", c.minimax_voice)).strip()
     c.openai_voice = str(tts.get("openai_voice", c.openai_voice)).strip() or "alloy"
     c.fish_voice = str(tts.get("fish_voice", c.fish_voice)).strip()

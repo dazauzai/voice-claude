@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from . import audio, board_window, personas, standby, tts, update, voices
+from . import audio, board_window, config, personas, standby, tts, update, voices
 from .app_quit import STANDBY_QUIT_WORDS
 
 log = logging.getLogger("voiceclaude.app")  # the window's logger: tests watch voiceclaude.app's log
@@ -174,7 +174,7 @@ class RequestsMixin:
     def _req_set_tts_engine(self, args: dict) -> dict:
         engine = str(args.get("engine", "")).strip().lower()
         if engine not in self.ENGINE_NAMES:
-            return {"ok": False, "message": "引擎只有四种：kokoro（本机）、minimax、openai、fish（Fish Audio）"}
+            return {"ok": False, "message": config.TTS_ENGINES_ARE}
         reason = ""  # an online engine is tried on one short sentence first (balance, key, network)
         if engine != "kokoro":
             try:
@@ -223,7 +223,7 @@ class RequestsMixin:
             if vid is None:
                 return {"ok": False, "message": f"{self.ENGINE_NAMES[engine]} 没有这个声音。可选：" + tts.online_voice_menu(engine)}
             self._set_online_voice(engine, vid)
-            return {"ok": True, "message": f"声音已换成 {vid}"}
+            return {"ok": True, "message": f"声音已换成{next((what for v, what, _ in tts.ONLINE_VOICES[engine] if v == vid), ' ' + vid)}"}
         sid = voices.resolve(name)
         if sid is None:
             return {"ok": False, "message": "没有这个声音。可选：" + voices.menu()}

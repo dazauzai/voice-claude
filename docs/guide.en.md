@@ -148,6 +148,7 @@ Say "放后台跑" for downloads, builds and long scripts: it asks, then runs th
 
 The local Kokoro voice by default. Settings → 朗读 changes the voice and speed or switches to an online engine with livelier prosody:
 
+- **DeepSeek**: the DeepSeek key from the AI service page, nothing else to sign up for. Two voices: 海星 (female), 暗潮 (male). About ¥0.3 per 1000 characters at the moment, counted under usage. Not available with a relay as `base_url`.
 - **MiniMax**: API key and GroupId, both from the account page of its platform.
 - **OpenAI**: the GPT key from the AI service page.
 - **Fish Audio**: its own key. The free model by default; with API credit (separate from the web credits) set `[tts] fish_model = "s2.1-pro"`. Voices come from its public library: a 32-character voice id, or a name to search for.

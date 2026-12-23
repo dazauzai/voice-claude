@@ -65,10 +65,14 @@ def turn_line(ev: dict) -> str:
 
 def totals_text(tot: dict | None) -> str:
     """'4 轮 · 输入 3.2万 · 输出 1200 · 约 $0.12'."""
-    if not tot or not tot.get("turns"):
-        return "还没有记录"
-    total_in, _ = _input_total(tot)
-    return " · ".join([f"{int(tot['turns'])} 轮", f"输入 {tokens(total_in)}", f"输出 {tokens(tot.get('output'))}", *_about(tot)])
+    tot = tot or {}
+    parts = []
+    if tot.get("turns"):
+        total_in, _ = _input_total(tot)
+        parts += [f"{int(tot['turns'])} 轮", f"输入 {tokens(total_in)}", f"输出 {tokens(tot.get('output'))}"]
+    if tot.get("read_aloud"):
+        parts.append(f"朗读 {tokens(tot['read_aloud'])} 字")
+    return " · ".join(parts + _about(tot)) if parts else "还没有记录"
 
 
 def balance_text(b: dict, now: float | None = None) -> str:

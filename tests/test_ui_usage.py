@@ -38,6 +38,12 @@ class WordingTests(unittest.TestCase):
             self.assertEqual(uv.turn_line(dict(t, cost_cny=cny, chat_cny=chat)), "输入 300 · 输出 20" + tail)
         self.assertEqual([uv.chat_money(x) for x in (None, 0, 0.004, 0.0149, 12.3)], ["", "", "", "¥0.01", "¥12.30"])
 
+    def test_reading_aloud_is_in_the_totals(self):
+        t = {"turns": 4, "input": 300, "output": 20, "read_aloud": 12000, "cost_cny": 3.952}
+        self.assertEqual(uv.totals_text(t), "4 轮 · 输入 300 · 输出 20 · 朗读 1.2万 字 · 约 ¥3.95")
+        self.assertEqual(uv.totals_text({**t, "turns": 0}), "朗读 1.2万 字 · 约 ¥3.95")  # another one answered
+        self.assertEqual(uv.totals_text({}), "还没有记录")
+
     def test_what_is_left_on_the_account(self):
         now = time.mktime((2026, 12, 24, 12, 0, 0, 0, 0, -1))
         cny = {"amount": 12.3, "currency": "CNY", "at": now - 60}

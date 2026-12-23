@@ -60,6 +60,14 @@ class PriceTests(unittest.TestCase):
             self.assertEqual(money.price("deepseek", "deepseek-flash", cfg(deepseek={"price": bad}), QUIET), (1, 0.02, 4), bad)
 
 
+class ReadingTests(unittest.TestCase):
+    def test_a_chinese_character_counts_twice(self):
+        for text, billed in (("好的，我先看一下。", 16), ("README 改好了", 13), ("abc 123", 7), ("𠮷", 2), ("ァ한", 2), ("", 0)):
+            self.assertAlmostEqual(money.reading("deepseek", text), billed * 1.5 / 1e4, msg=text)
+        self.assertEqual((money.reading("", "好"), money.reading("openai", "好")), (0, 0))
+        self.assertEqual((money.reading_words("deepseek"), money.reading_words("kokoro")), ("每千字约 0.3 元", ""))
+
+
 class BalanceTests(unittest.TestCase):
     def setUp(self):
         self.now = [1000.0]
@@ -87,6 +95,19 @@ class BalanceTests(unittest.TestCase):
             for host in ("api.deepseek.com", "api.moonshot.cn"):
                 with self.assertRaises(ValueError):
                     money.left(odd, host)
+
+    def test_how_a_vendor_is_asked(self):
+        with self.assertRaises(OSError):  # not from a test
+            money.ask("deepseek", cfg())
+        sent = []
+
+        def fetch(req, timeout):
+            sent.append((req.full_url, req.get_header("Authorization")))
+            return io.BytesIO(b'{"balance_infos": [{"currency": "CNY", "total_balance": "7.5"}]}')
+        with mock.patch.object(money.testing, "under_test_runner", lambda: False), \
+                mock.patch.object(money.urllib.request, "build_opener", lambda: mock.Mock(open=fetch)):
+            self.assertEqual(money.ask("deepseek", cfg()), {"amount": 7.5, "currency": "CNY"})
+        self.assertEqual(sent, [("https://api.deepseek.com/user/balance", "Bearer sk-x")])
 
     def test_only_with_a_key_and_at_the_vendors_own_address(self):
         self.assertEqual(self.b.known(), {"deepseek": {}})  # no key for Kimi

@@ -18,7 +18,7 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 | Claude | Claude 订阅或 Anthropic API key；都要装 Claude Code | 不行，要能访问 anthropic.com |
 | GPT | OpenAI API key；或 ChatGPT 订阅，要另装 Codex | 不行 |
 
-在线朗读（MiniMax、OpenAI、Fish Audio）是可选项，不接就用本机声音。磁盘约 1.2 GB，第一次下载约 870 MB。一家都接不上时程序能装、能开，但没人回答你。
+在线朗读（DeepSeek、MiniMax、OpenAI、Fish Audio）是可选项，不接就用本机声音。磁盘约 1.2 GB，第一次下载约 870 MB。一家都接不上时程序能装、能开，但没人回答你。
 
 ## 五分钟上手
 
@@ -67,14 +67,14 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 | "花了多少钱"、"后台怎么样了" | 念花的钱和账户余额、后台任务的情况 |
 | "退回上一版" | 换回更新前的程序 |
 
-其他的话随便怎么说，它听懂了就用自己的工具做："切到 DeepSeek"、"换成深色"、"字号放大两个号"、"停顿长一点"、"用 MiniMax 的声音"、"检查更新"。改了就记住。
+其他的话随便怎么说，它听懂了就用自己的工具做："切到 DeepSeek"、"换成深色"、"字号放大两个号"、"停顿长一点"、"用 DeepSeek 的声音"、"检查更新"。改了就记住。
 
 还有这些，细节都在[使用手册](docs/guide.md)：
 
 - [Word、Excel、PPT、PDF](docs/guide.md#wordexcelpptpdf)：看合同和扫描件、做表格、出 PPT、改一处不动别处，不用装 Office。
 - [上网](docs/guide.md#上网)：搜索和读网页都走国内能直连的 Bing 中国和百度，不用另外配置。
 - [操作桌面](docs/guide.md#桌面控制)：装了 [ok-use](https://github.com/ok-oldking/ok-use) 就在后台操作窗口和浏览器，不占你的鼠标键盘。
-- [朗读](docs/guide.md#朗读)：默认本机声音；要真人语调换 MiniMax、OpenAI 或 Fish Audio（公开音色库，报个名字就能搜）。切过去先试念一句，不能用就不换；读不出来时自动换回本机声音并说原因。
+- [朗读](docs/guide.md#朗读)：默认本机声音；要真人语调换 DeepSeek（和回答用同一个 key，每千字约 0.3 元）、MiniMax、OpenAI 或 Fish Audio（公开音色库，报个名字就能搜）。切过去先试念一句，不能用就不换；读不出来时自动换回本机声音并说原因。
 - [白板](docs/guide.md#白板)：每个文件夹一块 Excalidraw 画布，鼠标、触屏、笔都能画。
 - [记录](docs/guide.md#记录)：每个文件夹一份，一个话题告一段落时记下做了什么、为什么、结果如何，下次开口它还记得。
 - [值守和唤醒词](docs/guide.md#值守和唤醒词)：双击 `standby.bat`，说"hi chat"就打开一个小窗口开始听。

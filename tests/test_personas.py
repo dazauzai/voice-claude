@@ -38,7 +38,7 @@ class FileTests(unittest.TestCase):
     def test_refusals(self):
         self.assertFalse(personas.create("", "fish")[0])
         self.assertFalse(personas.create("x" * 21, "fish")[0])
-        self.assertIn("四种", personas.create("a", "espeak")[1])
+        self.assertIn("只有这几种", personas.create("a", "espeak")[1])
         self.assertIn("语速", personas.create("a", "fish", speed=2.5)[1])
         self.assertIn("数字", personas.create("a", "fish", speed="fast")[1])
         self.assertEqual(personas.load()["personas"], {})

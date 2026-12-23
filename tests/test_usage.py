@@ -27,7 +27,7 @@ class LedgerTests(unittest.TestCase):
         self.ledger.add("deepseek", {"input": 70, "output": 9}, None)
         today = self.ledger.today()
         self.assertEqual(today["claude"], {"turns": 2, "input": 1010, "output": 205, "cache_read": 30000, "cache_write": 500,
-                                           "web_search": 0, "cost_usd": 0.0124, "cost_cny": 0.0})
+                                           "web_search": 0, "read_aloud": 0, "cost_usd": 0.0124, "cost_cny": 0.0})
         self.assertEqual((today["deepseek"]["turns"], today["deepseek"]["cost_usd"]), (1, 0.0))
         self.assertEqual(self.ledger.since_start()["claude"]["turns"], 2)
         again = usage.Ledger(self.path, now=lambda: self.clock[0])  # read back from disk
@@ -118,6 +118,8 @@ class WordsTests(unittest.TestCase):
         self.assertEqual(usage.spent_words({}, {}, 0.0, {"kimi": {"amount": 3, "currency": "USD"}}, names), "还没有花费记录。Kimi 余额 3.00 美元。")
         self.assertEqual(usage.summary({"deepseek": {**d(0.352), "cache_read": 0, "cache_write": 0}}, {}, names, time.time()),
                          "今天用了 3 轮，输入 5、输出 1 token，约 0.35 元。")
+        self.assertEqual(usage.summary({"deepseek": {**d(1.2), "read_aloud": 1200}}, {}, names, time.time()),
+                         "今天用了 3 轮，输入 5、输出 1 token，朗读 1200 字，约 1.2 元。")
 
     def test_the_spoken_summary(self):
         now = time.time()

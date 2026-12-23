@@ -1,8 +1,10 @@
 """Text to speech. Sentences are synthesised one by one and queued for playback. Kokoro (sherpa-onnx, CPU, on this
-machine) reads by default; an online engine (MiniMax, OpenAI) can read instead, with the prosody of a neural voice,
-and Kokoro takes over for any sentence it fails on (no network, a bad key, no credit) so the reply is still heard."""
+machine) reads by default; an online engine (DeepSeek, MiniMax, OpenAI, Fish Audio) can read instead, with the prosody
+of a neural voice, and Kokoro takes over for any sentence it fails on (no network, a bad key, no credit) so the reply is
+still heard."""
 from __future__ import annotations
 
+import http.client
 import json
 import logging
 import re
@@ -18,6 +20,7 @@ from typing import Callable
 import numpy as np
 import sherpa_onnx
 
+from . import access, money, testing
 from .audio import TTS_RATE, Player, awake_clock
 from .config import TTS_DIR, model_path
 from .text import in_known_words
@@ -28,19 +31,45 @@ BATCH_CHARS = 100  # short sentences queued together go to an online engine as o
 
 
 def plain_reason(err: object) -> str:
-    """What an online engine's error means, in words the window can say: 余额不足 / key 无效 / 连不上 / 请求太频繁,
+    """What an online engine's error means, in words the window can say: 余额不足 / key 无效 / 连不上 / 请求太频繁 …,
     else the error's own first words."""
     s = str(err)
     low = s.lower()
-    if "1008" in s or "insufficient balance" in low or "402" in s or "insufficient_quota" in low:
+    code = m.group(1) if (m := re.match(r"\w+ (\d+):", s)) else ""  # "HTTP 402: …", "MiniMax 1008: …"
+    if code in ("402", "1008") or "insufficient balance" in low or "insufficient_quota" in low:
         return "余额不足"
-    if "1004" in s or "401" in s or "invalid api key" in low or "unauthorized" in low or "invalid_api_key" in low:
+    if code in ("401", "1004") or "invalid api key" in low or "unauthorized" in low or "invalid_api_key" in low:
         return "key 无效"
     if "连不上" in s or "timed out" in low or "timeout" in low:
         return "连不上"
-    if "429" in s or "1002" in s or "rate limit" in low or "too many requests" in low:
+    if code in ("429", "1002") or "rate limit" in low or "too many requests" in low:
         return "请求太频繁"
+    if code in ("503", "504"):
+        return "太忙"
+    if "content exists risk" in low:
+        return "不肯念这一段"
     return " ".join(s.split())[:60]
+
+
+def at_speed(x: np.ndarray, speed: float) -> np.ndarray:
+    """The same voice, faster or slower, for an engine that has no speed: pieces of 30 ms taken at another pace, each
+    laid over the last one where it fits best (WSOLA), so the pitch stays."""
+    size, step, reach = TTS_RATE * 3 // 100, TTS_RATE * 3 // 200, TTS_RATE // 100
+    if abs(speed - 1) < 0.01 or len(x) < 2 * size:
+        return x
+    fade = np.hanning(size + 1)[:size].astype(np.float32)  # two of them, half a piece apart, add up to 1
+    n = int(len(x) / speed) // step + 1
+    x = np.concatenate([x, np.zeros(2 * size + reach, np.float32)])
+    out, at = np.zeros((n + 1) * step, np.float32), 0
+    for i in range(n):
+        if i:
+            goes_on = x[at + step:at + step + size:2]  # what followed the last piece; half the samples are enough to compare
+            first = max(0, int(i * step * speed) - reach)
+            near = x[first:int(i * step * speed) + reach + size:2]
+            loud = np.convolve(near * near, np.ones(len(goes_on), np.float32), "valid")
+            at = first + 2 * int(np.argmax(np.correlate(near, goes_on, "valid") / np.sqrt(loud + 1e-6)))
+        out[i * step:i * step + size] += x[at:at + size] * fade
+    return out
 
 
 class Online:
@@ -48,6 +77,7 @@ class Online:
     can show (its message). An engine that changed something on its own while reading (Fish Audio dropping to its
     free model) leaves one line in `note`; the speaker says it once and clears it."""
     name = ""
+    provider = ""  # whose account pays, for what it costs (money.READING)
     PROBE = "好。"
     note = ""
 
@@ -69,27 +99,45 @@ class Online:
 
     @staticmethod
     def _get(url: str, headers: dict) -> bytes:
-        try:
-            with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=ONLINE_TIMEOUT) as r:
-                return r.read()
-        except urllib.error.HTTPError as e:
-            detail = e.read(300).decode("utf-8", "replace")
-            raise RuntimeError(f"HTTP {e.code}: {detail}") from None
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
-            raise RuntimeError(f"连不上：{getattr(e, 'reason', e)}") from None
+        return Online._answer(urllib.request.Request(url, headers=headers))
 
     @staticmethod
     def _post(url: str, headers: dict, body: dict) -> bytes:
-        req = urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
-                                     headers={"Content-Type": "application/json", **headers})
+        return Online._answer(urllib.request.Request(url, data=json.dumps(body).encode("utf-8"), method="POST",
+                                                     headers={"Content-Type": "application/json", **headers}))
+
+    @staticmethod
+    def _answer(req: urllib.request.Request) -> bytes:
+        if testing.under_test_runner():
+            raise RuntimeError(testing.REFUSAL)
         try:
             with urllib.request.urlopen(req, timeout=ONLINE_TIMEOUT) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
-            detail = e.read(300).decode("utf-8", "replace")
-            raise RuntimeError(f"HTTP {e.code}: {detail}") from None
-        except (urllib.error.URLError, TimeoutError, OSError) as e:
+            detail = e.read(2000).decode("utf-8", "replace")
+            said = re.search(r'"message"\s*:\s*("(?:[^"\\]|\\.)*")', detail)  # what all of them call it, wherever they put it
+            raise RuntimeError(f"HTTP {e.code}: {json.loads(said.group(1), strict=False) if said else detail[:300]}") from None
+        except (OSError, http.client.HTTPException) as e:
             raise RuntimeError(f"连不上：{getattr(e, 'reason', e)}") from None
+
+
+class DeepSeek(Online):
+    """DeepSeek /v1/tools/tts, with the key of the AI 服务商 page: raw PCM 16-bit mono 24 kHz, sent while it is made (the
+    first of it after about a second). It has no speed of its own."""
+    name, provider = "DeepSeek", "deepseek"
+    URL = "https://api.deepseek.com/v1/tools/tts"
+
+    def __init__(self, key: str, voice: str = ""):
+        if not key:
+            raise ValueError("DeepSeek 没填 key：设置 → AI 服务商")
+        self.key, self.voice = key, voice or "stella"
+
+    def synth(self, text: str, speed: float) -> np.ndarray:
+        if not any(c.isalnum() for c in text):
+            return np.zeros(0, np.float32)  # it answers 400: nothing to read
+        raw = self._post(self.URL, {"Authorization": f"Bearer {self.key}"},
+                         {"text": text, "voice_id": self.voice, "format": "pcm", "filter_markdown": False})
+        return at_speed(self._pcm16(raw), float(speed))
 
 
 class MiniMax(Online):
@@ -188,8 +236,10 @@ class OpenAI(Online):
 
 
 # The online engines' voices: (id, how it is described out loud, 女/男). A user says "换个女声" or a name; the id is
-# what the API takes. OpenAI's voices are all it has; MiniMax's are its system voices (cloned ones can be typed by id).
+# what the API takes. DeepSeek's and OpenAI's are all they have; MiniMax's are its system voices (cloned ones can be typed
+# by id).
 ONLINE_VOICES = {
+    "deepseek": [("stella", "海星", "女"), ("tide", "暗潮", "男")],
     "openai": [("alloy", "中性", "女"), ("nova", "明亮", "女"), ("shimmer", "柔和", "女"), ("coral", "温暖", "女"),
                ("sage", "沉稳", "女"), ("ballad", "抒情", "男"), ("echo", "低沉", "男"), ("onyx", "浑厚", "男"),
                ("fable", "讲故事", "男"), ("ash", "清晰", "男"), ("verse", "多变", "男")],
@@ -273,8 +323,11 @@ def resolve_online_voice(engine: str, name: str, current: str = "") -> str | Non
 def online_engine(cfg, engine: str | None = None) -> Online | None:
     """The engine [tts] engine names (or `engine`), built with its key; None for Kokoro. Raises ValueError with the
     line to show when the key is missing."""
-    from . import access
     engine = engine or cfg.tts_engine
+    if engine == "deepseek":
+        if money.site("deepseek", cfg) != "api.deepseek.com":
+            raise ValueError("DeepSeek 的声音只有官网的 key 能用")
+        return DeepSeek(access.provider_key("deepseek"), cfg.deepseek_voice)
     if engine == "minimax":
         key, group = access.minimax_key()
         return MiniMax(key, group, cfg.minimax_voice)
@@ -316,12 +369,13 @@ def load_tts(num_threads: int = 4) -> sherpa_onnx.OfflineTts | KnownWords:
 class Speaker:
     def __init__(self, voice: int, speed: float, player: Player, on_idle: Callable[[], None],
                  online: Online | None = None, on_problem: Callable[[str], None] | None = None,
-                 on_play: Callable[[str], None] | None = None):
+                 on_play: Callable[[str], None] | None = None, on_read: Callable[[Online, str], None] | None = None):
         self.tts = load_tts()
         self.voice, self.speed = voice, speed
         self.online = online  # reads instead of Kokoro while it works
         self.on_problem = on_problem or (lambda line: None)
         self.on_play = on_play  # called with the sentence the moment it starts to be heard
+        self.on_read = on_read or (lambda online, text: None)  # an online engine has made this into sound
         self._kokoro_until_idle = False  # the online engine failed this turn: Kokoro reads the rest, one voice per turn
         self._held: tuple | None = None  # a sentence taken from the queue that did not fit its batch: next
         self._sleep = time.sleep
@@ -380,14 +434,14 @@ class Speaker:
 
     def _online_synth(self, online: Online, text: str) -> np.ndarray:
         """One request, tried again after RATE_BACKOFF waits when the engine says too many requests (a long answer
-        is many short sentences; MiniMax's RPM limit trips on the burst)."""
+        is many short sentences; MiniMax's RPM limit trips on the burst) or that it is busy."""
         for i, wait in enumerate((*RATE_BACKOFF, None)):
             try:
                 return online.synth(text, self.speed)
             except Exception as e:
-                if wait is None or plain_reason(e) != "请求太频繁":
+                if wait is None or plain_reason(e) not in ("请求太频繁", "太忙"):
                     raise
-                log.info("%s rate-limited, trying again in %.1fs (%d)", online.name, wait, i + 1)
+                log.info("%s is busy, trying again in %.1fs (%d)", online.name, wait, i + 1)
                 self._sleep(wait)
         raise RuntimeError("unreachable")
 
@@ -399,6 +453,7 @@ class Speaker:
         if online is not None and not self._kokoro_until_idle:
             try:
                 samples = self._online_synth(online, text)
+                self.on_read(online, text)
                 if self._problem_told:
                     self._problem_told = False
                     self.on_problem(f"{online.name} 又能用了。")

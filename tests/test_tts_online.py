@@ -1,11 +1,14 @@
-"""An online voice (MiniMax, OpenAI) reads when it answers; Kokoro reads any sentence it fails on, and the window
+"""An online voice (DeepSeek, MiniMax, OpenAI, Fish Audio) reads when it answers; Kokoro reads any sentence it fails on, and the window
 hears about the failure once, not once per sentence. No network, no model, no sound device."""
+import http.client
+import io
 import json
 import os
 import tempfile
 from pathlib import Path
 import types
 import unittest
+import urllib.error
 from unittest import mock
 
 import numpy as np
@@ -49,6 +52,67 @@ class MiniMaxTests(unittest.TestCase):
         with mock.patch.object(tts.Online, "_post", staticmethod(post)):
             with self.assertRaisesRegex(RuntimeError, "1004.*insufficient balance"):
                 tts.MiniMax("k" * 30, "1").synth("你好", 1.0)
+
+
+class DeepSeekTests(unittest.TestCase):
+    def test_what_is_sent_and_what_comes_back(self):
+        sent = []
+        with mock.patch.object(tts.Online, "_post", staticmethod(lambda *a: (sent.append(a), pcm16([0, 16384, -32768]))[1])):
+            np.testing.assert_allclose(tts.DeepSeek("sk-x", "tide").synth("你好", 1.0), [0.0, 0.5, -1.0])
+            self.assertEqual(len(tts.DeepSeek("sk-x").synth("……！", 1.0)), 0)  # nothing to read: not asked
+        self.assertEqual(sent, [("https://api.deepseek.com/v1/tools/tts", {"Authorization": "Bearer sk-x"},
+                                 {"text": "你好", "voice_id": "tide", "format": "pcm", "filter_markdown": False})])
+
+    def test_cut_off_in_the_middle_is_a_failure(self):
+        """Half a sentence is not played as if it were all of it."""
+        class Cut:
+            def __enter__(self): return self
+            def __exit__(self, *a): return False
+            def read(self): raise http.client.IncompleteRead(b"ab", 100)
+        with mock.patch.object(tts.testing, "under_test_runner", lambda: False), mock.patch.object(tts.urllib.request, "urlopen", lambda *a, **k: Cut()):
+            with self.assertRaisesRegex(RuntimeError, "连不上"):
+                tts.DeepSeek("sk-x").synth("你好", 1.0)
+
+    def test_a_refusal_in_its_own_words(self):
+        for body, words in (('{"error":{"message":"Invalid voice_id \'x\' (request_id: 1)","type":"invalid_request_error"}}', "HTTP 400: Invalid voice_id 'x' (request_id: 1)"),
+                            ('{"status":400,"message":"\\u4e0d\\u884c"}', "HTTP 400: 不行"), ("<html>Bad gateway</html>", "HTTP 400: <html>Bad gateway</html>")):
+            def refuse(req, timeout, body=body):
+                raise urllib.error.HTTPError(req.full_url, 400, "x", {}, io.BytesIO(body.encode()))
+            with mock.patch.object(tts.testing, "under_test_runner", lambda: False), mock.patch.object(tts.urllib.request, "urlopen", refuse):
+                with self.assertRaises(RuntimeError) as c:
+                    tts.DeepSeek("sk-x").synth("你好", 1.0)
+            self.assertEqual(str(c.exception), words)
+
+    def test_only_with_a_key_of_its_own_site(self):
+        c = config.Config(tts_engine="deepseek", deepseek_voice="tide")
+        with mock.patch("voiceclaude.access.provider_key", lambda pid, path=None: "sk-test" if pid == "deepseek" else ""):
+            e = tts.online_engine(c)
+            self.assertEqual((type(e), e.key, e.voice, e.provider), (tts.DeepSeek, "sk-test", "tide", "deepseek"))
+            c.providers = {"deepseek": {"base_url": "https://relay.example.com/v1"}}
+            with self.assertRaisesRegex(ValueError, "官网的 key"):  # a relay's key goes to nobody else
+                tts.online_engine(c)
+        with mock.patch("voiceclaude.access.provider_key", lambda pid, path=None: ""):
+            with self.assertRaisesRegex(ValueError, "没填 key"):
+                tts.online_engine(config.Config(), "deepseek")
+
+    def test_voices_by_name(self):
+        self.assertEqual([tts.resolve_online_voice("deepseek", n, "stella") for n in ("男声", "海星", "Tide", "小山")], ["tide", "stella", "tide", None])
+
+    def test_another_pace_with_the_same_pitch(self):
+        """WSOLA: 100 Hz stays 100 Hz, and no click where the pieces meet."""
+        t = np.arange(24000, dtype=np.float32) / 24000
+        x = (np.sin(2 * np.pi * 100 * t) * 0.5).astype(np.float32)
+        for speed in (0.6, 0.9, 1.3, 1.6):
+            y = tts.at_speed(x, speed)
+            self.assertAlmostEqual(len(y) / 24000, 1 / speed, delta=0.04)
+            middle = y[2400:-2400]
+            up = np.flatnonzero((middle[:-1] < 0) & (middle[1:] >= 0))
+            np.testing.assert_allclose(np.diff(up), 240, atol=4)
+            self.assertLess(np.abs(np.diff(middle)).max(), 0.02)
+            self.assertAlmostEqual(np.abs(middle).max(), 0.5, delta=0.03)
+        self.assertIs(tts.at_speed(x, 1.0), x)
+        self.assertEqual(len(tts.at_speed(x[:500], 1.5)), 500)  # too short to be cut into pieces
+        self.assertEqual(len(tts.at_speed(x[:0], 1.5)), 0)
 
 
 class FishAudioTests(unittest.TestCase):
@@ -202,7 +266,8 @@ class ReasonTests(unittest.TestCase):
     def test_plain_words(self):
         for err, words in {"MiniMax 1008: insufficient balance": "余额不足", "HTTP 402: no credit": "余额不足",
                            "HTTP 401: invalid_api_key": "key 无效", "MiniMax 1004: invalid token": "key 无效",
-                           "连不上：timed out": "连不上", "HTTP 429: Too Many Requests": "请求太频繁",
+                           "连不上：timed out": "连不上", "HTTP 429: Too Many Requests": "请求太频繁", "HTTP 503: busy": "太忙",
+                           'HTTP 400: {"error":{"message":"Content Exists Risk (request_id: 63f40129-1008-1004-402a)"}}': "不肯念这一段",
                            "HTTP 500: server   melted\n badly": "HTTP 500: server melted badly"}.items():
             self.assertEqual(tts.plain_reason(err), words, err)
 
@@ -246,6 +311,8 @@ class FallbackTests(unittest.TestCase):
         s = self.speaker
         s.tts, s.voice, s.speed = tts.load_tts(), 0, 1.0
         s.on_problem, s._problem_told = self.problems.append, False
+        self.read = []
+        s.on_read = lambda online, text: self.read.append(text)
         s._kokoro_until_idle, s.pending, s.lock, s.on_idle = False, 0, __import__("threading").Lock(), lambda: None
         s.q, s._held = __import__("queue").Queue(), None
         self.sleeps = []
@@ -265,7 +332,7 @@ class FallbackTests(unittest.TestCase):
         self.speaker.online = types.SimpleNamespace(name="MiniMax", synth=fail)
         for t in ("一", "二", "三"):
             self.assertEqual(len(self.speaker._synth(t)), 10)
-        self.assertEqual(self.kokoro_calls, ["一", "二", "三"])
+        self.assertEqual((self.kokoro_calls, self.read), (["一", "二", "三"], []))
         self.assertEqual(len(self.problems), 1)
         self.assertEqual(self.problems[0], "MiniMax 余额不足，先用本机声音。")
         # next turn (the queue drained), back again: told once more, then quiet
@@ -287,7 +354,7 @@ class FallbackTests(unittest.TestCase):
 
         self.speaker.online = types.SimpleNamespace(name="MiniMax", synth=flaky)
         self.assertEqual(len(self.speaker._synth("一句")), 3)
-        self.assertEqual((len(calls), self.sleeps), (3, [0.5, 1.0]))
+        self.assertEqual((len(calls), self.sleeps, self.read), (3, [0.5, 1.0], ["一句"]))
         self.assertEqual(self.kokoro_calls, [])
         self.assertEqual(self.problems, [])
 

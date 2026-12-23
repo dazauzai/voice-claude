@@ -156,12 +156,15 @@ class AccessPage(tk.Frame):
     """post(fn) runs fn on the UI thread (the window's ui_q). client is the DaemonClient: access_status /
     set_api_key / clear_api_key / test_access (7a) and, when present, list_providers / set_provider_key /
     clear_provider_key / test_provider / switch_provider (7b). on_back() leaves the page; on_access(access) is told
-    every fresh `access` dict (the settings page shows it). The window forwards the wheel to `canvas`."""
+    every fresh `access` dict (the settings page shows it), on_key(vendor) that its key is another one now. The window
+    forwards the wheel to `canvas`."""
 
     def __init__(self, parent, theme: Theme, client, post: Callable[[Callable[[], None]], None], on_back: Callable[[], None],
-                 on_access: Callable[[dict], None] | None = None, on_say: Callable[[str], None] | None = None):
+                 on_access: Callable[[dict], None] | None = None, on_say: Callable[[str], None] | None = None,
+                 on_key: Callable[[str], None] | None = None):
         self.theme, self.client, self.post, self.on_back = theme, client, post, on_back
         self.on_access = on_access or (lambda a: None)
+        self.on_key = on_key or (lambda pid: None)
         self.on_say = on_say or (lambda text: None)  # read aloud (a device code has to be heard, not only seen)
         bg = COLORS["bg_card"]
         super().__init__(parent, bg=bg)
@@ -511,6 +514,7 @@ class AccessPage(tk.Frame):
             stored = bool(r.get("ok") or (r.get("provider") or {}).get("configured"))
             if stored:
                 row["entry"].clear()  # never keep it around once it is stored
+                self.on_key(pid)
                 moved = str(r.get("default") or "") == pid and before != pid
                 self._result(pid, f"已保存，已切换到 {self._vname(pid)}" if moved else "已保存")
             else:
@@ -533,6 +537,7 @@ class AccessPage(tk.Frame):
 
         def done(r):
             self._result(pid, "" if r.get("ok") else str(r.get("message") or "删除失败"), bool(r.get("ok")))
+            self.on_key(pid)
         self.rows[pid]["entry"].clear()
         self._call(call, done)
 

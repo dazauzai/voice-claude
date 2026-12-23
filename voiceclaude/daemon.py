@@ -492,6 +492,8 @@ class DaemonServer:
             return sb.words_wait(str(cmd.get("line", "")), str(cmd.get("turn") or ""))
         if name == "usage":
             return sb.usage_report()
+        if name == "spoke":
+            return sb.spoke(str(cmd.get("line", "")), str(cmd.get("provider", "")), int(cmd.get("chars") or 0), float(cmd.get("cny") or 0))
         if name == "rewind":
             return sb.rewind(str(cmd.get("line", "") or ""), cmd.get("turn") or None, int(cmd.get("steps") or 1))
         if name == "stop_all":

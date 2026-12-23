@@ -8,6 +8,7 @@ from __future__ import annotations
 import datetime
 import json
 import logging
+import re
 import threading
 import time
 import urllib.error
@@ -26,6 +27,9 @@ PRICES: dict[str, dict[str, tuple[float, float, float]]] = {
     "deepseek": {"deepseek-flash": (1, 0.02, 4), "deepseek-v4-flash": (1, 0.02, 4), "deepseek-v4-pro": (4.5, 0.15, 13.5)},
     "kimi": {"kimi-k3": (20, 2, 100), "kimi-k3.1-pro": (13, 1.3, 68), "kimi-k3.1-pro-highspeed": (26, 1.3, 136), "kimi-k3.2-flash": (2, 0.04, 8)},
 }
+# Reading aloud, yuan per 10 000 characters, a Chinese one counted twice (api-docs.deepseek.com/zh-cn/guides/tts; half the
+# list price of 3 at the moment).
+READING = {"deepseek": 1.5}
 BEIJING = datetime.timezone(datetime.timedelta(hours=8))
 # DeepSeek takes double from 9 to 12 and from 14 to 18 in Beijing, Monday to Friday, not on the days the country has off:
 # the weekdays among them (国办发明电〔2026〕10号), and for a year that is not here the ones that never move.
@@ -45,7 +49,18 @@ def dear_until(at: float) -> int:
     return 12 if 9 <= t.hour < 12 else 18 if 14 <= t.hour < 18 else 0
 
 
-def _host(provider: str, cfg: Config | None) -> str:
+def reading(provider: str, text: str) -> float:
+    """Yuan for having this read aloud; 0 where that is not known."""
+    return (len(text) + len(re.findall("[\u3400-\u9fff\uf900-\ufaff\U00020000-\U0003ffff]", text))) * READING.get(provider, 0) / 1e4
+
+
+def reading_words(provider: str) -> str:
+    """"每千字约 0.3 元"."""
+    return f"每千字约 {usage.in_yuan(READING[provider] / 5)}" if provider in READING else ""
+
+
+def site(provider: str, cfg: Config | None) -> str:
+    """Where the requests go, "" when not by https."""
     u = urlsplit(native_api.chat_url(provider, cfg))
     return (u.hostname or "") if u.scheme == "https" else ""
 
@@ -57,7 +72,7 @@ def price(provider: str, model: str, cfg: Config | None = None, at: float | None
         return float(own[0]), float(own[1]), float(own[2])
     m, table = native_api.chat_model(model).lower(), PRICES.get(provider, {})
     name = max((k for k in table if m == k or m.startswith(k + "-")), key=len, default="")
-    if not name or _host(provider, cfg) not in ("api.deepseek.com", "api.moonshot.cn"):
+    if not name or site(provider, cfg) not in ("api.deepseek.com", "api.moonshot.cn"):
         return None
     times = 2 if provider == "deepseek" and dear_until(time.time() if at is None else at) else 1
     read, cached, written = table[name]
@@ -77,19 +92,19 @@ def cost(provider: str, model: str, used: dict[str, int], cfg: Config | None = N
 
 def can_ask(provider: str, cfg: Config | None = None) -> bool:
     """Is there a key, and somebody at its address who tells what is left?"""
-    return provider in PRICES and _host(provider, cfg) in BALANCES and bool(access.provider_key(provider))
+    return provider in PRICES and site(provider, cfg) in BALANCES and bool(access.provider_key(provider))
 
 
 def top_up(provider: str, cfg: Config | None = None) -> str:
     """The page where money goes onto the account."""
-    return TOP_UP.get(_host(provider, cfg), "")
+    return TOP_UP.get(site(provider, cfg), "")
 
 
 def ask(provider: str, cfg: Config | None = None) -> dict[str, Any]:
     """{"amount", "currency"} from the vendor. Raises OSError or ValueError."""
     if testing.under_test_runner():
         raise OSError(testing.REFUSAL)
-    host = _host(provider, cfg)
+    host = site(provider, cfg)
     req = urllib.request.Request(f"https://{host}{BALANCES[host]}", headers={
         "Authorization": f"Bearer {access.provider_key(provider)}", "Accept": "application/json"})
     with urllib.request.build_opener().open(req, timeout=ASK_S) as resp:

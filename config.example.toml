@@ -91,11 +91,12 @@ read_aloud = true
 voice = 3
 # 语速，1.0 正常，1.2 快一点。
 speed = 1.0
-# 朗读引擎："kokoro" = 本机（上面的声音编号）；"minimax"、"openai"、"fish"（Fish Audio，公开音色库）= 云端，要 key
-# （不在这里填，在设置 → 朗读；OpenAI 用「AI 服务商」里 GPT 的 key）。
+# 朗读引擎："kokoro" = 本机（上面的声音编号）；"deepseek"、"minimax"、"openai"、"fish"（Fish Audio，公开音色库）= 云端，要 key
+# （不在这里填，在设置 → 朗读；DeepSeek 和 OpenAI 用「AI 服务商」里 DeepSeek、GPT 的 key）。
 engine = "kokoro"
-# MiniMax 的声音 id（留空 = 它的默认声音）；OpenAI 的声音名字（alloy、nova、shimmer……）；Fish Audio 音色库里的音色 id
+# DeepSeek 的声音："stella"（女声）或 "tide"（男声）；MiniMax 的声音 id（留空 = 它的默认声音）；OpenAI 的声音名字（alloy、nova、shimmer……）；Fish Audio 音色库里的音色 id
 # （32 位，留空 = 它的默认声音；也可以在设置页填名字让它搜）。
+deepseek_voice = "stella"
 minimax_voice = ""
 openai_voice = "alloy"
 fish_voice = ""

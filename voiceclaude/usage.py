@@ -19,12 +19,12 @@ log = logging.getLogger(__name__)
 
 KEEP_DAYS = 90
 KEPT = ("days", "limits", "baselines", "balances", "told_low")
-FIELDS = ("input", "output", "cache_read", "cache_write", "web_search")
+FIELDS = ("input", "output", "cache_read", "cache_write", "web_search", "read_aloud")
 KEEP_BASELINES = 300  # sessions whose last running totals are kept (a resumed one must not count its old spend again)
 
 
 def empty() -> dict:
-    return {"turns": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "web_search": 0, "cost_usd": 0.0, "cost_cny": 0.0}
+    return {"turns": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "web_search": 0, "read_aloud": 0, "cost_usd": 0.0, "cost_cny": 0.0}
 
 
 def _add(bucket: dict, more: dict) -> None:
@@ -61,10 +61,17 @@ class Ledger:
             log.exception("could not save usage.json")
 
     def add(self, provider: str, tokens: dict, cost_usd: float | None, cost_cny: float | None = None) -> None:
+        self._put(provider, {**tokens, "turns": 1, "cost_usd": cost_usd, "cost_cny": cost_cny})
+
+    def add_reading(self, provider: str, chars: int, cost_cny: float) -> None:
+        """So many characters were read aloud by this vendor's voice."""
+        self._put(provider, {"read_aloud": chars, "cost_cny": cost_cny})
+
+    def _put(self, provider: str, more: dict) -> None:
         with self.lock:
             day = self.data["days"].setdefault(self._day(), {})
             for bucket in (day.setdefault(provider, empty()), self.session.setdefault(provider, empty())):
-                _add(bucket, {**tokens, "turns": 1, "cost_usd": cost_usd, "cost_cny": cost_cny})
+                _add(bucket, more)
             cutoff = time.strftime("%Y-%m-%d", time.localtime(self.now() - KEEP_DAYS * 86400))
             for old in [d for d in self.data["days"] if d < cutoff]:
                 del self.data["days"][old]
@@ -214,7 +221,8 @@ def summary(today: dict, limits: dict, names: dict[str, str], now: float) -> str
         inp = int(t["input"]) + cache  # what went in, as the window shows it (the cache is most of it on long chats)
         mostly = "（多是缓存）" if cache * 2 > inp else ""
         cost = f"，约 {in_yuan(t['cost_cny'])}".replace("约 不到", "不到") if t.get("cost_cny") else ""
-        parts.append(f"{who}今天用了 {t['turns']} 轮，输入 {fmt_tokens(inp)}{mostly}、输出 {fmt_tokens(int(t['output']))} token{cost}。")
+        read = f"，朗读 {fmt_tokens(int(t['read_aloud']))} 字" if t.get("read_aloud") else ""
+        parts.append(f"{who}今天用了 {t['turns']} 轮，输入 {fmt_tokens(inp)}{mostly}、输出 {fmt_tokens(int(t['output']))} token{read}{cost}。")
     return "".join(parts) or "今天还没有用量记录。"
 
 

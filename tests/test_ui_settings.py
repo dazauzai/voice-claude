@@ -373,9 +373,9 @@ class PersonaTests(SettingsWindow):
         self.app.speaker = mock.Mock(speed=1.0, voice=3)
         self.app.mic, self.app.player = mock.Mock(name="m"), mock.Mock(name="p")
         self.app.mic.name, self.app.player.name = "麦", "扬"
-        with mock.patch.object(personas, "current", lambda: ("睦", {})):
+        with mock.patch.object(personas, "current", lambda: ("小雨", {})):
             self.app._handle_request({"request": "r1", "path": "get_settings", "data": {}})
-        self.assertIn("人设 睦", self.app.client.reply.call_args[0][1]["message"])
+        self.assertIn("人设 小雨", self.app.client.reply.call_args[0][1]["message"])
 
 
 class EngineProbeTests(SettingsWindow):

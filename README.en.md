@@ -18,7 +18,7 @@ Settle this before downloading. Recognition and speech run on your own machine f
 | Claude | a Claude subscription or an Anthropic API key; both need Claude Code installed | no: anthropic.com must be reachable |
 | GPT | an OpenAI API key, or a ChatGPT subscription plus Codex | no |
 
-Online voices (MiniMax, OpenAI, Fish Audio) are optional; without one it uses the local voice. About 1.2 GB of disk; the first download is about 870 MB. With no provider reachable the program installs and opens, but nobody answers.
+Online voices (DeepSeek, MiniMax, OpenAI, Fish Audio) are optional; without one it uses the local voice. About 1.2 GB of disk; the first download is about 870 MB. With no provider reachable the program installs and opens, but nobody answers.
 
 ## Five-minute start
 
@@ -74,7 +74,7 @@ More, with the details in the [manual](docs/guide.en.md):
 - [Word, Excel, PowerPoint, PDF](docs/guide.en.md#word-excel-powerpoint-pdf): reads them all, scans too; writes and edits the first three in place, without Office installed.
 - [The web](docs/guide.en.md#the-web): search and page reading through Bing China and Baidu, nothing to set up.
 - [The desktop](docs/guide.en.md#desktop-control): with [ok-use](https://github.com/ok-oldking/ok-use) installed it works windows and the browser in the background, leaving your mouse and keyboard alone.
-- [Reading aloud](docs/guide.en.md#reading-aloud): the local voice by default; for natural prosody switch to MiniMax, OpenAI or Fish Audio (a public voice library, searched by name). Switching tries one sentence first; when the online voice fails, the local one reads and the window says why.
+- [Reading aloud](docs/guide.en.md#reading-aloud): the local voice by default; for natural prosody switch to DeepSeek (the key that answers you, about ¥0.3 per 1000 characters), MiniMax, OpenAI or Fish Audio (a public voice library, searched by name). Switching tries one sentence first; when the online voice fails, the local one reads and the window says why.
 - [Whiteboard](docs/guide.en.md#whiteboard): one Excalidraw canvas per folder; mouse, touch and pen all draw.
 - [Records](docs/guide.en.md#records): each folder keeps notes of what was done, why and how it turned out, read back next time.
 - [Standby and the wake word](docs/guide.en.md#standby-and-the-wake-word): double-click `standby.bat`, say "hi chat" and a small window opens listening.

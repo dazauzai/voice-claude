@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from voiceclaude import access, config, daemon, native_api, notify, paths, session_store, testing, webwindow, workbench, workbench_server
+from voiceclaude import access, config, daemon, native_api, notify, paths, session_store, testing, tts, webwindow, workbench, workbench_server
 from voiceclaude.switchboard import MANAGER
 
 KEY = "sk-test-0123456789abcdef0123456789abcd"
@@ -957,6 +957,25 @@ class SettingsTests(Case):
         self.assertTrue(self.page("settings")["keys"]["fish"])
         self.page("settings", {"name": "fish_key", "value": ""})
         self.assertEqual(self.page("settings")["keys"]["fish"], "")
+
+    def test_the_voice_of_deepseek(self):
+        """Tried first, then read with; its price beside it; a new key is used from the next sentence on; what it reads is
+        counted for the conversation in front."""
+        with mock.patch.object(tts.DeepSeek, "probe", lambda e, speed=1.0: ""):
+            r = self.page("settings", {"name": "engine", "value": "deepseek"})
+        self.assertTrue(r["ok"], r)
+        s = self.page("settings")
+        self.assertEqual((s["engine"], s["engine_price"], s["voice"], [v["name"] for v in s["voices"]]), ("deepseek", "每千字约 0.3 元", "stella", ["海星（女）", "暗潮（男）"]))
+        self.assertIn("暗潮", self.page("settings", {"name": "voice", "value": "tide"})["message"])
+        self.assertTrue(self.page("providers/key", {"provider": "deepseek", "key": "sk-" + "n" * 32})["ok"])
+        self.assertEqual((self.ctrl.speaker.online.voice, self.ctrl.speaker.online.key), ("tide", "sk-" + "n" * 32))
+        self.ctrl._on_read(SimpleNamespace(provider="deepseek"), "好" * 500)
+        self.assertTrue(until(lambda: self.page.of("spent")))
+        self.assertEqual([(d["line"], d["spent"]) for d in self.page.of("spent")], [(self.first, "¥0.15")])
+        self.ctrl._on_read(SimpleNamespace(provider=""), "好" * 500)  # nobody knows what this one costs
+        self.assertIn("朗读 500 字 · 约 ¥0.15", [r["value"] for r in self.page("usage")["rows"]])
+        self.page("settings", {"name": "engine", "value": "kokoro"})
+        self.assertEqual(self.page("settings")["engine_price"], "")
 
     def test_usage_and_actions(self):
         self.assertTrue(self.page("usage")["rows"])

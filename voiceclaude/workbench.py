@@ -17,7 +17,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from . import __version__, access, attachments, audio, board_window, config, paths, personas, standby, testing, \
+from . import __version__, access, attachments, audio, board_window, config, money, paths, personas, standby, testing, \
     text as textmod, tts, update, usage_view, voices, web_search, webwindow
 from .app_attachments import AttachmentsMixin
 from .app_quit import APPROVING, BUSY, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin
@@ -412,6 +412,10 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         elif kind == "usage":
             self.bus.publish("usage", {"line": data.get("line"), "turn": data.get("turn"), "text": usage_view.turn_line(data),
                                        "spent": usage_view.chat_money(data.get("chat_cny"))})
+            self._usage_changed()
+            return
+        elif kind == "spent":
+            self.bus.publish("spent", {"line": data.get("line"), "spent": usage_view.chat_money(data.get("chat_cny"))})
             self._usage_changed()
             return
         elif kind == "job":
@@ -814,6 +818,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def provider_key(self, d: dict) -> dict:
         r = self.client.set_provider_key(str(d.get("provider") or ""), str(d.get("key") or ""), bool(d.get("switch", True)))
         self._push_providers()
+        self._voice_again(str(d.get("provider") or ""))
         if r.get("ok") and self._front(self.client.list_chats()) in ("", MANAGER):
             self._land()  # the first key: now there can be a conversation
             self.bus.publish("reload")
@@ -822,6 +827,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def provider_clear(self, d: dict) -> dict:
         r = self.client.clear_provider_key(str(d.get("provider") or ""))
         self._push_providers()
+        self._voice_again(str(d.get("provider") or ""))
         return r
 
     # ---------- attachments ----------
@@ -874,6 +880,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 "sound": {"ready": self.voice_ready, "loading": self.voice_loading, "problem": self.voice_problem,
                           "microphone": self._devices[0], "speaker": self._devices[1]},
                 "read_aloud": self.cfg.read_aloud, "engine": engine, "engines": [{"id": k, "name": n} for k, n in self.ENGINE_NAMES.items()],
+                "engine_price": money.reading_words(engine),
                 "voice": voice, "voices": options, "speed": self.speaker.speed,
                 "end_by": self.cfg.end_by, "silence": self.cfg.silence_seconds,
                 "keys": {"fish": access.mask(fish) if fish else "", "minimax": access.mask(minimax) if minimax else "", "group": group,
@@ -966,8 +973,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                                else access.clear_minimax_key())
 
     def _voice_key(self, engine: str, result: tuple[bool, str]) -> dict:
-        if result[0] and self.cfg.tts_engine == engine:
-            self.speaker.online = self._online_engine()
+        if result[0]:
+            self._voice_again(engine)
         return {"ok": result[0], "message": result[1]}
 
     def _change_search_key(self, value) -> dict:

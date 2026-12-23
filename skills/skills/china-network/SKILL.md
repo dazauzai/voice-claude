@@ -18,7 +18,7 @@ description: 用户在中国大陆，要接一家在线服务（模型、语音�
 | 服务 | 国内 | 备注 |
 |---|---|---|
 | MiniMax（语音、模型） | 直连 | 实名才能充值 |
-| DeepSeek（模型） | 直连 | |
+| DeepSeek（模型、语音） | 直连 | 一个 key 两样都能用 |
 | Kimi（模型） | 直连 | 海外账号换 base_url |
 | OpenAI（语音、GPT、Codex 登录） | 要梯子 | 要能付美元的卡 |
 | Anthropic 直连（Claude 登录、API key） | 要梯子 | |

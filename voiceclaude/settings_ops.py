@@ -17,7 +17,7 @@ FONT_MIN, FONT_MAX = 8, 40
 
 
 class SettingsOps:
-    ENGINE_NAMES = {"kokoro": "本机（Kokoro）", "minimax": "MiniMax", "openai": "OpenAI", "fish": "Fish Audio"}
+    ENGINE_NAMES = config.TTS_ENGINES
 
     # ---------- updating ----------
 
@@ -81,25 +81,16 @@ class SettingsOps:
     def _online_voice(self) -> str:
         """The voice id the online engine reads with now ("" for Kokoro)."""
         e = self.cfg.tts_engine
-        if e == "minimax":
-            return self.cfg.minimax_voice or tts.MiniMax.DEFAULT_VOICE
-        if e == "openai":
-            return self.cfg.openai_voice or "alloy"
-        if e == "fish":
-            return self.cfg.fish_voice or "默认"
-        return ""
+        return "" if e == "kokoro" else getattr(self.cfg, f"{e}_voice") or {"minimax": tts.MiniMax.DEFAULT_VOICE}.get(e, "默认")
 
     def _set_online_voice(self, engine: str, vid: str) -> None:
         """Written to config and read with at once: the engine is built again with the new voice."""
-        if engine == "minimax":
-            self.cfg.minimax_voice = vid
-            self._persist("tts", "minimax_voice", vid)
-        elif engine == "fish":
-            self.cfg.fish_voice = vid
-            self._persist("tts", "fish_voice", vid)
-        else:
-            self.cfg.openai_voice = vid
-            self._persist("tts", "openai_voice", vid)
+        setattr(self.cfg, f"{engine}_voice", vid)
+        self._persist("tts", f"{engine}_voice", vid)
+        self._voice_again(engine)
+
+    def _voice_again(self, engine: str) -> None:
+        """This engine's voice or key is another one: it reads with that from the next sentence on."""
         if self.speaker is not None and self.cfg.tts_engine == engine:
             self.speaker.online = self._online_engine()
 
@@ -107,8 +98,7 @@ class SettingsOps:
         engine = engine if engine in self.ENGINE_NAMES else "kokoro"
         self.cfg.tts_engine = engine
         self._persist("tts", "engine", engine)
-        if self.speaker is not None:
-            self.speaker.online = self._online_engine()
+        self._voice_again(engine)
 
     def _pick_fish_voice(self, want: str) -> tuple[bool, str]:
         """A Fish Audio voice from an id or a name (searched); set as the voice, kept among the recent ones."""

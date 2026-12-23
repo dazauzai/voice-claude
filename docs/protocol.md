@@ -47,6 +47,7 @@ client.board_of(line)                    # 这条线的白板：{"project": 打�
 # 状态和设置
 client.status()                          # {"active", "access", "transparent", "lines": [...], "jobs": [...], "unread": n}
 client.usage()                           # 用量（5c）
+client.spoke(line, provider, chars, cny) # 用要花钱的声音给这个对话念了多少字、多少元（5c）
 client.service_settings()                # {"permissions": {键: ask/allow/deny}, "transparent", "search", "allowed": 前面那个对话里点过的「都允许」, "allowed_in": 它的名字}
 client.set_permission(name, value)       # 在窗口里点的，不再问
 client.forget_allowed(what="", line="")  # 收回「都允许」：what = 其中一项的 what，空 = 全部
@@ -79,7 +80,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `line` | `{"line", "name", "kind", "state", "busy", "turn", "active", "unread", "provider", "engine"}` | 更新线路列表；`active` 为真的那条在前面（`client.active` 已更新）。`busy` = 还有一轮没结束，`turn` 是它的编号；为它排着的话等 `busy` 变成假再发 |
 | `notice` | `{"text"}`，刚连上时的开场白另有 `"greeting": true` | 念出来并显示（"接到 Atlas 项目"、"后台任务 3 做完了"） |
 | `job` | `{"job", "line", "state": "running"/"done"/"failed"/"cancelled", "note", "tail"}` | 更新任务列表；要不要念由后台决定（会另发 `notice`） |
-| `usage`、`limits`、`balance` | 见 5c | 用量 |
+| `usage`、`spent`、`limits`、`balance` | 见 5c | 用量 |
 | `rewound` | `{"line", "turn", "text"}` | 对话退回到这一句之前了，不管是谁发起的 |
 | `rolled_back` | `{"line", "turn"}` | 这一轮改的文件改回去了（对话不变） |
 | `transparent` | `{"on": bool}` | 通透模式开了或关了 |
@@ -155,9 +156,10 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 - 事件 `{"event": "usage", "line", "provider", "model", "turn", "tokens": {"input", "output", "cache_read", "cache_write"}, "cost_usd", "cost_basis", "cost_cny", "chat_cny"}`：每轮结束后发一次，各种引擎都发。`tokens` 是这一轮的；`cost_usd` 是这一轮按标价折算的美元（Claude Code 的 `total_cost_usd` 与上一轮之差），只在 Claude 线路上有；`cost_cny` 是 DeepSeek、Kimi 按官网价格算的元（`money.py`，每次请求按它开始的时间算）；不知道的为 `null`。`chat_cny` 是这个对话一共花的元，撤回的也算。窗口在回答下面显示。
 - 每一轮的这些数也存在对话里：`client.history(line)` 的每轮有 `used`（`tokens, cost_usd, cost_cny, chat_cny`），整个对话有 `spent_cny`。
+- 用 DeepSeek 的声音朗读也花钱：窗口每念一段就用 `client.spoke` 告诉后台，后台记进合计（`read_aloud` = 字数）和这个对话的 `spent_cny`，发事件 `{"event": "spent", "line", "chat_cny"}`。
 - 事件 `{"event": "balance", "provider", "amount", "currency": "CNY"/"USD", "at", "problem"}`：向 DeepSeek、Kimi 问到了账户余额。没问到时 `problem` 是原因，`amount` 还是上一次的（从没问到过就没有）。后台在一轮结束后问（最多二十分钟一次），`client.usage()` 时也问（最多一分钟一次）。低于 2 元时另发一句要念的通知，再低一半时再说一次。只问厂商自己的地址，`base_url` 是别处的不问。
 - 事件 `{"event": "limits", "provider": "claude", "status", "windows": {"five_hour": {"used", "resets_at"}, "seven_day": {...}, ...}, "overage"}`：Claude Code 报 `rate_limit_event` 时发（订阅才有；`used` 是 0–1）。状态变成 `allowed_warning` / `rejected` 时后台另发一句要念的通知。
-- `client.usage()` → `{"ok", "today": {provider: 合计}, "month": {provider: 合计}, "since_start": {provider: 合计}, "balances": {provider: 最近一次 balance，还没有就是 {}}, "top_up": {provider: 充值的网页}, "dear_until": DeepSeek 贵一倍的时段几点结束（不在时段里 = 0）, "limits": {provider: 最近一次 limits 或 null}, "last_turn": {line: 最近一次 usage}}`，合计 = `turns, input, output, cache_read, cache_write, web_search, cost_usd, cost_cny`。按天的合计记在 `~/.voice-claude/usage.json`。
+- `client.usage()` → `{"ok", "today": {provider: 合计}, "month": {provider: 合计}, "since_start": {provider: 合计}, "balances": {provider: 最近一次 balance，还没有就是 {}}, "top_up": {provider: 充值的网页}, "dear_until": DeepSeek 贵一倍的时段几点结束（不在时段里 = 0）, "limits": {provider: 最近一次 limits 或 null}, "last_turn": {line: 最近一次 usage}}`，合计 = `turns, input, output, cache_read, cache_write, web_search, read_aloud, cost_usd, cost_cny`。按天的合计记在 `~/.voice-claude/usage.json`。
 - 固定说法 `usage_status`（"用量怎么样""还剩多少额度"等）：后台念一句总结（额度用了多少、今天多少 token、余额）。`money`（"花了多少钱""余额还有多少"）：今天、这个月、当前线花的钱和余额。模型的工具 `usage_status` 说的是同一句总结。
 
 ## 5d. 发给其他 Claude 会话（桌面应用 Code 标签）

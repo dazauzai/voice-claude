@@ -109,6 +109,10 @@ class DaemonClient:
         limits ({provider: snapshot or None}), last_turn ({line: its latest usage event}); docs/protocol.md 5c."""
         return self._call("usage")
 
+    def spoke(self, line: str, provider: str, chars: int, cny: float) -> dict:
+        """The window read this much of a conversation aloud with a voice that costs money."""
+        return self._call("spoke", line=line, provider=provider, chars=chars, cny=cny)
+
     def rewind(self, line: str = "", turn: str | None = None, steps: int = 1) -> dict:
         """Back to just before a sentence: `turn` (from say's reply) and everything after it, or the last `steps`
         user turns. May ask out loud whether to put changed files back, so it can take a while: call it off the UI
