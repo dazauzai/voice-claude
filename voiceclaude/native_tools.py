@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import access, documents, files, native_files, paths, risk, session_store, web_search
+from . import access, documents, files, native_files, paths, pdf, risk, session_store, web_search
 
 log = logging.getLogger(__name__)
 
@@ -32,9 +32,10 @@ def _tool(name: str, description: str, required: tuple = (), **props: tuple[str,
 def schemas() -> list[dict[str, Any]]:
     path = ("string", "文件路径：绝对路径，或相对于工作目录")
     return [
-        _tool("read_file", "读一个文件。文本带行号返回，行号和后面的冒号不是文件内容；Word、Excel、PPT 转成文字返回；"
+        _tool("read_file", "读一个文件。文本带行号返回，行号和后面的冒号不是文件内容；Word、Excel、PPT、PDF 转成文字返回，扫描件也能认出字；"
               "图片（png、jpg、gif、webp、bmp）直接给你看。", ("path",),
-              path=path, start_line=("integer", "从第几行开始，默认 1"), end_line=("integer", "到第几行，默认读到够长为止")),
+              path=path, start_line=("integer", "从第几行开始，默认 1"), end_line=("integer", "到第几行，默认读到够长为止"),
+              pages=("string", "只对 PDF：看第几页，例如 3 或 5-12，默认从头读到够长为止")),
         _tool("edit_file", "改已有文件里的一段：把 old_text 换成 new_text，别处一个字不动。改已有文件优先用它。Word 和 PPT 也用它改，"
               "原来的格式不变：old_text 照 read_file 给你的写，可以是一段、几段，或表格的整行（| 甲 | 乙 |）；new_text 多写几行就是加段落、加行。"
               "会先自动问用户，你不用先问；用户不同意就不要再试。", ("path", "old_text", "new_text"),
@@ -51,7 +52,7 @@ def schemas() -> list[dict[str, Any]]:
               ("path", "content"),
               path=path, content=("string", "文件的完整内容")),
         _tool("list_dir", "列出一个文件夹里的文件和子文件夹。", path=("string", "文件夹路径，默认工作目录")),
-        _tool("search_files", "在文件夹里（含子文件夹）找：给 pattern 就按内容找，返回 文件:行号: 内容；只给 glob 就按文件名找。Word、Excel、PPT 里的字也能找。",
+        _tool("search_files", "在文件夹里（含子文件夹）找：给 pattern 就按内容找，返回 文件:行号: 内容；只给 glob 就按文件名找。Word、Excel、PPT、PDF 里的字也能找。",
               pattern=("string", "要找的文字或正则表达式，不分大小写"), glob=("string", "只看这样的文件名，例如 *.py、*合同*"),
               path=("string", "从哪个文件夹找起，默认工作目录")),
         _tool("run_shell", "在工作目录里运行一条命令，等它结束，返回退出码和输出。这台电脑是 Windows，默认用 PowerShell 5.1（没有 && 和 ||，"
@@ -70,6 +71,10 @@ OF_THE_SERVER = {"read_document": "read_file", "write_document": "write_file", "
 BUILT_IN_TOO = {"web_search", "web_fetch", *OF_THE_SERVER}
 NO_EYES = ("这个模型看不了图，图没有给你，不要编图里的样子。告诉用户你看不了图，要看得换一个能看图的模型；"
            "这个对话里之前看过图、写在回答里的，可以照着说，说明是之前看到的。")
+
+
+READ_OFF = ("这个模型看不了图。下面是电脑从图里认出来的字：数字、“一”和标点可能有错。图里别的东西你不知道，不要编；"
+            "用户要问样子，告诉用户得换一个能看图的模型。")
 
 
 def shorten(text: str, limit: int) -> str:
@@ -115,7 +120,7 @@ class Toolbox:
         try:
             p = self._path(args.get("path"))
             if p.suffix.lower() not in documents.SUFFIXES:
-                return False, f"{p.name} 不是 Word、Excel、PPT 文件，用你自己读写文件的工具。"
+                return False, f"{p.name} 不是 Word、Excel、PPT、PDF 文件，用你自己读写文件的工具。"
             ok, out, _ = self.run(job, OF_THE_SERVER[name], args)
         except (OSError, TypeError, ValueError) as e:
             ok, out = False, f"没有做成：{e}"
@@ -140,11 +145,18 @@ class Toolbox:
         if not p.is_file():
             return False, f"没有这个文件：{p}"
         if p.suffix.lower() in native_files.IMAGE_TYPES:
-            if not self.eyes():
-                return False, f"没有打开 {p.name}：{NO_EYES}"
-            return True, f"图片 {p}", [native_files.load_image(p)]
+            if self.eyes():
+                return True, f"图片 {p}", [native_files.load_image(p)]
+            try:
+                words = pdf.recognised(p)
+            except documents.Unreadable:
+                words = ""
+            return (True, f"图片 {p}。{READ_OFF}\n{words}") if words else (False, f"没有打开 {p.name}：{NO_EYES}")
         doc = documents.kind(p)
         try:
+            if doc == "pdf":
+                text, pictures = pdf.read(p, str(args.get("pages") or ""), eyes=self.eyes())
+                return True, f"{p}（PDF 文件，" + text.replace("\n", "）\n", 1), pictures
             text = documents.text(p) if doc else native_files.read_text(p).text
         except documents.Unreadable as e:
             return False, f"{p.name} {e}。"
@@ -210,6 +222,7 @@ class Toolbox:
         except re.error:
             rx = re.compile(re.escape(pattern), re.I)
         hits, deadline, cut, cloud = [], time.monotonic() + 20, "", 0
+        pdfs: list[tuple[Path, str]] = []  # they take longest: last
         for folder, _, names in self._walk(root) if root.is_dir() else [(str(root.parent), [], [root.name])]:
             for fn in names:
                 if job.stop.is_set() or time.monotonic() > deadline or len(hits) >= 200:
@@ -229,6 +242,9 @@ class Toolbox:
                         continue
                     if native_files.secret_file(f):
                         continue
+                    if f.suffix.lower() == ".pdf":
+                        pdfs.append((f, rel))
+                        continue
                     doc = f.suffix.lower() in documents.office.TYPES and not fn.startswith("~$")
                     if st.st_size > (20 if doc else 2) * 1024 * 1024:
                         continue
@@ -244,6 +260,15 @@ class Toolbox:
                             break
             if cut:
                 break
+        for i, (f, rel) in enumerate(pdfs if not cut else []):
+            try:
+                for n, text in pdf.pages_of(f, 0 if job.stop.is_set() or len(hits) >= 200 else deadline):
+                    hits += [f"{rel} 第 {n} 页: {line.strip()[:200]}" for line in text.splitlines() if rx.search(line[:4000])]
+            except TimeoutError:
+                cut = f"\n…（还有 {len(pdfs) - i} 个 PDF 没有找，范围缩小一点，或者用 glob 说出文件名）"
+                break
+            except (OSError, ValueError):
+                continue
         more = f"\n（有 {cloud} 个文件只在云端，没有下载下来看）" if cloud else ""
         return True, ("\n".join(hits) or "没有找到。") + cut + more
 
@@ -333,6 +358,8 @@ class Toolbox:
         ext, doc = p.suffix.lower(), ""
         if ext in documents.MAKES:
             doc = documents.NAMES[ext[1:]] + " 文件"
+        elif ext == ".pdf":
+            return False, "PDF 不能直接做。先做成 Word（.docx），再转成 PDF：办法在技能 office-files 里。"
         elif ext in documents.SUFFIXES:
             return False, f"做不了 {ext}。能做的有 {' 和 '.join(sorted(documents.MAKES))}。"
         existed, before = session_store.snapshot(p)

@@ -220,12 +220,29 @@ class DocumentTests(Case):
         self.assertEqual((self.asked, self.result(0)["ok"]), ([], True))  # new ones, and its own afterwards
         self.assertIn("+明天放假。", self.of("diff")[0]["diff"])
         self.assertIn("| 甲 | 5 |", documents.text(self.tmp / "表.xlsx"))
-        self.turn("做", tools(call("write_file", path="a.pdf", content="x")), says("不行"))
+        self.turn("做", tools(call("write_file", path="a.docs", content="x")), says("行"))
         self.assertTrue(self.result()["ok"])  # any other name is a text file, as before
-        for path, c, why in (("旧.doc", "write_file", "做不了 .doc"), ("表.xlsx", "edit_file", "edit_sheet"), ("通知.docx", "edit_sheet", "docx")):
+        for path, c, why in (("a.pdf", "write_file", "先做成 Word"), ("旧.doc", "write_file", "做不了 .doc"), ("表.xlsx", "edit_file", "edit_sheet"), ("通知.docx", "edit_sheet", "docx")):
             self.turn("做", tools(call(c, path=path, content="x", old_text="甲", new_text="乙", cells={"A1": "1"})), says("不行"))
             self.assertFalse(self.result()["ok"])
             self.assertIn(why, self.result()["output"])
+
+    def test_a_pdf_page_by_page_and_the_words_in_a_picture(self):
+        from tests.test_pdf import lines, made
+        (self.tmp / "说明书.pdf").write_bytes(made(lines("Press the red button"), lines("Never open the lid")))
+        self.turn("看", tools(call("read_file", path="说明书.pdf", pages="2")), says("好"))
+        out = self.result()["output"]
+        self.assertIn("说明书.pdf（PDF 文件，共 2 页）\n## 第 2 页\nNever open the lid", out)
+        self.assertNotIn("red button", out)
+        self.turn("找", tools(call("search_files", pattern="red but+on")), says("好"))
+        self.assertEqual(self.result()["output"], "说明书.pdf 第 1 页: Press the red button")
+        from PIL import Image
+        Image.new("RGB", (20, 20), "white").save(self.tmp / "小票.png")
+        with mock.patch.object(en.native_tools.pdf, "recognised", return_value="合计    36.50"), mock.patch.object(self.s.toolbox, "eyes", lambda: False):
+            self.turn("看", tools(call("read_file", path="小票.png")), says("好"))
+        self.assertTrue(self.result()["ok"])
+        self.assertIn("合计    36.50", self.result()["output"])
+        self.assertIn("可能有错", self.result()["output"])
 
     def test_one_that_is_open_in_word_says_so(self):
         import ctypes

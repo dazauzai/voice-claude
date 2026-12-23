@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 from typing import Callable
 
-from . import testing
+from . import pdf, testing
 
 log = logging.getLogger(__name__)
 
@@ -35,6 +35,7 @@ USER_AGENT = (
 )
 DEFAULT_TIMEOUT = 10.0
 MAX_PAGE_BYTES = 3 * 1024 * 1024  # of a page; the rest is not read
+MAX_PDF_BYTES = 40 * 1024 * 1024
 PROVIDER_NAMES = {"auto": "自动", "bing_cn": "Bing 中国", "baidu": "百度", "bocha": "博查"}
 LOCAL_ADDRESS = "本机和局域网的地址不从这里读，用命令行"
 FAKE_IPS = ipaddress.ip_network("198.18.0.0/15")  # what a proxy program's DNS answers for every site (Clash and the like)
@@ -114,6 +115,10 @@ class SearchResult:
         return asdict(self)
 
 
+class _Pdf(Exception):
+    """The address leads to a PDF: here are its bytes."""
+
+
 def _http_get(url: str, timeout: float = DEFAULT_TIMEOUT, headers: dict[str, str] | None = None) -> str:
     if testing.under_test_runner():
         raise RuntimeError(testing.REFUSAL)
@@ -127,6 +132,8 @@ def _http_get(url: str, timeout: float = DEFAULT_TIMEOUT, headers: dict[str, str
     req = urllib.request.Request(url, headers=hdrs, method="GET")
     with urllib.request.build_opener(_HTTPHandler, _HTTPSHandler).open(req, timeout=timeout) as resp:
         kind = resp.headers.get_content_type()
+        if kind in ("application/pdf", "application/octet-stream", "application/x-pdf", "binary/octet-stream") and (raw := resp.read(MAX_PDF_BYTES))[:5] == b"%PDF-":
+            raise _Pdf(raw)
         if not kind.startswith("text/") and not kind.endswith(("json", "xml")):
             raise ValueError(f"不是网页（{kind}）")
         return _decode(resp.read(MAX_PAGE_BYTES), resp.headers.get_content_charset())
@@ -379,7 +386,10 @@ def fetch_url(url: str, max_chars: int = PART_CHARS, *, part: int = 1, getter: C
     try:
         at, text = _pages.get(u, (0.0, ""))
         if part <= 1 or time.time() - at > 600:
-            text = extract_page_text(getter(u), max_chars=2_000_000)
+            try:
+                text = extract_page_text(getter(u), max_chars=2_000_000)
+            except _Pdf as e:
+                text = pdf.read(e.args[0], limit=2_000_000, go_on="，后面的没有读")[0]
             for old in [k for k, (t, _) in _pages.items() if time.time() - t > 600]:
                 _pages.pop(old, None)
             _pages[u] = (time.time(), text)
@@ -390,5 +400,7 @@ def fetch_url(url: str, max_chars: int = PART_CHARS, *, part: int = 1, getter: C
         text = text[(part - 1) * max_chars:part * max_chars]
         more = f"\n…（第 {part} 部分，共 {parts} 部分；接着读用 part={part + 1}）" if part < parts else ""
         return {"ok": True, "text": text, "message": text + more if text else "（页面内容为空）"}
+    except pdf.Unreadable as e:
+        return {"ok": False, "text": "", "message": f"这是个 PDF 文件，{e}。"}
     except Exception as e:
         return {"ok": False, "text": "", "message": f"抓取网页失败：{e}"}

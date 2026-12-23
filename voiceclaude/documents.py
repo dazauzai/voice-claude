@@ -1,5 +1,6 @@
-"""Word, Excel, PowerPoint for every engine: what is in one, a new one, changes to one. (office.py reads them, office_make.py
-and office_slides.py make them, office_edit.py changes them; nothing here needs Office or WPS on the computer.)"""
+"""Word, Excel, PowerPoint and PDF for every engine: what is in one, a new one, changes to one. (office.py and pdf.py read
+them, office_make.py and office_slides.py make them, office_edit.py changes them; nothing here needs Office or WPS on the
+computer.)"""
 from __future__ import annotations
 
 import functools
@@ -10,10 +11,10 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from . import native_files, office, office_edit, office_make, office_slides
+from . import native_files, office, office_edit, office_make, office_slides, pdf
 
-NAMES = {"docx": "Word", "xlsx": "Excel", "pptx": "PPT"}
-SUFFIXES = office.TYPES | set(office.OLD_TYPES)
+NAMES = {"docx": "Word", "xlsx": "Excel", "pptx": "PPT", "pdf": "PDF"}
+SUFFIXES = office.TYPES | set(office.OLD_TYPES) | {".pdf"}
 MAKES = {".docx", ".xlsx", ".pptx"}
 Unreadable = office.Unreadable
 # what each kind calls itself inside
@@ -22,10 +23,10 @@ _CALLED = {".docx": "wordprocessingml.document", ".dotx": "wordprocessingml.temp
 
 
 def kind(path: Path) -> str:
-    """"docx" / "xlsx" / "pptx"; "old" and "locked" for ones that cannot be read; "" for any other file. By what is in
-    it: an .xls from a website is often a web page."""
+    """"docx" / "xlsx" / "pptx" / "pdf"; "old" and "locked" for ones that cannot be read; "" for any other file. By what
+    is in it: an .xls from a website is often a web page."""
     try:
-        what = office.kind(path)
+        what = office.kind(path) or ("pdf" if pdf.is_pdf(path) else "")
     except OSError:
         return ""
     ours = Path(path).suffix.lower() in SUFFIXES
@@ -33,7 +34,7 @@ def kind(path: Path) -> str:
 
 
 def text(path: Path) -> str:
-    """What is in it, as Markdown. Unreadable: with the reason."""
+    """What is in it, as Markdown (a PDF: see pdf.read). Unreadable: with the reason."""
     st = os.stat(path)
     return _text(str(path), st.st_mtime_ns, st.st_size)
 
@@ -92,6 +93,8 @@ def _as_named(path: Path, data: bytes) -> bytes:
 
 def edited(path: Path, raw: bytes, args: dict[str, Any]) -> bytes:
     """A Word or PowerPoint file with old_text replaced by new_text. ValueError: why not."""
+    if pdf.is_pdf(raw):
+        raise ValueError("PDF 改不了。请用户给原来的 Word 文件，或者读出来重新做一份 Word。")
     if office.kind(raw) == "xlsx":
         raise ValueError("Excel 的格子用 edit_sheet 改。")
     return _as_named(path, office_edit.edit_words(raw, str(args.get("old_text") or ""), str(args.get("new_text") or ""),

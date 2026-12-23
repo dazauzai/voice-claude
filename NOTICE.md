@@ -26,6 +26,14 @@ voice-claude 是独立的开源项目，与 Anthropic、OpenAI 没有关联，�
 
 中文手写字体 Xiaolai（13 MB）不在仓库里：没有它，白板上的中文用系统字体显示。
 
+## 读 PDF（随仓库分发，在 `voiceclaude/vendor/`）
+
+| 包 | 用途 | 许可证 |
+|---|---|---|
+| [pypdf](https://github.com/py-pdf/pypdf) 6.14.2 | 把 PDF 里的字读出来。原样放进来，没有改动 | BSD-3-Clause（`voiceclaude/vendor/pypdf/LICENSE`） |
+
+扫描件和图片里的字由 Windows 自带的文字识别认出来，不带任何模型。
+
 ## 形象与生图脚本
 
 | 内容 | 来源 | 许可证 |

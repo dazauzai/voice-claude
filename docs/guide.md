@@ -111,17 +111,17 @@
 - **粘贴**：Ctrl+V。剪贴板里是截图（比如 Win+Shift+S 之后）时，先存成 `~/.voice-claude/clips/` 里的一个 PNG 再附上；是文字就照常粘进输入框。
 - **口头**："看我剪贴板"。
 
-DeepSeek 的 `deepseek-v4-pro` 只看文字；要看图用 `deepseek-flash`。
+DeepSeek 的 `deepseek-v4-pro` 只看文字：给它图片，它拿到的是电脑认出来的字；要看样子用 `deepseek-flash`。
 
-## Word、Excel、PPT
+## Word、Excel、PPT、PDF
 
 不用装 Office 或 WPS，哪一家模型都能用：
 
-- **看**："这份合同讲了什么""表里哪个月最高"。认 .docx、.xlsx、.pptx；老格式（.doc、.xls、.ppt）和加了密码的，先在 Word 或 WPS 里另存一份。
+- **看**："这份合同讲了什么""表里哪个月最高"。认 .docx、.xlsx、.pptx、.pdf；扫描的 PDF 用 Windows 自带的文字识别认字，数字要核对；老格式（.doc、.xls、.ppt）和加了密码的，先在 Word 或 WPS 里另存一份。
 - **做**："写个放假通知，存成 Word""把这些数做成表格，加一行合计""用这篇文章做个 PPT，要红色的"。做出来的是普通文件，打开就能接着改。PPT 有封面、章节页、要点、表格、图片和讲稿，颜色有蓝、红、绿、紫、橙、灰。
 - **改**："把租金改成 3500""把 B3 改成 1200"。只动说到的地方，字体、格式、公式都留着。说"用修订标出来"，就能在 Word 里逐条接受或拒绝。
 
-改之前先问，改错了一样能[改回去](#文件改动和撤回)。图表、合并单元格、公文红头做不出来；有模板的，让它在模板的副本上填。
+改之前先问，改错了一样能[改回去](#文件改动和撤回)。PDF 只能看；"转成 PDF"要电脑上装了 Word 或 WPS。图表、合并单元格、公文红头做不出来；有模板的，让它在模板的副本上填。
 
 ## 用量
 
@@ -392,6 +392,8 @@ voiceclaude/
     engine_native.py           DeepSeek、Kimi、OpenAI key：自己的引擎（对话、上下文）
     native_tools.py            自己的引擎带的工具（文件、命令、上网）
     documents.py / office*.py  读、做、改 Word、Excel、PPT
+    pdf.py / ocr.ps1           读 PDF / 认出扫描件和图片里的字（Windows 自带的）
+    vendor/                    pypdf，原样
     claude.py / engine_codex.py  Claude Code / Codex
     mcp_client.py              自己的引擎用来接工具服务器
     session_store.py           每个对话的记录、文件改动和改回去

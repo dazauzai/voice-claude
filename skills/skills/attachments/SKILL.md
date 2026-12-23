@@ -5,7 +5,7 @@ description: 用户的话后面带着「附件（文件路径，用读文件的�
 
 # 附件：用户给你的文件和图
 
-用户把文件拖进窗口、Ctrl+V 粘进去、或说"看我剪贴板"，路径就跟着下一句话到你这里；只传路径，不复制。读就是用你读文件的工具（`read_file` 或 `Read`）：图片直接认 PNG/JPG；Word、Excel、PPT 见 office-files。
+用户把文件拖进窗口、Ctrl+V 粘进去、或说"看我剪贴板"，路径就跟着下一句话到你这里；只传路径，不复制。读就是用你读文件的工具（`read_file` 或 `Read`）：图片直接认 PNG/JPG；Word、Excel、PPT、PDF 见 office-files。
 
 | 用户说 / 你看到 | 你敲 |
 |---|---|

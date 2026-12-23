@@ -85,6 +85,19 @@ class WebSearchTests(unittest.TestCase):
         self.assertEqual([w for w in whole.split()], [f"{i:05d}" for i in range(5000)])
         self.assertFalse(web_search.fetch_url("https://example.com/long", part=9, getter=getter)["ok"])
 
+    def test_a_pdf_on_the_web_is_read_too(self):
+        from tests.test_pdf import lines, made
+
+        def getter(url):
+            raise web_search._Pdf(made(lines("Annual report"), lines("Income went up")))
+        r = web_search.fetch_url("https://example.com/report.pdf", getter=getter)
+        self.assertTrue(r["ok"])
+        self.assertIn("## 第 2 页\nIncome went up", r["text"])
+
+        def broken(url):
+            raise web_search._Pdf(b"%PDF-1.7 nothing")
+        self.assertIn("这是个 PDF 文件，坏了", web_search.fetch_url("https://example.com/broken.pdf", getter=broken)["message"])
+
     def test_fetch_url_strips_scripts_and_tags(self):
         html_doc = "<html><head><script>alert(1)</script><style>body{}</style></head><body><h1>标题</h1><p>正文内容。</p></body></html>"
         res = web_search.fetch_url("https://example.com/page", getter=lambda u: html_doc)

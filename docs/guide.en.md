@@ -63,9 +63,9 @@ It keeps the old contents of every file it changes (up to 20 MB). 改回文件 u
 
 "撤回上一句" goes back in the conversation: that sentence and its answer no longer count. If those turns changed files, it asks whether to put them back too.
 
-## Word, Excel, PowerPoint
+## Word, Excel, PowerPoint, PDF
 
-No Office needed, and it works whichever model answers. It reads .docx, .xlsx and .pptx (save older or password-protected files in the new format first); writes new ones from what you say ("写个放假通知，存成 Word", "用这篇文章做个 PPT"): ordinary files you can go on editing, slides with a cover, parts, points, tables, pictures and speaker notes, in six colours; and changes existing ones in place ("把租金改成 3500", "把 B3 改成 1200"), leaving fonts, layout and formulas alone, in Word as tracked changes if you like. Changing a file is asked first and can be put back. It does not make charts, merged cells or official letterheads: give it a template and it fills in a copy.
+No Office needed, and it works whichever model answers. It reads .docx, .xlsx and .pptx (save older or password-protected files in the new format first), and PDF, where scanned pages go through the text recognition of Windows, so check the numbers; writes new ones from what you say ("写个放假通知，存成 Word", "用这篇文章做个 PPT"): ordinary files you can go on editing, slides with a cover, parts, points, tables, pictures and speaker notes, in six colours; and changes existing ones in place ("把租金改成 3500", "把 B3 改成 1200"), leaving fonts, layout and formulas alone, in Word as tracked changes if you like. Changing a file is asked first and can be put back. It does not make charts, merged cells or official letterheads: give it a template and it fills in a copy. "转成 PDF" needs Word or WPS on the computer.
 
 ## The small window
 

@@ -404,10 +404,10 @@ def web_fetch(url: str, part: int = 1) -> str:
 
 
 @server.tool()
-def read_document(path: str, start_line: int = 0, end_line: int = 0) -> str:
-    """读 Word、Excel、PPT 文件（.docx、.xlsx、.pptx），转成 Markdown 文字给你。这几种文件用它读，别的文件用你自己的工具。
-    长的一次给不完，会说接着读用哪个 start_line。"""
-    return call("read_document", path=path, start_line=start_line, end_line=end_line)
+def read_document(path: str, start_line: int = 0, end_line: int = 0, pages: str = "") -> str:
+    """读 Word、Excel、PPT、PDF 文件（.docx、.xlsx、.pptx、.pdf），转成 Markdown 文字给你，扫描的 PDF 也能认出字。这几种文件用它读，
+    别的文件用你自己的工具。长的一次给不完，会说接着读用哪个 start_line；PDF 用 pages 说看第几页，例如 "3" 或 "5-12"。"""
+    return call("read_document", path=path, start_line=start_line, end_line=end_line, pages=pages)
 
 
 @server.tool()
