@@ -13,7 +13,7 @@ import logging
 import sys
 from urllib.parse import urlencode
 
-from . import daemon, standby, testing
+from . import daemon, standby, testing, webwindow
 
 log = logging.getLogger(__name__)
 
@@ -161,7 +161,7 @@ def main() -> None:
     window = webview.create_window(title(args.name), page_url(info, args.project, args.name), width=1100, height=760,
                                    min_size=(600, 400))
     _watch_service(info, window)
-    webview.start()
+    webwindow.start(webview, window)
 
 
 if __name__ == "__main__":

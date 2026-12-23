@@ -19,7 +19,7 @@ import numpy as np
 import sherpa_onnx
 
 from .audio import TTS_RATE, Player, awake_clock
-from .config import TTS_DIR
+from .config import TTS_DIR, model_path
 
 ONLINE_TIMEOUT = 20.0  # seconds for one sentence; after that Kokoro reads it
 RATE_BACKOFF = (0.5, 1.0, 2.0)  # a rate-limited request is tried again after these waits, then Kokoro reads
@@ -287,15 +287,15 @@ log = logging.getLogger(__name__)
 
 
 def load_tts(num_threads: int = 4) -> sherpa_onnx.OfflineTts:
-    k = TTS_DIR
+    def at(*names: str) -> str:
+        return ",".join(model_path(TTS_DIR / n) for n in names)
     return sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(
         model=sherpa_onnx.OfflineTtsModelConfig(
             kokoro=sherpa_onnx.OfflineTtsKokoroModelConfig(
-                model=str(k / "model.onnx"), voices=str(k / "voices.bin"), tokens=str(k / "tokens.txt"),
-                lexicon=f"{k / 'lexicon-us-en.txt'},{k / 'lexicon-zh.txt'}",
-                data_dir=str(k / "espeak-ng-data"), dict_dir=str(k / "dict")),
+                model=at("model.onnx"), voices=at("voices.bin"), tokens=at("tokens.txt"),
+                lexicon=at("lexicon-us-en.txt", "lexicon-zh.txt"), data_dir=at("espeak-ng-data"), dict_dir=at("dict")),
             num_threads=num_threads),
-        rule_fsts=f"{k / 'phone-zh.fst'},{k / 'date-zh.fst'},{k / 'number-zh.fst'}",
+        rule_fsts=at("phone-zh.fst", "date-zh.fst", "number-zh.fst"),
         max_num_sentences=1))
 
 

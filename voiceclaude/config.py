@@ -6,6 +6,7 @@ carry anyone's personal settings or keys."""
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 import tomllib
@@ -34,6 +35,16 @@ def user_config_path() -> Path:
 ASR_DIR = MODELS / "sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17"
 VAD_MODEL = MODELS / "silero_vad.onnx"
 TTS_DIR = MODELS / "kokoro-multi-lang-v1_1"
+
+
+def model_path(p: Path) -> str:
+    """A model file as the speech libraries can open it. espeak-ng (in the Kokoro voice) reads a path in the ANSI code
+    page and ends the whole process, without a word, when nothing is there: C:\\Users\\张三\\… . Then the path from the
+    program's folder, where the program runs anyway."""
+    if str(p).isascii():
+        return str(p)
+    os.chdir(ROOT)
+    return os.path.relpath(p, ROOT)
 
 # Every action that may need the user's spoken permission, with the words used when talking about it.
 PERMISSION_LABELS = {

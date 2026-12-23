@@ -43,7 +43,9 @@ class FakeClient:
         self.connected = False
 
 
-class SettingsTests(unittest.TestCase):
+class SettingsWindow(unittest.TestCase):
+    """The hidden window, for the classes below (no tests of its own: a subclass would run them again)."""
+
     def setUp(self):
         self.patches = [mock.patch.object(config, "save", lambda *a, **k: None),
                         mock.patch.object(config, "load", lambda *a, **k: self.cfg),
@@ -84,6 +86,25 @@ class SettingsTests(unittest.TestCase):
                 return
         self.app.root.update()
 
+    def ready_with(self, client, lines=None):
+        a = self.app
+        a.client = client
+        a.ready = True
+        a._lines_snapshot = (lines or {}, "p-1", "Atlas")
+        closed = []
+        a.quit = lambda: (closed.append(True), setattr(a, "_closing", True))
+        return closed
+
+    def wait(self, pred, timeout=15.0):
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < timeout:
+            if pred():
+                return True
+            time.sleep(0.01)
+        return False
+
+
+class SettingsTests(SettingsWindow):
     # ---------- pages ----------
     def test_navigation_and_back(self):
         a = self.app
@@ -240,23 +261,6 @@ class SettingsTests(unittest.TestCase):
         self.assertEqual((a.page, a.access_return), ("access", "settings"))
 
     # ---------- 退出 voice-claude ----------
-    def ready_with(self, client, lines=None):
-        a = self.app
-        a.client = client
-        a.ready = True
-        a._lines_snapshot = (lines or {}, "p-1", "Atlas")
-        closed = []
-        a.quit = lambda: (closed.append(True), setattr(a, "_closing", True))
-        return closed
-
-    def wait(self, pred, timeout=15.0):
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < timeout:
-            if pred():
-                return True
-            time.sleep(0.01)
-        return False
-
     def test_quit_asks_when_a_line_is_answering(self):
         client = FakeClient()
         closed = self.ready_with(client, {"p-1": {"line": "p-1", "name": "Atlas", "state": "working"}})
@@ -343,7 +347,7 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class PersonaTests(SettingsTests):
+class PersonaTests(SettingsWindow):
     def test_apply_persona_sets_engine_voice_and_speed(self):
         probe = mock.Mock(probe=lambda speed: "")
         self.app.client = mock.Mock()
@@ -374,7 +378,7 @@ class PersonaTests(SettingsTests):
         self.assertIn("人设 睦", self.app.client.reply.call_args[0][1]["message"])
 
 
-class EngineProbeTests(SettingsTests):
+class EngineProbeTests(SettingsWindow):
     """Switching to an online reading engine tries one short sentence first: a dead engine (no balance, bad key,
     no network) is not reported as switched to."""
 

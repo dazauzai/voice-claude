@@ -1,7 +1,9 @@
+import os
 import tempfile
 import tomllib
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from voiceclaude import config
 
@@ -163,6 +165,31 @@ class SaveTests(unittest.TestCase):
     def test_quotes_in_value(self):
         config.save("audio", "microphone", 'Mic "A" \\ B', self.path)
         self.assertEqual(self.parsed()["audio"]["microphone"], 'Mic "A" \\ B')
+
+
+class ModelPathTests(unittest.TestCase):
+    """espeak-ng ends the process when it cannot read the path it is given, and it reads it in the ANSI code page."""
+
+    def setUp(self):
+        self.addCleanup(os.chdir, os.getcwd())
+
+    def test_a_plain_path_is_given_whole(self):
+        here = os.getcwd()
+        with mock.patch.object(config, "ROOT", Path(r"D:\voice-claude")):
+            self.assertEqual(config.model_path(Path(r"D:\voice-claude\models\x.onnx")), r"D:\voice-claude\models\x.onnx")
+        self.assertEqual(os.getcwd(), here)
+
+    def test_a_folder_with_chinese_characters_is_read_from_the_program_folder(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "用户 张三" / "voice-claude"
+            data = root / "models" / "kokoro" / "espeak-ng-data"
+            data.mkdir(parents=True)
+            with mock.patch.object(config, "ROOT", root):
+                p = config.model_path(data)
+            self.assertTrue(p.isascii(), p)
+            self.assertTrue(os.path.isdir(p), p)
+            self.assertTrue(os.path.samefile(p, data))
+            os.chdir(Path(tmp).anchor)
 
 
 if __name__ == "__main__":

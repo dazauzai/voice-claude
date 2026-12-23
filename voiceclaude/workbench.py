@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, access, attachments, audio, board_window, config, personas, standby, testing, \
-    text as textmod, tts, update, usage_view, voices, web_search
+    text as textmod, tts, update, usage_view, voices, web_search, webwindow
 from .app_attachments import AttachmentsMixin
 from .app_quit import APPROVING, BUSY, IDLE, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin
 from .app_requests import RequestsMixin
@@ -1039,12 +1039,13 @@ class WorkbenchApp:
         threading.Thread(target=srv.serve_forever, daemon=True, name="wb-http").start()
         ctrl.start()
         win = webview.create_window("voice-claude", f"http://127.0.0.1:{srv.server_address[1]}/?token={ctrl.token}",
-                                    width=1160, height=780, min_size=(720, 520), text_select=True)
+                                    width=1160, height=780, min_size=(720, 520), text_select=True,
+                                    background_color=webwindow.background(self.cfg.theme))
         ctrl.window = win
         win.events.closing += lambda: ctrl.request_close()  # False keeps it open
         win.events.loaded += lambda: self._accept_drops(win)
         try:
-            webview.start(gui="edgechromium", icon=str(ICON))
+            webwindow.start(webview, win, gui="edgechromium", icon=str(ICON))
         finally:
             ctrl.quit()
             srv.shutdown()
