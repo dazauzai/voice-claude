@@ -24,7 +24,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, ok_use_mcp, risk, session_store, testing, web_search
+from . import access, ok_use_mcp, risk, self_dev, session_store, testing, web_search
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -192,6 +192,56 @@ def _builtin_tool_schemas() -> list[dict[str, Any]]:
                         "turn_id": {"type": "string", "description": "可选：指定轮次 id；留空回滚最近一次有改动的轮次"},
                     },
                 },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "self_dev_start",
+                "description": "启动安全自我修改会话：创建隔离 git worktree（不动当前运行中的程序），返回工作区路径供你修改 voice-claude 自身源码。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"goal": {"type": "string", "description": "本次自我修改的目标描述"}},
+                    "required": ["goal"],
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "self_dev_diff",
+                "description": "查看自我修改隔离工作区的改动文件与 diff。",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "self_dev_verify",
+                "description": "在隔离工作区执行自我修改强制验收（py_compile 语法检查 + 核心单元测试 + 安全保护区检查）。",
+                "parameters": {"type": "object", "properties": {}},
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "self_dev_apply",
+                "description": "将验收通过的自我修改应用到主仓库并交由看门狗重启（15 秒启动失败自动回滚）。会先请求用户确认。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "commit_message": {"type": "string", "description": "提交说明（可选）"},
+                        "restart": {"type": "boolean", "description": "是否立刻由看门狗重启生效（默认 true）"},
+                    },
+                },
+            },
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "self_dev_rollback",
+                "description": "手动退回到上一次自我修改前的安全版本（会先请求用户确认）。",
+                "parameters": {"type": "object", "properties": {}},
             },
         },
     ]
@@ -624,6 +674,40 @@ class NativeSession:
 
             if name == "rollback_changes":
                 res = self.store.rollback_turn(str(args.get("turn_id") or "") or None)
+                return bool(res.get("ok")), str(res.get("message") or "")
+
+            if name == "self_dev_start":
+                res = self_dev.start(str(args.get("goal") or "self-update"))
+                return bool(res.get("ok")), str(res.get("message") or "")
+
+            if name == "self_dev_diff":
+                res = self_dev.diff()
+                return bool(res.get("ok")), str(res.get("message") or "")
+
+            if name == "self_dev_verify":
+                res = self_dev.verify()
+                return bool(res.get("ok")), str(res.get("message") or "")
+
+            if name == "self_dev_apply":
+                preview = self_dev.diff(max_chars=1000)
+                if not preview.get("ok"):
+                    return False, str(preview.get("message") or "")
+                if preview.get("protected"):
+                    return False, f"拒绝自动应用：触及受保护内核文件 {', '.join(preview['protected'])}。"
+                files = preview.get("files") or []
+                ok, why = self.ask("self_dev_apply", f"自我修改已通过验收（改动 {len(files)} 个文件），要应用并重启吗？",
+                                   preview.get("message", "")[:600], {"kind": "self_dev"})
+                if not ok:
+                    return False, why or "用户拒绝应用自我修改。"
+                res = self_dev.apply(commit_message=str(args.get("commit_message") or ""),
+                                     launch_watchdog=bool(args.get("restart", True)))
+                return bool(res.get("ok")), str(res.get("message") or "")
+
+            if name == "self_dev_rollback":
+                ok, why = self.ask("self_dev_apply", "要把程序退回到上一次自我修改前的安全版本吗？", "", {"kind": "self_dev"})
+                if not ok:
+                    return False, why or "用户取消回滚。"
+                res = self_dev.rollback()
                 return bool(res.get("ok")), str(res.get("message") or "")
 
             if name.startswith("ok_use__"):

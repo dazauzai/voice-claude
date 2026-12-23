@@ -13,7 +13,7 @@ from tkinter import ttk
 
 import numpy as np
 
-from . import attachments, audio, board_window, config, overlay as overlaymod, paths, standby, testing, tts, usage_view, wake, text as textmod
+from . import __version__, attachments, audio, board_window, config, overlay as overlaymod, paths, self_dev, standby, testing, tts, usage_view, wake, text as textmod
 ICON = config.ROOT / "voiceclaude" / "assets" / "voice-claude.ico"  # Cadence, the mascot (docs/mascot)
 from .app_quit import (APPROVING, BUSY, IDLE, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin, ask_ok, ask_standby,  # noqa: F401
                        standby_choice)
@@ -170,6 +170,15 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin, Attachme
                                                       self._on_send_now, delay_tap=True)
                     self.send_hotkey.start()
             self.ready = True
+            if not testing.under_test_runner():
+                try:
+                    self_dev.write_health_heartbeat(__version__)
+                    rb_msg = self_dev.consume_rollback_notice()
+                    if rb_msg:
+                        self._note(rb_msg)
+                        self.speaker.say(rb_msg)
+                except Exception:
+                    log.debug("self_dev startup heartbeat skipped", exc_info=True)
             self._status("空闲")
             self.ui_q.put(("devices", self.mic.name, self.player.name))
             self._note(f"· 麦克风：{self.mic.name}" + missing_note(self.mic.missing))

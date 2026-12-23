@@ -12,7 +12,7 @@ from mcp.server.mcpserver import MCPServer
 PORT = os.environ.get("VOICECLAUDE_PORT", "")
 LINE = os.environ.get("VOICECLAUDE_LINE", "")
 # how long a tool waits for the service: an update is asked out loud first (up to a minute), then downloads and copies
-TIMEOUTS = {"update": 330}
+TIMEOUTS = {"update": 330, "self_dev_verify": 240, "self_dev_apply": 180}
 server = MCPServer("voiceclaude", instructions="语音助手 voice-claude 自身的设置（字号、麦克风、扬声器、模型、权限）和后台任务。")
 
 
@@ -383,6 +383,36 @@ def session_diffs(limit: int = 5) -> str:
 def rollback_diffs(turn_id: str = "") -> str:
     """回滚当前线路最近一轮（或指定 turn_id）修改过的文件。会先向用户确认。"""
     return call("rollback_diffs", turn_id=turn_id)
+
+
+@server.tool()
+def self_dev_start(goal: str) -> str:
+    """开启安全的自我修改会话：创建隔离的 git worktree 和新分支（不直接改正在运行的代码），返回隔离工作区路径。"""
+    return call("self_dev_start", goal=goal)
+
+
+@server.tool()
+def self_dev_diff() -> str:
+    """查看自我修改隔离工作区里的全部改动文件与 unified diff（同时检查是否触及受保护内核文件）。"""
+    return call("self_dev_diff")
+
+
+@server.tool()
+def self_dev_verify() -> str:
+    """在自我修改隔离工作区里执行强制验收：全量 py_compile 语法检查 + 核心单元测试 + 保护区检查。验收通过后才能 apply。"""
+    return call("self_dev_verify")
+
+
+@server.tool()
+def self_dev_apply(commit_message: str = "", restart: bool = True) -> str:
+    """将已验收通过的自我修改合并生效，并由不可变看门狗脚本重启程序（15 秒内启动失败自动回滚到安全版本）。会先向用户口头/弹窗确认。"""
+    return call("self_dev_apply", commit_message=commit_message, restart=restart)
+
+
+@server.tool()
+def self_dev_rollback() -> str:
+    """将程序手动退回到上一次自我修改前的安全 Git 提交（会先向用户确认）。"""
+    return call("self_dev_rollback")
 
 
 if __name__ == "__main__":

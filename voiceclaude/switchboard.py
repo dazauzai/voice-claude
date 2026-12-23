@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access as accessmod, board, engine_native, gateway, managers, paths, personas, projects, prompts, records, relay, risk, testing, usage, web_search
+from . import access as accessmod, board, engine_native, gateway, managers, paths, personas, projects, prompts, records, relay, risk, self_dev, testing, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, Config, normalize_permission_value, save as config_save
@@ -1645,6 +1645,33 @@ class Switchboard:
                 return {"ok": False, "message": why}
             res = line.store.rollback_turn(tid, dry_run=False)
             return {"ok": bool(res.get("ok")), "message": str(res.get("message") or ""), **res}
+        if path == "self_dev_start":
+            return self_dev.start(str(data.get("goal") or "self-update"))
+        if path == "self_dev_diff":
+            return self_dev.diff()
+        if path == "self_dev_verify":
+            return self_dev.verify()
+        if path == "self_dev_apply":
+            preview = self_dev.diff(max_chars=1200)
+            if not preview.get("ok"):
+                return preview
+            if preview.get("protected"):
+                return {"ok": False, "message": f"拒绝自动应用：改动触及受保护内核文件 {', '.join(preview['protected'])}，请人工审查合并。"}
+            files = preview.get("files") or []
+            q = f"自我修改已通过验收，涉及 {len(files)} 个文件（{'、'.join(files[:3])}），要应用并交由看门狗重启吗？"
+            ok, why = self.gate(line_id, "self_dev_apply", q, preview.get("message", "")[:800])
+            if not ok:
+                return {"ok": False, "message": why}
+            restart = bool(data.get("restart", True))
+            res = self_dev.apply(commit_message=str(data.get("commit_message") or ""), launch_watchdog=restart)
+            if res.get("ok") and restart and self.shutdown_hook:
+                threading.Timer(0.6, self.shutdown_hook).start()
+            return res
+        if path == "self_dev_rollback":
+            ok, why = self.gate(line_id, "self_dev_apply", "要把程序退回到上一次自我修改前的安全版本吗？")
+            if not ok:
+                return {"ok": False, "message": why}
+            return self_dev.rollback()
         if path == "switch_line":
             return self._switch_line(line_id, str(data.get("to", "")).strip().lower())
         if path == "background":

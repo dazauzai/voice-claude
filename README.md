@@ -71,6 +71,7 @@
 - [白板](docs/guide.md#白板)：每个项目一块 Excalidraw 画布，鼠标、触屏、笔都能画。
 - **统一底座（v2 Harness）**：跨模型统一会话历史（`~/.voice-claude/sessions/`，切模型自动交接上下文）、点击工具行可展开完整入参/输出、文件写入/修改自动记录 unified diff 支持弹窗查看与一键回滚，并内置国内直连网页搜索（Bing 中国 / 百度 / 可选 Bocha）。
 - **ok-use 桌面与浏览器控制**：默认通过 [`ok-use`](https://github.com/ok-oldking/ok-use) MCP 替代传统截图点击（后台不抢键鼠、支持 UIA 控件树、Playwright 浏览器和 UAC），仅高危操作（删文件、运行系统命令、结束进程）弹窗/口头确认，常规操作自动执行。
+- **安全自我修改接口（`self_dev` + 看门狗）**：直接让它修改自身功能时，自动在隔离 `git worktree` 中修改并强制跑 `py_compile` + 单元测试验收，确认后由不可变看门狗 `scripts/watchdog.py` 重启（15 秒未报健康心跳自动回滚到安全版本）；受保护内核文件（风险门、密钥、看门狗）禁止静默自改。
 - [值守和唤醒词](docs/guide.md#怎么用)：双击 `standby.bat`，说"hi chat"就打开窗口开始听。
 - [记录](docs/guide.md#窗口)：每个项目一份，一个话题告一段落时记下做了什么、为什么、结果如何。
 - [人设](docs/guide.md#人设)：名字 + 声音 + 说话风格，说"换成某某人设"就切；程序不预置，线路带你建。
