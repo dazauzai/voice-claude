@@ -1,8 +1,11 @@
 """Where voice-claude keeps its own data: ~/.voice-claude/ (never inside the repo)."""
 from __future__ import annotations
 
+import ctypes
+import functools
 import os
 import tempfile
+import uuid
 from pathlib import Path
 
 from . import testing
@@ -35,12 +38,29 @@ LAUNCH_ENV_FILE = HOME_DIR / "launch-env.json"  # VOICECLAUDE_* for the Task Sch
 TASK_XML_FILE = HOME_DIR / "daemon-task.xml"  # the scheduled task's definition (no time limit, no battery rules)
 GATEWAY_CONFIG = HOME_DIR / "gateway.yaml"  # the LiteLLM translation gateway's config (names no key)
 GATEWAY_LOG = HOME_DIR / "gateway.log"
+OUTPUTS_DIR = HOME_DIR / "outputs"  # the whole of a long command's output, the last ones (native_tools.py)
 CLIPS_DIR = HOME_DIR / "clips"  # pictures pasted from the clipboard, one PNG each, so they have a path to Read (attachments.py)
 REPO_DIR = Path(__file__).resolve().parent.parent
 REPO_CONFIG = REPO_DIR / "config.toml"
 EXAMPLE_CONFIG = REPO_DIR / "config.example.toml"
 LAUNCHER_PYTHON = REPO_DIR / "python" / "pythonw.exe"  # present only in a copy the launcher (voice-claude.exe) installed
 CLAUDE_PROJECTS_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")) / "projects"
+
+
+@functools.lru_cache(maxsize=1)
+def known_folders() -> dict[str, Path]:
+    """桌面, 文档, 下载, where Windows has them: OneDrive or the user may have moved them."""
+    out = {}
+    for name, guid, plain in (("桌面", "B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "Desktop"), ("文档", "FDD39AD0-238F-46AF-ADB4-6C85480369C7", "Documents"),
+                              ("下载", "374DE290-123F-4565-9164-39C4925E467B", "Downloads")):
+        found = ""
+        if os.name == "nt":
+            got = ctypes.c_wchar_p()
+            if ctypes.windll.shell32.SHGetKnownFolderPath(uuid.UUID(guid).bytes_le, 0, None, ctypes.byref(got)) == 0:
+                found = got.value or ""
+            ctypes.windll.ole32.CoTaskMemFree(got)
+        out[name] = Path(found) if found else Path.home() / plain
+    return out
 
 
 def repair_hint() -> str:

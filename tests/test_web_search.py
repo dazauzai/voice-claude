@@ -69,6 +69,22 @@ class WebSearchTests(unittest.TestCase):
         self.assertEqual(res["source"], "bocha")
         self.assertEqual(res["results"][0]["title"], "Bocha Hit")
 
+    def test_a_long_page_comes_in_parts(self):
+        asked = []
+        page = "<html><body>" + "".join(f"<p>{i:05d}</p>" for i in range(5000)) + "</body></html>"
+
+        def getter(u):
+            asked.append(u)
+            return page
+        one = web_search.fetch_url("https://example.com/long", getter=getter)
+        two = web_search.fetch_url("https://example.com/long", part=2, getter=getter)
+        self.assertEqual(len(asked), 1)  # the second part is of the same page
+        self.assertIn("接着读用 part=2", one["message"])
+        whole = "".join(web_search.fetch_url("https://example.com/long", part=n, getter=getter)["text"] for n in range(1, 4))
+        self.assertTrue(whole.startswith(one["text"] + two["text"]))
+        self.assertEqual([w for w in whole.split()], [f"{i:05d}" for i in range(5000)])
+        self.assertFalse(web_search.fetch_url("https://example.com/long", part=9, getter=getter)["ok"])
+
     def test_fetch_url_strips_scripts_and_tags(self):
         html_doc = "<html><head><script>alert(1)</script><style>body{}</style></head><body><h1>标题</h1><p>正文内容。</p></body></html>"
         res = web_search.fetch_url("https://example.com/page", getter=lambda u: html_doc)

@@ -155,7 +155,7 @@ class AttachmentsMixin:
             pics = [f for f in files if os.path.splitext(f)[1].lower() in attachments.IMAGE_SUFFIXES]
             what = "一张图，存成了" if len(files) == 1 and pics and files[0].startswith(str(attachments.clips_dir())) \
                 else f"{len(files)} 个文件："
-            return {"ok": True, "message": f"剪贴板里是{what}\n" + "\n".join(files) + "\n用 Read 读。", "files": files}
+            return {"ok": True, "message": f"剪贴板里是{what}\n" + "\n".join(files) + "\n用读文件的工具打开。", "files": files}
         if text:
             shown = text if len(text) <= 4000 else text[:4000] + f"…（共 {len(text)} 字）"
             return {"ok": True, "message": "剪贴板里是文字：\n" + shown, "text": text}

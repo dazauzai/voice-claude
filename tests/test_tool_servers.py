@@ -5,7 +5,7 @@ from unittest import mock
 from voiceclaude import manager_server, mcp_server
 from voiceclaude.control import ControlServer
 
-SAMPLE = {"string": "x", "integer": 12, "number": 1.0, "boolean": True, "array": ["a"]}
+SAMPLE = {"string": "x", "integer": 12, "number": 1.0, "boolean": True, "array": ["a"], "object": {"B3": "1"}}
 
 
 class ToolArgumentsTests(unittest.TestCase):

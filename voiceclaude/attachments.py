@@ -17,7 +17,8 @@ from . import paths
 
 log = logging.getLogger("voiceclaude.app")
 
-HEADER = "附件（文件路径，用 Read 读）："
+HEADER = "附件（文件路径，用读文件的工具打开）："
+OLD_HEADERS = ("附件（文件路径，用 Read 读）：",)  # in conversations kept from before
 MAX_FILES = 8
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
 
@@ -34,8 +35,11 @@ def with_attachments(text: str, files: list[str]) -> str:
 
 def split(text: str) -> tuple[str, list[str]]:
     """(what you said, the files) of a message made by with_attachments."""
-    said, sep, rest = text.rpartition("\n" + HEADER + "\n")
-    return (said, rest.split("\n")) if sep else (text, [])
+    for header in (HEADER, *OLD_HEADERS):
+        said, sep, rest = text.rpartition("\n" + header + "\n")
+        if sep:
+            return said, rest.split("\n")
+    return text, []
 
 
 def describe(files: list[str]) -> str:

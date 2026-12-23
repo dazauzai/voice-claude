@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access as accessmod, attachments, board, engine_native, files, gateway, managers, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, usage, web_search
+from . import access as accessmod, attachments, board, engine_native, files, gateway, managers, native_tools, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, Config, normalize_permission_value, save as config_save
@@ -997,7 +997,7 @@ class Switchboard:
     def board_message(snap: dict) -> str:
         texts = snap.get("texts") or []
         listed = "".join(f"\n{i}. {t}" for i, t in enumerate(texts, 1)) or "\n（白板上没有文字）"
-        return (f"白板截图在 {snap['png']}（用 Read 打开看图；文字另存在 {snap['txt']}）。"
+        return (f"白板截图在 {snap['png']}（用读文件的工具打开看图；文字另存在 {snap['txt']}）。"
                 f"白板上的文字，按位置从上到下，原文：{listed}")
 
     def board_of(self, line_id: str) -> dict:
@@ -1274,6 +1274,9 @@ class Switchboard:
             return self._rewind_no("找不到撤回的位置（这几轮的记录不全），没有撤回。")
         # ---- files ----
         restored, note, said = 0, "", ""
+        ids = [e["turn"] for e in dropped]
+        docs = line.store.rollback(ids, dry_run=True)  # what voice-claude's own tools changed (Word, Excel, PPT)
+        docs_yes = None  # not asked about yet
         ours = {self._norm_path(line, f) for e in dropped for f in e["files"]}
         created = {self._norm_path(line, f) for e in dropped for f in e.get("created", ())}
         written = {}  # how each file looked after the last dropped turn that wrote it
@@ -1296,10 +1299,13 @@ class Switchboard:
                 edited = [f for f in changed if written.get(f) and file_hash(f) not in (None, written[f])]
                 show = lambda fs: [shown.get(f, f) for f in fs]  # noqa: E731
                 answer = self.ask_frontend(line.id, "rewind_files",
-                                           self._files_question(show(changed), show(outside), show(deleted), show(edited)),
-                                           "\n".join(shown.get(f, f) + ("（会被删掉）" if f in deleted else "")
-                                                     + ("（之后又被改过）" if f in edited else "")
-                                                     + ("（不只是这几轮改的）" if f in outside else "") for f in changed))
+                                           self._files_question(show(changed) + docs["restored"] + docs["deleted"], show(outside),
+                                                                show(deleted) + docs["deleted"], show(edited)),
+                                           "\n".join([shown.get(f, f) + ("（会被删掉）" if f in deleted else "")
+                                                      + ("（之后又被改过）" if f in edited else "")
+                                                      + ("（不只是这几轮改的）" if f in outside else "") for f in changed]
+                                                     + self._docs_listed(docs)))
+                docs_yes = answer is True
                 if line.in_turn:  # it started answering while the question was up
                     return self._rewind_no("正在回答，先打断再撤回。")
                 if answer is True:
@@ -1322,6 +1328,21 @@ class Switchboard:
                     note = "文件保持现在的样子。"
         elif ours:
             note = "文件没法改回去（这一句的记录不全）。"
+        if docs["ok"]:
+            if docs_yes is None:
+                docs_yes = self.ask_frontend(line.id, "rewind_files", self._files_question(docs["restored"] + docs["deleted"], [], docs["deleted"]),
+                                             "\n".join(self._docs_listed(docs))) is True
+                if line.in_turn:
+                    return self._rewind_no("正在回答，先打断再撤回。", restored)
+            back = line.store.rollback(ids) if docs_yes else {"restored": [], "deleted": []}
+            back = back["restored"] + back["deleted"]
+            if back:
+                restored, said = restored + len(back), "、".join(x for x in (said, self._names(back)) if x)
+                note = f"{self._names(back)}已改回去。" + note
+            elif not note:
+                note = "文件保持现在的样子。"
+        if docs["changed"]:
+            note += f"{self._names(docs['changed'])}之后又被改过，保持现在的样子。"
         # ---- the conversation ----
         try:
             if keep is None:
@@ -1436,6 +1457,10 @@ class Switchboard:
     def _names(files: list[str]) -> str:
         """One or two files by name, more as a count."""
         return "、".join(Path(f).name for f in files) if 0 < len(files) <= 2 else (f"{len(files)} 个文件" if files else "")
+
+    @staticmethod
+    def _docs_listed(docs: dict) -> list[str]:
+        return docs["restored"] + [f + "（会被删掉）" for f in docs["deleted"]] + [f + "（之后又被改过，不动）" for f in docs["changed"]]
 
     def _files_question(self, changed: list[str], outside: list[str], deleted: list[str] = (), edited: list[str] = ()) -> str:
         """Short enough for the card: what changes, and what the restore also does that the user may not expect."""
@@ -1981,8 +2006,10 @@ class Switchboard:
         if path == "set_search":
             return self.set_search_provider(str(data.get("provider", "")))
         if path == "web_fetch":
-            res = web_search.fetch_url(str(data.get("url", "")))
+            res = web_search.fetch_url(str(data.get("url", "")), part=int(data.get("part") or 1))
             return {"ok": bool(res.get("ok")), "message": str(res.get("message") or "")}
+        if path in native_tools.OF_THE_SERVER:
+            return self._document_tool(line_id, path, data)
         if path == "session_diffs":
             line = self.lines.get(line_id)
             if line is None:
@@ -2039,6 +2066,19 @@ class Switchboard:
         if path == "usage_status":
             return {"ok": True, "message": self.phrase("usage_status")["spoken"]}
         return {"ok": False, "message": f"不认识的操作 {path}"}
+
+    def _document_tool(self, line_id: str, name: str, data: dict) -> dict:
+        """Word, Excel and PowerPoint for Claude Code and Codex: the native engine's own tools, with the same question
+        before a change and the same way back."""
+        line = self.lines.get(line_id)
+        if line is None:
+            return {"ok": False, "message": "找不到当前线路"}
+        if line.tool_job is None or line.tool_job.id != line.store_turn:
+            line.tool_job = native_tools.Job(line.store_turn)
+        box = native_tools.Toolbox(line.cwd, lambda *a: self.gate(line_id, *a), line.store,
+                                   lambda job, kind, d: line.on_event(line_id, kind, d), lambda: False, self.cfg)
+        ok, message = box.run_for_server(line.tool_job, name, data)
+        return {"ok": ok, "message": message}
 
     UPDATE_QUESTIONS = {
         "now": "要更新 voice-claude 吗？只换程序文件，模型和设置不动，之后要重启。",

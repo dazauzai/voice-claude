@@ -71,6 +71,7 @@ Everything else can be said any way you like; the model uses its tools for it: "
 
 More, with the details in the [manual](docs/guide.en.md):
 
+- [Word, Excel, PowerPoint](docs/guide.en.md#word-excel-powerpoint): reads, writes and edits them in place, without Office installed.
 - [The web](docs/guide.en.md#the-web): search and page reading through Bing China and Baidu, nothing to set up.
 - [The desktop](docs/guide.en.md#desktop-control): with [ok-use](https://github.com/ok-oldking/ok-use) installed it works windows and the browser in the background, leaving your mouse and keyboard alone.
 - [Reading aloud](docs/guide.en.md#reading-aloud): the local voice by default; for natural prosody switch to MiniMax, OpenAI or Fish Audio (a public voice library, searched by name). Switching tries one sentence first; when the online voice fails, the local one reads and the window says why.

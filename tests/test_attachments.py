@@ -14,6 +14,9 @@ class MessageTests(unittest.TestCase):
     def test_paths_follow_the_text_one_per_line(self):
         out = attachments.with_attachments("看看这张图", [r"C:\x\a.png", r"C:\x\b.md"])
         self.assertEqual(out, "看看这张图\n" + attachments.HEADER + "\nC:\\x\\a.png\nC:\\x\\b.md")
+        self.assertEqual(attachments.split(out), ("看看这张图", ["C:\\x\\a.png", "C:\\x\\b.md"]))
+        for old in attachments.OLD_HEADERS:  # what was said before the words changed
+            self.assertEqual(attachments.split(f"看\n{old}\nC:\\a.png"), ("看", ["C:\\a.png"]))
 
     def test_nothing_attached_leaves_the_text_alone(self):
         self.assertEqual(attachments.with_attachments("你好", []), "你好")

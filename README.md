@@ -71,6 +71,7 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 
 还有这些，细节都在[使用手册](docs/guide.md)：
 
+- [Word、Excel、PPT](docs/guide.md#wordexcelppt)：看合同、做表格、出 PPT、改一处不动别处，不用装 Office。
 - [上网](docs/guide.md#上网)：搜索和读网页都走国内能直连的 Bing 中国和百度，不用另外配置。
 - [操作桌面](docs/guide.md#桌面控制)：装了 [ok-use](https://github.com/ok-oldking/ok-use) 就在后台操作窗口和浏览器，不占你的鼠标键盘。
 - [朗读](docs/guide.md#朗读)：默认本机声音；要真人语调换 MiniMax、OpenAI 或 Fish Audio（公开音色库，报个名字就能搜）。切过去先试念一句，不能用就不换；读不出来时自动换回本机声音并说原因。

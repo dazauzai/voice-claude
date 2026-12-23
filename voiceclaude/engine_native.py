@@ -5,13 +5,12 @@ A turn is a loop: the model answers or asks for tools, the tools run here (files
 own tool servers and ok-use (mcp_client.py, the same ones Claude Code lines use), and the results go back until it
 answers. Changing a file, a risky command and anything ok-use calls high-risk goes through voice-claude's one spoken
 gate (`ask`). Every turn, tool call and file change is kept in the line's SessionStore, which is also what the engine
-starts from after a restart or a switch of models.
+starts from after a restart or a switch of models. The tools for files, commands and the web are native_tools.py's.
 
 Same surface as ClaudeSession and CodexSession: start / send / interrupt / close / kill / restart / rewind.
 """
 from __future__ import annotations
 
-import fnmatch
 import json
 import logging
 import os
@@ -19,7 +18,6 @@ import platform
 import queue
 import re
 import socket
-import subprocess
 import threading
 import time
 import urllib.error
@@ -29,15 +27,15 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, files, mcp_client, native_files, ok_use_mcp, risk, session_store, testing, web_search
+from . import access, mcp_client, native_files, native_tools, ok_use_mcp, session_store, testing
 from .config import Config
+from .native_tools import NO_EYES
 
 log = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 60
 MAX_CONTEXT_CHARS = 300_000  # all three vendors take 1M tokens or near it; shorter answers faster and costs less
 KEEP_AFTER_COMPACT = 0.6  # trimmed to this share, so the vendor's prompt cache is broken rarely and not on every turn
-MAX_TOOL_RESULT_CHARS = 30_000
 IMAGE_CHARS = 4_000  # what a picture counts for in those limits
 RETRY_STATUS = {0, 408, 409, 429, 500, 502, 503, 504, 529}
 RETRY_WAITS = (1.0, 3.0, 8.0)
@@ -107,41 +105,7 @@ def request_options(provider: str, model: str, effort: str, thinking: bool, cfg:
     return out
 
 
-# ---------- the built-in tools ----------
-
-def _tool(name: str, description: str, required: tuple = (), **props: tuple[str, str]) -> dict[str, Any]:
-    return {"type": "function", "function": {"name": name, "description": description, "parameters": {
-        "type": "object", "properties": {k: {"type": t, "description": d} for k, (t, d) in props.items()}, "required": list(required)}}}
-
-
-def _builtin_tool_schemas() -> list[dict[str, Any]]:
-    path = ("string", "文件路径：绝对路径，或相对于工作目录")
-    return [
-        _tool("read_file", "读一个文件。文本带行号返回；图片（png、jpg、gif、webp、bmp）直接给你看。行号和后面的冒号不是文件内容。", ("path",),
-              path=path, start_line=("integer", "从第几行开始，默认 1"), end_line=("integer", "到第几行，默认读到够长为止")),
-        _tool("edit_file", "改已有文件里的一段：把 old_text 换成 new_text，别处一个字不动。改已有文件优先用它。会先自动问用户，你不用先问；"
-              "用户不同意就不要再试。", ("path", "old_text", "new_text"),
-              path=path, old_text=("string", "要换掉的原文，和文件里一字不差，并且只出现一次（多带几行上下文）"),
-              new_text=("string", "换成的内容"), replace_all=("boolean", "把每一处都换掉，默认只换唯一的一处")),
-        _tool("write_file", "新建一个文件，或把整个文件重写。重写已有文件会先自动问用户。只改一部分用 edit_file。", ("path", "content"),
-              path=path, content=("string", "文件的完整内容")),
-        _tool("list_dir", "列出一个文件夹里的文件和子文件夹。", path=("string", "文件夹路径，默认工作目录")),
-        _tool("search_files", "在文件夹里（含子文件夹）找：给 pattern 就按内容找，返回 文件:行号: 内容；只给 glob 就按文件名找。",
-              pattern=("string", "要找的文字或正则表达式，不分大小写"), glob=("string", "只看这样的文件名，例如 *.py"),
-              path=("string", "从哪个文件夹找起，默认工作目录")),
-        _tool("run_shell", "在工作目录里运行一条命令，等它结束，返回退出码和输出。这台电脑是 Windows，默认用 PowerShell 5.1（没有 && 和 ||，"
-              "用 ; 隔开）；要用 cmd 的写法就给 shell=\"cmd\"。删除、覆盖、结束程序、改系统、往外发东西的命令会先自动问用户，被拒绝就不要换个写法再试。"
-              "看文件和改文件用上面的工具，不要用命令。要跑超过两分钟的用 run_in_background。", ("command",),
-              command=("string", "命令"), shell=("string", "powershell（默认）或 cmd"), timeout=("integer", "最多等多少秒，默认 120，最多 600")),
-        _tool("web_search", "上网搜索（国内直连），返回标题、网址和摘要。", ("query",), query=("string", "搜什么"), limit=("integer", "几条，1 到 10，默认 5")),
-        _tool("web_fetch", "读一个网页的正文。", ("url",), url=("string", "http:// 或 https:// 开头的网址")),
-    ]
-
-
 RECORD_TOOL = "mcp__voiceclaude__record"
-NO_EYES = ("这个模型看不了图，图没有给你，不要编图里的样子。告诉用户你看不了图，要看得换一个能看图的模型；"
-           "这个对话里之前看过图、写在回答里的，可以照着说，说明是之前看到的。")
-OWN_WEB_TOOLS = {"web_search", "web_fetch"}  # voice-claude's tool server has these too: the built-in ones are used
 
 
 # ---------- one streamed answer ----------
@@ -275,14 +239,13 @@ def parse_stream(lines: queue.Queue, on_delta: Callable[[str], None], stop_event
 
 # ---------- a line's session ----------
 
-class _Turn:
+class _Turn(native_tools.Job):
     """One message of the user's (or the service's own, `quiet`) and everything done for it."""
 
     def __init__(self, turn_id: str, quiet: bool):
-        self.id, self.quiet = turn_id, quiet
-        self.stop = threading.Event()
+        super().__init__(turn_id)
+        self.quiet = quiet
         self.dead = False  # the session was closed or restarted under it: nothing it still says counts
-        self.approved: set[str] = set()  # files the user already said yes to in this turn, or that it made itself
         self.text = ""
         self.retry_said = False
 
@@ -312,6 +275,8 @@ class NativeSession:
         self.servers = servers or {}  # name -> how to start it, as for Claude Code (claude.server_spec)
         self.store = store or session_store.SessionStore(line_id)
         self.llm_call = llm_call or _stream_openai_compat
+        self.toolbox = native_tools.Toolbox(self.cwd, self.ask, self.store, self._emit,
+                                            lambda: sees_images(self.provider, self.model, self.cfg), cfg)
         self.port = 0  # the control endpoint, handed to the tool servers
         self.session_id = resume or f"native-{line_id}"
         self.messages: list[dict[str, Any]] = []
@@ -456,10 +421,10 @@ class NativeSession:
                 t.start()
             for t in threads:
                 t.join(40)
-            tools = _builtin_tool_schemas()
+            tools = native_tools.schemas()
             for name in self.clients:
                 for t in self._server_tools.get(name, []):
-                    if t.get("name") and t["name"] not in OWN_WEB_TOOLS:
+                    if t.get("name") and t["name"] not in native_tools.BUILT_IN_TOO:
                         tools.append({"type": "function", "function": {
                             "name": f"mcp__{name}__{t['name']}", "description": str(t.get("description") or ""),
                             "parameters": t.get("inputSchema") or {"type": "object", "properties": {}}}})
@@ -644,13 +609,12 @@ class NativeSession:
             except Exception as e:
                 log.exception("[%s] tool %s", self.line_id, name)
                 ok, out = False, f"没有做成：{e}"
-        out = access.redact(out)
-        if len(out) > MAX_TOOL_RESULT_CHARS:
-            out = out[:MAX_TOOL_RESULT_CHARS] + f"\n…（太长，后面 {len(out) - MAX_TOOL_RESULT_CHARS} 字没有显示）"
+        out = native_tools.shorten(access.redact(out), native_tools.MAX_RESULT_CHARS)
         ms = max(0, int((time.monotonic() - t0 - (self._asking_s - asked)) * 1000))
         if not turn.quiet:
             self.store.record_tool_call(turn.id, tool_id=call_id, name=name, arguments=shown, output=out, ok=ok, duration_ms=ms)
-        self._emit(turn, "tool_result", {"id": call_id, "name": name, "input": shown, "output": out[:8000], "ok": ok, "duration_ms": ms})
+        self._emit(turn, "tool_result", {"id": call_id, "name": name, "input": shown, "ok": ok, "duration_ms": ms,
+                                         "output": session_store.both_ends(out, session_store.MAX_TOOL_OUTPUT_CHARS)})
         if pictures and not sees_images(self.provider, self.model, self.cfg):
             out, pictures = (out + "\n" if out else "") + f"（{NO_EYES}能用控件名字或文字办的就用文字办。）", []
         if pictures and self.provider == "deepseek":  # takes pictures in the tool's own result
@@ -661,11 +625,8 @@ class NativeSession:
         return pictures
 
     def _execute(self, turn: _Turn, name: str, args: dict[str, Any]) -> tuple[bool, str, list[str]]:
-        own = {"read_file": self._read_file, "write_file": self._write_file, "edit_file": self._edit_file, "list_dir": self._list_dir,
-               "search_files": self._search_files, "run_shell": self._run_shell, "web_search": self._web_search, "web_fetch": self._web_fetch}
-        if name in own:
-            r = own[name](turn, args)
-            return r if len(r) == 3 else (*r, [])
+        if name in native_tools.NAMES:
+            return self.toolbox.run(turn, name, args)
         m = re.fullmatch(r"mcp__(\w+?)__(.+)", name)
         client = self.clients.get(m.group(1)) if m else None
         if client is None:
@@ -678,228 +639,6 @@ class NativeSession:
             elif isinstance(c, dict) and c.get("text"):
                 texts.append(str(c["text"]))
         return not res.get("isError"), "\n".join(texts), pictures
-
-    def _path(self, raw: Any) -> Path:
-        text = str(raw or "").strip().strip('"')
-        if not text:
-            raise ValueError("要给 path")
-        p = Path(os.path.expandvars(os.path.expanduser(text)))
-        return (p if p.is_absolute() else Path(self.cwd) / p).resolve()
-
-    def _read_file(self, turn: _Turn, args: dict) -> tuple:
-        p = self._path(args.get("path"))
-        why = native_files.refuse_read(p)
-        if why:
-            return False, why
-        if p.is_dir():
-            return self._list_dir(turn, {"path": str(p)})
-        if not p.is_file():
-            return False, f"没有这个文件：{p}"
-        if p.suffix.lower() in native_files.IMAGE_TYPES:
-            if not sees_images(self.provider, self.model, self.cfg):
-                return False, f"没有打开 {p.name}：{NO_EYES}"
-            return True, f"图片 {p}", [native_files.load_image(p)]
-        try:
-            text = native_files.read_text(p).text
-        except native_files.NotText as e:
-            return False, f"{p.name} 读不成文字：{e}（{p.stat().st_size} 字节）。要看里面的东西，用能打开它的程序或脚本转出来。"
-        lines = text.splitlines()
-        if not lines:
-            return True, f"{p} 是空的。"
-        start = max(1, int(args.get("start_line") or 1))
-        if start > len(lines):
-            return False, f"{p.name} 只有 {len(lines)} 行。"
-        end, out, size = min(len(lines), int(args.get("end_line") or len(lines))), [], 0
-        for i in range(start, end + 1):
-            line = lines[i - 1]
-            out.append(f"{i}: {line if len(line) <= 2000 else line[:2000] + '…（这一行太长，没有显示完）'}")
-            size += len(out[-1]) + 1
-            if size > MAX_TOOL_RESULT_CHARS - 1500:
-                end = i
-                break
-        more = f"\n（到第 {end} 行，共 {len(lines)} 行；接着读用 start_line={end + 1}）" if end < len(lines) else ""
-        return True, f"{p}（共 {len(lines)} 行）\n" + "\n".join(out) + more
-
-    def _approve(self, turn: _Turn, p: Path, question: str, detail: str, kind: str) -> str:
-        """The spoken yes to change this file: once per file and turn. "" = go ahead."""
-        key = os.path.normcase(str(p))
-        if key in turn.approved:
-            return ""
-        ok, why = self.ask("native_write", question, f"{p}\n{detail}"[:3000], {"kind": "file_change", "changes": [{"path": str(p), "kind": kind}]})
-        if not ok:
-            return why or "用户没有同意，没有改。"
-        if turn.stop.is_set():
-            return "（被用户打断了，没有改）"
-        turn.approved.add(key)
-        return ""
-
-    def _changed(self, turn: _Turn, p: Path, before: bytes | None, after: bytes, existed: bool) -> str:
-        """Keep what it was, write it, and show the difference."""
-        p.parent.mkdir(parents=True, exist_ok=True)
-        rec = self.store.record_file_diff(turn.id, str(p), before, after, existed=existed)
-        try:
-            files.overwrite(p, after, before)
-        except OSError:
-            self.store.forget_file_diff(turn.id, rec["id"])
-            raise
-        turn.approved.add(os.path.normcase(str(p)))
-        return self._noted(turn, p, rec)
-
-    def _noted(self, turn: _Turn, p: Path, rec: dict[str, Any]) -> str:
-        self._emit(turn, "diff", {"id": rec["id"], "turn_id": turn.id, "path": str(p), "action": rec["action"],
-                                  "diff": rec["diff"]})
-        return rec["diff"]
-
-    def _edit_file(self, turn: _Turn, args: dict) -> tuple:
-        p = self._path(args.get("path"))
-        if not p.is_file():
-            return False, f"没有这个文件：{p}"
-        why = native_files.refuse_write(p)
-        if why:
-            return False, why
-
-        def edited() -> tuple[bytes, bytes]:
-            old = native_files.read_text(p)
-            return old.raw, old.encode(native_files.replaced(old, str(args.get("old_text") or ""), str(args.get("new_text") or ""),
-                                                             every=bool(args.get("replace_all"))))
-        try:
-            before, after = edited()
-            if before == after:
-                return True, "改前改后一样，没有动。"
-            why = self._approve(turn, p, f"要修改 {p.name}，可以吗？", self._diff(p, before, after), "update")
-            if why:
-                return False, why
-            if p.read_bytes() != before:  # changed while the question was up
-                before, after = edited()
-        except native_files.NotText as e:
-            return False, f"{p.name} 改不了：{e}。"
-        return True, f"改好了 {p}。\n{self._changed(turn, p, before, after, True)[:4000]}"
-
-    @staticmethod
-    def _diff(p: Path, before: bytes | None, after: bytes) -> str:
-        return session_store.make_unified_diff(str(p), session_store._as_text(before), session_store._as_text(after), max_lines=60)
-
-    def _write_file(self, turn: _Turn, args: dict) -> tuple:
-        p, content = self._path(args.get("path")), args.get("content")
-        if not isinstance(content, str):
-            return False, "要给 content（文件的完整内容）。"
-        if p.is_dir():
-            return False, f"{p} 是文件夹。"
-        why = native_files.refuse_write(p)
-        if why:
-            return False, why
-        existed, before = session_store.snapshot(p)
-        if not existed:
-            if native_files.outside(p, self.cwd):
-                why = self._approve(turn, p, f"要在 {p.parent} 里新建 {p.name}，可以吗？", content[:1500], "update")
-                if why:
-                    return False, why
-            after = native_files.new_file_bytes(p, content)
-            self._changed(turn, p, None, after, p.exists())
-            return True, f"新建了 {p}（{len(content)} 字）。"
-        try:
-            old = native_files.read_text(p)
-        except native_files.NotText:
-            old = None
-        try:
-            after = native_files.rewritten_bytes(old, content) if old else content.encode("utf-8")
-        except native_files.NotText as e:
-            return False, f"{p.name} 改不了：{e}。"
-        if after == before:
-            return True, "内容和原来一样，没有动。"
-        why = self._approve(turn, p, f"要把 {p.name} 整个重写，可以吗？", self._diff(p, before, after), "update")
-        if why:
-            return False, why
-        diff = self._changed(turn, p, session_store.snapshot(p)[1], after, True)
-        return True, f"重写了 {p}（{len(content)} 字）。\n{diff[:4000]}"
-
-    def _list_dir(self, turn: _Turn, args: dict) -> tuple:
-        p = self._path(args.get("path") or ".")
-        if not p.is_dir():
-            return False, f"没有这个文件夹：{p}"
-        rows = []
-        for e in sorted(os.scandir(p), key=lambda e: (not e.is_dir(), e.name.lower())):
-            try:
-                rows.append(f"{e.name}/" if e.is_dir() else f"{e.name}  {e.stat().st_size} 字节")
-            except OSError:
-                rows.append(e.name)
-        more = f"\n（还有 {len(rows) - 300} 个没有列出，用 search_files 的 glob 找）" if len(rows) > 300 else ""
-        return True, f"{p}\n" + ("\n".join(rows[:300]) or "（空的）") + more
-
-    SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".idea", "dist", "build"}
-
-    def _search_files(self, turn: _Turn, args: dict) -> tuple:
-        root, pattern, glob = self._path(args.get("path") or "."), str(args.get("pattern") or ""), str(args.get("glob") or "").strip()
-        if not pattern and not glob:
-            return False, "pattern 和 glob 至少给一个。"
-        try:
-            rx = re.compile(pattern, re.I)
-        except re.error:
-            rx = re.compile(re.escape(pattern), re.I)
-        hits, deadline, cut = [], time.monotonic() + 20, ""
-        walk = os.walk(root) if root.is_dir() else [(str(root.parent), [], [root.name])]
-        for folder, dirs, files in walk:
-            dirs[:] = sorted(d for d in dirs if d not in self.SKIP_DIRS)
-            for fn in sorted(files):
-                if turn.stop.is_set() or time.monotonic() > deadline or len(hits) >= 200:
-                    cut = "\n…（太多了，没有列完；范围缩小一点再找）" if len(hits) >= 200 else "\n…（找了 20 秒还没找完，范围缩小一点再找）"
-                    break
-                f = Path(folder) / fn
-                rel = os.path.relpath(f, root) if root.is_dir() else fn
-                if glob and not (fnmatch.fnmatch(fn, glob) or fnmatch.fnmatch(rel.replace("\\", "/"), glob)):
-                    continue
-                if not pattern:
-                    hits.append(rel)
-                    continue
-                try:
-                    if f.stat().st_size > 2 * 1024 * 1024 or native_files.secret_file(f):
-                        continue
-                    text = native_files.read_text(f).text
-                except (OSError, native_files.NotText):
-                    continue
-                for i, line in enumerate(text.splitlines(), 1):
-                    if rx.search(line[:4000]):
-                        hits.append(f"{rel}:{i}: {line.strip()[:200]}")
-                        if len(hits) >= 200:
-                            break
-            if cut:
-                break
-        return True, ("\n".join(hits) or "没有找到。") + cut
-
-    def _run_shell(self, turn: _Turn, args: dict) -> tuple:
-        cmd = str(args.get("command") or "").strip()
-        if not cmd:
-            return False, "要给 command。"
-        why = native_files.refuse_command(cmd, self.cwd)
-        if why:
-            return False, why
-        found = risk.dangers(cmd, cwd=self.cwd)
-        if found:
-            ok, why = self.ask("native_shell", f"要运行：{risk.quoted(cmd, found)}（{'、'.join(w for _, w, _ in found)}），可以吗？", cmd,
-                               {"kind": "shell", "command": cmd, "cwd": self.cwd})
-            if not ok:
-                return False, why or "用户没有同意，没有运行。"
-        timeout = max(5, min(600, int(args.get("timeout") or 120)))
-        held = native_files.held_now(cmd, self.cwd, 3 * session_store.MAX_SNAPSHOT_BYTES)
-        code, out, ended = native_files.run_command(cmd, self.cwd, timeout, turn.stop, str(args.get("shell") or ""))
-        for p, before in held:  # what it did to the files it names is shown and can be taken back, like an edit
-            there, now = session_store.snapshot(p)
-            if now != before and (now is not None or not there):
-                self._noted(turn, p, self.store.record_file_diff(turn.id, str(p), before, now, existed=True))
-        if ended == "stopped":
-            return False, "（被用户打断，命令已经停掉）\n" + out
-        if ended == "timeout":
-            return False, f"等了 {timeout} 秒还没结束，已经停掉。要跑很久的用 run_in_background。\n{out}"
-        return code == 0, (f"退出码 {code}\n" if code else "") + (out or "（没有输出）")
-
-    def _web_search(self, turn: _Turn, args: dict) -> tuple:
-        res = web_search.search(str(args.get("query") or ""), limit=int(args.get("limit") or 5),
-                                provider=str((getattr(self.cfg, "search", {}) or {}).get("provider") or "auto"), api_key=access.search_api_key())
-        return bool(res.get("ok")), str(res.get("message") or "")
-
-    def _web_fetch(self, turn: _Turn, args: dict) -> tuple:
-        res = web_search.fetch_url(str(args.get("url") or ""))
-        return bool(res.get("ok")), str(res.get("message") or "")
 
 
 # ---------- keeping the conversation in shape ----------

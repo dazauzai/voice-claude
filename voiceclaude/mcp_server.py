@@ -56,7 +56,7 @@ def board_show(kind: str, content: str = "", path: str = "", title: str = "", ne
 
 
 def board_look() -> str:
-    """看白板现在的样子（用户说“让它看”“你看看白板”时用）：返回一张截图的文件路径（用 Read 打开看图），和白板上全部文字的原文
+    """看白板现在的样子（用户说“让它看”“你看看白板”时用）：返回一张截图的文件路径（用读文件的工具打开看图），和白板上全部文字的原文
     （按位置从上到下）。然后根据用户画的、写的、贴的来回答。白板没开时会这么说，并列出白板上已有的文字。"""
     return call("board_look")
 
@@ -233,7 +233,7 @@ def open_settings(page: str = "settings") -> str:
 
 @server.tool()
 def clipboard() -> str:
-    """用户的剪贴板里有什么：文件（在资源管理器里复制的）回路径列表；图片（截图）存成一个 PNG 回它的路径；文字回原文。回的路径用 Read 读，
+    """用户的剪贴板里有什么：文件（在资源管理器里复制的）回路径列表；图片（截图）存成一个 PNG 回它的路径；文字回原文。回的路径用读文件的工具打开，
     不要复制文件。用户说"看我复制的""我剪贴板里有张图""刚截的图你看看"时调用，不用确认。用户拖进窗口或粘贴进去的文件不用调这个：
     它们已经作为「附件」路径跟着那句话一起到你这里了。"""
     return call("clipboard")
@@ -398,9 +398,40 @@ def web_search(query: str, limit: int = 5) -> str:
 
 
 @server.tool()
-def web_fetch(url: str) -> str:
-    """抓取网页正文（用于读搜索到的具体页面），url 需以 http:// 或 https:// 开头。"""
-    return call("web_fetch", url=url)
+def web_fetch(url: str, part: int = 1) -> str:
+    """抓取网页正文（用于读搜索到的具体页面），url 需以 http:// 或 https:// 开头。长的分几部分给，接着读下一部分用 part。"""
+    return call("web_fetch", url=url, part=part)
+
+
+@server.tool()
+def read_document(path: str, start_line: int = 0, end_line: int = 0) -> str:
+    """读 Word、Excel、PPT 文件（.docx、.xlsx、.pptx），转成 Markdown 文字给你。这几种文件用它读，别的文件用你自己的工具。
+    长的一次给不完，会说接着读用哪个 start_line。"""
+    return call("read_document", path=path, start_line=start_line, end_line=end_line)
+
+
+@server.tool()
+def write_document(path: str, content: str) -> str:
+    """新建 Word、Excel 或 PPT 文件（path 以 .docx、.xlsx 或 .pptx 结尾），或把已有的整个重写。Word 的 content 写 Markdown：标题、列表、
+    表格、加粗、图片都行，版式会排好。Excel 写 Markdown 表格或 CSV，一行“# 名字”开一张新表，= 开头的是公式。PPT 也写 Markdown：# 是封面
+    （后面再出现的是章节页），每个 ## 一页，下面写要点、表格、图片，写不下会接着排到下一页；一页里有两三个 ### 就左右并排；“备注：”开头的
+    一行是讲稿；最前面写一行“主题：红”选颜色（蓝、红、绿、紫、橙、灰）。重写已有文件会自动向用户口头申请，不用先问。"""
+    return call("write_document", path=path, content=content)
+
+
+@server.tool()
+def edit_document(path: str, old_text: str, new_text: str, replace_all: bool = False, track: bool = False) -> str:
+    """改 Word 或 PPT 里的一段，别处和格式不动：把 old_text 换成 new_text。old_text 照 read_document 给你的写，一字不差，只出现一次；
+    可以是一段、几段，或表格的整行（| 甲 | 乙 |）；new_text 多写几行就是加段落、加行。track=true 是用修订标出来（只对 Word），
+    用户可以在 Word 里逐条接受。会自动向用户口头申请，不用先问；被拒绝就不要再试。"""
+    return call("edit_document", path=path, old_text=old_text, new_text=new_text, replace_all=replace_all, track=track)
+
+
+@server.tool()
+def edit_sheet(path: str, cells: dict[str, str]) -> str:
+    """改 Excel 文件里的格子，别的格子、公式和样式不动。cells 例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)", "D1": ""}：不写表名是第一张表，
+    空的是清空，数字、日期、百分比照平常写，要当文字的数字前面加 '。会自动向用户口头申请，不用先问。"""
+    return call("edit_sheet", path=path, cells=cells)
 
 
 @server.tool()

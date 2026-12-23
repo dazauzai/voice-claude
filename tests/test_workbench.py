@@ -403,7 +403,7 @@ class TalkTests(Case):
         self.page("chats/new", {})
         a.done()
         self.assertTrue(until(lambda: len(a.sent) == 2))
-        self.assertEqual(a.sent[1], f"看这张图\n还有这句\n附件（文件路径，用 Read 读）：\n{f}")
+        self.assertEqual(a.sent[1], f"看这张图\n还有这句\n附件（文件路径，用读文件的工具打开）：\n{f}")
         b = self.say("别的事")
         self.assertEqual(b.sent, ["别的事"])
 

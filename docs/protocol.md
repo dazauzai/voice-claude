@@ -94,7 +94,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 窗口 15 秒不回（`check_update` 40 秒，`update` 240 秒），后台替它回"语音端没有响应"；没有窗口连着时回"语音端没有连接，这件事做不了"。
 
-其余控制请求（`ask`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
+其余控制请求（`ask`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
 
 ## 5. 固定说法（窗口听，后台做）
 

@@ -17,6 +17,7 @@ import ipaddress
 import json
 import logging
 import re
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -366,14 +367,28 @@ def format_results(results: list[SearchResult]) -> str:
     return "\n".join(lines)
 
 
-def fetch_url(url: str, max_chars: int = 6000, *, getter: Callable[[str], str] = _http_get) -> dict:
-    """Fetch a web page and return clean readable text."""
+PART_CHARS = 12_000
+_pages: dict[str, tuple[float, str]] = {}  # address -> (when, its text), so the next part is of the same page
+
+
+def fetch_url(url: str, max_chars: int = PART_CHARS, *, part: int = 1, getter: Callable[[str], str] = _http_get) -> dict:
+    """Fetch a web page and return clean readable text: its part-th piece of max_chars."""
     u = (url or "").strip()
     if not u.startswith(("http://", "https://")):
         return {"ok": False, "text": "", "message": "URL 必须以 http:// 或 https:// 开头。"}
     try:
-        raw = getter(u)
-        text = extract_page_text(raw, max_chars=max_chars)
-        return {"ok": True, "text": text, "message": text or "（页面内容为空）"}
+        at, text = _pages.get(u, (0.0, ""))
+        if part <= 1 or time.time() - at > 600:
+            text = extract_page_text(getter(u), max_chars=2_000_000)
+            for old in [k for k, (t, _) in _pages.items() if time.time() - t > 600]:
+                _pages.pop(old, None)
+            _pages[u] = (time.time(), text)
+        parts = max(1, -(-len(text) // max_chars))
+        if part > parts:
+            return {"ok": False, "text": "", "message": f"这一页只有 {parts} 部分。"}
+        part = max(1, part)
+        text = text[(part - 1) * max_chars:part * max_chars]
+        more = f"\n…（第 {part} 部分，共 {parts} 部分；接着读用 part={part + 1}）" if part < parts else ""
+        return {"ok": True, "text": text, "message": text + more if text else "（页面内容为空）"}
     except Exception as e:
         return {"ok": False, "text": "", "message": f"抓取网页失败：{e}"}

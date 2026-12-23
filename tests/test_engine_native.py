@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import queue
+import re
 import tempfile
 import threading
 import time
@@ -11,7 +12,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import access, config, engine_native as en, session_store
+from voiceclaude import access, config, documents, engine_native as en, session_store
 
 USAGE = {"input": 5, "output": 2, "cache_read": 1, "cache_write": 0}
 
@@ -112,7 +113,7 @@ class FileTests(Case):
     def test_a_write_that_fails_changes_nothing(self):
         f = self.tmp / "a.txt"
         f.write_text("old", "utf-8")
-        with mock.patch.object(en.files, "overwrite", side_effect=OSError(28, "No space left on device")):
+        with mock.patch.object(en.native_tools.files, "overwrite", side_effect=OSError(28, "No space left on device")):
             self.turn("改", tools(call("edit_file", path="a.txt", old_text="old", new_text="new")), says("没有改成"))
         self.assertFalse(self.result()["ok"])
         self.assertIn("No space left", self.result()["output"])
@@ -126,7 +127,7 @@ class FileTests(Case):
         def write(path, data, old):
             kept.extend(p.read_bytes() for p in self.store.files_dir.iterdir())
             path.write_bytes(data)
-        with mock.patch.object(en.files, "overwrite", write):
+        with mock.patch.object(en.native_tools.files, "overwrite", write):
             self.turn("改", tools(call("edit_file", path="a.txt", old_text="old", new_text="new")), says("好了"))
         self.assertEqual((sorted(kept), f.read_text("utf-8")), ([b"new", b"old"], "new"))
 
@@ -187,6 +188,97 @@ class FileTests(Case):
         self.assertEqual(outs[1], "a.py:1: x = 1")
         self.assertEqual(outs[2], "a.py")
         self.assertEqual(outs[3], "没有找到。")
+
+
+class DocumentTests(Case):
+    def made(self, name, content):
+        f = self.tmp / name
+        f.write_bytes(documents.made(f, content))
+        return f
+
+    def test_a_word_file_is_read_changed_and_put_back(self):
+        f = self.made("合同.docx", "# 合同\n\n租金每月 3000 元。\n\n租期一年。\n")
+        was = f.read_bytes()
+        self.turn("看", tools(call("read_file", path="合同.docx")), says("好"))
+        self.assertIn("Word 文件，共 3 行）\n# 合同\n租金每月 3000 元。\n租期一年。", self.result()["output"])
+        self.answer = False
+        c = tools(call("edit_file", path="合同.docx", old_text="3000 元", new_text="3500 元"))
+        self.turn("改", c, says("没有改"))
+        self.assertEqual(f.read_bytes(), was)
+        self.answer = True
+        self.turn("改", c, says("改好了"))
+        self.assertIn("-租金每月 3000 元。\n+租金每月 3500 元。", self.asked[-1][2])  # the question shows words, not bytes
+        self.assertIn("+租金每月 3500 元。", self.of("diff")[-1]["diff"])
+        self.assertIn("3500", documents.text(f))
+        self.assertTrue(self.store.rollback_turn()["ok"])
+        self.assertEqual(f.read_bytes(), was)
+
+    def test_new_ones_are_made_and_cells_set(self):
+        self.turn("做", tools(call("write_file", path="通知.docx", content="# 通知\n\n明天放假。")),
+                  tools(call("write_file", path="表.xlsx", content="| 名 | 数 |\n|---|---|\n| 甲 | 3 |\n| 合计 | =SUM(B2:B2) |")),
+                  tools(call("edit_sheet", path="表.xlsx", cells={"B2": "5"})), says("好了"))
+        self.assertEqual((self.asked, self.result(0)["ok"]), ([], True))  # new ones, and its own afterwards
+        self.assertIn("+明天放假。", self.of("diff")[0]["diff"])
+        self.assertIn("| 甲 | 5 |", documents.text(self.tmp / "表.xlsx"))
+        self.turn("做", tools(call("write_file", path="a.pdf", content="x")), says("不行"))
+        self.assertTrue(self.result()["ok"])  # any other name is a text file, as before
+        for path, c, why in (("旧.doc", "write_file", "做不了 .doc"), ("表.xlsx", "edit_file", "edit_sheet"), ("通知.docx", "edit_sheet", "docx")):
+            self.turn("做", tools(call(c, path=path, content="x", old_text="甲", new_text="乙", cells={"A1": "1"})), says("不行"))
+            self.assertFalse(self.result()["ok"])
+            self.assertIn(why, self.result()["output"])
+
+    def test_one_that_is_open_in_word_says_so(self):
+        import ctypes
+        f = self.made("合同.docx", "租期一年。")
+        k = ctypes.windll.kernel32
+        k.CreateFileW.restype = ctypes.c_void_p
+        h = ctypes.c_void_p(k.CreateFileW(str(f), 0xC0000000, 1, None, 3, 0, None))  # others may read it, as Word does it
+        try:
+            self.turn("改", tools(call("edit_file", path="合同.docx", old_text="一年", new_text="两年")), says("开着"))
+        finally:
+            k.CloseHandle(h)
+        self.assertIn("合同.docx 正开着", self.result()["output"])
+        self.assertEqual(self.store.turns[-1]["diffs"], [])
+        self.assertIn("一年", documents.text(f))
+
+    def test_words_in_documents_are_found(self):
+        self.made("合同.docx", "# 合同\n\n押金三千元。")
+        self.turn("找", tools(call("search_files", pattern="押金")), says("找到了"))
+        self.assertEqual(self.result()["output"], "合同.docx:2: 押金三千元。")
+
+
+class LookingTests(Case):
+    def test_the_end_of_a_long_output_is_kept_and_all_of_it_is_in_a_file(self):
+        cmd = "1..6000 | % { \"line $_ of the build\" }; Write-Output 'error: the last line says why'; exit 3"
+        self.turn("跑", tools(call("run_shell", command=cmd)), says("看到了"))
+        out = self.result()["output"]
+        sent = self.payloads[-1]["messages"][-1]["content"]
+        self.assertTrue(sent.startswith("退出码 3\nline 1 of the build"))
+        self.assertTrue(sent.endswith("error: the last line says why"))
+        self.assertLess(len(sent), en.native_tools.MAX_COMMAND_CHARS + 500)
+        self.assertIn("中间省略", out)
+        whole = Path(re.search(r"全文在 (.+?\.txt)", sent)[1])
+        self.assertIn("line 3000 of the build", whole.read_text("utf-8"))
+        self.assertIsNone(en.native_files.refuse_read(whole) or None)  # it may look there
+
+    def test_only_the_latest_outputs_are_kept(self):
+        d = en.native_files.paths.OUTPUTS_DIR
+        with mock.patch.object(en.native_tools, "KEEP_OUTPUTS", 2):
+            for _ in range(4):
+                en.native_tools.shorten("x" * 100, 50)
+        self.assertEqual(len(list(d.glob("*.txt"))), 2)
+
+    def test_searching_the_whole_user_folder_begins_with_the_users_own_places(self):
+        home = self.tmp / "home"
+        for f in ("AppData/Local/x/note.txt", "Documents/note.txt", "Desktop/note.txt", ".cache/note.txt", "work/note.txt", "Downloads/build/note.txt"):
+            (home / f).parent.mkdir(parents=True, exist_ok=True)
+            (home / f).write_text("要找的字", "utf-8")
+        folders = {"桌面": home / "Desktop", "文档": home / "Documents", "下载": home / "Downloads"}
+        with mock.patch.object(Path, "home", return_value=home), mock.patch.object(en.native_files.paths, "known_folders", return_value=folders):
+            self.turn("找", tools(call("search_files", pattern="要找的", path=str(home))), says("好"))
+            self.assertEqual([x.split(":")[0] for x in self.result()["output"].splitlines()], [r"Desktop\note.txt", r"Documents\note.txt", r"work\note.txt"])
+            self.turn("找", tools(call("search_files", pattern="要找的", path=str(home / "AppData"))), says("好"))
+            self.assertIn("note.txt", self.result()["output"])  # named, it is searched
 
 
 class ShellTests(Case):

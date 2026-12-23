@@ -63,6 +63,10 @@ It keeps the old contents of every file it changes (up to 20 MB). 改回文件 u
 
 "撤回上一句" goes back in the conversation: that sentence and its answer no longer count. If those turns changed files, it asks whether to put them back too.
 
+## Word, Excel, PowerPoint
+
+No Office needed, and it works whichever model answers. It reads .docx, .xlsx and .pptx (save older or password-protected files in the new format first); writes new ones from what you say ("写个放假通知，存成 Word", "用这篇文章做个 PPT"): ordinary files you can go on editing, slides with a cover, parts, points, tables, pictures and speaker notes, in six colours; and changes existing ones in place ("把租金改成 3500", "把 B3 改成 1200"), leaving fonts, layout and formulas alone, in Word as tracked changes if you like. Changing a file is asked first and can be put back. It does not make charts, merged cells or official letterheads: give it a template and it fills in a copy.
+
 ## The small window
 
 `run.bat --classic`, typed in a command prompt in the program folder, opens a small always-on-top window for a corner of the screen; the wake word opens it too, and so does `run.bat` when Edge WebView2 or another component is missing; it then says what is missing and how to get it.
@@ -81,7 +85,7 @@ Reading files, listing folders, the web, ordinary commands and new files it simp
 
 | Item | Covers | Default |
 |---|---|---|
-| 修改已有文件 | conversations on DeepSeek, Kimi or an OpenAI key changing a file that exists | ask |
+| 修改已有文件 | conversations on DeepSeek, Kimi or an OpenAI key changing a file that exists; whoever answers, changing an existing Word, Excel or PowerPoint file | ask |
 | 运行高危系统命令 | the same: commands that delete, overwrite, end programs, shut down, change system settings, install software, send things out, open programs or run downloaded code | ask |
 | ok-use 运行系统命令 / 结束进程 / 删除或覆盖文件 | the desktop steps that can do damage | ask |
 | 占用鼠标键盘 | ok-use taking your real mouse and keyboard; one yes lasts 2 minutes | ask |

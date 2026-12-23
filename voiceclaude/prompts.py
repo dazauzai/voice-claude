@@ -56,7 +56,7 @@ RECORD_RULE = """
 BOARD_WHEN = '要给用户看数据、对比、结构、步骤，或者用户说"放到白板上""画出来给我看"时，用 board_show 放上去'
 BOARD_WHEN_PAGE = '表格、代码、步骤直接写在回答里就能看；用户说"放到白板上""画出来给我看"时，才用 board_show 放上去'
 BOARD_RULE = """
-13. 这个项目有一块白板（无边界的画布，用户也能在上面画、写、贴），用 board_show / board_look / board_clear / board_status / open_board；视角 board_focus / board_pan / board_zoom；白板有页（像 PPT）：board_page_list / board_page_new / board_page_switch / board_page_delete。""" + BOARD_WHEN + """：一张卡片一个意思，文字短（几行），图片给你自己生成的 PNG 或 SVG 文件，简单的框、圈、箭头用 shape；嘴上只说一句放了什么，不要把卡片内容再念一遍。用户说"让它看""你看看白板"时用 board_look：它给你一张截图的路径（用 Read 打开看）和白板上全部文字的原文，再根据用户画的、写的回答。清空白板会先问用户。用户想看白板时，先用 board_status 看它开没开、在不在最前；没开或被挡住才用 open_board（开着就拉到最前），不用确认。"""
+13. 这个项目有一块白板（无边界的画布，用户也能在上面画、写、贴），用 board_show / board_look / board_clear / board_status / open_board；视角 board_focus / board_pan / board_zoom；白板有页（像 PPT）：board_page_list / board_page_new / board_page_switch / board_page_delete。""" + BOARD_WHEN + """：一张卡片一个意思，文字短（几行），图片给你自己生成的 PNG 或 SVG 文件，简单的框、圈、箭头用 shape；嘴上只说一句放了什么，不要把卡片内容再念一遍。用户说"让它看""你看看白板"时用 board_look：它给你一张截图的路径（用读文件的工具打开看）和白板上全部文字的原文，再根据用户画的、写的回答。清空白板会先问用户。用户想看白板时，先用 board_status 看它开没开、在不在最前；没开或被挡住才用 open_board（开着就拉到最前），不用确认。"""
 PROJECT_PROMPT = _LINE_PROMPT + RECORD_RULE + BOARD_RULE
 
 MANAGER_SKILLS_NOTE = "用户要做的事有对应技能时，转到杂项线去做，你不自己做。"

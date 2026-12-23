@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, paths, skills, testing
+from . import access, paths, session_store, skills, testing
 from .config import ROOT, Config
 
 log = logging.getLogger(__name__)
@@ -667,7 +667,7 @@ class ClaudeSession:
                 if isinstance(b, dict) and b.get("tool_use_id") in self._calls:
                     name, t0 = self._calls.pop(b["tool_use_id"])
                     self.on_event("tool_result", {"id": b["tool_use_id"], "name": name, "ok": not b.get("is_error"),
-                                                  "output": _block_text(b.get("content"))[:8000],
+                                                  "output": session_store.both_ends(_block_text(b.get("content")), session_store.MAX_TOOL_OUTPUT_CHARS),
                                                   "duration_ms": int((time.monotonic() - t0) * 1000)})
         elif t == "stream_event":
             ev = d.get("event", {})

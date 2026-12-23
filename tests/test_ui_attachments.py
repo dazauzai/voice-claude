@@ -181,7 +181,7 @@ class AttachmentRowTests(unittest.TestCase):
         self.assertTrue(r["ok"])
         self.assertIn("2 个文件", r["message"])
         self.assertIn(self.files[1], r["message"])
-        self.assertIn("用 Read 读", r["message"])
+        self.assertIn("用读文件的工具打开", r["message"])
         with mock.patch.object(attachments, "read_clipboard", return_value=([], "hello")):
             self.assertIn("剪贴板里是文字：\nhello", a._req_clipboard({})["message"])
         with mock.patch.object(attachments, "read_clipboard", return_value=([], "")):

@@ -490,6 +490,43 @@ class SwitchboardTests(unittest.TestCase):
         line.session.refuse_rewind = False
         self.assertTrue(self.sb.rewind(line.id)["ok"])  # nothing broken: the next one works
 
+    def test_documents_on_a_claude_line_are_asked_about_shown_and_taken_back(self):
+        """Claude Code has no way to read or write Word and Excel: our tool server offers the native engine's."""
+        from voiceclaude import documents
+        self.projects[0].session_id = ""
+        self.sb.switch_to_project("服务器")
+        line = self.sb.active()
+        f = Path(line.cwd) / "合同.docx"
+        f.write_bytes(documents.made(f, "租金 3000 元。"))
+        was, asked = f.read_bytes(), []
+
+        def ask(action, question, detail="", facts=None):
+            asked.append((action, question, detail))
+            return True, ""
+        self.sb.say(line.id, "改一下租金")
+        self.assertIn("租金 3000 元。", self.sb.control_request(line.id, "read_document", {"path": "合同.docx"})["message"])
+        self.assertIn("用你自己", self.sb.control_request(line.id, "read_document", {"path": "a.py"})["message"])
+        with mock.patch.object(self.sb, "gate", lambda lid, *a: ask(*a)):
+            for old, new in (("3000", "3500"), ("元", "块")):
+                r = self.sb.control_request(line.id, "edit_document", {"path": "合同.docx", "old_text": old, "new_text": new})
+                self.assertTrue(r["ok"], r)
+        self.assertEqual([a[0] for a in asked], ["native_write"])  # once for this file in this turn
+        self.assertIn("+租金 3500 元。", asked[0][2])
+        self.assertEqual([d["path"] for k, d in self.events if k == "diff"], [str(f)] * 2)
+        self.assertIn("租金 3500 块。", documents.text(f))
+        line.on_session("mark", {"prompt": "p1", "last": "a1"})
+        line.on_session("done", {"status": "ok", "message": "改好了"})
+        results = {}
+        t = threading.Thread(target=lambda: results.update(r=self.sb.rewind(line.id)))
+        t.start()
+        self.assertTrue(self._wait(lambda: any(k == "ask" for k, _ in self.events)))
+        q = [d for k, d in self.events if k == "ask"][-1]
+        self.assertEqual((q["action"], q["question"]), ("rewind_files", "这几轮改过 合同.docx，要一起改回去吗？"))
+        self.sb.answer(q["request"], True)
+        t.join(15)
+        self.assertTrue(results["r"]["ok"], results)
+        self.assertEqual((f.read_bytes(), results["r"]["files_restored"]), (was, 1))
+
     def test_rewind_waits_while_a_line_is_answering(self):
         self.sb.switch_to_project("Atlas")
         line = self.sb.active()
@@ -2338,7 +2375,7 @@ class SwitchboardTests(unittest.TestCase):
         r = self.sb.control_request(line.id, "board_look", {})
         t.join()
         self.assertTrue(r["ok"], r)
-        self.assertIn("用 Read 打开看图", r["message"])
+        self.assertIn("用读文件的工具打开看图", r["message"])
         self.assertIn("2. 写着：这里不对", r["message"])
 
     def test_clearing_the_board_is_asked(self):

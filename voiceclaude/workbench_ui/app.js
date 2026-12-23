@@ -238,10 +238,10 @@ async function copyText(text, btn) {
 }
 
 // ---------- what a tool does, in words ----------
-const FILE_TOOLS = /^(edit_file|write_file|edit|write|multiedit|notebookedit|file_change|apply_patch)$/i;
+const FILE_TOOLS = /^(edit_file|write_file|edit_sheet|write_document|edit_document|edit|write|multiedit|notebookedit|file_change|apply_patch)$/i;
 const TOOLS = [
   [/^(run_shell|bash|powershell|shell|command_execution)$/i, '运行命令', 'run'], [/^(read_file|read|notebookread)$/i, '读文件', 'file'],
-  [/^(edit_file|edit|multiedit|notebookedit|file_change|apply_patch)$/i, '改文件', 'pen'], [/^(write_file|write)$/i, '写文件', 'pen'],
+  [/^(edit_file|edit_sheet|edit|multiedit|notebookedit|file_change|apply_patch)$/i, '改文件', 'pen'], [/^(write_file|write)$/i, '写文件', 'pen'],
   [/^(search_files|grep|glob)$/i, '找文件', 'look'], [/^(list_dir|ls)$/i, '看文件夹', 'folder'], [/^(web_search|websearch)$/i, '上网搜索', 'globe'],
   [/^(web_fetch|webfetch)$/i, '读网页', 'globe'], [/^(agent|task)$/i, '派出子任务', 'tool'], [/^todo/i, '列待办', 'tool'], [/^skill$/i, '看技能说明', 'file'],
   [/ok.?use/i, '操作桌面', 'screen'], [/self_dev/i, '改 voice-claude 自己', 'tool'],
@@ -250,6 +250,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^board_show$/, '放上白板', 'screen'], [/^board_look$/, '看白板', 'screen'], [/^board_(clear|page_delete)$/, '清白板', 'screen'],
   [/^open_board$/, '打开白板', 'screen'], [/^board_/, '白板', 'screen'], [/^record$/, '记下来', 'file'],
   [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'],
+  [/^read_document$/, '读文件', 'file'], [/^write_document$/, '写文件', 'pen'], [/^edit_(document|sheet)$/, '改文件', 'pen'],
   [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
   [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
   [/^usage_/, '看用量', 'tool'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],

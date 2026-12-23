@@ -86,8 +86,9 @@ class Line:
         self.quiet, self.nudged_at = False, 0.0  # a turn of the service's own is running: nothing of it shown or said
         self.provider = "claude"  # who answers on this line; the switchboard sets it before start()
         self.engine = "claude"  # "claude" (Claude Code), "codex" (ChatGPT plan), or "native" (DeepSeek/Kimi/OpenAI Key)
+        self.tool_job: Any = None  # the turn voice-claude's own file tools work for, on another engine (native_tools.Job)
         self.store = session_store.SessionStore(id)  # unified cross-model history, tool logs, and file diff snapshots
-        self._active_store_turn = ""
+        self.store_turn = ""
         self.pending_model: str | None = None  # applied once the current turn is over
         self.pending_provider: str | None = None
         self.pending_restart = False
@@ -155,7 +156,7 @@ class Line:
             try:
                 t_rec = self.store.begin_turn(text, provider=self.provider, model=getattr(self.session, "model", ""),
                                               turn_id=entry["turn"])
-                self._active_store_turn = t_rec["id"]
+                self.store_turn = t_rec["id"]
             except Exception:
                 log.debug("[%s] unified store begin_turn skipped", self.id, exc_info=True)
         before = (self.state, self.busy_since, self.reply, self.last_said)
@@ -256,7 +257,7 @@ class Line:
 
     def _end_store_turn(self, reply: str, status: str, why: str = "") -> None:
         """The current turn's end in the line's own record (the native engine writes its own)."""
-        turn, self._active_store_turn = self._active_store_turn, ""
+        turn, self.store_turn = self.store_turn, ""
         if turn and self.engine != "native":
             try:
                 self.store.finish_turn(turn, reply, status=status, why=why)
@@ -377,9 +378,9 @@ class Line:
             detail = inp.get("command") or inp.get("file_path") or inp.get("path") or inp.get("query") or inp.get("pattern") \
                 or inp.get("description") or inp.get("name") or inp.get("target") or inp.get("text") or ""
             tool_id = str(data.get("id") or "")
-            if self.engine != "native" and self._active_store_turn:
+            if self.engine != "native" and self.store_turn:
                 try:
-                    self.store.record_tool_call(self._active_store_turn, tool_id=tool_id, name=str(data.get("name", "")),
+                    self.store.record_tool_call(self.store_turn, tool_id=tool_id, name=str(data.get("name", "")),
                                                 arguments=inp, at=len(self.reply))
                 except Exception:
                     pass
@@ -388,9 +389,9 @@ class Line:
                 ev["id"] = tool_id
             self.on_event(self.id, "tool", ev)
         elif kind == "tool_result":
-            if self.engine != "native" and self._active_store_turn and data.get("id"):
+            if self.engine != "native" and self.store_turn and data.get("id"):
                 try:
-                    self.store.record_tool_call(self._active_store_turn, tool_id=str(data["id"]), name=str(data.get("name") or ""),
+                    self.store.record_tool_call(self.store_turn, tool_id=str(data["id"]), name=str(data.get("name") or ""),
                                                 arguments=data.get("input") or {}, output=str(data.get("output") or ""),
                                                 ok=bool(data.get("ok", True)), duration_ms=int(data.get("duration_ms") or 0))
                 except Exception:

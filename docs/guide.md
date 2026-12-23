@@ -113,6 +113,16 @@
 
 DeepSeek 的 `deepseek-v4-pro` 只看文字；要看图用 `deepseek-flash`。
 
+## Word、Excel、PPT
+
+不用装 Office 或 WPS，哪一家模型都能用：
+
+- **看**："这份合同讲了什么""表里哪个月最高"。认 .docx、.xlsx、.pptx；老格式（.doc、.xls、.ppt）和加了密码的，先在 Word 或 WPS 里另存一份。
+- **做**："写个放假通知，存成 Word""把这些数做成表格，加一行合计""用这篇文章做个 PPT，要红色的"。做出来的是普通文件，打开就能接着改。PPT 有封面、章节页、要点、表格、图片和讲稿，颜色有蓝、红、绿、紫、橙、灰。
+- **改**："把租金改成 3500""把 B3 改成 1200"。只动说到的地方，字体、格式、公式都留着。说"用修订标出来"，就能在 Word 里逐条接受或拒绝。
+
+改之前先问，改错了一样能[改回去](#文件改动和撤回)。图表、合并单元格、公文红头做不出来；有模板的，让它在模板的副本上填。
+
 ## 用量
 
 每轮回答下面有一行小字：这一轮的输入、输出 token，Claude 还有按标价折算的费用。设置 → 用量有今天和本次启动的合计；用 Claude 订阅时还有 5 小时和本周额度用了多少、什么时候重置，快用完时会提醒。说"用量怎么样"会念出来。
@@ -150,7 +160,7 @@ run.bat --classic
 
 | 权限表里的名字 | 管什么 | 默认 |
 |---|---|---|
-| 修改已有文件 | DeepSeek、Kimi、OpenAI key 的对话改一个已经在的文件 | 询问 |
+| 修改已有文件 | DeepSeek、Kimi、OpenAI key 的对话改一个已经在的文件；不管谁来回答，改已经在的 Word、Excel、PPT 文件 | 询问 |
 | 运行高危系统命令 | 同上：命令会删除、覆盖、结束程序、关机、改系统设置、装卸程序、往外发东西、打开程序、运行下载来的代码 | 询问 |
 | ok-use 运行系统命令 / 结束进程 / 删除或覆盖文件 | 桌面控制里会造成损失的几类 | 询问 |
 | 占用鼠标键盘 | ok-use 要动你真的鼠标键盘；同意一次管 2 分钟 | 询问 |
@@ -379,7 +389,9 @@ voiceclaude/
   后台服务（独立进程）
     daemon.py / switchboard.py 服务本体 / 线路、总机、权限门、信箱
     line.py                    一条线路 = 一个对话
-    engine_native.py           DeepSeek、Kimi、OpenAI key：自己的引擎（对话、工具、上下文）
+    engine_native.py           DeepSeek、Kimi、OpenAI key：自己的引擎（对话、上下文）
+    native_tools.py            自己的引擎带的工具（文件、命令、上网）
+    documents.py / office*.py  读、做、改 Word、Excel、PPT
     claude.py / engine_codex.py  Claude Code / Codex
     mcp_client.py              自己的引擎用来接工具服务器
     session_store.py           每个对话的记录、文件改动和改回去

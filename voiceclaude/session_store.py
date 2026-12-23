@@ -56,6 +56,14 @@ def hide_keys(text: str) -> str:
     return _KEYS.sub(lambda m: m.group(1) + "…", text)
 
 
+def both_ends(text: str, limit: int, where: str = "") -> str:
+    """A long output shortened in the middle: how it began, and how it ended (errors stand there)."""
+    if len(text) <= limit:
+        return text
+    head, tail = text[:limit * 2 // 5], text[-(limit * 3 // 5):]
+    return f"{head}\n…（中间省略 {len(text) - len(head) - len(tail)} 字{'；' + where if where else ''}）…\n{tail}"
+
+
 def _tidy(value: Any, limit: int = MAX_TOOL_INPUT_CHARS) -> Any:
     """A tool's arguments as they are kept: no keys, no whole files."""
     if isinstance(value, str):
@@ -73,10 +81,13 @@ def _as_bytes(content: str | bytes | None) -> bytes | None:
 
 
 def _as_text(raw: bytes | None) -> str | None:
-    """For the diff: None when it is not text."""
-    if raw is None or len(raw) > MAX_DIFF_BYTES:
+    """For the diff: None when it is not text. A Word, Excel or PowerPoint file as the words in it."""
+    if raw is None:
         return None
-    from . import native_files  # (it imports paths and access; only needed here)
+    from . import documents, native_files  # (they import paths and access; only needed here)
+    doc = documents.as_text(raw)
+    if doc is not None or len(raw) > MAX_DIFF_BYTES:
+        return doc if doc is None or len(doc) <= MAX_DIFF_BYTES else None
     try:
         return native_files.decode(raw).text.replace("\r\n", "\n")
     except native_files.NotText:
@@ -288,9 +299,7 @@ class SessionStore:
             turn = self.get_turn(turn_id)
             if turn is None:
                 return None
-            out = hide_keys(str(output or ""))
-            if len(out) > MAX_TOOL_OUTPUT_CHARS:
-                out = out[:MAX_TOOL_OUTPUT_CHARS] + "\n…（输出已截断）"
+            out = both_ends(hide_keys(str(output or "")), MAX_TOOL_OUTPUT_CHARS)
             rec = next((r for r in turn["tools"] if tool_id and r.get("id") == tool_id), None)
             if rec is None:
                 rec = {"id": tool_id or "c" + uuid.uuid4().hex[:8], "name": name, "input": _tidy(arguments), "duration_ms": 0, "at": int(at),

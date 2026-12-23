@@ -27,7 +27,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable
 
-from . import __version__, access, paths, testing
+from . import __version__, access, paths, session_store, testing
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -469,7 +469,8 @@ class CodexSession:
             if t in ("commandExecution", "mcpToolCall", "fileChange", "webSearch") and item.get("id"):
                 out = str(item.get("aggregatedOutput") or "") if t == "commandExecution" else _result_text(item) if t == "mcpToolCall" else ""
                 ok = str(item.get("status") or "completed") == "completed" and not item.get("exitCode")
-                self.on_event("tool_result", {"id": str(item["id"]), "name": "", "ok": ok, "output": out[:8000],
+                self.on_event("tool_result", {"id": str(item["id"]), "name": "", "ok": ok,
+                                              "output": session_store.both_ends(out, session_store.MAX_TOOL_OUTPUT_CHARS),
                                               "duration_ms": int(item.get("durationMs") or 0)})
         elif method == "turn/completed":
             turn = p.get("turn") or {}

@@ -1,0 +1,399 @@
+"""What the native engine can do by itself: files, documents, commands, the web. voice-claude's own tool server offers
+the document tools to Claude Code and Codex from here too, so there is one way a file is changed: the user sees what
+will change and says yes (once per file and turn), what was there is kept, and the change can be taken back.
+
+"""
+from __future__ import annotations
+
+import fnmatch
+import logging
+import os
+import re
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any, Callable, Iterator
+
+from . import access, documents, files, native_files, paths, risk, session_store, web_search
+
+log = logging.getLogger(__name__)
+
+MAX_RESULT_CHARS = 30_000  # what the model is given of one result; the whole of a longer one is kept in a file
+MAX_COMMAND_CHARS = 20_000
+KEEP_OUTPUTS = 60
+
+
+def _tool(name: str, description: str, required: tuple = (), **props: tuple[str, str]) -> dict[str, Any]:
+    return {"type": "function", "function": {"name": name, "description": description, "parameters": {
+        "type": "object", "properties": {k: {"type": t, "description": d} for k, (t, d) in props.items()}, "required": list(required)}}}
+
+
+def schemas() -> list[dict[str, Any]]:
+    path = ("string", "文件路径：绝对路径，或相对于工作目录")
+    return [
+        _tool("read_file", "读一个文件。文本带行号返回，行号和后面的冒号不是文件内容；Word、Excel、PPT 转成文字返回；"
+              "图片（png、jpg、gif、webp、bmp）直接给你看。", ("path",),
+              path=path, start_line=("integer", "从第几行开始，默认 1"), end_line=("integer", "到第几行，默认读到够长为止")),
+        _tool("edit_file", "改已有文件里的一段：把 old_text 换成 new_text，别处一个字不动。改已有文件优先用它。Word 和 PPT 也用它改，"
+              "原来的格式不变：old_text 照 read_file 给你的写，可以是一段、几段，或表格的整行（| 甲 | 乙 |）；new_text 多写几行就是加段落、加行。"
+              "会先自动问用户，你不用先问；用户不同意就不要再试。", ("path", "old_text", "new_text"),
+              path=path, old_text=("string", "要换掉的原文，和文件里一字不差，并且只出现一次（多带几行上下文）"),
+              new_text=("string", "换成的内容"), replace_all=("boolean", "把每一处都换掉，默认只换唯一的一处"),
+              track=("boolean", "只对 Word：用修订标出改动，用户可以在 Word 里逐条接受或拒绝。默认直接改")),
+        _tool("edit_sheet", "改 Excel 文件里的格子，别的格子、公式和样式不动。会先自动问用户。", ("path", "cells"), path=path,
+              cells=("object", '格子和新内容，例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)", "D1": ""}。不写表名是第一张表；空的是清空；'
+                               "数字、日期、百分比照平常写；要当文字的数字前面加 '")),
+        _tool("write_file", "新建一个文件，或把整个文件重写。重写已有文件会先自动问用户。只改一部分用 edit_file。path 以 .docx 结尾就做成真的 Word 文件，"
+              "content 写 Markdown（标题、列表、表格、加粗、图片都行，版式会排好）；以 .xlsx 结尾做成 Excel，content 写 Markdown 表格或 CSV，"
+              "一行“# 名字”开一张新表，= 开头的是公式；以 .pptx 结尾做成 PPT：# 是封面（后面再出现的是章节页），每个 ## 一页，下面写要点、表格、图片，"
+              "写不下会接着排到下一页；一页里有两三个 ### 就左右并排；“备注：”开头的一行是讲稿；最前面写一行“主题：红”选颜色（蓝、红、绿、紫、橙、灰）。",
+              ("path", "content"),
+              path=path, content=("string", "文件的完整内容")),
+        _tool("list_dir", "列出一个文件夹里的文件和子文件夹。", path=("string", "文件夹路径，默认工作目录")),
+        _tool("search_files", "在文件夹里（含子文件夹）找：给 pattern 就按内容找，返回 文件:行号: 内容；只给 glob 就按文件名找。Word、Excel、PPT 里的字也能找。",
+              pattern=("string", "要找的文字或正则表达式，不分大小写"), glob=("string", "只看这样的文件名，例如 *.py、*合同*"),
+              path=("string", "从哪个文件夹找起，默认工作目录")),
+        _tool("run_shell", "在工作目录里运行一条命令，等它结束，返回退出码和输出。这台电脑是 Windows，默认用 PowerShell 5.1（没有 && 和 ||，"
+              "用 ; 隔开）；要用 cmd 的写法就给 shell=\"cmd\"。删除、覆盖、结束程序、改系统、往外发东西的命令会先自动问用户，被拒绝就不要换个写法再试。"
+              "看文件和改文件用上面的工具，不要用命令。要跑超过两分钟的用 run_in_background。", ("command",),
+              command=("string", "命令"), shell=("string", "powershell（默认）或 cmd"), timeout=("integer", "最多等多少秒，默认 120，最多 600")),
+        _tool("web_search", "上网搜索（国内直连），返回标题、网址和摘要。", ("query",), query=("string", "搜什么"), limit=("integer", "几条，1 到 10，默认 5")),
+        _tool("web_fetch", "读一个网页的正文。长的分几部分给，接着读下一部分用 part。", ("url",), url=("string", "http:// 或 https:// 开头的网址"),
+              part=("integer", "第几部分，默认 1")),
+    ]
+
+
+NAMES = tuple(t["function"]["name"] for t in schemas())
+# voice-claude's tool server has these for the other engines: here the built-in ones are used
+OF_THE_SERVER = {"read_document": "read_file", "write_document": "write_file", "edit_document": "edit_file", "edit_sheet": "edit_sheet"}
+BUILT_IN_TOO = {"web_search", "web_fetch", *OF_THE_SERVER}
+NO_EYES = ("这个模型看不了图，图没有给你，不要编图里的样子。告诉用户你看不了图，要看得换一个能看图的模型；"
+           "这个对话里之前看过图、写在回答里的，可以照着说，说明是之前看到的。")
+
+
+def shorten(text: str, limit: int) -> str:
+    """A long result as the model gets it: how it begins and how it ends (errors stand there), and where the rest is."""
+    if len(text) <= limit:
+        return text
+    where = ""
+    try:
+        paths.OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
+        f = paths.OUTPUTS_DIR / f"{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:4]}.txt"
+        f.write_text(text, "utf-8", errors="replace")
+        where = f"全文在 {f}，要看中间的用 read_file 或 search_files"
+        for old in sorted(paths.OUTPUTS_DIR.glob("*.txt"))[:-KEEP_OUTPUTS]:
+            old.unlink(missing_ok=True)
+    except OSError:
+        log.warning("a long result could not be kept", exc_info=True)
+    return session_store.both_ends(text, limit, where)
+
+
+class Job:
+    """The turn a tool call belongs to."""
+
+    def __init__(self, turn_id: str):
+        self.id = turn_id
+        self.stop = threading.Event()
+        self.approved: set[str] = set()  # files the user already said yes to in this turn, or that it made itself
+
+
+class Toolbox:
+    """ask(action, question, detail, facts) -> (yes, why not); emit(job, "diff", record) shows a change."""
+
+    def __init__(self, cwd: str, ask: Callable[..., tuple[bool, str]], store: session_store.SessionStore,
+                 emit: Callable[[Job, str, Any], None], eyes: Callable[[], bool], cfg: Any = None):
+        self.cwd, self.ask, self.store, self.emit, self.eyes, self.cfg = cwd, ask, store, emit, eyes, cfg
+
+    def run(self, job: Job, name: str, args: dict[str, Any]) -> tuple[bool, str, list[str]]:
+        """(done, what to tell the model, pictures as data: URLs)"""
+        r = getattr(self, "_" + name)(job, args)
+        return r if len(r) == 3 else (*r, [])
+
+    def run_for_server(self, job: Job, name: str, args: dict[str, Any]) -> tuple[bool, str]:
+        """The same work for an engine with file tools of its own: documents only."""
+        try:
+            p = self._path(args.get("path"))
+            if p.suffix.lower() not in documents.SUFFIXES:
+                return False, f"{p.name} 不是 Word、Excel、PPT 文件，用你自己读写文件的工具。"
+            ok, out, _ = self.run(job, OF_THE_SERVER[name], args)
+        except (OSError, TypeError, ValueError) as e:
+            ok, out = False, f"没有做成：{e}"
+        return ok, shorten(access.redact(out), MAX_RESULT_CHARS)
+
+    def _path(self, raw: Any) -> Path:
+        text = str(raw or "").strip().strip('"')
+        if not text:
+            raise ValueError("要给 path")
+        p = Path(os.path.expandvars(os.path.expanduser(text)))
+        return (p if p.is_absolute() else Path(self.cwd) / p).resolve()
+
+    # ---------- reading ----------
+
+    def _read_file(self, job: Job, args: dict) -> tuple:
+        p = self._path(args.get("path"))
+        why = native_files.refuse_read(p)
+        if why:
+            return False, why
+        if p.is_dir():
+            return self._list_dir(job, {"path": str(p)})
+        if not p.is_file():
+            return False, f"没有这个文件：{p}"
+        if p.suffix.lower() in native_files.IMAGE_TYPES:
+            if not self.eyes():
+                return False, f"没有打开 {p.name}：{NO_EYES}"
+            return True, f"图片 {p}", [native_files.load_image(p)]
+        doc = documents.kind(p)
+        try:
+            text = documents.text(p) if doc else native_files.read_text(p).text
+        except documents.Unreadable as e:
+            return False, f"{p.name} {e}。"
+        except native_files.NotText as e:
+            return False, f"{p.name} 读不成文字：{e}（{p.stat().st_size} 字节）。要看里面的东西，用能打开它的程序或脚本转出来。"
+        lines = text.splitlines()
+        if not text.strip():
+            return True, f"{p} 是空的。"
+        start = max(1, int(args.get("start_line") or 1))
+        if start > len(lines):
+            return False, f"{p.name} 只有 {len(lines)} 行。"
+        end, out, size = min(len(lines), int(args.get("end_line") or len(lines))), [], 0
+        for i in range(start, end + 1):
+            line = lines[i - 1]
+            line = line if len(line) <= 2000 else line[:2000] + "…（这一行太长，没有显示完）"
+            out.append(line if doc else f"{i}: {line}")  # a table has numbers of its own
+            size += len(out[-1]) + 1
+            if size > MAX_RESULT_CHARS - 1500:
+                end = i
+                break
+        more = f"\n（到第 {end} 行，共 {len(lines)} 行；接着读用 start_line={end + 1}）" if end < len(lines) else ""
+        return True, f"{p}（{documents.NAMES[doc] + ' 文件，' if doc else ''}共 {len(lines)} 行）\n" + "\n".join(out) + more
+
+    def _list_dir(self, job: Job, args: dict) -> tuple:
+        p = self._path(args.get("path") or ".")
+        if not p.is_dir():
+            return False, f"没有这个文件夹：{p}"
+        rows = []
+        for e in sorted(os.scandir(p), key=lambda e: (not e.is_dir(), e.name.lower())):
+            try:
+                rows.append(f"{e.name}/" if e.is_dir() else f"{e.name}  {e.stat().st_size} 字节")
+            except OSError:
+                rows.append(e.name)
+        more = f"\n（还有 {len(rows) - 300} 个没有列出，用 search_files 的 glob 找）" if len(rows) > 300 else ""
+        return True, f"{p}\n" + ("\n".join(rows[:300]) or "（空的）") + more
+
+    SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".idea", "dist", "build"}
+    NOT_YOURS = {"appdata", "application data", "local settings", "$recycle.bin", "system volume information", "windows",
+                 "program files", "program files (x86)", "programdata"}  # what programs keep, when a whole user folder or drive is searched
+
+    def _walk(self, root: Path) -> Iterator[tuple[str, list[str], list[str]]]:
+        """The folders to search. In the user folder (or the drive) the user's own places come first."""
+        home = os.path.normcase(str(Path.home()))
+        whole = os.path.normcase(str(root)) in {home, *(os.path.normcase(str(p)) for p in Path.home().parents)}
+        first = [f for f in paths.known_folders().values() if f.is_dir()] if whole else []
+        done = {os.path.normcase(str(f)) for f in first}
+
+        def under(top: Path, skip: set[str]) -> Iterator[tuple[str, list[str], list[str]]]:
+            for folder, dirs, names in os.walk(top):
+                dirs[:] = sorted(d for d in dirs if d not in self.SKIP_DIRS and os.path.normcase(os.path.join(folder, d)) not in skip
+                                 and not (whole and (d.lower() in self.NOT_YOURS or d.startswith("."))))
+                yield folder, dirs, sorted(names)
+        for f in first:
+            yield from under(f, set())
+        yield from under(root, done)
+
+    def _search_files(self, job: Job, args: dict) -> tuple:
+        root, pattern, glob = self._path(args.get("path") or "."), str(args.get("pattern") or ""), str(args.get("glob") or "").strip()
+        if not pattern and not glob:
+            return False, "pattern 和 glob 至少给一个。"
+        try:
+            rx = re.compile(pattern, re.I)
+        except re.error:
+            rx = re.compile(re.escape(pattern), re.I)
+        hits, deadline, cut, cloud = [], time.monotonic() + 20, "", 0
+        for folder, _, names in self._walk(root) if root.is_dir() else [(str(root.parent), [], [root.name])]:
+            for fn in names:
+                if job.stop.is_set() or time.monotonic() > deadline or len(hits) >= 200:
+                    cut = "\n…（太多了，没有列完；范围缩小一点再找）" if len(hits) >= 200 else "\n…（找了 20 秒还没找完，范围缩小一点再找）"
+                    break
+                f = Path(folder) / fn
+                rel = os.path.relpath(f, root) if root.is_dir() and f.is_relative_to(root) else str(f) if root.is_dir() else fn
+                if glob and not (fnmatch.fnmatch(fn, glob) or fnmatch.fnmatch(rel.replace("\\", "/"), glob)):
+                    continue
+                if not pattern:
+                    hits.append(rel)
+                    continue
+                try:
+                    st = f.stat()
+                    if getattr(st, "st_file_attributes", 0) & 0x401000:  # only in the cloud: reading would download it
+                        cloud += 1
+                        continue
+                    if native_files.secret_file(f):
+                        continue
+                    doc = f.suffix.lower() in documents.office.TYPES and not fn.startswith("~$")
+                    if st.st_size > (20 if doc else 2) * 1024 * 1024:
+                        continue
+                    text = documents.text(f) if doc else native_files.read_text(f).text
+                except (OSError, ValueError):
+                    continue
+                for i, line in enumerate(text.splitlines(), 1):
+                    m = rx.search(line[:4000])
+                    if m:
+                        at = max(0, m.start() - 80) if len(line) > 200 else 0
+                        hits.append(f"{rel}:{i}: {line[at:at + 200].strip()}")
+                        if len(hits) >= 200:
+                            break
+            if cut:
+                break
+        more = f"\n（有 {cloud} 个文件只在云端，没有下载下来看）" if cloud else ""
+        return True, ("\n".join(hits) or "没有找到。") + cut + more
+
+    # ---------- changing ----------
+
+    def _approve(self, job: Job, p: Path, question: str, detail: str, kind: str) -> str:
+        """The spoken yes to change this file: once per file and turn. "" = go ahead."""
+        key = os.path.normcase(str(p))
+        if key in job.approved:
+            return ""
+        ok, why = self.ask("native_write", question, f"{p}\n{detail}"[:3000], {"kind": "file_change", "changes": [{"path": str(p), "kind": kind}]})
+        if not ok:
+            return why or "用户没有同意，没有改。"
+        if job.stop.is_set():
+            return "（被用户打断了，没有改）"
+        job.approved.add(key)
+        return ""
+
+    def _changed(self, job: Job, p: Path, before: bytes | None, after: bytes, existed: bool) -> str:
+        """Keep what it was, write it, and show the difference."""
+        p.parent.mkdir(parents=True, exist_ok=True)
+        rec = self.store.record_file_diff(job.id, str(p), before, after, existed=existed)
+        try:
+            files.overwrite(p, after, before)
+        except OSError as e:
+            self.store.forget_file_diff(job.id, rec["id"])
+            if existed and isinstance(e, PermissionError) and os.access(p, os.W_OK) and p.suffix.lower() in documents.office.TYPES:
+                raise ValueError(f"{p.name} 正开着，写不进去。请用户在 Word、Excel 或 WPS 里关掉它再说一声") from e
+            raise
+        job.approved.add(os.path.normcase(str(p)))
+        return self._noted(job, p, rec)
+
+    def _noted(self, job: Job, p: Path, rec: dict[str, Any]) -> str:
+        self.emit(job, "diff", {"id": rec["id"], "turn_id": job.id, "path": str(p), "action": rec["action"], "diff": rec["diff"]})
+        return rec["diff"]
+
+    @staticmethod
+    def _diff(p: Path, before: bytes | None, after: bytes) -> str:
+        return session_store.make_unified_diff(str(p), session_store._as_text(before), session_store._as_text(after), max_lines=60)
+
+    def _change(self, job: Job, args: dict, edited: Callable[[Path, bytes], tuple[bytes, list[str]]]) -> tuple:
+        """An existing file with a change: worked out, asked about, worked out anew if the file changed meanwhile."""
+        p = self._path(args.get("path"))
+        if not p.is_file():
+            return False, f"没有这个文件：{p}"
+        why = native_files.refuse_write(p)
+        if why:
+            return False, why
+        try:
+            before = p.read_bytes()
+            after, notes = edited(p, before)
+            if before == after:
+                return True, "改前改后一样，没有动。"
+            why = self._approve(job, p, f"要修改 {p.name}，可以吗？", self._diff(p, before, after), "update")
+            if why:
+                return False, why
+            now = p.read_bytes()
+            if now != before:  # changed while the question was up
+                before, (after, notes) = now, edited(p, now)
+        except native_files.NotText as e:
+            return False, f"{p.name} 改不了：{e}。"
+        except documents.Unreadable as e:
+            return False, f"{p.name} {e}。"
+        return True, "\n".join([f"改好了 {p}。", *notes, self._changed(job, p, before, after, True)[:4000]])
+
+    def _edit_file(self, job: Job, args: dict) -> tuple:
+        def edited(p: Path, raw: bytes) -> tuple[bytes, list[str]]:
+            if documents.kind(p):
+                return documents.edited(p, raw, args), []
+            old = native_files.read_text(p)
+            return old.encode(native_files.replaced(old, str(args.get("old_text") or ""), str(args.get("new_text") or ""),
+                                                    every=bool(args.get("replace_all")))), []
+        return self._change(job, args, edited)
+
+    def _edit_sheet(self, job: Job, args: dict) -> tuple:
+        return self._change(job, args, lambda p, raw: documents.with_cells(p, raw, args.get("cells")))
+
+    def _write_file(self, job: Job, args: dict) -> tuple:
+        p, content = self._path(args.get("path")), args.get("content")
+        if not isinstance(content, str):
+            return False, "要给 content（文件的完整内容）。"
+        if p.is_dir():
+            return False, f"{p} 是文件夹。"
+        why = native_files.refuse_write(p)
+        if why:
+            return False, why
+        ext, doc = p.suffix.lower(), ""
+        if ext in documents.MAKES:
+            doc = documents.NAMES[ext[1:]] + " 文件"
+        elif ext in documents.SUFFIXES:
+            return False, f"做不了 {ext}。能做的有 {' 和 '.join(sorted(documents.MAKES))}。"
+        existed, before = session_store.snapshot(p)
+        if not existed:
+            if native_files.outside(p, self.cwd):
+                why = self._approve(job, p, f"要在 {p.parent} 里新建 {p.name}，可以吗？", content[:1500], "update")
+                if why:
+                    return False, why
+            after = documents.made(p, content) if doc else native_files.new_file_bytes(p, content)
+            self._changed(job, p, None, after, p.exists())
+            return True, f"新建了 {p}（{doc or f'{len(content)} 字'}）。"
+        try:
+            old = None if doc else native_files.read_text(p)
+        except native_files.NotText:
+            old = None
+        try:
+            after = documents.made(p, content) if doc else native_files.rewritten_bytes(old, content) if old else content.encode("utf-8")
+        except native_files.NotText as e:
+            return False, f"{p.name} 改不了：{e}。"
+        if after == before:
+            return True, "内容和原来一样，没有动。"
+        why = self._approve(job, p, f"要把 {p.name} 整个重写，可以吗？", self._diff(p, before, after), "update")
+        if why:
+            return False, why
+        diff = self._changed(job, p, session_store.snapshot(p)[1], after, True)
+        return True, f"重写了 {p}（{doc or f'{len(content)} 字'}）。\n{diff[:4000]}"
+
+    # ---------- commands, the web ----------
+
+    def _run_shell(self, job: Job, args: dict) -> tuple:
+        cmd = str(args.get("command") or "").strip()
+        if not cmd:
+            return False, "要给 command。"
+        why = native_files.refuse_command(cmd, self.cwd)
+        if why:
+            return False, why
+        found = risk.dangers(cmd, cwd=self.cwd)
+        if found:
+            ok, why = self.ask("native_shell", f"要运行：{risk.quoted(cmd, found)}（{'、'.join(w for _, w, _ in found)}），可以吗？", cmd,
+                               {"kind": "shell", "command": cmd, "cwd": self.cwd})
+            if not ok:
+                return False, why or "用户没有同意，没有运行。"
+        timeout = max(5, min(600, int(args.get("timeout") or 120)))
+        held = native_files.held_now(cmd, self.cwd, 3 * session_store.MAX_SNAPSHOT_BYTES)
+        code, out, ended = native_files.run_command(cmd, self.cwd, timeout, job.stop, str(args.get("shell") or ""))
+        for p, before in held:  # what it did to the files it names is shown and can be taken back, like an edit
+            there, now = session_store.snapshot(p)
+            if now != before and (now is not None or not there):
+                self._noted(job, p, self.store.record_file_diff(job.id, str(p), before, now, existed=True))
+        out = shorten(access.redact(out), MAX_COMMAND_CHARS)
+        if ended == "stopped":
+            return False, "（被用户打断，命令已经停掉）\n" + out
+        if ended == "timeout":
+            return False, f"等了 {timeout} 秒还没结束，已经停掉。要跑很久的用 run_in_background。\n{out}"
+        return code == 0, (f"退出码 {code}\n" if code else "") + (out or "（没有输出）")
+
+    def _web_search(self, job: Job, args: dict) -> tuple:
+        res = web_search.search(str(args.get("query") or ""), limit=int(args.get("limit") or 5),
+                                provider=str((getattr(self.cfg, "search", {}) or {}).get("provider") or "auto"), api_key=access.search_api_key())
+        return bool(res.get("ok")), str(res.get("message") or "")
+
+    def _web_fetch(self, job: Job, args: dict) -> tuple:
+        res = web_search.fetch_url(str(args.get("url") or ""), part=int(args.get("part") or 1))
+        return bool(res.get("ok")), str(res.get("message") or "")

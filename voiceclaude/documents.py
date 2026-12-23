@@ -1,0 +1,108 @@
+"""Word, Excel, PowerPoint for every engine: what is in one, a new one, changes to one. (office.py reads them, office_make.py
+and office_slides.py make them, office_edit.py changes them; nothing here needs Office or WPS on the computer.)"""
+from __future__ import annotations
+
+import functools
+import io
+import os
+import re
+import zipfile
+from pathlib import Path
+from typing import Any
+
+from . import native_files, office, office_edit, office_make, office_slides
+
+NAMES = {"docx": "Word", "xlsx": "Excel", "pptx": "PPT"}
+SUFFIXES = office.TYPES | set(office.OLD_TYPES)
+MAKES = {".docx", ".xlsx", ".pptx"}
+Unreadable = office.Unreadable
+# what each kind calls itself inside
+_CALLED = {".docx": "wordprocessingml.document", ".dotx": "wordprocessingml.template", ".xlsx": "spreadsheetml.sheet", ".xltx": "spreadsheetml.template",
+           ".pptx": "presentationml.presentation", ".potx": "presentationml.template", ".ppsx": "presentationml.slideshow"}
+
+
+def kind(path: Path) -> str:
+    """"docx" / "xlsx" / "pptx"; "old" and "locked" for ones that cannot be read; "" for any other file. By what is in
+    it: an .xls from a website is often a web page."""
+    try:
+        what = office.kind(path)
+    except OSError:
+        return ""
+    ours = Path(path).suffix.lower() in SUFFIXES
+    return what if ours or what not in ("old", "locked") else ""
+
+
+def text(path: Path) -> str:
+    """What is in it, as Markdown. Unreadable: with the reason."""
+    st = os.stat(path)
+    return _text(str(path), st.st_mtime_ns, st.st_size)
+
+
+@functools.lru_cache(maxsize=64)
+def _text(path: str, changed: int, size: int) -> str:
+    return office.read(path)
+
+
+def as_text(raw: bytes) -> str | None:
+    """The bytes of a document as text (to show what changed); None for anything else."""
+    if not raw.startswith(b"PK"):
+        return None
+    try:
+        return office.read(raw) if office.kind(raw) else None
+    except Unreadable:
+        return None
+
+
+def made(path: Path, content: str) -> bytes:
+    """A new file of the kind its name says (MAKES), from Markdown or tables. Pictures in it are looked for beside it."""
+    picture = functools.partial(_picture, path.parent)
+    ext = path.suffix.lower()
+    return office_make.workbook(content) if ext == ".xlsx" else (office_slides.make if ext == ".pptx" else office_make.word)(content, picture)
+
+
+def _picture(folder: Path, src: str) -> tuple[bytes, str, int, int] | None:
+    p = Path(os.path.expandvars(os.path.expanduser(src.strip().removeprefix("file:///"))))
+    p = p if p.is_absolute() else folder / p
+    if p.suffix.lower() not in native_files.IMAGE_TYPES or not p.is_file() or native_files.secret_file(p):
+        return None
+    from PIL import Image
+    raw = p.read_bytes()
+    try:
+        with Image.open(io.BytesIO(raw)) as im:
+            how, (w, h) = (im.format or "").lower(), im.size
+            if how not in ("png", "jpeg", "gif"):
+                out = io.BytesIO()
+                im.convert("RGBA" if "A" in im.getbands() else "RGB").save(out, "PNG")
+                raw, how = out.getvalue(), "png"
+    except (OSError, ValueError):
+        return None
+    return raw, how, w, h
+
+
+def _as_named(path: Path, data: bytes) -> bytes:
+    """The document as the kind its name says: Office refuses a template (.dotx) that was only copied to a .docx."""
+    want = _CALLED.get(path.suffix.lower())
+    if not want:
+        return data
+    with zipfile.ZipFile(io.BytesIO(data)) as z:
+        types = z.read("[Content_Types].xml").decode("utf-8", "replace")
+    right = re.sub(want.split(".")[0] + r"\.(?:document|sheet|presentation|template|slideshow)\.main\+xml", want + ".main+xml", types)
+    return data if right == types else office_edit.rezipped(data, {"[Content_Types].xml": right})
+
+
+def edited(path: Path, raw: bytes, args: dict[str, Any]) -> bytes:
+    """A Word or PowerPoint file with old_text replaced by new_text. ValueError: why not."""
+    if office.kind(raw) == "xlsx":
+        raise ValueError("Excel 的格子用 edit_sheet 改。")
+    return _as_named(path, office_edit.edit_words(raw, str(args.get("old_text") or ""), str(args.get("new_text") or ""),
+                                                  every=bool(args.get("replace_all")), track=bool(args.get("track"))))
+
+
+def with_cells(path: Path, raw: bytes, cells: Any) -> tuple[bytes, list[str]]:
+    """An Excel file with these cells set, and what the user should know. ValueError: why not."""
+    if isinstance(cells, str):  # "B3=1200", one in a line
+        cells = dict(x.split("=", 1) for x in cells.splitlines() if "=" in x)
+    if not isinstance(cells, dict) or not cells:
+        raise ValueError('要给 cells，例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)"}。')
+    after, notes = office_edit.edit_cells(raw, {str(k): "" if v is None else v if isinstance(v, str) else f"{v}" for k, v in cells.items()})
+    return _as_named(path, after), notes
