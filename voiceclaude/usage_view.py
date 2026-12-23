@@ -5,6 +5,7 @@ from __future__ import annotations
 import time
 
 from .money import LOW
+from .usage import worth
 
 PROVIDER_NAMES = {"claude": "Claude", "deepseek": "DeepSeek", "kimi": "Kimi", "openai": "GPT"}
 WINDOW_NAMES = {"five_hour": "5 小时额度", "seven_day": "本周额度", "seven_day_opus": "本周 Opus 额度",
@@ -113,7 +114,7 @@ def settings_rows(snapshot: dict | None, claude_method: str = "", now: float | N
     snap = snapshot or {}
     rows: list[tuple[str, str, bool]] = []
     for pid, b in (snap.get("balances") or {}).items():
-        rows.append((f"{PROVIDER_NAMES.get(pid, pid)} 余额", balance_text(b, now), b.get("currency") == "CNY" and float(b.get("amount", LOW)) < LOW))
+        rows.append((f"{PROVIDER_NAMES.get(pid, pid)} 余额", balance_text(b, now), "amount" in b and worth(b) < LOW))
     if snap.get("dear_until"):
         rows.append(("DeepSeek 现在是高峰价", f"{snap['dear_until']}:00 后便宜一半", False))
     for scope, label in (("today", "今天"), ("month", "这个月"), ("since_start", "本次启动")):

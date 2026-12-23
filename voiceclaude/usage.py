@@ -157,6 +157,15 @@ def in_yuan(amount: float) -> str:
     return "不到 1 分钱" if 0 < amount < 0.01 else f"{amount:.2f}".rstrip("0").rstrip(".") + " 元"
 
 
+def worth(b: dict) -> float:
+    """A balance in yuan, dollars at a rough 7: to compare two of them, and to see when little is left."""
+    return float(b["amount"]) * (1 if b.get("currency") == "CNY" else 7)
+
+
+def amount_words(b: dict) -> str:
+    return in_yuan(b["amount"]) if b.get("currency") == "CNY" else f"{b['amount']:.2f} 美元"
+
+
 def fmt_reset(epoch: float | None, now: float) -> str:
     if not epoch:
         return ""
@@ -231,8 +240,7 @@ def left_words(balances: dict[str, dict], names: dict[str, str]) -> str:
     out = []
     for p, b in balances.items():
         if "amount" in b:
-            amount = in_yuan(b["amount"]) if b.get("currency") == "CNY" else f"{b['amount']:.2f} 美元"
-            out.append(f"{names.get(p, p)} 余额 {amount}。")
+            out.append(f"{names.get(p, p)} 余额 {amount_words(b)}。")
         elif b.get("problem"):
             out.append(f"{names.get(p, p)} 的余额没查到，{b['problem']}。")
     return "".join(out)

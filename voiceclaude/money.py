@@ -115,11 +115,10 @@ def left(d: Any, host: str) -> dict[str, Any]:
     """The amount out of the vendor's answer."""
     try:
         if host == "api.deepseek.com":
-            all_of_it = d["balance_infos"]
-            one = next((b for b in all_of_it if b.get("currency") == "CNY"), None) or all_of_it[0]
-            return {"amount": float(one["total_balance"]), "currency": str(one["currency"])}
+            purses = [{"amount": float(b["total_balance"]), "currency": str(b["currency"])} for b in d["balance_infos"]]
+            return max(purses, key=lambda b: (usage.worth(b), b["currency"] == "CNY"))  # an account can have yuan and dollars
         return {"amount": float(d["data"]["available_balance"]), "currency": "USD" if host.endswith(".ai") else "CNY"}
-    except (KeyError, IndexError, TypeError) as e:
+    except (KeyError, IndexError, TypeError, ValueError) as e:
         raise ValueError(f"no balance in the answer: {str(d)[:200]}") from e
 
 
@@ -186,16 +185,17 @@ class Balances:
     def low(self, provider: str) -> str:
         """Said once when the money runs out, and again when it is down to half of that; "" otherwise."""
         b = self.ledger.balances().get(provider) or {}
-        if b.get("currency") != "CNY" or "amount" not in b:
+        if "amount" not in b:
             return ""
+        left = usage.worth(b)
         with self.lock:
             told = self.ledger.told_low(provider)
-            if b["amount"] >= LOW:
+            if left >= LOW:
                 if told is not None:
                     self.ledger.tell_low(provider, None)
                 return ""
-            if told is not None and (told <= 0 or b["amount"] > told / 2):
+            if told is not None and (told <= 0 or left > told / 2):
                 return ""
-            self.ledger.tell_low(provider, b["amount"])
+            self.ledger.tell_low(provider, left)
         name = access.vendor(provider, self.cfg)
-        return f"{name} 的余额用完了。" if b["amount"] <= 0 else f"{name} 的余额只剩 {usage.in_yuan(b['amount'])}。"
+        return f"{name} 的余额用完了。" if left <= 0 else f"{name} 的余额只剩 {usage.amount_words(b)}。"

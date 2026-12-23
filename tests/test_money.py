@@ -89,9 +89,14 @@ class BalanceTests(unittest.TestCase):
         self.assertEqual(money.left({"is_available": True, "balance_infos": [{"currency": "USD", "total_balance": "1.00"}, {"currency": "CNY", "total_balance": "110.00"}]},
                                     "api.deepseek.com"), {"amount": 110.0, "currency": "CNY"})
         self.assertEqual(money.left({"balance_infos": [{"currency": "USD", "total_balance": "1.50"}]}, "api.deepseek.com"), {"amount": 1.5, "currency": "USD"})
+        two = {"is_available": True, "balance_infos": [{"currency": "USD", "total_balance": "4.20"}, {"currency": "CNY", "total_balance": "-0.01"}]}
+        self.assertEqual(money.left(two, "api.deepseek.com"), {"amount": 4.2, "currency": "USD"})  # the yuan are used up, the account is not
+        two["balance_infos"][0]["total_balance"] = "0.00"
+        two["balance_infos"][1]["total_balance"] = "0.00"
+        self.assertEqual(money.left(two, "api.deepseek.com"), {"amount": 0.0, "currency": "CNY"})
         kimi = {"code": 0, "data": {"available_balance": 49.58894, "voucher_balance": 46.5, "cash_balance": 3.0}}
         self.assertEqual((money.left(kimi, "api.moonshot.cn"), money.left(kimi, "api.moonshot.ai")["currency"]), ({"amount": 49.58894, "currency": "CNY"}, "USD"))
-        for odd in ({}, {"balance_infos": []}, [], None, {"data": None}, "x"):
+        for odd in ({}, {"balance_infos": []}, [], None, {"data": None}, "x", {"balance_infos": [{"currency": "CNY", "total_balance": "?"}]}):
             for host in ("api.deepseek.com", "api.moonshot.cn"):
                 with self.assertRaises(ValueError):
                     money.left(odd, host)
@@ -168,8 +173,10 @@ class BalanceTests(unittest.TestCase):
             said.append(self.b.low("deepseek"))
         self.assertEqual(said, ["", "DeepSeek 的余额只剩 1.9 元。", "", "", "DeepSeek 的余额只剩 0.9 元。", "DeepSeek 的余额用完了。", "", "",
                                 "DeepSeek 的余额只剩 1.5 元。"])
-        self.ledger.set_balance("deepseek", {"amount": 0.5, "currency": "USD"})
+        self.ledger.set_balance("deepseek", {"amount": 0.5, "currency": "USD"})  # some 3.5 yuan
         self.assertEqual((self.b.low("deepseek"), self.b.low("kimi")), ("", ""))
+        self.ledger.set_balance("deepseek", {"amount": 0.2, "currency": "USD"})
+        self.assertEqual((self.b.low("deepseek"), self.b.low("deepseek")), ("DeepSeek 的余额只剩 0.20 美元。", ""))
 
     def test_another_key_is_another_account(self):
         self.b.get("deepseek")
