@@ -31,7 +31,7 @@ from .workbench_server import EventBus, make_http_server
 log = logging.getLogger("voiceclaude.workbench")
 
 MANAGER = "manager"  # its line id
-LINE_EVENTS = {"text", "writing", "tool", "tool_result", "diff", "done"}  # shown in the conversation they belong to
+LINE_EVENTS = {"text", "writing", "tool", "tool_result", "todos", "diff", "done"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
 HALF_SAID = "（没说完）"
 # what the voice side also writes as notes for the classic window; the page shows each of these in its own way
@@ -271,6 +271,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     def _ask_over(self, a: Ask, given: Given | None) -> None:
         self.bus.publish("ask_over", {"id": a.id, "answer": given.yes if given else None})
+
+    def _show_todos(self, data: dict) -> None:
+        """Above the text box, from the event itself."""
 
     def _show_transparent(self, on: bool) -> None:
         self.transparent = on
@@ -716,7 +719,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             if all(t["id"] != m["id"] for t in turns):  # else it has got there meanwhile
                 i = next((i for i, t in enumerate(turns) if float(t.get("timestamp") or 0) > m["at"]), len(turns))
                 turns.insert(i, {**m, "files": [Path(f).name for f in m["files"]], "timestamp": m["at"]})
-        return {"ok": True, "line": line, "chat": r.get("chat"), "turns": turns, "seq": seq, "earlier": int(r.get("earlier") or 0)}
+        return {"ok": True, "line": line, "chat": r.get("chat"), "turns": turns, "seq": seq, "earlier": int(r.get("earlier") or 0),
+                "todos": r.get("todos") or {}}
 
     def state_now(self, d: dict) -> dict:
         """Everything the page needs to draw itself."""

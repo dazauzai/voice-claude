@@ -168,6 +168,22 @@ select.field { padding-right: .4rem; }
 /* below the conversation */
 .below { padding: 0 1.4rem 1.1rem; flex: none; position: relative; }
 .below > :not(.to-end) { max-width: 54rem; margin-left: auto; margin-right: auto; }
+.todos { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--card); margin-bottom: .6rem; }
+.todo-head { width: 100%; display: flex; align-items: center; gap: .55rem; padding: .4rem .85rem; font-size: .92rem; text-align: left; }
+.todo-head:hover { background: var(--hover); }
+.todo-head svg { color: var(--text-3); transition: transform .15s; }
+.todo-head[aria-expanded="true"] svg:last-child { transform: rotate(180deg); }
+.todo-head span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.todo-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); transition: width .3s; }
+.todo-list { list-style: none; font-size: .92rem; }
+.todos .todo-list { max-height: 32vh; overflow: auto; padding: .1rem .85rem .6rem; border-top: 1px solid var(--line); padding-top: .45rem; }
+.todo-list li { display: flex; gap: .55rem; align-items: baseline; padding: .12rem 0; color: var(--text-2); overflow-wrap: anywhere; }
+.todo-list i { flex: none; width: 1.05rem; height: 1.05rem; border: 1.5px solid var(--line-2); border-radius: 50%; display: flex; align-items: center; justify-content: center; transform: translateY(.2rem); }
+.todo-list .done i, .todo-list .dropped i { border-color: transparent; color: var(--green); }
+.todo-list .dropped { color: var(--text-3); text-decoration: line-through; }
+.todo-list .dropped i { color: var(--text-3); }
+.todo-list .doing { color: var(--text); font-weight: 600; }
+.todo-list .doing i { border: 4.5px solid var(--accent); }
 .asks { display: flex; flex-direction: column; gap: .5rem; margin-bottom: .7rem; max-height: 55vh; overflow-y: auto; }
 .asks.limited { position: relative; z-index: 55; } /* over the settings too: a question of theirs runs out in a minute */
 .ask { flex: none; border: 1.5px solid var(--amber-line); background: var(--amber-bg); border-radius: 13px; padding: .8rem 1rem; position: relative; overflow: hidden; }

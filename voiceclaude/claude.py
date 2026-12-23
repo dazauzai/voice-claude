@@ -209,6 +209,9 @@ class ClaudeSession:
         # upfront is faster (official docs: under ~10-20 tools, load everything). The user's own setting wins.
         env.setdefault("ENABLE_TOOL_SEARCH", "false")
         env.setdefault("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0")  # our tools may be waiting for the user (default: 30 min)
+        env.setdefault("CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS", "0")  # and stay in the foreground (default: 2 min)
+        env.setdefault("CLAUDE_CODE_ENABLE_TASKS", "0")  # its list of steps in one piece (TodoWrite: todos.py), on every model
+        env.setdefault("CLAUDE_CODE_ENABLE_TODO_TOOLS", "1")
         env["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] = "true"  # so a rewind can put edited files back
         # Access method / provider: key, endpoint and model slots go in through the environment; a subscription
         # must not be shadowed by a stray key.

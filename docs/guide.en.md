@@ -21,6 +21,7 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 **On the right, the current conversation.** At the top its name, its folder (click to open it), the whiteboard and the model. When you change the model, what was said goes along.
 
 - Each tool it uses is one line; open it for the full input and output. A changed file shows the difference, and an answer that changed files has 改回文件 (put the files back) under it.
+- Work in several steps starts with a list: a bar above the box says which step it is at, a click opens the whole list. Ask 做到哪了 (how far are you) while it works and the program answers at once.
 - Requests for your approval come up as a card above the box, see [when it asks](#when-it-asks).
 - Hover something you said for 撤回重说: the conversation goes back to before it, and the sentence returns to the box.
 - A message that did not go out (no network, say) stays where it is: 改了再发 puts it back in the box with its files, 去掉 drops it.

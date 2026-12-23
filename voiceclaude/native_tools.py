@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import access, documents, files, native_files, paths, pdf, risk, session_store, web_search
+from . import access, documents, files, native_files, paths, pdf, risk, session_store, todos, web_search
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +62,13 @@ def schemas() -> list[dict[str, Any]]:
         _tool("web_search", "上网搜索（国内直连），返回标题、网址和摘要。", ("query",), query=("string", "搜什么"), limit=("integer", "几条，1 到 10，默认 5")),
         _tool("web_fetch", "读一个网页的正文。长的分几部分给，接着读下一部分用 part。", ("url",), url=("string", "http:// 或 https:// 开头的网址"),
               part=("integer", "第几部分，默认 1")),
+        {"type": "function", "function": {"name": "todo_write", "description":
+            "把手上的活列成几步，用户在窗口里看着它往前走。要三步以上的活，动手前先列；每开始下一步就把整张清单重写一次，和那一步的工具一起调用，"
+            "不要单独占一轮。同一时间只有一步是 in_progress；做成了才标 completed，不做了的标 cancelled。一两步的小事、聊天、回答问题不用列。",
+            "parameters": {"type": "object", "properties": {"todos": {"type": "array", "description": "整张清单，按先后，每次都写全", "items": {
+                "type": "object", "properties": {"content": {"type": "string", "description": "这一步做什么，用用户看得懂的话，二十字以内"},
+                                                 "status": {"type": "string", "enum": ["pending", "in_progress", "completed", "cancelled"]}},
+                "required": ["content", "status"]}}}, "required": ["todos"]}}},
     ]
 
 
@@ -99,6 +106,7 @@ class Job:
         self.id = turn_id
         self.stop = threading.Event()
         self.approved: set[str] = set()  # files the user already said yes to in this turn, or that it made itself
+        self.todos: dict[str, Any] = {}  # the list of steps it wrote last (todos.py)
 
 
 class Toolbox:
@@ -417,6 +425,13 @@ class Toolbox:
         if ended == "timeout":
             return False, f"等了 {timeout} 秒还没结束，已经停掉。要跑很久的用 run_in_background。\n{out}"
         return code == 0, (f"退出码 {code}\n" if code else "") + (out or "（没有输出）")
+
+    def _todo_write(self, job: Job, args: dict) -> tuple:
+        plan = todos.read("todo_write", args)
+        if plan is None:
+            return False, "todos 要写成一个列表，每一步是 {\"content\": …, \"status\": …}。"
+        job.todos = plan
+        return True, todos.told(plan)
 
     def _web_search(self, job: Job, args: dict) -> tuple:
         res = web_search.search(str(args.get("query") or ""), limit=int(args.get("limit") or 5),

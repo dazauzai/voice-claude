@@ -35,6 +35,7 @@ _TOOL_EXACT = {
     # the native engine's own (engine_native.py)
     "run_shell": "正在跑命令…", "read_file": "正在看文件…", "edit_file": "正在改文件…", "write_file": "正在改文件…",
     "edit_sheet": "正在改文件…", "summarize": "正在整理前文…",
+    "todo_write": "正在列步骤…", "todowrite": "正在列步骤…", "update_plan": "正在列步骤…",
     "search_files": "正在找文件…", "list_dir": "正在找文件…", "web_fetch": "正在查网页…", "web_search": "正在查网页…",
 }
 
@@ -100,9 +101,14 @@ BAND_COLORS = {"gray": ("bg_base", None), "green": ("band_listen", "state_listen
                "ask": ("band_ask", None), "error": ("band_error", "state_error")}
 
 
+_STEP = re.compile(r"第 \d+ 步，共|做完 \d+ 步，共|\d+ 步都做完了|分成 \d+ 步")  # todos.py
+
+
 def classify_status(text: str) -> str:
     """Status text (the `_status` argument) -> a key of STATES."""
     t = text or ""
+    if _STEP.match(t):
+        return "tool"
     if t.startswith("已紧急停止"):
         return "estopped"
     if t.startswith("后台服务已关掉"):

@@ -19,7 +19,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import __version__, attachments, audio, paths, self_dev, testing, text as textmod, tts, usage_view, wake
+from . import __version__, attachments, audio, paths, self_dev, testing, text as textmod, todos, tts, usage_view, wake
 from .app_quit import APPROVING, BUSY, IDLE, LISTENING, RECORDING
 from .asr import Recognizer
 from .client import DaemonClient
@@ -682,6 +682,8 @@ class VoiceLoop(AsksMixin, NotifyMixin):
             if not self.turn_open:
                 self._after_turn()
             return None
+        if key == "progress" and not self.turn_open:
+            key = None  # nothing is being done: a question for the model
         if key == "undo_update":  # back to the version before the last update: the window asks, then does it
             self._line("你", text)
             self.ui_q.put(("call", self._settings_undo_update))
@@ -1063,10 +1065,12 @@ class VoiceLoop(AsksMixin, NotifyMixin):
                 self._status(tool_word(str(data.get("name", ""))))
                 item = dict(data)
                 self.ui_q.put(("call", lambda it=item: self._record_tool_event(it)))
-                self._note(f"· {data.get('name')} {str(data.get('detail', ''))[:80]}")
+                self._note(f"· {'' if data.get('name') in todos.TOOLS else str(data.get('name')) + ' '}{str(data.get('detail', ''))[:80]}")
             elif kind == "tool_result":
                 item = dict(data)
                 self.ui_q.put(("call", lambda it=item: self._record_tool_result(it)))
+            elif kind == "todos":
+                self._show_todos(data)
             elif kind == "diff":
                 item = dict(data)
                 self.ui_q.put(("call", lambda it=item: self._insert_diff_notice(it)))
@@ -1096,6 +1100,11 @@ class VoiceLoop(AsksMixin, NotifyMixin):
             threading.Thread(target=self._say, args=(out,), daemon=True).start()
         else:
             self._check_turn_finished()
+
+    def _show_todos(self, data: dict) -> None:
+        """The step of its list it is at now (todos.py)."""
+        if data.get("now"):
+            self._status(str(data["now"]))
 
     def _still_waiting(self) -> list[str]:
         """Lock held: the sentences that have not gone out, taken off the queue."""

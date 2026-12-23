@@ -437,6 +437,44 @@ class TalkTests(Case):
         self.assertEqual(a.sent[3], "（接着做）")
         self.assertEqual([m for m in self.sb.lines[self.first].mailbox if m["kind"] != "info"], [])  # no news: it is still at work
 
+    def test_the_steps_of_a_work(self):
+        a = self.say("做三件事")
+        self.assertEqual(self.page("history?line=" + self.first)["todos"], {})
+        row = lambda text, status: {"content": text, "status": status}
+        a.tool("c1", "todo_write", output="记下了", todos=[row("读表", "in_progress"), row("画图", "pending"), row("写结论", "pending")])
+        a.tool("c2", "run_shell", command="dir")
+        d = self.page.got("todos")
+        self.assertEqual((d["now"], d["line"], [t["state"] for t in d["todos"]]), ("第 1 步，共 3 步：读表", self.first, ["doing", "todo", "todo"]))
+        self.assertEqual([t["input"]["now"] for t in self.page.of("tool") if t["name"] == "todo_write"], [d["now"]])
+        self.page("send", {"text": "做到哪了？", "line": self.first})  # answered by the service, at once
+        n = self.page.got("note")["text"]
+        self.assertRegex(n, r"^第 1 步，共 3 步：读表。后面是画图、写结论。正在跑命令，已经 \d+ 秒。$")
+        self.assertIn("第 1 步，共 3 步：读表", self.sb.background_status_text() + self.sb.lines[self.first].status_text())
+        a.tool("c3", "todo_write", output="记下了", todos=[row("读表", "completed"), row("画图", "cancelled"), row("写结论", "in_progress")])
+        self.assertEqual(self.page.got("todos", 2)["now"], "第 2 步，共 2 步：写结论")
+        self.assertEqual(self.page("history?line=" + self.first)["todos"]["now"], "第 2 步，共 2 步：写结论")
+        a.says("好了。")
+        a.done()
+        self.assertNotIn("now", self.page.got("todos", 3))  # over
+        self.voice(busy=False)
+        self.assertEqual(a.sent, ["做三件事"])
+        self.assertIn("做到哪了", self.say("做到哪了").sent)  # nothing runs: a question for the model
+        a.done()
+        self.voice(busy=False)
+
+    def test_the_same_steps_again_after_going_back(self):
+        steps = [{"content": "读表", "status": "in_progress"}, {"content": "画图", "status": "pending"}]
+        a = self.say("做两件事")
+        a.tool("c1", "todo_write", output="记下了", todos=steps)
+        a.says("读哪张表？")
+        a.done()
+        self.assertEqual(self.page.got("todos")["now"], "第 1 步，共 2 步：读表")
+        self.voice(busy=False)
+        self.assertTrue(self.page("rewind", {"line": self.first, "turn": self.page.of("turn_start")[-1]["turn"]})["ok"])
+        self.assertNotIn("now", self.page.got("todos", 2))
+        self.say("做两件事").tool("c2", "todo_write", output="记下了", todos=steps)
+        self.assertEqual(self.page.got("todos", 3)["now"], "第 1 步，共 2 步：读表")
+
     def test_an_order_is_not_a_message(self):
         self.page("send", {"text": "打开设置", "line": self.first})
         self.page("send", {"text": "取消排队", "line": self.first})

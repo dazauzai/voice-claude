@@ -56,6 +56,13 @@ class PhraseToolTests(unittest.TestCase):
                   "不要新对话", "新对话里说", "朗读的速度快一点", "别把文件改回去", "要不要关掉朗读", "等它做完再开新对话"):
             self.assertIsNone(text.fixed_phrase(w), w)
 
+    def test_how_far_it_is(self):
+        self.assertIn("progress", switchboard.PHRASES)
+        for w in ("做到哪了", "做到哪一步了？", "好，现在做到哪了", "进度怎么样了", "还要多久", "做完了吗", "在干嘛"):
+            self.assertEqual(text.fixed_phrase(w), "progress", w)
+        for w in ("上次的方案做到哪了", "做完了", "做完了吗，没做完就先停", "进度条改成蓝色", "你在干什么呢这么慢"):
+            self.assertIsNone(text.fixed_phrase(w), w)
+
     def test_asking_and_taking_an_answer_back(self):
         tools = {t.name: list(t.parameters.get("properties", {})) for t in mcp_server.server._tool_manager.list_tools()}
         self.assertEqual((tools["ask_user"], tools["forget_allowed"]), (["question", "options", "many"], []))

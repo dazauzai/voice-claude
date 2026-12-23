@@ -11,7 +11,7 @@ import time
 import uuid
 from typing import Any, Callable
 
-from . import session_store
+from . import session_store, todos
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +31,11 @@ def why_failed(message: str, reply: str, limit: int = 300) -> str:
     if not s or message.strip() in reply:
         return ""
     return s if len(s) <= limit else s[:limit] + "…"
+
+
+def for_how_long(seconds: float) -> str:
+    s = int(seconds)
+    return f"{s} 秒" if s < 60 else f"{s // 60} 分 {s % 60} 秒" if s < 3600 else f"{s // 3600} 小时 {s % 3600 // 60} 分"
 
 
 def classify_done(status: str, reply: str) -> str | None:
@@ -103,6 +108,7 @@ class Line:
         self.log_from_start = True  # turn_log reaches back to the conversation's first message
         self.base_point: dict | None = None  # where a resumed conversation stood before this process's first message
         self.rewinding = False  # a rewind is running: no new words until it is done
+        self.todos_told: dict = {}  # the model's list of steps as the windows have it (todos.py)
         self.pending_note = ""  # said to the model with the user's next words (files that were put back, say)
         self.sending = False  # inside session.send (a Codex send waits there until its thread is ready)
         self._say_seq = 0
@@ -299,7 +305,9 @@ class Line:
         word = {STARTING: "正在启动", IDLE: "闲着", WORKING: "在干活", WAITING: "等你回答", DEAD: "已退出", CLOSED: "已关闭"}[self.state]
         s = f"{self.name}{word}"
         if self.state == WORKING and self.busy_since is not None:
-            s += f"（{int(self.now() - self.busy_since)} 秒）"
+            s += f"（{for_how_long(self.now() - self.busy_since)}）"
+        if self.in_turn and (plan := todos.at(self.store.turns)):
+            s += f"，{plan['now']}"
         if self.unread():
             s += f"，{len(self.unread())} 条没听的消息"
         return s
@@ -373,6 +381,7 @@ class Line:
                     e["last"] = data["last"]
         elif kind == "tool":
             inp = data.get("input", {})
+            inp = todos.read(str(data.get("name") or ""), inp) or inp
             if data.get("name") in FILE_TOOLS and self.turn_log:
                 path = inp.get("file_path") or inp.get("notebook_path")
                 e = self.turn_log[-1]
@@ -382,7 +391,7 @@ class Line:
                         e.setdefault("created", set()).add(f)  # the tool call comes before it runs: a new file
                     e["files"].add(f)
             detail = inp.get("command") or inp.get("file_path") or inp.get("path") or inp.get("query") or inp.get("pattern") \
-                or inp.get("description") or inp.get("name") or inp.get("target") or inp.get("text") or ""
+                or inp.get("description") or inp.get("name") or inp.get("target") or inp.get("text") or inp.get("now") or ""
             tool_id = str(data.get("id") or "")
             if self.engine != "native" and self.store_turn:
                 try:

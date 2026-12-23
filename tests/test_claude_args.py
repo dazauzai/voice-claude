@@ -65,6 +65,8 @@ class ArgsTests(unittest.TestCase):
             os_env = s.build_env()
         self.assertEqual(os_env["ENABLE_TOOL_SEARCH"], "false")
         self.assertEqual(os_env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"], "0")  # a tool of ours may wait for you all day
+        self.assertEqual(os_env["CLAUDE_CODE_MCP_AUTO_BACKGROUND_MS"], "0")
+        self.assertEqual((os_env["CLAUDE_CODE_ENABLE_TASKS"], os_env["CLAUDE_CODE_ENABLE_TODO_TOOLS"]), ("0", "1"))  # its steps in one list (todos.py)
         self.assertEqual(os_env["X"], "1")
         self.assertNotIn("VOICECLAUDE_PORT", os_env)  # the port is for our MCP servers (mcp-config.json), not the model's shell
         self.assertNotIn("VOICECLAUDE_LINE", os_env)

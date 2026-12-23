@@ -12,7 +12,7 @@ from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import access, config, documents, engine_native as en, native_api as api, native_context, session_store
+from voiceclaude import access, config, documents, engine_native as en, native_api as api, native_context, session_store, todos
 
 USAGE = {"input": 5, "output": 2, "cache_read": 1, "cache_write": 0}
 
@@ -542,6 +542,43 @@ class TalkTests(Case):
         self.turn("谢谢", says("不客气"))
         self.assertNotIn("前面没做完的", self.payloads[-1]["messages"][-1]["content"])  # said once
         self.assertEqual(self.store.turns[-2]["user"], "对了，标题用红色")  # not in your own words
+
+    @staticmethod
+    def steps(*states, _id="p1"):
+        return call("todo_write", _id, todos=[{"content": c, "status": s} for c, s in zip("甲乙丙", states)])
+
+    def test_the_list_of_steps_is_kept_and_what_is_left_undone_is_asked_about_once(self):
+        (self.tmp / "a.txt").write_text("甲", "utf-8")
+        d = self.turn("做三件事", tools(self.steps("in_progress", "pending", "pending"), call("read_file", "c2", path="a.txt")),
+                      tools(self.steps("completed", "in_progress", "pending", _id="p2")), says("第一件做完了，接下来做第二件。"),
+                      tools(self.steps("completed", "completed", "in_progress", _id="p3")), says("都做完了。"))
+        self.assertEqual([r["output"] for r in self.of("tool_result") if r["name"] == "todo_write"], ["记下了。现在做：甲", "记下了。现在做：乙", "记下了。现在做：丙"])
+        self.assertEqual([t["input"]["now"] for t in self.of("tool") if t["name"] == "todo_write"], ["第 1 步，共 3 步：甲", "第 2 步，共 3 步：乙", "第 3 步，共 3 步：丙"])
+        self.assertEqual(self.payloads[3]["messages"][-1], {"role": "user", "content": en.UNDONE.format("丙")})
+        self.assertIn("就把清单改对", en.UNDONE)
+        self.assertEqual((d["message"], todos.at(self.store.turns)), ("第一件做完了，接下来做第二件。\n都做完了。", {}))
+
+    def test_no_pushing_when_it_asks_or_when_you_have_changed_your_mind(self):
+        self.turn("做三件事", tools(self.steps("in_progress", "pending", "pending")), says("第一件要用哪个文件？"))
+        self.assertEqual(len(self.payloads), 2)
+        self.turn("先不做了，几点了", says("八点。"))  # another matter: the old list is not held against it
+        self.assertEqual((len(self.payloads), todos.at(self.store.turns)), (3, {}))
+        self.turn("再来", tools(self.steps("in_progress", "pending", "pending")), says("没办法做。"), says("真的没办法。"))
+        self.assertEqual((len(self.payloads), todos.at(self.store.turns)["now"]), (6, "第 1 步，共 3 步：甲"))  # asked once
+
+    def test_after_your_words_it_goes_on_with_the_list(self):
+        def writes(on_delta, stop):
+            self.s.words_for = "t1"
+            return tools(self.steps("in_progress", "pending", "pending"))
+        self.assertTrue(self.turn("做三件事", writes, turn_id="t1")["goes_on"])
+        self.turn("用红色", says("好，用红色。"), says("都好了。"), turn_id="t2")
+        self.assertEqual(self.payloads[-1]["messages"][-1]["content"], en.UNDONE.format("乙、丙"))
+
+    def test_a_list_alone_needs_no_more_words(self):
+        d = self.turn("做一件事", tools(self.steps("completed"), content="做好了。"), says(""))
+        self.assertEqual((d["message"], len(self.payloads)), ("做好了。", 2))
+        self.turn("写坏的", tools(call("todo_write", todos="甲、乙")), says("好。"))
+        self.assertEqual((self.result()["ok"], self.result()["output"][:14]), (False, "todos 要写成一个列表，"))
 
     def test_words_taken_back_in_time_change_nothing(self):
         (self.tmp / "a.txt").write_text("甲", "utf-8")

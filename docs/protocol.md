@@ -35,7 +35,7 @@ client.reply(request, result)            # 回应一个 'request' 事件（第 4
 client.list_chats()                      # {"active", "chats": [一项一个对话，最近用过的在前]}；不含总机
 client.create_chat(title="", cwd="", provider="")   # 新建并切过去；cwd 空 = 默认文件夹；返回 {"line", "chat", "turns"}
 client.select_chat(line)                 # 切过去（没开着就打开）；返回 {"line", "chat", "turns"}
-client.chat_history(line, earlier=False) # 只看，不切换也不打开；最近 120 轮在 "turns"，更早的有 "earlier" 轮（earlier=True 只取它们）；正在答的那一轮已经说出的话在 "reply"
+client.chat_history(line, earlier=False) # 只看，不切换也不打开；最近 120 轮在 "turns"，更早的有 "earlier" 轮（earlier=True 只取它们）；正在答的那一轮已经说出的话在 "reply"，没做完的步骤在 "todos"
 client.rename_chat(line, title)
 client.delete_chat(line, force=False)    # 正在做事时不删，返回 "busy": True；force=True 照删
 client.switch(line)                      # 换到一条开着的线（窗口的线路列表用）
@@ -69,6 +69,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `text` | `{"line", "turn", "text", "at"}` | 回答的一小段。`at` = 它在这一轮回答里从第几个字开始：半路加载了历史的窗口据此不重复。正在前面的线才朗读。服务商拒绝时（余额不足、key 无效、限流），原因也这样到达，随后 `done` 的 `status` 是 `error` |
 | `tool` | `{"line", "turn", "name", "detail", "input", "id"}` | 开始用一个工具，显示一行 |
 | `tool_result` | `{"line", "turn", "id", "name", "ok", "output", …}` | 那个工具做完了 |
+| `todos` | `{"line", "turn", "now", "todos": [{"text", "state": "todo"/"doing"/"done"/"dropped"}]}` | 模型列的步骤变了：`now` 是一句"第 3 步，共 6 步：画图"。没有 `now` = 没有没做完的步骤了，收起来。各家模型列步骤的工具（`todo_write`、`TodoWrite`、`update_plan`）在 `tool` 事件里的 `input` 也是这个样子，见 `todos.py` |
 | `diff` | `{"line", "turn", "id", "path", "action", "diff"}` | 自己的引擎改了一个文件（紧跟在改它的那次 `tool` 后面）；`action` = 新建、修改还是删除 |
 | `writing` | `{"line", "turn", "tool", "chars", "seconds", "done"}` | 一个很长的工具参数还在写（比如写一个大文件），免得人以为卡住了 |
 | `done` | `{"line", "turn", "status": "ok"/"error"/"interrupted", "last": 最后一句, "kind": "needs_you"（它在问你）/"error"/""}` | 这一轮结束：念完剩余，把排队的话 `say` 出去。每一轮一定有一个，而且在下一轮开始之前到。带 `"goes_on": true` 时活还没做完，是为排队的话停下的：队里没有话了，就 `say` 一句"（接着做）" |
@@ -108,6 +109,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `back_to_manager` | 回到总机 | 换到总机；开场白以 `notice` 到达 |
 | `scratch` | 接杂项 | 换到杂项线 |
 | `background_mode` | 进入后台模式 | 当前线继续干，换到总机；当前线没在干活就只回一句 |
+| `progress` | 做到哪了、还要多久、做完了吗 | 只在当前线有一轮没结束时算口令，平时是发给模型的话。`spoken` = 清单里的第几步、正在用什么工具、多久了 |
 | `background_status` | 后台怎么样了 | 不换线；`spoken` 是各条线和任务的口头汇总 |
 | `shutdown_daemon` | 关掉后台服务 | 有任务或有线路在忙就先问，然后关掉所有线路退出；窗口随后收到 `bye` |
 | `rewind_last` | 撤回上一句 | `rewind(当前线, steps=1)`，`spoken` 就是那句总结 |

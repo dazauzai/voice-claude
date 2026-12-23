@@ -15,6 +15,7 @@ const ICONS = {
   send: 'M12 19V5M6 11l6-6 6 6', stop: 'M7 7h10v10H7z', x: 'M6 6l12 12M18 6L6 18', pen: 'M4 20h4L19 9l-4-4L4 16z', trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13',
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1', back: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3', down: 'M12 5v14M6 13l6 6 6-6', file: 'M6 3h8l4 4v14H6zM14 3v4h4',
   run: 'M5 7l5 5-5 5M12 17h7', look: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4.5 4.5', globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',
+  list: 'M10 6h11M10 12h11M10 18h11M3 6l1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17', ok: 'M5 12.5l4.5 4.5L19 7.5', open: 'M6 9l6 6 6-6',
   screen: 'M3 5h18v11H3zM8 20h8M12 16v4', tool: 'M14.5 6a4 4 0 0 0-5 5L4 16.5 7.5 20 13 14.5a4 4 0 0 0 5-5L15.5 12 12 8.5z',
 };
 const svg = (name) => {
@@ -243,7 +244,7 @@ const TOOLS = [
   [/^(run_shell|bash|powershell|shell|command_execution)$/i, '运行命令', 'run'], [/^(read_file|read|notebookread)$/i, '读文件', 'file'],
   [/^(edit_file|edit_sheet|edit|multiedit|notebookedit|file_change|apply_patch)$/i, '改文件', 'pen'], [/^(write_file|write)$/i, '写文件', 'pen'],
   [/^(search_files|grep|glob)$/i, '找文件', 'look'], [/^(list_dir|ls)$/i, '看文件夹', 'folder'], [/^(web_search|websearch)$/i, '上网搜索', 'globe'],
-  [/^(web_fetch|webfetch)$/i, '读网页', 'globe'], [/^(agent|task)$/i, '派出子任务', 'tool'], [/^todo/i, '列待办', 'tool'], [/^skill$/i, '看技能说明', 'file'],
+  [/^(web_fetch|webfetch)$/i, '读网页', 'globe'], [/^(agent|task)$/i, '派出子任务', 'tool'], [/^(todo_?write|update_plan)$/i, '列步骤', 'list'], [/^skill$/i, '看技能说明', 'file'],
   [/^summarize$/, '整理前文', 'file'],
   [/ok.?use/i, '操作桌面', 'screen'], [/self_dev/i, '改 voice-claude 自己', 'tool'],
 ];
@@ -292,6 +293,9 @@ const inputText = (input) => (input && typeof input === 'object'
   ? Object.entries(input).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v, null, 2)}`).join('\n') : String(input ?? ''));
 
 /** One thing it did: a tool call, its result, and for a file the change. */
+/** The steps of a work, as the service reads them out of the model's list (todos.py). */
+const stepList = (todos) => el('ol.todo-list', {}, todos.map((t) => el('li.' + t.state, { title: { done: '做完了', doing: '正在做', dropped: '不做了' }[t.state] || '还没做' },
+  el('i', {}, t.state === 'done' ? svg('ok') : t.state === 'dropped' ? svg('x') : null), el('span', {}, t.text))));
 class Step {
   constructor(rec) {
     this.rec = { input: {}, ...rec };
@@ -314,23 +318,26 @@ class Step {
     this.draw();
   }
   get over() { return 'ok' in this.rec || !!this.stopped; }
+  get todos() { const i = this.rec.input; return i && i.now && Array.isArray(i.todos) ? i.todos : null; }
   end() { if (!this.over) { this.stopped = true; this.draw(); } }
   draw() {
     const r = this.rec, w = toolWords(r.name || '');
     this.icon.replaceChildren(svg(w.icon));
     this.name.textContent = r.diff && r.action === 'create' ? '新建文件' : r.diff && r.action === 'delete' ? '删除文件' : w.name;
     this.arg.textContent = (w.extra ? w.extra + ' ' : '') + (r.path ? baseName(r.path) : toolArg(r.input)).split('\n')[0].slice(0, 200);
+    if (this.todos) { this.name.textContent = r.input.now; this.arg.textContent = ''; }
     this.arg.title = r.path || '';
     const s = this.state;
     s.className = 'step-state' + (r.ok === false ? ' bad-word' : !this.over ? ' run' : '');
     const n = r.diff ? r.diff.split('\n').filter((l) => /^[+-](?!\+\+ |-- )/.test(l)) : [];
     const plus = n.filter((l) => l[0] === '+').length;
-    s.textContent = r.ok === false ? '没做成' : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : /__ask_user$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
+    s.textContent = r.ok === false ? '没做成' : this.todos ? '' : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : /__ask_user$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
     if (this.el.classList.contains('open')) this.fill();
   }
   fill() {
     const r = this.rec, kids = [];
-    if (r.diff) {
+    if (this.todos) kids.push(stepList(this.todos));
+    else if (r.diff) {
       if (r.path) kids.push(el('h5', {}, r.path));
       kids.push(diffLines(r.diff));
       if (r.ok === false && r.output) kids.push(el('h5', {}, '结果'), el('pre', {}, r.output));
@@ -433,11 +440,11 @@ class Turn {
   }
   fold(p) { // a long run of steps shows its latest ones
     const hide = p.all ? 0 : Math.max(0, p.steps.length - STEPS_SHOWN);
-    p.steps.forEach((s, i) => { s.el.hidden = i < hide && !s.el.classList.contains('open') && s.rec.ok !== false; });
+    p.steps.forEach((s, i) => { s.el.hidden = i < hide && !s.el.classList.contains('open') && s.rec.ok !== false && !s.todos; });
     const n = p.steps.filter((s) => s.el.hidden).length;
     p.more.hidden = n < 2;
     if (n === 1) p.steps.forEach((s) => { s.el.hidden = false; });
-    p.more.textContent = `前面还有 ${n} 步`;
+    p.more.textContent = `收起了 ${n} 条`;
   }
   diff(d) {
     if (d.id && [...this.steps.values()].some((s) => s.rec.diff_id === d.id)) return;
@@ -573,8 +580,25 @@ function showHistory(h) {
   drawTop();
   drawChats();
   drawAsks();
+  drawTodos((h && h.todos) || {});
   toEnd();
   $('toEnd').hidden = true;
+}
+/** 第 3 步，共 6 步：画图: above the box, as long as there is a list; a click opens it. */
+function drawTodos(d) {
+  const box = $('todos'), had = box.querySelector('.todo-head'), open = !!d.now && !!had && had.getAttribute('aria-expanded') === 'true';
+  box.hidden = !d.now;
+  if (!d.now) { box.replaceChildren(); return; }
+  const live = d.todos.filter((t) => t.state !== 'dropped'), done = live.filter((t) => t.state === 'done').length;
+  const all = stepList(d.todos), bar = el('div.todo-bar'), head = el('button.todo-head', { title: '看全部步骤', onclick: () => {
+    const on = head.getAttribute('aria-expanded') !== 'true';
+    head.setAttribute('aria-expanded', String(on));
+    all.hidden = !on;
+  } }, svg('list'), el('span', {}, d.now), svg('open'));
+  head.setAttribute('aria-expanded', String(open));
+  all.hidden = !open;
+  bar.style.width = (100 * done) / (live.length || 1) + '%';
+  box.replaceChildren(head, all, bar);
 }
 /** The turns of a long conversation that are kept apart. */
 async function showEarlier(line, button) {
@@ -626,6 +650,7 @@ const ON = {
   text(d) { const t = turnFor(d); if (t) { t.writing = ''; if (!t.write(d.at, d.text || '')) reloadHistory(d.line); } },
   tool(d) { if (d.action !== undefined) return; const t = turnFor(d); if (t) { t.writing = ''; t.step({ id: d.id, name: d.name, input: d.input }); t.drawTail(); } },
   tool_result(d) { const t = turnFor(d); if (t) { t.step({ id: d.id, name: d.name, input: d.input, output: d.output, ok: d.ok !== false, duration_ms: d.duration_ms }); t.drawTail(); } },
+  todos(d) { drawTodos(d); },
   diff(d) { const t = turnFor(d); if (t) t.diff(d); },
   writing(d) {
     const t = S.turns.find((x) => x.id === d.turn);
@@ -1113,7 +1138,7 @@ const tight = () => document.documentElement.classList.contains('tight'); // the
 const showList = (on) => $('app').classList.toggle(tight() ? 'peek' : 'folded', on === undefined ? undefined : tight() ? on : !on);
 
 // ---------- events ----------
-const OF_TURNS = new Set(['turn_start', 'turn_failed', 'text', 'writing', 'tool', 'tool_result', 'diff', 'done', 'usage']);
+const OF_TURNS = new Set(['turn_start', 'turn_failed', 'text', 'writing', 'tool', 'tool_result', 'todos', 'diff', 'done', 'usage']);
 let recent = []; // the latest of these: a history that is just on its way may be older than they are
 function onEvent(name, d) {
   if (!S.loaded) { early.push([name, d]); return; }

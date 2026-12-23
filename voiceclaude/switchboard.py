@@ -15,12 +15,12 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, native_tools, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, usage, web_search
+from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, native_tools, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, todos, ui_theme, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, Config, normalize_permission_value, save as config_save
 from .jobs import Job, Jobs, looks_endless
-from .line import CLOSED, DEAD, IDLE, WAITING, WORKING, Line, file_hash
+from .line import CLOSED, DEAD, IDLE, WAITING, WORKING, Line, file_hash, for_how_long
 from .projects import Project
 
 log = logging.getLogger(__name__)
@@ -68,7 +68,7 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
-           "forget_allowed", "rewind_last", "usage_status"}
+           "forget_allowed", "rewind_last", "usage_status", "progress"}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
@@ -560,13 +560,13 @@ class Switchboard:
             return {"ok": True, "line": line_id, "turns": st.earlier()}
         if line is not None:  # reply: what the turn that is still running has said so far (the store gets it at the end)
             return {"ok": True, "line": line_id, "chat": self._chat_record(line), "turns": list(line.store.turns),
-                    "earlier": line.store.earlier_count,
+                    "earlier": line.store.earlier_count, "todos": todos.at(line.store.turns),
                     "reply": line.reply if line.in_turn and not line.quiet else ""}
         if not session_store.session_file(line_id).exists():
             return {"ok": False, "message": "没有这个对话"}
         st = session_store.SessionStore(line_id)
         return {"ok": True, "line": line_id, "chat": self._chat_record(None, st.meta()), "turns": list(st.turns),
-                "earlier": st.earlier_count}
+                "earlier": st.earlier_count, "todos": todos.at(st.turns)}
 
     def select_chat(self, line_id: str) -> dict:
         """Open (if needed), activate, and return the full unified history of a conversation."""
@@ -1384,6 +1384,7 @@ class Switchboard:
             line.state, line.reply = IDLE, ""
         self._save_lines()  # the pending fork point on disk at once, not at the next tick
         self.emit("rewound", {"line": line.id, "turn": first["turn"], "text": first["text"]})
+        self._tell_todos(line)
         self._emit_line(line)
         log.info("[%s] rewound %d turn(s) to before %s; %s", line.id, len(dropped), first["turn"], note or "no files")
         return {"ok": True, "message": f"撤回到「{self._short(first['text'])}」之前。" + note, "text": first["text"],
@@ -1432,6 +1433,7 @@ class Switchboard:
         line.state, line.reply, line.pending_note = IDLE, "", ""
         text = str(first.get("user") or "")
         self.emit("rewound", {"line": line.id, "turn": first["id"], "text": text})
+        self._tell_todos(line)
         self._emit_line(line)
         log.info("[%s] rewound %d turn(s) to before %s; %s", line.id, len(dropped), first["id"], note or "no files")
         return {"ok": True, "message": f"撤回到「{self._short(text)}」之前。" + note, "text": text, "files_restored": restored}
@@ -1598,6 +1600,8 @@ class Switchboard:
             return {"ok": True, "spoken": f"好，{line.name}在后台继续。"}
         if key == "background_status":
             return {"ok": True, "spoken": self.background_status_text()}
+        if key == "progress":
+            return {"ok": True, "spoken": self.progress_text(self.active_id or MANAGER)}
         if key == "shutdown_daemon":
             return self.request_shutdown()
         if key == "transparent_on":
@@ -1639,6 +1643,17 @@ class Switchboard:
             return {"ok": True, "message": "通透模式本来就是关的。"}
         self._set_transparent(False)
         return {"ok": True, "message": "通透模式已关闭。"}
+
+    def progress_text(self, line_id: str) -> str:
+        """How far the conversation is: the step of its list, what it is doing now, for how long."""
+        line = self.lines.get(line_id)
+        if line is None or not line.in_turn:
+            return "现在没有在做的事。"
+        plan, turn = todos.at(line.store.turns), line.store.turns[-1] if line.store.turns else {}
+        tool = next((c for c in reversed(turn.get("tools") or []) if c.get("running")), None)
+        now = ui_theme.tool_word(str(tool.get("name"))).strip("…") if tool else "正在想"
+        took = f"，已经 {for_how_long(line.now() - line.busy_since)}" if line.busy_since is not None else ""
+        return (todos.aloud(plan) if plan else "") + f"{now}{took}。"
 
     def background_status_text(self) -> str:
         parts = []
@@ -2449,6 +2464,12 @@ class Switchboard:
         """The id of the user turn a line's events belong to (the same id as in its stored history)."""
         return line.turn_log[-1]["turn"] if line.turn_log else ""
 
+    def _tell_todos(self, line: Line) -> None:
+        now = todos.at(line.store.turns)
+        if now != line.todos_told:
+            line.todos_told = now
+            self.emit("todos", {"line": line.id, "turn": self._turn_now(line), **now})
+
     def on_line_event(self, line_id: str, kind: str, data: dict) -> None:
         line = self.lines.get(line_id)
         if line is None:
@@ -2467,6 +2488,8 @@ class Switchboard:
                 log.info("[%s] first text %.2f s after say", line_id, time.time() - started)
                 self.turn_started[line_id] = None  # log only the first delta of the turn
             self.emit(kind, {"line": line_id, "turn": self._turn_now(line), **data})
+            if kind == "tool" and data.get("name") in todos.TOOLS:
+                self._tell_todos(line)
             return
         if kind == "done" and data.get("quiet"):  # the service's own turn (a record nudge): nothing to show or say
             self._apply_pending(line)
@@ -2490,6 +2513,7 @@ class Switchboard:
                 or int(data.get("api_status") or 0) >= 500
             if first and data.get("kind") == "error" and not vendor_side and self._fresh_after_switch(line):
                 return
+            self._tell_todos(line)
             self._apply_pending(line)
             self._emit_line(line)
             return

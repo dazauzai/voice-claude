@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Callable
 
@@ -474,6 +475,10 @@ class CodexSession:
                 self.on_event("tool_result", {"id": str(item["id"]), "name": "", "ok": ok,
                                               "output": session_store.both_ends(out, session_store.MAX_TOOL_OUTPUT_CHARS),
                                               "duration_ms": int(item.get("durationMs") or 0)})
+        elif method == "turn/plan/updated":  # its list of steps, as a tool call like the other engines' (todos.py)
+            plan = {"id": "plan-" + uuid.uuid4().hex[:8], "name": "update_plan", "input": {"plan": p.get("plan") or []}}
+            self.on_event("tool", plan)
+            self.on_event("tool_result", {**plan, "ok": True, "output": str(p.get("explanation") or ""), "duration_ms": 0})
         elif method == "turn/completed":
             turn = p.get("turn") or {}
             status = TURN_STATUS.get(str(turn.get("status")), "ok")

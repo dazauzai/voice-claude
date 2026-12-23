@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest import mock
 
-from voiceclaude import config, engine_codex
+from voiceclaude import config, engine_codex, todos
 from voiceclaude.engine_codex import CodexSession
 
 
@@ -123,6 +123,8 @@ class FakeAppServer:
             ans2 = self._ask("mcpServer/elicitation/request", {**base, "serverName": "cua_repl", "mode": "form", "message": "Allow?"})
             self.script["elicitation_other"] = (ans2 or {}).get("result")
             self._emit("item/started", {**base, "item": {"type": "mcpToolCall", "id": "m1", "server": "voiceclaude", "tool": "get_permissions", "arguments": {}}})
+        if text == "steps":
+            self._emit("turn/plan/updated", {**base, "explanation": None, "plan": [{"step": "读表", "status": "completed"}, {"step": "画图", "status": "inProgress"}]})
         if text == "fail":
             self._emit("error", {**base, "error": {"message": "quota exhausted"}, "willRetry": False})
             self._emit("turn/completed", {"threadId": "t", "turn": {"id": tid, "status": "failed", "error": {"message": "quota exhausted"}}})
@@ -321,6 +323,14 @@ class CodexSessionTests(unittest.TestCase):
         turn = next(m for m in self.fake.received if m.get("method") == "turn/start")["params"]
         self.assertEqual(turn["sandboxPolicy"]["type"], "workspaceWrite")
         self.assertEqual(turn["effort"], "low")
+
+    def test_its_plan_is_a_list_of_steps(self):
+        self.s.start()
+        self.s.send("steps")
+        self.assertTrue(wait_for(lambda: self.dones()))
+        (call,), (end,) = ([d for k, d in self.events if k == kind] for kind in ("tool", "tool_result"))
+        self.assertEqual((call["id"], end["ok"]), (end["id"], True))
+        self.assertEqual(todos.read(call["name"], call["input"])["now"], "第 2 步，共 2 步：画图")
 
     def test_command_approval_goes_through_the_gate(self):
         self.s.start()
