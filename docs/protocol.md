@@ -79,7 +79,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `line` | `{"line", "name", "kind", "state", "busy", "turn", "active", "unread", "provider", "engine"}` | 更新线路列表；`active` 为真的那条在前面（`client.active` 已更新）。`busy` = 还有一轮没结束，`turn` 是它的编号；为它排着的话等 `busy` 变成假再发 |
 | `notice` | `{"text"}`，刚连上时的开场白另有 `"greeting": true` | 念出来并显示（"接到 Atlas 项目"、"后台任务 3 做完了"） |
 | `job` | `{"job", "line", "state": "running"/"done"/"failed"/"cancelled", "note", "tail"}` | 更新任务列表；要不要念由后台决定（会另发 `notice`） |
-| `usage`、`limits` | 见 5c | 用量 |
+| `usage`、`limits`、`balance` | 见 5c | 用量 |
 | `rewound` | `{"line", "turn", "text"}` | 对话退回到这一句之前了，不管是谁发起的 |
 | `rolled_back` | `{"line", "turn"}` | 这一轮改的文件改回去了（对话不变） |
 | `transparent` | `{"on": bool}` | 通透模式开了或关了 |
@@ -114,6 +114,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `shutdown_daemon` | 关掉后台服务 | 有任务或有线路在忙就先问，然后关掉所有线路退出；窗口随后收到 `bye` |
 | `rewind_last` | 撤回上一句 | `rewind(当前线, steps=1)`，`spoken` 就是那句总结 |
 | `usage_status` | 用量怎么样 | 念一句总结 |
+| `money` | 花了多少钱、余额还有多少 | 念今天、这个月、当前线花的钱，账户余额 |
 | `forget_allowed` | 以后还是问我 | 收回当前线里的「都允许」 |
 | `transparent_on` / `transparent_off` | 打开 / 关闭通透模式 | 见 5a |
 
@@ -150,13 +151,14 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 - 先问一次：用户自己点的或说的（"把文件改回去"）以 `ask`（action `rewind_files`）确认；模型的工具 `rollback_diffs` 走权限表的 `native_write`。
 - 之后又被改过的文件不动，`message` 里说明。做完发 `rolled_back`，那几条改动在 `session_diffs` 和存下来的对话里带上 `rolled_back`。用户自己改回去的，模型随用户的下一句话知道（那一行说明只给模型，不进对话记录）。
 
-## 5c. 用量（token 和额度）
+## 5c. 用量（token、钱和额度）
 
-- 事件 `{"event": "usage", "line", "provider", "model", "turn", "tokens": {"input", "output", "cache_read", "cache_write"}, "cost_usd", "cost_basis"}`：每轮结束后发一次，各种引擎都发。`tokens` 是这一轮的；`cost_usd` 是这一轮按标价折算的美元（Claude Code 的 `total_cost_usd` 与上一轮之差），只在 Claude 线路上有，别家为 `null`。窗口在回答下面显示。
+- 事件 `{"event": "usage", "line", "provider", "model", "turn", "tokens": {"input", "output", "cache_read", "cache_write"}, "cost_usd", "cost_basis", "cost_cny", "chat_cny"}`：每轮结束后发一次，各种引擎都发。`tokens` 是这一轮的；`cost_usd` 是这一轮按标价折算的美元（Claude Code 的 `total_cost_usd` 与上一轮之差），只在 Claude 线路上有；`cost_cny` 是 DeepSeek、Kimi 按官网价格算的元（`money.py`，每次请求按它开始的时间算）；不知道的为 `null`。`chat_cny` 是这个对话一共花的元，撤回的也算。窗口在回答下面显示。
+- 每一轮的这些数也存在对话里：`client.history(line)` 的每轮有 `used`（`tokens, cost_usd, cost_cny, chat_cny`），整个对话有 `spent_cny`。
+- 事件 `{"event": "balance", "provider", "amount", "currency": "CNY"/"USD", "at", "problem"}`：向 DeepSeek、Kimi 问到了账户余额。没问到时 `problem` 是原因，`amount` 还是上一次的（从没问到过就没有）。后台在一轮结束后问（最多二十分钟一次），`client.usage()` 时也问（最多一分钟一次）。低于 2 元时另发一句要念的通知，再低一半时再说一次。只问厂商自己的地址，`base_url` 是别处的不问。
 - 事件 `{"event": "limits", "provider": "claude", "status", "windows": {"five_hour": {"used", "resets_at"}, "seven_day": {...}, ...}, "overage"}`：Claude Code 报 `rate_limit_event` 时发（订阅才有；`used` 是 0–1）。状态变成 `allowed_warning` / `rejected` 时后台另发一句要念的通知。
-- `client.usage()` → `{"ok", "today": {provider: 合计}, "since_start": {provider: 合计}, "limits": {provider: 最近一次 limits 或 null}, "last_turn": {line: 最近一次 usage}}`，合计 = `turns, input, output, cache_read, cache_write, cost_usd`。按天的合计记在 `~/.voice-claude/usage.json`。
-- 固定说法 `usage_status`（"用量怎么样""还剩多少额度"等）：后台念一句总结（额度用了多少、今天多少 token）。
-- 各家 API key 的余额在各家官网看，这里不查。
+- `client.usage()` → `{"ok", "today": {provider: 合计}, "month": {provider: 合计}, "since_start": {provider: 合计}, "balances": {provider: 最近一次 balance，还没有就是 {}}, "top_up": {provider: 充值的网页}, "dear_until": DeepSeek 贵一倍的时段几点结束（不在时段里 = 0）, "limits": {provider: 最近一次 limits 或 null}, "last_turn": {line: 最近一次 usage}}`，合计 = `turns, input, output, cache_read, cache_write, web_search, cost_usd, cost_cny`。按天的合计记在 `~/.voice-claude/usage.json`。
+- 固定说法 `usage_status`（"用量怎么样""还剩多少额度"等）：后台念一句总结（额度用了多少、今天多少 token、余额）。`money`（"花了多少钱""余额还有多少"）：今天、这个月、当前线花的钱和余额。模型的工具 `usage_status` 说的是同一句总结。
 
 ## 5d. 发给其他 Claude 会话（桌面应用 Code 标签）
 

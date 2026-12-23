@@ -277,6 +277,9 @@ _FIXED = [
     ("rewind_last", ("撤回上一句", "撤回上一句话", "撤回一句", "退回上一句", "回到上一句")),
     ("usage_status", ("用量怎么样", "用量怎么样了", "用量", "查一下用量", "看一下用量", "token用了多少", "用了多少token",
                       "还剩多少额度", "额度还剩多少", "额度怎么样", "额度怎么样了", "还剩多少token")),
+    ("money", ("花了多少钱", "花了多少", "花多少钱了", "花了多少钱了", "今天花了多少钱", "今天花了多少", "这个月花了多少钱", "这个月花了多少", "一共花了多少钱",
+               "余额", "余额多少", "余额还有多少", "余额还剩多少", "还剩多少余额", "还有多少余额", "还剩多少钱", "还有多少钱", "查一下余额", "看一下余额", "余额够不够",
+               "余额还够吗")),
     ("transparent_on", ("打开通透模式", "开启通透模式", "进入通透模式")),
     ("transparent_off", ("关闭通透模式", "关掉通透模式", "退出通透模式")),
     ("open_access", ("打开接入页", "打开接入", "接入设置", "打开登录页", "打开ai服务商", "打开服务商", "ai服务商")),  # handled by the front end itself
@@ -344,7 +347,8 @@ def _without_lead_ins(t: str) -> str:
         elif t and t[0] in _LEAD_FILLER:
             t = t[1:]
         else:
-            return t.rstrip(_LEAD_FILLER)
+            end = t.rstrip(_LEAD_FILLER)
+            return end + "额" if end.endswith("余") and t[len(end):len(end) + 1] == "额" else end  # 余额 is no 额……
 
 
 def fixed_phrase(text: str) -> str | None:

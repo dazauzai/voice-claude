@@ -18,7 +18,7 @@ description: 用户要改 voice-claude 自己的设置（颜色、字号、麦�
 | "打开设置 / 打开 AI 服务商页" | `open_settings` settings / access |
 | "回到总机 / 去杂项线" | `switch_line` manager / scratch |
 | "进入后台模式 / 后台怎么样了" | `background` on / status |
-| "今天用了多少 / 用量" | `usage_status` |
+| "今天用了多少 / 花了多少钱 / 余额还有多少" | `usage_status` |
 | "开个新对话" | `new_chat`，要在某个文件夹里开就给 folder |
 | "搜索换成百度" | `set_search` baidu / bing_cn / bocha / auto |
 | "别那么快打断我 / 停顿长一点" | `set_silence_seconds` 当前 +0.5 |

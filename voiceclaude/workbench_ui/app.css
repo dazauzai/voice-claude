@@ -42,6 +42,9 @@ svg { width: 1.15em; height: 1.15em; flex: none; display: block; }
 .btn:hover:enabled { border-color: var(--text-3); background: var(--hover); }
 .btn.quiet { border-color: transparent; background: none; color: var(--text-2); height: 2.15rem; padding: 0 .6rem; }
 .btn.quiet:hover:enabled { background: var(--hover); color: var(--text); }
+a.btn { color: var(--text); text-decoration: none; }
+a.btn.quiet { color: var(--text-2); }
+a.btn:hover { background: var(--hover); color: var(--text); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 .btn.primary:hover:enabled { background: var(--accent-2); border-color: var(--accent-2); }
 .btn.on { color: var(--accent); background: var(--accent-soft); }
@@ -280,6 +283,7 @@ select.field { padding-right: .4rem; }
 .narrow .starts { grid-template-columns: 1fr; }
 .narrow .btn.quiet .word { display: none; }
 .narrow .sidebar { width: 15.5rem; }
+.tight .spent { display: none; }
 .narrow .set .field { min-width: 9rem; }
 /* less still: the list of conversations slides over */
 .tight .sidebar { display: none; position: absolute; left: 0; top: 0; bottom: 0; z-index: 30; max-width: 85vw; box-shadow: var(--shadow-2); }

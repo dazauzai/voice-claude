@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, native_tools, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, todos, ui_theme, usage, web_search
+from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, money, native_tools, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, todos, ui_theme, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, Config, normalize_permission_value, save as config_save
@@ -68,7 +68,7 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
-           "forget_allowed", "rewind_last", "usage_status", "progress"}
+           "forget_allowed", "rewind_last", "usage_status", "money", "progress"}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
@@ -133,7 +133,8 @@ class Switchboard:
         self.markdown = False  # answers are shown on a page and not read out (set_answer_style)
         self.forgotten: set[str] = set()  # projects whose saved conversation was dropped in this run
         self.lines_lock = threading.Lock()  # every read-modify-write of lines.json, from any thread
-        self.usage = usage.Ledger(paths.USAGE_FILE)  # tokens per day and provider; the latest quota snapshots
+        self.usage = usage.Ledger(paths.USAGE_FILE)  # tokens and money per day and provider; the latest quota snapshots
+        self.balances = money.Balances(cfg, self.usage, self._balance_came)
         self.boards = board.Boards(paths.BOARDS_DIR)  # the shared whiteboard, one per project (board.py)
         self.boards.on_user_snapshot = self.board_shown_by_user
         self.last_usage: dict[str, dict] = {}  # line -> its latest "usage" event
@@ -262,6 +263,7 @@ class Switchboard:
     def _key_changed(self, pid: str) -> None:
         """A key was saved or cleared: a proxy holding the old one stops (the next line start brings it back with
         the current keys), and lines on that provider reconnect after their turns."""
+        self.balances.forget(pid)
         if accessmod.provider_for(pid, self.cfg).via == "litellm":
             self.gateway.stop()
         for l in self.lines.values():
@@ -560,13 +562,13 @@ class Switchboard:
             return {"ok": True, "line": line_id, "turns": st.earlier()}
         if line is not None:  # reply: what the turn that is still running has said so far (the store gets it at the end)
             return {"ok": True, "line": line_id, "chat": self._chat_record(line), "turns": list(line.store.turns),
-                    "earlier": line.store.earlier_count, "todos": todos.at(line.store.turns),
+                    "earlier": line.store.earlier_count, "todos": todos.at(line.store.turns), "spent_cny": line.store.spent_cny,
                     "reply": line.reply if line.in_turn and not line.quiet else ""}
         if not session_store.session_file(line_id).exists():
             return {"ok": False, "message": "没有这个对话"}
         st = session_store.SessionStore(line_id)
         return {"ok": True, "line": line_id, "chat": self._chat_record(None, st.meta()), "turns": list(st.turns),
-                "earlier": st.earlier_count, "todos": todos.at(st.turns)}
+                "earlier": st.earlier_count, "todos": todos.at(st.turns), "spent_cny": st.spent_cny}
 
     def select_chat(self, line_id: str) -> dict:
         """Open (if needed), activate, and return the full unified history of a conversation."""
@@ -1579,9 +1581,13 @@ class Switchboard:
         return {"ok": True, "spoken": "好，关掉后台服务。", "shutdown": True}
 
     def phrase(self, key: str) -> dict:
-        if key == "usage_status":
-            names = {p: accessmod.provider_for(p, self.cfg).name.split("（")[0] for p in accessmod.PROVIDER_ORDER}
-            return {"ok": True, "spoken": usage.summary(self.usage.today(), self.usage.limits(), names, time.time())}
+        if key in ("usage_status", "money"):
+            names = {p: accessmod.vendor(p, self.cfg) for p in accessmod.PROVIDER_ORDER}
+            left = self.balances.all(older=1200 if key == "usage_status" else 60)
+            if key == "usage_status":
+                return {"ok": True, "spoken": usage.summary(self.usage.today(), self.usage.limits(), names, time.time()) + usage.left_words(left, names)}
+            line = self.active()
+            return {"ok": True, "spoken": usage.spent_words(self.usage.today(), self.usage.month(), line.store.spent_cny if line else 0.0, left, names)}
         if key == "rewind_last":
             r = self.rewind(self.active_id or MANAGER, steps=1)
             return {"ok": r["ok"], "spoken": r["message"], "text": r.get("text", ""), "files_restored": r.get("files_restored", 0)}
@@ -2530,15 +2536,18 @@ class Switchboard:
                   "tokens": {k: int(turn_tokens.get(k) or 0) for k in ("input", "output", "cache_read", "cache_write")},
                   # a cost only where Claude Code's prices are the vendor's: on Claude (an estimate with a subscription)
                   "cost_usd": data.get("cost_usd") if line.provider == "claude" else None,
+                  "cost_cny": data.get("cost_cny"),  # DeepSeek and Kimi (money.py)
                   "cost_basis": str(data.get("cost_basis") or "list"),
                   # every model's share of the turn (subagents, compaction, helper models too): what the totals count
                   "all_tokens": {k: int((data.get("all_tokens") or turn_tokens).get(k) or 0) for k in usage.FIELDS},
                   "by_model": list(data.get("by_model") or [])}
             if data.get("session") and data.get("baseline"):
                 self.usage.set_baseline(str(data["session"]), data["baseline"])
-            self.usage.add(line.provider, ev["all_tokens"], ev["cost_usd"])
+            self.usage.add(line.provider, ev["all_tokens"], ev["cost_usd"], ev["cost_cny"])
+            ev["chat_cny"] = line.store.note_used(str(ev["turn"] or ""), ev["tokens"], ev["cost_usd"], ev["cost_cny"])
             self.last_usage[line_id] = ev
             self.emit("usage", ev)
+            self.balances.soon(line.provider, older=1200)
             return
         if kind == "limits":
             if line.provider == "claude":  # Claude's plan windows; another vendor's quota is not reported this way
@@ -2714,11 +2723,20 @@ class Switchboard:
         if snap["status"] in ("allowed_warning", "rejected") and snap["status"] != before:
             self.emit("notice", {"text": usage.limit_notice(snap, now)})
 
+    def _balance_came(self, provider: str) -> None:
+        self.emit("balance", {"provider": provider, **(self.usage.balances().get(provider) or {})})
+        if note := self.balances.low(provider):
+            self.emit("notice", {"text": note})
+
     def usage_report(self) -> dict:
-        """The window's usage view: today and since this service started, per provider; the latest quota snapshot
-        per provider (Claude only for now); each line's latest turn."""
-        limits = self.usage.limits()
-        return {"ok": True, "message": "", "today": self.usage.today(), "since_start": self.usage.since_start(),
+        """The window's usage view: today, this month and since this service started, per provider; what is left on each
+        account (as last told; a `balance` event brings the new answer); the latest quota snapshot per provider (Claude
+        only for now); each line's latest turn."""
+        limits, left = self.usage.limits(), self.balances.known()
+        for p in left:
+            self.balances.soon(p)
+        return {"ok": True, "message": "", "today": self.usage.today(), "month": self.usage.month(), "since_start": self.usage.since_start(),
+                "balances": left, "top_up": {p: money.top_up(p, self.cfg) for p in left}, "dear_until": money.dear_until(time.time()) if "deepseek" in left else 0,
                 "limits": {p: limits.get(p) for p in accessmod.PROVIDER_ORDER}, "last_turn": dict(self.last_usage)}
 
     def _forgotten(self, key: str) -> bool:

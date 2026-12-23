@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, mcp_client, native_api, native_calls, native_context, native_files, native_tools, ok_use_mcp, session_store, testing, todos
+from . import access, mcp_client, money, native_api, native_calls, native_context, native_files, native_tools, ok_use_mcp, session_store, testing, todos
 from .config import Config
 from .native_tools import NO_EYES
 
@@ -64,6 +64,7 @@ class _Turn(native_tools.Job):
         self.stuck = False
         self.goes_on = False  # it ended in the middle of the work, for the user's next words
         self.takes_up = False  # and this is the one after such a turn
+        self.cny: float | None = None  # what it has cost; None where the price is not known
 
 
 class NativeSession:
@@ -343,7 +344,7 @@ class NativeSession:
         finally:
             ctx.settle(native_context.STOPPED)
             if any(tokens.values()):
-                self._emit(turn, "usage", {"model": self.model, "tokens": tokens, "all_tokens": tokens, "cost_usd": None,
+                self._emit(turn, "usage", {"model": self.model, "tokens": tokens, "all_tokens": tokens, "cost_usd": None, "cost_cny": turn.cny,
                                            "cost_basis": "api", "session": self.session_id})
             if not turn.dead:
                 try:
@@ -381,6 +382,7 @@ class NativeSession:
         def ask(messages: list[dict], say: Callable[[str], None]) -> dict:
             options = native_api.request_options(self.provider, self.model, self.effort, access.provider_for(self.provider, self.cfg).thinking, self.cfg)
             used: dict[str, int] = {}
+            began = time.time()
             try:
                 res = native_api.answer(lambda some, on_delta: self.llm_call(url, key, {
                     "model": native_api.chat_model(self.model), "messages": [system, *some], **options, **({"tools": tools} if tools else {})},
@@ -393,6 +395,8 @@ class NativeSession:
             finally:
                 for k in tokens:
                     tokens[k] += int(used.get(k) or 0)
+                cny = money.cost(self.provider, self.model, used, self.cfg, began)
+                turn.cny = turn.cny if cny is None else (turn.cny or 0.0) + cny
         return ask, offered
 
     def _aloud(self, turn: _Turn) -> Callable[[str], None]:

@@ -988,10 +988,10 @@ class VoiceLoop(AsksMixin, NotifyMixin):
             return
         if kind == "usage":  # after each turn: the line under the reply (the line in front only)
             if data.get("line") in (None, "", self.client.active):
-                self._note(usage_view.turn_line(data))
+                self._note("· 本轮用量：" + usage_view.turn_line(data))
             self._usage_changed()
             return
-        if kind == "limits":
+        if kind in ("limits", "balance"):
             self._usage_changed()
             return
         if kind == "relay_waiting":

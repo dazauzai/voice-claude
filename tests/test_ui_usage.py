@@ -27,9 +27,29 @@ class WordingTests(unittest.TestCase):
                          ["0", "950", "1万", "1.5万", "123.5万", "2.3亿"])
 
     def test_the_line_under_a_reply(self):
-        self.assertEqual(uv.turn_line(TURN), "· 本轮用量：输入 1.6万（缓存 1.6万） · 输出 65 · 约 $0.0026")
+        self.assertEqual(uv.turn_line(TURN), "输入 1.6万（缓存 1.6万） · 输出 65 · 约 $0.0026")
         plain = dict(TURN, tokens={"input": 300, "output": 20}, cost_usd=None)  # e.g. DeepSeek: tokens, no price
-        self.assertEqual(uv.turn_line(plain), "· 本轮用量：输入 300 · 输出 20")
+        self.assertEqual(uv.turn_line(plain), "输入 300 · 输出 20")
+
+    def test_yuan_under_a_reply_and_in_the_title_bar(self):
+        t = dict(TURN, provider="deepseek", tokens={"input": 300, "output": 20}, cost_usd=None)
+        for cny, chat, tail in ((0.0312, 0.0312, " · 约 ¥0.03"), (0.0312, 0.352, " · 约 ¥0.03 · 这个对话 ¥0.35"), (0.0004, 0.0009, " · 不到 1 分钱"),
+                                (0.0004, 0.35, " · 不到 1 分钱 · 这个对话 ¥0.35"), (None, 0.0, "")):
+            self.assertEqual(uv.turn_line(dict(t, cost_cny=cny, chat_cny=chat)), "输入 300 · 输出 20" + tail)
+        self.assertEqual([uv.chat_money(x) for x in (None, 0, 0.004, 0.0149, 12.3)], ["", "", "", "¥0.01", "¥12.30"])
+
+    def test_what_is_left_on_the_account(self):
+        now = time.mktime((2026, 12, 24, 12, 0, 0, 0, 0, -1))
+        cny = {"amount": 12.3, "currency": "CNY", "at": now - 60}
+        want = [({}, "正在查…"), (cny, "¥12.30"), ({"amount": 3.5, "currency": "USD"}, "$3.50"), ({"problem": "连不上"}, "没查到：连不上"),
+                ({**cny, "at": now - 86400, "problem": "连不上"}, "¥12.30（昨天 12:00 查的，现在连不上）"), ({**cny, "at": now - 9 * 86400, "problem": "连不上"}, "¥12.30（12月15日 12:00 查的，现在连不上）")]
+        self.assertEqual([uv.balance_text(b, now) for b, _ in want], [w for _, w in want])
+        month = {"deepseek": {"turns": 40, "input": 900, "output": 80, "cost_cny": 8.2}}
+        rows = uv.settings_rows({"today": {"deepseek": {"turns": 4, "input": 300, "output": 20, "cost_cny": 0.352}}, "month": month, "since_start": {}, "limits": {},
+                                 "balances": {"deepseek": cny, "kimi": {"amount": 1.2, "currency": "CNY"}}, "dear_until": 18})
+        self.assertEqual(rows, [("DeepSeek 余额", "¥12.30", False), ("Kimi 余额", "¥1.20", True), ("DeepSeek 现在是高峰价", "18:00 后便宜一半", False),
+                                ("今天 · DeepSeek", "4 轮 · 输入 300 · 输出 20 · 约 ¥0.35", False), ("这个月 · DeepSeek", "40 轮 · 输入 900 · 输出 80 · 约 ¥8.20", False),
+                                ("本次启动", "还没有记录", False)])
 
     def test_resets(self):
         now = time.mktime((2026, 10, 23, 12, 0, 0, 0, 0, -1))  # a Friday
@@ -54,7 +74,9 @@ class WordingTests(unittest.TestCase):
     def test_the_phrase(self):
         for t in ["用量怎么样？", "还剩多少额度", "那个，查一下用量", "Token 用了多少"]:
             self.assertEqual(fixed_phrase(t), "usage_status", t)
-        for t in ["这个函数用了多少内存", "把用量写进日志"]:
+        for t in ["花了多少钱？", "今天花了多少钱", "余额还有多少", "那个，查一下余额", "看一下余额吧", "余额"]:
+            self.assertEqual(fixed_phrase(t), "money", t)
+        for t in ["这个函数用了多少内存", "把用量写进日志", "装修一共花了多少钱你帮我算算", "查一下我支付宝的余额"]:
             self.assertIsNone(fixed_phrase(t), t)
 
 

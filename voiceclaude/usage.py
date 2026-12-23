@@ -1,9 +1,9 @@
-"""Token use and the latest quota snapshot, kept in ~/.voice-claude/usage.json.
+"""Token use, what it cost and the latest quota snapshot, kept in ~/.voice-claude/usage.json.
 
-Per day and per provider: turns, input / output / cache-read / cache-write tokens and, for Claude, the cost Claude
-Code reports (list prices; with a subscription it is what the tokens would cost, not a bill). About 90 days are kept,
-plus the latest rate-limit snapshot per provider. Written whole or not at all, under a lock (two threads saving at
-once once left lines.json unreadable)."""
+Per day and per provider: turns, input / output / cache-read / cache-write tokens; for Claude the cost Claude Code
+reports in dollars (list prices; with a subscription it is what the tokens would cost, not a bill), for DeepSeek and Kimi
+the cost in yuan (money.py). About 90 days are kept, plus the latest rate-limit snapshot and account balance per
+provider. Written whole or not at all, under a lock (two threads saving at once once left lines.json unreadable)."""
 from __future__ import annotations
 
 import json
@@ -18,12 +18,21 @@ from . import files
 log = logging.getLogger(__name__)
 
 KEEP_DAYS = 90
+KEPT = ("days", "limits", "baselines", "balances", "told_low")
 FIELDS = ("input", "output", "cache_read", "cache_write", "web_search")
 KEEP_BASELINES = 300  # sessions whose last running totals are kept (a resumed one must not count its old spend again)
 
 
 def empty() -> dict:
-    return {"turns": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "web_search": 0, "cost_usd": 0.0}
+    return {"turns": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "web_search": 0, "cost_usd": 0.0, "cost_cny": 0.0}
+
+
+def _add(bucket: dict, more: dict) -> None:
+    bucket["turns"] = int(bucket.get("turns") or 0) + int(more.get("turns") or 0)
+    for k in FIELDS:
+        bucket[k] = int(bucket.get(k) or 0) + int(more.get(k) or 0)
+    for k in ("cost_usd", "cost_cny"):
+        bucket[k] = round(float(bucket.get(k) or 0) + float(more.get(k) or 0), 6)
 
 
 class Ledger:
@@ -37,11 +46,10 @@ class Ledger:
         try:
             d = json.loads(files.read_text(self.path))
             if isinstance(d, dict):
-                return {"days": dict(d.get("days") or {}), "limits": dict(d.get("limits") or {}),
-                        "baselines": dict(d.get("baselines") or {})}
+                return {k: dict(d.get(k) or {}) for k in KEPT}
         except (OSError, ValueError):
             pass
-        return {"days": {}, "limits": {}, "baselines": {}}
+        return {k: {} for k in KEPT}
 
     def _day(self) -> str:
         return time.strftime("%Y-%m-%d", time.localtime(self.now()))
@@ -52,15 +60,11 @@ class Ledger:
         except OSError:
             log.exception("could not save usage.json")
 
-    def add(self, provider: str, tokens: dict, cost_usd: float | None) -> None:
+    def add(self, provider: str, tokens: dict, cost_usd: float | None, cost_cny: float | None = None) -> None:
         with self.lock:
             day = self.data["days"].setdefault(self._day(), {})
             for bucket in (day.setdefault(provider, empty()), self.session.setdefault(provider, empty())):
-                bucket["turns"] += 1
-                for k in FIELDS:
-                    bucket[k] = int(bucket.get(k) or 0) + int(tokens.get(k) or 0)
-                if cost_usd is not None:
-                    bucket["cost_usd"] = round(float(bucket.get("cost_usd") or 0) + float(cost_usd), 6)
+                _add(bucket, {**tokens, "turns": 1, "cost_usd": cost_usd, "cost_cny": cost_cny})
             cutoff = time.strftime("%Y-%m-%d", time.localtime(self.now() - KEEP_DAYS * 86400))
             for old in [d for d in self.data["days"] if d < cutoff]:
                 del self.data["days"][old]
@@ -91,6 +95,37 @@ class Ledger:
         with self.lock:
             return json.loads(json.dumps(self.data["days"].get(self._day(), {})))
 
+    def month(self) -> dict:
+        """The calendar month so far."""
+        with self.lock:
+            out: dict[str, dict] = {}
+            for day, per in self.data["days"].items():
+                if day[:7] == self._day()[:7]:
+                    for provider, bucket in per.items():
+                        _add(out.setdefault(provider, empty()), bucket)
+            return out
+
+    def balances(self) -> dict[str, dict]:
+        with self.lock:
+            return json.loads(json.dumps(self.data["balances"]))
+
+    def set_balance(self, provider: str, known: dict) -> None:
+        with self.lock:
+            self.data["balances"][provider] = known
+            self._save()
+
+    def told_low(self, provider: str) -> float | None:
+        """The balance at which the user was last told that it runs out."""
+        with self.lock:
+            return self.data["told_low"].get(provider)
+
+    def tell_low(self, provider: str, amount: float | None) -> None:
+        with self.lock:
+            self.data["told_low"].pop(provider, None)
+            if amount is not None:
+                self.data["told_low"][provider] = amount
+            self._save()
+
     def since_start(self) -> dict:
         with self.lock:
             return json.loads(json.dumps(self.session))
@@ -108,6 +143,11 @@ WINDOW_NAMES = {"five_hour": "5 小时", "seven_day": "这周", "seven_day_opus"
 
 def fmt_tokens(n: int) -> str:
     return f"{n / 10000:.1f} 万".replace(".0 万", " 万") if n >= 10000 else str(n)
+
+
+def in_yuan(amount: float) -> str:
+    """0.352 -> "0.35 元", 8.2 -> "8.2 元", 0.003 -> "不到 1 分钱"."""
+    return "不到 1 分钱" if 0 < amount < 0.01 else f"{amount:.2f}".rstrip("0").rstrip(".") + " 元"
 
 
 def fmt_reset(epoch: float | None, now: float) -> str:
@@ -173,5 +213,36 @@ def summary(today: dict, limits: dict, names: dict[str, str], now: float) -> str
         cache = int(t.get("cache_read") or 0) + int(t.get("cache_write") or 0)
         inp = int(t["input"]) + cache  # what went in, as the window shows it (the cache is most of it on long chats)
         mostly = "（多是缓存）" if cache * 2 > inp else ""
-        parts.append(f"{who}今天用了 {t['turns']} 轮，输入 {fmt_tokens(inp)}{mostly}、输出 {fmt_tokens(int(t['output']))} token。")
+        cost = f"，约 {in_yuan(t['cost_cny'])}".replace("约 不到", "不到") if t.get("cost_cny") else ""
+        parts.append(f"{who}今天用了 {t['turns']} 轮，输入 {fmt_tokens(inp)}{mostly}、输出 {fmt_tokens(int(t['output']))} token{cost}。")
     return "".join(parts) or "今天还没有用量记录。"
+
+
+def left_words(balances: dict[str, dict], names: dict[str, str]) -> str:
+    """"DeepSeek 余额 12.3 元。" for every account that was asked."""
+    out = []
+    for p, b in balances.items():
+        if "amount" in b:
+            amount = in_yuan(b["amount"]) if b.get("currency") == "CNY" else f"{b['amount']:.2f} 美元"
+            out.append(f"{names.get(p, p)} 余额 {amount}。")
+        elif b.get("problem"):
+            out.append(f"{names.get(p, p)} 的余额没查到，{b['problem']}。")
+    return "".join(out)
+
+
+def spent_words(today: dict, month: dict, chat_cny: float, balances: dict[str, dict], names: dict[str, str]) -> str:
+    """The spoken answer to 花了多少钱: today, this month, this conversation, and what is left."""
+    def total(per: dict, k: str) -> float:
+        return sum(float(t.get(k) or 0) for t in per.values())
+    said = []
+    if total(month, "cost_cny"):
+        said.append(f"今天花了 {in_yuan(total(today, 'cost_cny'))}")
+        if total(month, "cost_cny") - total(today, "cost_cny") >= 0.01:
+            said.append(f"这个月 {in_yuan(total(month, 'cost_cny'))}")
+        if chat_cny and total(today, "cost_cny") - chat_cny >= 0.01:
+            said.append(f"这个对话 {in_yuan(chat_cny)}")
+    if total(today, "cost_usd"):
+        said.append(f"Claude 今天按标价算 {total(today, 'cost_usd'):.2f} 美元")
+    if not said and any(t.get("turns") for t in month.values()):
+        said.append("花了多少在服务商的官网上看")
+    return ("，".join(said) + "。" if said else "还没有花费记录。") + left_words(balances, names)

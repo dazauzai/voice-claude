@@ -70,6 +70,10 @@ It keeps the old contents of every file it changes (up to 20 MB). 改回文件 u
 
 No Office needed, and it works whichever model answers. It reads .docx, .xlsx and .pptx (save older or password-protected files in the new format first), and PDF, where scanned pages go through the text recognition of Windows, so check the numbers; writes new ones from what you say ("写个放假通知，存成 Word", "用这篇文章做个 PPT"): ordinary files you can go on editing, slides with a cover, parts, points, tables, pictures and speaker notes, in six colours; and changes existing ones in place ("把租金改成 3500", "把 B3 改成 1200"), leaving fonts, layout and formulas alone, in Word as tracked changes if you like. Changing a file is asked first and can be put back. It does not make charts, merged cells or official letterheads: give it a template and it fills in a copy. "转成 PDF" needs Word or WPS on the computer.
 
+## Usage and cost
+
+The small line under an answer has the tokens of that turn and what it cost: DeepSeek and Kimi in yuan at their published prices (DeepSeek's double price on working days from 9 to 12 and 14 to 18, Beijing time, included), an estimate, the bill is theirs; Claude in dollars at list price, which a subscription does not charge; OpenAI tokens only. At the top right is what the conversation has cost so far. A click on it opens Settings → 用量: the balance of your DeepSeek and Kimi accounts with a link to top up, the totals of today, this month and since the start, and with a Claude subscription how much of the 5-hour and weekly limits is used and when they reset. It tells you when a balance falls below 2 yuan or a limit is nearly used up. "花了多少钱", "余额还有多少" and "用量怎么样" are read out. With a key for another address (`base_url`) no cost is shown unless you enter its `price`, see [configuration](#configuration).
+
 ## The small window
 
 `run.bat --classic`, typed in a command prompt in the program folder, opens a small always-on-top window for a corner of the screen; the wake word opens it too, and so does `run.bat` when Edge WebView2 or another component is missing; it then says what is missing and how to get it.
@@ -204,7 +208,7 @@ It loads the speech models (about 3 seconds; you can type meanwhile) and starts 
 
 ## Configuration
 
-Use the settings pages where you can. Everything is in `~/.voice-claude/config.toml` (created from [config.example.toml](../config.example.toml), every option commented); restart after editing it. Only there: `[hotkey]` (the keys), `[audio] barge_in`, `min_level` and `level_ratio`, `[claude] working_directory` (where new conversations start) and `effort`, `[providers]` (model names; `[providers.deepseek] thinking = false` answers faster), `[daemon] max_lines`, `[desktop]`, `[replacements]` (words the recognition gets wrong). API keys are in `~/.voice-claude/auth.json`.
+Use the settings pages where you can. Everything is in `~/.voice-claude/config.toml` (created from [config.example.toml](../config.example.toml), every option commented); restart after editing it. Only there: `[hotkey]` (the keys), `[audio] barge_in`, `min_level` and `level_ratio`, `[claude] working_directory` (where new conversations start) and `effort`, `[providers]` (model names; `[providers.deepseek] thinking = false` answers faster; `price = [1, 0.02, 4]`, in yuan per million tokens read, read from the cache and written, for a key at another address), `[daemon] max_lines`, `[desktop]`, `[replacements]` (words the recognition gets wrong). API keys are in `~/.voice-claude/auth.json`.
 
 ## Updating
 

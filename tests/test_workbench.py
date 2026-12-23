@@ -960,6 +960,8 @@ class SettingsTests(Case):
 
     def test_usage_and_actions(self):
         self.assertTrue(self.page("usage")["rows"])
+        with mock.patch.object(self.sb, "usage_report", return_value={"ok": True, "balances": {"deepseek": {"amount": 1.5, "currency": "CNY"}}, "top_up": {"deepseek": "https://x"}}):
+            self.assertEqual(self.page("usage")["rows"][0], {"name": "DeepSeek 余额", "value": "¥1.50", "warn": True, "pay": "https://x"})
         self.assertFalse(self.page("action", {"name": "nope"})["ok"])
         with mock.patch.object(workbench.update, "check", return_value={"error": "", "newer": False, "current": "0.3.1", "latest": "0.3.1"}):
             r = self.page("action", {"name": "check_update"})
@@ -1240,6 +1242,13 @@ class DeepSeekTests(Case):
         d = self.page.of("usage")[0]
         self.assertEqual((d["line"], d["turn"]), (self.first, self.page("state")["history"]["turns"][-1]["id"]))
         self.assertIn("输出 2", d["text"])
+        self.assertIn("不到 1 分钱", d["text"])
+        self.assertEqual((d["spent"], self.page("state")["history"]["spent"]), ("", ""))
+        self.assertEqual(self.page("history?line=" + self.first)["turns"][-1]["used"], d["text"])  # still there when the page is opened again
+        store = self.sb.lines[self.first].store
+        store.note_used(store.turns[-1]["id"], {"input": 9, "output": 3}, None, 0.35)
+        h = self.page("history?line=" + self.first)
+        self.assertEqual((h["spent"], h["turns"][-1]["used"]), ("¥0.35", "输入 9 · 输出 3 · 约 ¥0.35"))
 
 
 if __name__ == "__main__":

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import time
 
+from .money import LOW
+
 PROVIDER_NAMES = {"claude": "Claude", "deepseek": "DeepSeek", "kimi": "Kimi", "openai": "GPT"}
 WINDOW_NAMES = {"five_hour": "5 小时额度", "seven_day": "本周额度", "seven_day_opus": "本周 Opus 额度",
                 "seven_day_sonnet": "本周 Sonnet 额度"}
@@ -28,6 +30,22 @@ def money(usd) -> str:
     return f"${usd:.4f}" if 0 < usd < 0.01 else f"${usd:.2f}"
 
 
+def yuan(cny: float) -> str:
+    return "不到 1 分钱" if 0 < cny < 0.01 else f"¥{cny:.2f}"
+
+
+def chat_money(cny) -> str:
+    """What the conversation has cost, for its title bar; "" while it is next to nothing."""
+    return yuan(float(cny)) if cny and float(cny) >= 0.01 else ""
+
+
+def _about(d: dict) -> list[str]:
+    """['约 ¥0.35'], ['约 $0.12'], or [] where no price is known."""
+    cny, usd = d.get("cost_cny"), d.get("cost_usd")
+    out = [f"约 {yuan(float(cny))}".replace("约 不到", "不到")] if cny else []
+    return out + ([f"约 {money(usd)}"] if usd else [])
+
+
 def _input_total(t: dict) -> tuple[int, int]:
     """(all input tokens, of which from the cache): Claude Code counts cached input apart from the rest."""
     cached = int(t.get("cache_read") or 0) + int(t.get("cache_write") or 0)
@@ -35,13 +53,14 @@ def _input_total(t: dict) -> tuple[int, int]:
 
 
 def turn_line(ev: dict) -> str:
-    """The small line under a reply: '· 本轮用量：输入 1.6万（缓存 1.5万） · 输出 65 · 约 $0.0026'."""
+    """The small line under a reply: '输入 1.6万（缓存 1.5万） · 输出 65 · 约 ¥0.03 · 这个对话 ¥0.35'."""
     t = ev.get("tokens") or {}
     total_in, cached = _input_total(t)
     parts = [f"输入 {tokens(total_in)}" + (f"（缓存 {tokens(cached)}）" if cached else ""), f"输出 {tokens(t.get('output'))}"]
-    if ev.get("cost_usd") is not None:
-        parts.append(f"约 {money(ev['cost_usd'])}")
-    return "· 本轮用量：" + " · ".join(parts)
+    parts += _about(ev)
+    if float(ev.get("chat_cny") or 0) - float(ev.get("cost_cny") or 0) >= 0.01:
+        parts.append(f"这个对话 {yuan(float(ev['chat_cny']))}")
+    return " · ".join(parts)
 
 
 def totals_text(tot: dict | None) -> str:
@@ -49,10 +68,15 @@ def totals_text(tot: dict | None) -> str:
     if not tot or not tot.get("turns"):
         return "还没有记录"
     total_in, _ = _input_total(tot)
-    s = f"{int(tot['turns'])} 轮 · 输入 {tokens(total_in)} · 输出 {tokens(tot.get('output'))}"
-    if tot.get("cost_usd"):
-        s += f" · 约 {money(tot['cost_usd'])}"
-    return s
+    return " · ".join([f"{int(tot['turns'])} 轮", f"输入 {tokens(total_in)}", f"输出 {tokens(tot.get('output'))}", *_about(tot)])
+
+
+def balance_text(b: dict, now: float | None = None) -> str:
+    """'¥12.30'; with the time when the vendor did not answer since."""
+    if "amount" not in b:
+        return f"没查到：{b['problem']}" if b.get("problem") else "正在查…"
+    s = yuan(b["amount"]) if b.get("currency") == "CNY" else f"${b['amount']:.2f}"
+    return s + (f"（{resets(b['at'], now)} 查的，现在{b['problem']}）" if b.get("problem") and b.get("at") else "")
 
 
 def resets(epoch, now: float | None = None) -> str:
@@ -61,7 +85,7 @@ def resets(epoch, now: float | None = None) -> str:
     day = time.mktime((when.tm_year, when.tm_mon, when.tm_mday, 0, 0, 0, 0, 0, -1))
     start = time.mktime((today.tm_year, today.tm_mon, today.tm_mday, 0, 0, 0, 0, 0, -1))
     days = round((day - start) / 86400)
-    label = "今天" if days == 0 else "明天" if days == 1 else f"周{_WEEKDAYS[when.tm_wday]}"
+    label = {0: "今天", 1: "明天", -1: "昨天"}.get(days, f"周{_WEEKDAYS[when.tm_wday]}" if days > 0 else f"{when.tm_mon}月{when.tm_mday}日")
     return f"{label} {when.tm_hour:02d}:{when.tm_min:02d}"
 
 
@@ -84,7 +108,13 @@ def settings_rows(snapshot: dict | None, claude_method: str = "", now: float | N
     """The 用量 group on the settings page: (name, value, highlighted) rows from the "usage" command's reply."""
     snap = snapshot or {}
     rows: list[tuple[str, str, bool]] = []
-    for scope, label in (("today", "今天"), ("since_start", "本次启动")):
+    for pid, b in (snap.get("balances") or {}).items():
+        rows.append((f"{PROVIDER_NAMES.get(pid, pid)} 余额", balance_text(b, now), b.get("currency") == "CNY" and float(b.get("amount", LOW)) < LOW))
+    if snap.get("dear_until"):
+        rows.append(("DeepSeek 现在是高峰价", f"{snap['dear_until']}:00 后便宜一半", False))
+    for scope, label in (("today", "今天"), ("month", "这个月"), ("since_start", "本次启动")):
+        if scope == "month" and not snap.get(scope):
+            continue
         per = snap.get(scope) or {}
         if not per:
             rows.append((label, "还没有记录", False))

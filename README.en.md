@@ -64,7 +64,7 @@ Some things are a single sentence, handled by the program itself without the mod
 | "关掉朗读" / "打开朗读" | Answers are only shown, or read out |
 | "打开通透模式" / "关闭通透模式" | Fewer questions (see below) |
 | "回到总机" | To the manager, who knows your projects: say "去 Atlas" and it puts you through |
-| "用量怎么样", "后台怎么样了" | Today's usage, the background jobs |
+| "花了多少钱", "后台怎么样了" | What was spent and what is left on the account, the background jobs |
 | "退回上一版" | Back to the program from before the last update |
 
 Everything else can be said any way you like; the model uses its tools for it: "切到 DeepSeek" (switch provider), "换成深色" (dark theme), "字号放大两个号" (bigger text), "停顿长一点" (wait longer), "检查更新" (check for updates). Changes are remembered.

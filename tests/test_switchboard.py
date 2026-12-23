@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import config, jobs, paths, records, self_dev, switchboard
+from voiceclaude import access, config, jobs, paths, records, self_dev, switchboard
 from voiceclaude.line import WORKING
 from voiceclaude.projects import Project
 from voiceclaude.switchboard import MANAGER, SCRATCH, Switchboard
@@ -721,6 +721,31 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual(sum("额度快用完了" in n for n in self.notices()), 1)
         line.on_session("limits", {**info, "status": "rejected"})
         self.assertTrue(any(n.startswith("Claude 的额度用完了") for n in self.notices()))
+
+    def test_money_per_turn_and_conversation_and_what_is_left(self):
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        line.provider = "deepseek"
+        turns = []
+        for cny in (0.2, 0.05):
+            turns.append(self.sb.say(line.id, "一")["turn"])
+            line.on_session("usage", {"model": "deepseek-flash", "tokens": {"input": 500, "output": 80}, "cost_usd": None, "cost_cny": cny})
+        ev = [d for k, d in self.events if k == "usage"][-1]
+        self.assertEqual((ev["cost_cny"], ev["chat_cny"]), (0.05, 0.25))
+        h = self.sb.chat_history(line.id)
+        self.assertEqual((h["spent_cny"], [t.get("used", {}).get("cost_cny") for t in h["turns"] if t["id"] in turns]), (0.25, [0.2, 0.05]))
+        line.store.truncate_before(turns[-1])
+        self.assertEqual(self.sb.chat_history(line.id)["spent_cny"], 0.25)  # taken back, but paid for
+        self.sb.balances.ask = lambda provider, cfg: {"amount": 1.5, "currency": "CNY"}
+        with mock.patch.object(access, "provider_key", lambda pid, path=None: "sk-x" if pid == "deepseek" else ""):
+            self.assertEqual(self.sb.phrase("money")["spoken"], "今天花了 0.25 元。DeepSeek 余额 1.5 元。")
+            self.assertIn("约 0.25 元。DeepSeek 余额 1.5 元。", self.sb.control_request(line.id, "usage_status", {})["message"])
+            rep = self.sb.usage_report()
+        self.assertEqual((rep["balances"]["deepseek"]["amount"], rep["month"]["deepseek"]["cost_cny"]), (1.5, 0.25))
+        self.assertEqual([d["amount"] for k, d in self.events if k == "balance"], [1.5])
+        self.assertEqual([n for n in self.notices() if "余额" in n], ["DeepSeek 的余额只剩 1.5 元。"])
+        self.sb._key_changed("deepseek")
+        self.assertEqual(self.sb.usage.balances()["deepseek"], {})
 
     def test_usage_totals_count_every_model_and_baselines_are_kept(self):
         self.sb.switch_to_project("Atlas")

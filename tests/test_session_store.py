@@ -191,6 +191,16 @@ class ConversationTests(StoreCase):
         self.assertEqual(s.turns[0]["status"], "interrupted")
         self.assertIn("没有答完", s.export_chat_messages()[1]["content"])
 
+    def test_what_was_spent_stays(self):
+        a, b = self.store.begin_turn("一")["id"], self.store.begin_turn("二")["id"]
+        self.assertEqual(self.store.note_used(a, {"input": 5}, None, 0.2), 0.2)
+        self.assertEqual(self.store.note_used(b, {"input": 7}, 0.01, None), 0.2)  # a dollar price is not added to the yuan
+        self.assertEqual(self.store.note_used("gone", {"input": 9}, None, 0.05), 0.25)
+        self.store.truncate_before(b)
+        self.store.save()
+        again = self.again()
+        self.assertEqual((again.spent_cny, [t["used"]["chat_cny"] for t in again.turns]), (0.25, [0.2]))
+
     def test_starting_over_keeps_the_words_to_read_only(self):
         self.turn("以前", "好")
         self.store.start_over()

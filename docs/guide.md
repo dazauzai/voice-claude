@@ -83,6 +83,7 @@
 | "关掉通知" / "打开通知" | 见[通知](#通知) |
 | "打开 AI 服务商" | 打开填 key 的那一页 |
 | "用量怎么样" | 念今天的用量 |
+| "花了多少钱"、"余额还有多少" | 念今天、这个月和这个对话花的钱，账户里还剩多少 |
 | "做到哪了"、"还要多久"、"做完了吗" | 它正在做事时：念做到第几步、正在干什么、多久了 |
 | "后台怎么样了" | 念各个对话和后台任务的情况 |
 | "回到总机" | 接到总机，见下 |
@@ -132,7 +133,16 @@ DeepSeek 的 `deepseek-v4-pro` 只看文字：给它图片，它拿到的是电�
 
 ## 用量
 
-每轮回答下面有一行小字：这一轮的输入、输出 token，Claude 还有按标价折算的费用。设置 → 用量有今天和本次启动的合计；用 Claude 订阅时还有 5 小时和本周额度用了多少、什么时候重置，快用完时会提醒。说"用量怎么样"会念出来。
+每轮回答下面有一行小字：这一轮的输入、输出 token，花了多少钱。
+
+- DeepSeek 和 Kimi 按官网的价格算成元，DeepSeek 工作日 9–12 点、14–18 点贵一倍也算进去了。是估算，以官网的账单为准。
+- Claude 是按标价折算的美元，用订阅的不另外扣。OpenAI 只有 token。
+
+窗口右上角是这个对话一共花了多少，点它就到设置 → 用量：DeepSeek 和 Kimi 的账户余额（旁边能去充值）、今天、这个月和本次启动的合计；用 Claude 订阅时还有 5 小时和本周额度用了多少、什么时候重置。余额不到 2 元、额度快用完时会提醒。
+
+说"花了多少钱""余额还有多少""用量怎么样"会念出来。
+
+key 是中转站的，不算钱也不查余额；想算钱，在[配置](#配置)里写上它的价格。
 
 ## 小窗口
 
@@ -351,7 +361,7 @@ python -m venv .venv
 - `[hotkey]`：换键。可选 `right ctrl`、`left ctrl`、`pause`、`scroll lock`、`f13`–`f24`；第二个键 `send_key` 留空就不用。Shift、Caps Lock、Insert 单独按都有副作用，所以不提供。
 - `[audio] barge_in`：用外放时改成 `false`。`min_level` / `level_ratio`：多响才算说话，噪音误触发就调大。
 - `[claude] working_directory`：新对话默认在哪个文件夹。`effort`：Claude 的思考深度，`low` 回答最快。
-- `[providers]`：各家用的模型名，和口头叫它的短名字。`[providers.deepseek] thinking = false` 关掉思考，回答更快。
+- `[providers]`：各家用的模型名，和口头叫它的短名字。`[providers.deepseek] thinking = false` 关掉思考，回答更快。`price = [1, 0.02, 4]`：用中转站时它的价格，每百万 token 多少元，依次是输入、命中缓存的输入、输出。
 - `[daemon] max_lines`：同时开几个对话，超过的先收起来，点它就接回来。
 - `[desktop]`、`[desktop.apps]`：桌面控制的开关、后端，和自带桌面工具能打开的程序。
 - `[replacements]`：识别常错的词，比如 `"Cloud" = "Claude"`。
@@ -432,7 +442,8 @@ voiceclaude/
     self_dev.py                让它改自己
     access.py / gateway.py     各家的接入 / LiteLLM（可选）
     projects.py / managers.py  项目索引 / 不用模型的总机
-    jobs.py / records.py / board.py / personas.py / usage.py / update.py / relay.py
+    usage.py / money.py        用了多少 / 价格和余额
+    jobs.py / records.py / board.py / personas.py / update.py / relay.py
   给模型用的工具（MCP 服务器）
     mcp_server.py / manager_server.py / ok_use_mcp.py / desktop.py
 skills/      给模型读的使用手册

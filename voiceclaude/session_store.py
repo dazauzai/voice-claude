@@ -355,6 +355,23 @@ class SessionStore:
                     turn["goes_on"] = True
                 self.save()
 
+    def note_used(self, turn_id: str, tokens: dict, cost_usd: float | None, cost_cny: float | None) -> float:
+        """What a turn used, kept with it; the yuan of the whole conversation so far (a turn taken back was paid for)."""
+        with self.lock:
+            total = round(self.spent_cny + float(cost_cny or 0), 6)
+            if cost_cny:
+                self.data["spent_cny"] = total
+            turn = self.get_turn(turn_id)
+            if turn is not None:
+                turn["used"] = {"tokens": dict(tokens), "cost_usd": cost_usd, "cost_cny": cost_cny, "chat_cny": total}
+            if turn is not None or cost_cny:
+                self.save(soon=True)
+            return total
+
+    @property
+    def spent_cny(self) -> float:
+        return float(self.data.get("spent_cny") or 0)
+
     def unfinished(self) -> bool:
         """Did the last turn end in the middle of the work, for the user's next words?"""
         with self.lock:
@@ -577,13 +594,6 @@ class SessionStore:
             body = " ".join(m["content"].split())
             lines.append(f"- {'用户' if m['role'] == 'user' else '助手'}：{body[:600]}{'…' if len(body) > 600 else ''}")
         return "\n".join(lines)
-
-    def clear(self) -> None:
-        with self.lock:
-            self.data["turns"], self.data["earlier"] = [], 0
-            self._remove(self.earlier_file, self.context_file)
-            self._drop_unused_files()
-            self.save()
 
     @staticmethod
     def _remove(*some: Path) -> bool:

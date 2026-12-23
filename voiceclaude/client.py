@@ -105,8 +105,8 @@ class DaemonClient:
         return self._call("words_wait", line=line, turn=turn)
 
     def usage(self) -> dict:
-        """Token use and quotas: ok, today / since_start ({provider: totals}), limits ({provider: snapshot or None}),
-        last_turn ({line: its latest usage event})."""
+        """Tokens, money and quotas: ok, today / month / since_start ({provider: totals}), balances ({provider: latest}),
+        limits ({provider: snapshot or None}), last_turn ({line: its latest usage event}); docs/protocol.md 5c."""
         return self._call("usage")
 
     def rewind(self, line: str = "", turn: str | None = None, steps: int = 1) -> dict:

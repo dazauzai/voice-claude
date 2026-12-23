@@ -365,7 +365,7 @@ class Turn {
     this.old = !!rec.old; // put away because the conversation got long: read only
     this.body = el('div.body');
     this.tail = el('div');
-    this.used = el('span.used');
+    this.used = el('span.used', {}, rec.used || '');
     this.saidActs = el('div.acts');
     this.acts = el('div.acts');
     this.el = el('section.turn', {}, this.said || (rec.files || []).length ? el('div.said', {}, this.said && el('div.bubble', {}, this.said),
@@ -581,6 +581,7 @@ function showHistory(h) {
   drawChats();
   drawAsks();
   drawTodos((h && h.todos) || {});
+  drawSpent(h && h.spent);
   toEnd();
   $('toEnd').hidden = true;
 }
@@ -663,7 +664,7 @@ const ON = {
     if (!t) return;
     t.finished(d.status, d.why, d.status === 'error' && !t.text.length ? d.last : '');
   },
-  usage(d) { const t = S.turns.find((x) => x.id === d.turn); if (t) t.used.textContent = String(d.text || '').replace(/^· 本轮用量：/, ''); },
+  usage(d) { const t = S.turns.find((x) => x.id === d.turn); if (t) t.used.textContent = d.text; drawSpent(d.spent); },
   note(d) { aside(el('div.note', {}, d.text), d.text); },
   order(d) { feed.append(el('div.order', {}, d.text)); },
   relay(d) { const m = el('div.md'); MD.draw(m, d.text || ''); feed.append(el('div.relay', {}, el('b', {}, d.who), m)); },
@@ -755,6 +756,8 @@ async function removeChat(c) {
   else reloadAll();
   box.focus();
 }
+/** What this conversation has cost, where the price is known. */
+function drawSpent(yuan) { $('spent').textContent = yuan || ''; $('spent').hidden = !yuan; }
 function drawTop() {
   const c = S.chats.find((x) => x.line === S.active) || S.chat;
   $('chatTitle').textContent = c ? c.title : '';
@@ -1106,7 +1109,7 @@ const DRAW = {
     keyRow('博查', set.keys.search, (key) => change('search_key', key), () => change('search_key', ''))],
   async usage() {
     const u = await api('usage');
-    return (u.rows || []).map((r) => row(r.name, null, r.value, r.warn));
+    return (u.rows || []).map((r) => row(r.name, r.pay && el('a.btn', { href: r.pay, target: '_blank', rel: 'noopener noreferrer' }, '充值'), r.value, r.warn));
   },
   about() {
     const said = el('span', {}, `版本 ${set.version}`), go = el('button.btn.primary', { hidden: true, onclick: () => { go.disabled = true; go.textContent = '更新中…'; action('update'); } }, '更新');
@@ -1236,6 +1239,7 @@ $('sideBtn').onclick = () => showList();
 document.querySelector('.main').addEventListener('mousedown', (e) => { if (!e.target.closest('#sideBtn')) $('app').classList.remove('peek'); });
 $('boardBtn').append(svg('board'), el('span.word', {}, '白板'));
 $('boardBtn').title = '白板';
+$('spent').onclick = () => openSettings('usage');
 $('boardBtn').onclick = () => action('board', { line: S.active });
 $('cwd').onclick = () => action('folder', { line: S.active });
 $('attach').append(svg('clip'));

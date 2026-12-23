@@ -410,7 +410,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         if kind in LINE_EVENTS:
             self._line_event(kind, data)
         elif kind == "usage":
-            self.bus.publish("usage", {"line": data.get("line"), "turn": data.get("turn"), "text": usage_view.turn_line(data)})
+            self.bus.publish("usage", {"line": data.get("line"), "turn": data.get("turn"), "text": usage_view.turn_line(data),
+                                       "spent": usage_view.chat_money(data.get("chat_cny"))})
             self._usage_changed()
             return
         elif kind == "job":
@@ -714,13 +715,14 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             t = {**t, "user": said, "files": [Path(f).name for f in files]}
             if t.get("status") == "running":
                 t["assistant"] = str(r.get("reply") or "")
+            t["used"] = usage_view.turn_line(t["used"]) if isinstance(t.get("used"), dict) else ""
             turns.append(t)
         for m in [] if earlier else out:
             if all(t["id"] != m["id"] for t in turns):  # else it has got there meanwhile
                 i = next((i for i, t in enumerate(turns) if float(t.get("timestamp") or 0) > m["at"]), len(turns))
                 turns.insert(i, {**m, "files": [Path(f).name for f in m["files"]], "timestamp": m["at"]})
         return {"ok": True, "line": line, "chat": r.get("chat"), "turns": turns, "seq": seq, "earlier": int(r.get("earlier") or 0),
-                "todos": r.get("todos") or {}}
+                "todos": r.get("todos") or {}, "spent": usage_view.chat_money(r.get("spent_cny"))}
 
     def state_now(self, d: dict) -> dict:
         """Everything the page needs to draw itself."""
@@ -893,7 +895,10 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     def usage(self, d: dict) -> dict:
         r = self.client.usage()
-        return {"ok": True, "rows": [{"name": n, "value": v, "warn": w} for n, v, w in usage_view.settings_rows(r)]}
+        rows: list[dict] = [{"name": n, "value": v, "warn": w} for n, v, w in usage_view.settings_rows(r)]
+        for row, pid in zip(rows, r.get("balances") or {}):  # they come first
+            row["pay"] = (r.get("top_up") or {}).get(pid) or ""
+        return {"ok": True, "rows": rows}
 
     def change(self, d: dict) -> dict:
         """One setting from the settings page: {name, value}."""

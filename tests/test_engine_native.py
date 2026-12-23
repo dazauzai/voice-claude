@@ -380,6 +380,7 @@ class TalkTests(Case):
         self.assertEqual([t["id"] for t in self.store.turns], ["t-1"])
         u = self.of("usage")[0]
         self.assertEqual((u["tokens"], u["cost_usd"]), (USAGE, None))
+        self.assertIn(round(u["cost_cny"] * 1e6, 3), (5 + 0.02 + 8, 2 * (5 + 0.02 + 8)))  # twice in DeepSeek's dear hours
         self.assertIn("系统提示", self.payloads[0]["messages"][0]["content"])
 
     def test_the_end_of_a_turn_always_arrives(self):
@@ -670,11 +671,8 @@ class ConversationTests(Case):
 
     def test_a_conversation_that_is_over(self):
         self.turn("一", says("好"))
-        self.assertTrue(self.store.context_file.exists())
-        self.store.clear()
-        self.assertFalse(self.store.context_file.exists())
-        self.turn("二", says("好"))
         self.s.close()
+        self.assertTrue(self.store.context_file.exists())
         self.assertTrue(self.store.delete_file())
         self.assertEqual(list(self.store.path.parent.glob("n1*")), [])
 
