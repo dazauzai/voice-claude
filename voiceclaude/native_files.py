@@ -1,0 +1,302 @@
+"""File and shell work for the native engine (engine_native.py): the parts that must not damage anything.
+
+- Text keeps its encoding and its line endings: a GBK or CRLF file edited here changes only where it was edited.
+- Files that hold keys or logins are never read, searched, edited or written; voice-claude's own data is changed only
+  through its tools; the running program's protected core only through self_dev.
+- A command can be stopped at any moment, and its whole process tree goes with it.
+"""
+from __future__ import annotations
+
+import base64
+import codecs
+import io
+import locale
+import os
+import re
+import subprocess
+import tempfile
+import threading
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from . import access, paths, self_dev
+
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+MAX_TEXT_BYTES = 20 * 1024 * 1024
+IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+               ".bmp": "image/bmp"}
+IMAGE_EDGE = 1568  # pixels on the long side: what vision models look at anyway
+
+
+class NotText(ValueError):
+    """The file is binary, too large, or in an encoding that cannot be written back unchanged."""
+
+
+# ---------- text files ----------
+
+@dataclass
+class TextFile:
+    raw: bytes
+    text: str  # as in the file, its own line endings included
+    encoding: str  # a codec that turns `text` back into `raw` (after the BOM)
+    bom: bytes = b""
+
+    @property
+    def newline(self) -> str:
+        """The file's line ending: the one most of its lines use."""
+        crlf = self.text.count("\r\n")
+        return "\r\n" if crlf and crlf * 2 >= self.text.count("\n") else "\n"
+
+    def encode(self, text: str) -> bytes:
+        try:
+            return self.bom + text.encode(self.encoding)
+        except UnicodeEncodeError:  # new characters the old encoding does not have (an emoji in a GBK file)
+            return text.encode("utf-8")
+
+
+def decode(raw: bytes) -> TextFile:
+    """The bytes as text, in a way that writes back byte for byte; NotText when that is not possible."""
+    for bom, enc in ((codecs.BOM_UTF8, "utf-8"), (codecs.BOM_UTF16_LE, "utf-16-le"), (codecs.BOM_UTF16_BE, "utf-16-be")):
+        if raw.startswith(bom):
+            try:
+                return TextFile(raw, raw[len(bom):].decode(enc), enc, bom)
+            except UnicodeDecodeError as e:
+                raise NotText("编码认不出") from e
+    if b"\x00" in raw[:8192]:
+        raise NotText("不是文本文件")
+    for enc in ("utf-8", "gb18030"):
+        try:
+            text = raw.decode(enc)
+        except UnicodeDecodeError:
+            continue
+        if text.encode(enc) == raw:
+            return TextFile(raw, text, enc)
+    raise NotText("编码认不出")
+
+
+def read_text(path: Path) -> TextFile:
+    size = path.stat().st_size
+    if size > MAX_TEXT_BYTES:
+        raise NotText(f"文件太大（{size // (1024 * 1024)} MB）")
+    return decode(path.read_bytes())
+
+
+def new_file_bytes(path: Path, text: str) -> bytes:
+    """A new file: UTF-8 with \\n, except where Windows itself needs otherwise (cmd scripts want CRLF, Windows
+    PowerShell reads a script without a BOM as GBK)."""
+    ext = path.suffix.lower()
+    text = text.replace("\r\n", "\n")
+    if ext in (".bat", ".cmd", ".ps1"):
+        text = text.replace("\n", "\r\n")
+    if ext == ".ps1" and not text.isascii():
+        return codecs.BOM_UTF8 + text.encode("utf-8")
+    return text.encode("utf-8")
+
+
+def rewritten_bytes(old: TextFile, text: str) -> bytes:
+    """The whole new content of an existing file, in its encoding and with its line endings."""
+    return old.encode(text.replace("\r\n", "\n").replace("\n", old.newline))
+
+
+def replaced(old: TextFile, old_text: str, new_text: str, every: bool = False) -> str:
+    """The file's text with old_text replaced. ValueError says what is wrong (not there, or there more than once)."""
+    if not old_text:
+        raise ValueError("old_text 不能为空。")
+    find, put = old_text.replace("\r\n", "\n"), new_text.replace("\r\n", "\n")
+    if old.newline == "\r\n":
+        find, put = find.replace("\n", "\r\n"), put.replace("\n", "\r\n")
+    n = old.text.count(find)
+    if not n and old.newline == "\r\n":  # a file with mixed line endings: the lines in question use \n
+        find, put = find.replace("\r\n", "\n"), put.replace("\r\n", "\n")
+        n = old.text.count(find)
+    if not n:
+        raise ValueError("没有找到 old_text：要和文件里一字不差（空格和缩进也算），先用 read_file 看一眼原文。")
+    if n > 1 and not every:
+        raise ValueError(f"old_text 在文件里有 {n} 处：多带几行上下文让它只剩一处，或者全部替换用 replace_all=true。")
+    return old.text.replace(find, put) if every else old.text.replace(find, put, 1)
+
+
+# ---------- where the tools may not go ----------
+
+def _norm(p: Path | str) -> str:
+    return os.path.normcase(os.path.abspath(str(p)))
+
+
+def _inside(p: str, folder: Path | str) -> bool:
+    f = _norm(folder)
+    return p == f or p.startswith(f.rstrip("\\/") + os.sep)
+
+
+_SECRET_NAMES = {".credentials.json", ".git-credentials", ".netrc", "_netrc", ".pgpass", "id_rsa", "id_dsa", "id_ecdsa",
+                 "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk", "login data", "cookies"}
+KEY_FILE = "这个文件里是密钥或登录信息，不能读也不能改。"
+
+
+def secret_file(path: Path | str) -> bool:
+    """Does this file hold keys or a login? (voice-claude's keys, Claude Code, Codex, SSH, git, cloud and browser logins)"""
+    p, home = _norm(path), Path.home()
+    name = os.path.basename(p)
+    if name in _SECRET_NAMES:
+        return True
+    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
+    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
+    files = [paths.AUTH_FILE, paths.AUTH_FILE.with_suffix(".tmp"), paths.DAEMON_INFO, codex / "auth.json", home / ".claude.json",
+             home / ".aws" / "credentials", home / ".docker" / "config.json", home / ".npmrc", home / ".pypirc"]
+    if any(p == _norm(f) for f in files):
+        return True
+    if _inside(p, claude) and name.endswith(".key"):
+        return True
+    appdata = os.environ.get("APPDATA")
+    if appdata and _inside(p, Path(appdata) / "Claude"):
+        return True
+    return _inside(p, home / ".ssh") and not name.endswith(".pub") and name not in ("config", "known_hosts", "known_hosts.old")
+
+
+def refuse_read(path: Path | str) -> str:
+    return KEY_FILE if secret_file(path) else ""
+
+
+def refuse_write(path: Path | str) -> str:
+    """Why this file may not be written, whatever the user's permissions say; "" when it may be asked about."""
+    if secret_file(path):
+        return KEY_FILE
+    p = _norm(path)
+    if _inside(p, paths.HOME_DIR):
+        if not any(_inside(p, d) for d in (paths.MANAGER_DIR, paths.SCRATCH_DIR, paths.CLIPS_DIR, self_dev.self_dev_dir() / "worktree")):
+            return "这是 voice-claude 自己的数据，用它的工具改（设置、权限、人设、记录都有对应的工具）。"
+    if _inside(p, paths.REPO_DIR):
+        rel = os.path.relpath(p, _norm(paths.REPO_DIR)).replace("\\", "/")
+        if rel in {x.lower() if os.name == "nt" else x for x in self_dev.PROTECTED_PATHS}:
+            return "这是正在运行的 voice-claude 的核心文件，不能直接改：用 self_dev_start 开隔离工作区。"
+    return ""
+
+
+def outside(path: Path | str, cwd: str) -> bool:
+    """A new file here is not part of the line's work: not under its folder, the temp folder or the self_dev copy."""
+    p = _norm(path)
+    return not any(_inside(p, d) for d in (cwd, tempfile.gettempdir(), self_dev.self_dev_dir() / "worktree", paths.SCRATCH_DIR))
+
+
+# the same files named in a command line (the shell could read them without the file tools)
+_SECRET_IN_COMMAND = re.compile(
+    r"\.voice-claude[\\/]+(?:auth|daemon)\.(?:json|tmp)|(?<![\w-])auth\.json|\.credentials\.json|\.git-credentials|"
+    r"[\\/]\.ssh[\\/]+(?!config\b|known_hosts\b)[\w.-]+(?<!\.pub)(?=[\s\"']|$)|(?<![\w-])id_(?:rsa|dsa|ecdsa|ed25519)(?![\w.-])|"
+    r"\.claude[\\/]+sessions[\\/]+[^\s\"']*\.key", re.I)
+
+
+def refuse_command(command: str) -> str:
+    return "这条命令碰到存密钥或登录信息的文件，没有执行。" if _SECRET_IN_COMMAND.search(command or "") else ""
+
+
+# ---------- pictures ----------
+
+def load_image(path: Path) -> str:
+    """A picture file as a data: URL, made smaller when it is larger than a vision model looks at."""
+    raw = path.read_bytes()
+    mime = IMAGE_TYPES.get(path.suffix.lower(), "image/png")
+    return shrink_image(raw, mime)
+
+
+def shrink_image(raw: bytes, mime: str = "image/png") -> str:
+    try:
+        from PIL import Image
+        with Image.open(io.BytesIO(raw)) as im:
+            if max(im.size) > IMAGE_EDGE or mime == "image/bmp" or len(raw) > 4 * 1024 * 1024:
+                im = im.convert("RGB")
+                im.thumbnail((IMAGE_EDGE, IMAGE_EDGE))
+                out = io.BytesIO()
+                im.save(out, "JPEG", quality=88)
+                raw, mime = out.getvalue(), "image/jpeg"
+    except ImportError:  # pragma: no cover
+        pass
+    return f"data:{mime};base64," + base64.b64encode(raw).decode("ascii")
+
+
+# ---------- commands ----------
+
+def kill_tree(pid: int) -> None:
+    if os.name == "nt":
+        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, creationflags=CREATE_NO_WINDOW)
+    else:  # pragma: no cover
+        try:
+            os.killpg(pid, 9)
+        except OSError:
+            pass
+
+
+def _oem() -> str:
+    """What console programs print in when they do not print UTF-8 (cp936 on a Chinese Windows)."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            return f"cp{ctypes.windll.kernel32.GetOEMCP()}"
+        except Exception:  # pragma: no cover
+            pass
+    return locale.getpreferredencoding(False) or "utf-8"
+
+
+def decode_output(raw: bytes) -> str:
+    """Program output line by line: UTF-8 where it is, else the console's own encoding (one command can mix both)."""
+    oem, out = _oem(), []
+    for line in raw.split(b"\n"):
+        try:
+            out.append(line.decode("utf-8"))
+        except UnicodeDecodeError:
+            out.append(line.decode(oem, errors="replace"))
+    return "\n".join(out).replace("\r\n", "\n").replace("\r", "\n")
+
+
+def shell_argv(command: str, shell: str = "") -> list[str] | str:
+    if os.name != "nt":  # pragma: no cover
+        return ["/bin/sh", "-c", command]
+    if (shell or "").lower() == "cmd":
+        return f'cmd.exe /d /s /c "{command}"'  # one string: cmd does its own quoting
+    script = "$ProgressPreference='SilentlyContinue'; [Console]::OutputEncoding=[Text.Encoding]::UTF8; " + command
+    # PowerShell reports a failed program in $LASTEXITCODE only: hand it on
+    script += "\nif ($null -ne $LASTEXITCODE) { exit $LASTEXITCODE }"
+    return ["powershell.exe", "-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script]
+
+
+def run_command(command: str, cwd: str, timeout: float, stop: threading.Event, shell: str = "",
+                keep: int = 200_000) -> tuple[int | None, str, str]:
+    """(exit code, output, why it ended early: "" | "stopped" | "timeout"). Ends with its whole process tree."""
+    env = {k: v for k, v in access.without_host_session(dict(os.environ)).items()
+           if k not in ("VOICECLAUDE_PORT", "VOICECLAUDE_LINE")}
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = subprocess.Popen(shell_argv(command, shell), cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                            stderr=subprocess.STDOUT, creationflags=CREATE_NO_WINDOW,
+                            **({} if os.name == "nt" else {"start_new_session": True}))
+    head, tail, lock = bytearray(), bytearray(), threading.Lock()
+
+    def read():
+        while True:
+            chunk = proc.stdout.read1(65536)
+            if not chunk:
+                return
+            with lock:  # the beginning and the end are kept: that is where the errors are
+                room = keep // 2 - len(head)
+                if room > 0:
+                    head.extend(chunk[:room])
+                    chunk = chunk[room:]
+                tail.extend(chunk)
+                if len(tail) > keep // 2:
+                    del tail[:len(tail) - keep // 2]
+
+    reader = threading.Thread(target=read, daemon=True, name="native-shell-out")
+    reader.start()
+    deadline, ended = time.monotonic() + timeout, ""
+    while proc.poll() is None:
+        if stop.is_set() or time.monotonic() > deadline:
+            ended = "stopped" if stop.is_set() else "timeout"
+            kill_tree(proc.pid)
+            break
+        stop.wait(0.05)
+    try:
+        proc.wait(5)
+    except subprocess.TimeoutExpired:  # pragma: no cover
+        pass
+    reader.join(1.5)  # a program it left running may keep the pipe open: do not wait for that one
+    with lock:
+        out = decode_output(bytes(head) + bytes(tail))
+    return proc.returncode, out.strip(), ended

@@ -1,0 +1,1091 @@
+/* The workbench's page: draws what the controller (workbench.py) says and sends back what you do. Text from a model or a
+   web page is only ever put in as text (textContent), never as HTML. */
+'use strict';
+
+const TOKEN = document.querySelector('meta[name="vc-token"]').content;
+const $ = (id) => document.getElementById(id);
+
+const ICONS = {
+  plus: 'M12 5v14M5 12h14', folder: 'M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',
+  gear: 'M4 7h10M18 7h2M4 17h2M10 17h10M14 4.5v5M8 14.5v5', sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 3v1.5M12 19.5V21M3 12h1.5M19.5 12H21M5.6 5.6l1.1 1.1M17.3 17.3l1.1 1.1M5.6 18.4l1.1-1.1M17.3 6.7l1.1-1.1',
+  moon: 'M20 14.5A8.5 8.5 0 0 1 9.5 4 8.5 8.5 0 1 0 20 14.5z', side: 'M4 5h16v14H4zM9.5 5v14', board: 'M4 5h16v11H4zM9 20l3-4 3 4',
+  mic: 'M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4', talk: 'M5 9v6M9 6v12M13 9v6M17 4v16M21 10v4',
+  mute: 'M12 3a3 3 0 0 0-3 3v5a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3zM6 11a6 6 0 0 0 12 0M12 17v4M4 4l16 16', aloud: 'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM15.5 9a4 4 0 0 1 0 6M18 6.5a8 8 0 0 1 0 11',
+  quiet: 'M4 9.5v5h3.5L12 18.5v-13L7.5 9.5zM16 9.5l5 5M21 9.5l-5 5', clip: 'M20 11.5l-8 8a5 5 0 0 1-7-7l8.5-8.5a3.3 3.3 0 0 1 4.7 4.7L10 17a1.7 1.7 0 0 1-2.4-2.4l7.4-7.3',
+  send: 'M12 19V5M6 11l6-6 6 6', stop: 'M7 7h10v10H7z', x: 'M6 6l12 12M18 6L6 18', pen: 'M4 20h4L19 9l-4-4L4 16z', trash: 'M5 7h14M10 7V4h4v3M7 7l1 13h8l1-13',
+  copy: 'M9 9h11v11H9zM5 15H4V4h11v1', back: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3', down: 'M12 5v14M6 13l6 6 6-6', file: 'M6 3h8l4 4v14H6zM14 3v4h4',
+  run: 'M5 7l5 5-5 5M12 17h7', look: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4.5 4.5', globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',
+  screen: 'M3 5h18v11H3zM8 20h8M12 16v4', tool: 'M14.5 6a4 4 0 0 0-5 5L4 16.5 7.5 20 13 14.5a4 4 0 0 0 5-5L15.5 12 12 8.5z',
+};
+const svg = (name) => {
+  const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  for (const [k, v] of Object.entries({ viewBox: '0 0 24 24', fill: name === 'stop' ? 'currentColor' : 'none', stroke: 'currentColor', 'stroke-width': '1.7',
+    'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true' })) s.setAttribute(k, v);
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('d', ICONS[name] || ICONS.tool);
+  s.append(p);
+  return s;
+};
+/** el('button.btn.primary', {onclick, title}, child, 'text', …) */
+function el(spec, props = {}, ...kids) {
+  const [tag, ...cls] = spec.split('.');
+  const e = document.createElement(tag || 'div');
+  if (cls.length) e.className = cls.join(' ');
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null || v === false) continue;
+    if (k.startsWith('on')) e.addEventListener(k.slice(2), v);
+    else if (k in e && k !== 'list') e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  e.append(...kids.flat().filter((c) => c !== null && c !== undefined && c !== false));
+  return e;
+}
+const iconBtn = (icon, title, onclick) => el('button.icon-btn', { title, 'aria-label': title, onclick }, svg(icon));
+
+// ---------- the controller ----------
+const S = { loaded: false, ready: false, active: '', chats: [], providers: { providers: [] }, voice: {}, keys: {}, ask: null, attachments: [], jobs: [],
+  turns: [], historySeq: 0, theme: 'auto', page: null, answering: '', query: '', folded: false };
+let early = []; // events that came while the state was being loaded
+
+async function api(path, body) {
+  let r;
+  try {
+    const res = await fetch('/api/' + path, body === undefined ? { headers: { 'X-VC-Token': TOKEN } }
+      : { method: 'POST', headers: { 'X-VC-Token': TOKEN, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    r = await res.json();
+  } catch (e) {
+    r = { ok: false, message: '连不上 voice-claude' };
+  }
+  return r;
+}
+/** For a button: does it, and says why when it did not work. */
+async function act(path, body = {}) {
+  const r = await api(path, body);
+  if (r.ok === false && r.message) toast(r.message);
+  return r;
+}
+let toastTimer = 0;
+function toast(text) {
+  const t = $('toast');
+  t.textContent = text;
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, 3000 + text.length * 60);
+}
+
+// ---------- markdown ----------
+const MD = {
+  /** Top-level blocks: [{src, make}] — a block whose src has not changed keeps its element while the answer grows. */
+  blocks(text) {
+    const lines = text.replace(/\r\n?/g, '\n').split('\n');
+    const out = [];
+    let i = 0;
+    const add = (from, make) => out.push({ src: lines.slice(from, i).join('\n'), make });
+    while (i < lines.length) {
+      const from = i, l = lines[i];
+      if (!l.trim()) { i++; continue; }
+      let m = l.match(/^ {0,3}(`{3,}|~{3,})\s*([^`]*)$/);
+      if (m) {
+        const close = new RegExp('^\\s{0,3}' + m[1][0] + '{' + m[1].length + ',}\\s*$');
+        i++;
+        const body = [];
+        while (i < lines.length && !close.test(lines[i])) body.push(lines[i++]);
+        i++;
+        const lang = m[2].trim().split(/\s+/)[0];
+        add(from, () => MD.code(body.join('\n'), lang));
+        continue;
+      }
+      m = l.match(/^ {0,3}(#{1,6})\s+(.*?)\s*#*\s*$/);
+      if (m) { i++; add(from, () => el('h' + Math.min(4, m[1].length), {}, MD.inline(m[2]))); continue; }
+      if (/^ {0,3}([-*_])( *\1){2,}\s*$/.test(l)) { i++; add(from, () => el('hr')); continue; }
+      if (/^ {0,3}>/.test(l)) {
+        const body = [];
+        while (i < lines.length && lines[i].trim() && (/^ {0,3}>/.test(lines[i]) || !MD.starts(lines[i]))) body.push(lines[i++].replace(/^ {0,3}> ?/, ''));
+        add(from, () => el('blockquote', {}, MD.nodes(body.join('\n'))));
+        continue;
+      }
+      if (MD.ITEM.test(l)) {
+        while (i < lines.length && (lines[i].trim() ? MD.ITEM.test(lines[i]) || /^\s{2,}/.test(lines[i]) || !MD.starts(lines[i])
+          : i + 1 < lines.length && (MD.ITEM.test(lines[i + 1]) || /^\s{2,}\S/.test(lines[i + 1])))) i++;
+        const body = lines.slice(from, i);
+        add(from, () => MD.list(body));
+        continue;
+      }
+      if (l.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1]) && lines[i + 1].includes('-')
+          && MD.cells(l).length === MD.cells(lines[i + 1]).length) {
+        const head = MD.cells(l), align = MD.cells(lines[i + 1]).map((c) => (/^:.*:$/.test(c) ? 'center' : /:$/.test(c) ? 'right' : ''));
+        i += 2;
+        const rows = [];
+        while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(MD.cells(lines[i++]));
+        const cell = (tag, c, n) => { const e = el(tag, {}, MD.inline(c || '')); if (align[n]) e.style.textAlign = align[n]; return e; };
+        add(from, () => el('div.table', {}, el('table', {}, el('thead', {}, el('tr', {}, head.map((c, n) => cell('th', c, n)))),
+          el('tbody', {}, rows.map((r) => el('tr', {}, head.map((_, n) => cell('td', r[n], n))))))));
+        continue;
+      }
+      i++;
+      while (i < lines.length && lines[i].trim() && !MD.starts(lines[i])) i++;
+      const body = lines.slice(from, i);
+      add(from, () => el('p', {}, body.flatMap((s, n) => (n ? [el('br')] : []).concat(MD.inline(s.trim())))));
+    }
+    return out;
+  },
+  ITEM: /^(\s*)([-*+]|\d{1,9}[.)、])\s+(?=\S)/,
+  starts: (l) => /^ {0,3}(#{1,6}\s|>|`{3,}|~{3,})/.test(l) || MD.ITEM.test(l),
+  nodes: (text) => MD.blocks(text).map((b) => b.make()),
+  cells(l) {
+    return l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
+  },
+  list(lines) {
+    const first = lines[0].match(MD.ITEM);
+    const base = first[1].length, ordered = /\d/.test(first[2]);
+    const items = [];
+    for (const l of lines) {
+      const m = l.match(MD.ITEM);
+      if (m && m[1].length < base + 2 && (/\d/.test(m[2]) === ordered || m[1].length < base)) items.push([l.slice(m[0].length)]);
+      else if (m && m[1].length < base + 2) items.push([l.slice(m[0].length)]);
+      else items[items.length - 1].push(l);
+    }
+    const box = el(ordered ? 'ol' : 'ul');
+    if (ordered) box.start = parseInt(first[2], 10) || 1;
+    for (const [head, ...rest] of items) {
+      const li = el('li');
+      const task = head.match(/^\[([ xX])\]\s+(.*)$/);
+      if (task) { li.className = 'task'; li.append(el('input', { type: 'checkbox', disabled: true, checked: task[1] !== ' ' }), ' '); }
+      li.append(...MD.inline(task ? task[2] : head));
+      const pad = Math.min(...rest.filter((r) => r.trim()).map((r) => r.match(/^\s*/)[0].length), 99);
+      const inner = rest.map((r) => r.slice(pad));
+      while (inner.length && inner[0].trim() && !MD.starts(inner[0])) li.append(el('br'), ...MD.inline(inner.shift().trim()));
+      if (inner.some((r) => r.trim())) li.append(...MD.nodes(inner.join('\n')));
+      box.append(li);
+    }
+    return box;
+  },
+  code(text, lang) {
+    const copy = el('button.act', { onclick: () => copyText(text, copy) }, '复制');
+    return el('div.block', {}, el('div.block-head', {}, el('span', {}, lang || '代码'), copy), el('pre', {}, el('code', {}, text)));
+  },
+  INLINE: new RegExp([
+    '(?<esc>\\\\[\\\\`*_~\\[\\]()#+\\-.!|>])', '(?<tick>`+)(?<code>.+?)(?<!`)\\k<tick>(?!`)', '\\*\\*(?<bold>(?=\\S).+?\\S?)\\*\\*(?!\\*)', '(?<![\\w])__(?<bold2>(?=\\S).+?)__(?![\\w])',
+    '~~(?<del>(?=\\S).+?)~~', '\\*(?<it>[^\\s*](?:[^*]*[^\\s*])?)\\*', '(?<![\\w])_(?<it2>[^\\s_](?:[^_]*[^\\s_])?)_(?![\\w])',
+    '!?\\[(?<label>[^\\[\\]]*)\\]\\((?<href>[^\\s()]*(?:\\([^\\s()]*\\)[^\\s()]*)*)(?:\\s+"[^"]*")?\\)', '(?<url>https?://[^\\s<>"\'`，。；：、！？（）【】「」《》]+)'].join('|'), 'u'),
+  inline(text) {
+    const out = [];
+    while (text) {
+      const m = text.match(MD.INLINE);
+      if (!m) { out.push(text); break; }
+      if (m.index) out.push(text.slice(0, m.index));
+      let used = m[0].length;
+      const g = m.groups;
+      if (g.esc) out.push(g.esc[1]);
+      else if (g.code !== undefined) out.push(el('code', {}, g.code.replace(/^ (.+) $/, '$1')));
+      else if (g.bold ?? g.bold2) out.push(el('strong', {}, MD.inline(g.bold ?? g.bold2)));
+      else if (g.del) out.push(el('del', {}, MD.inline(g.del)));
+      else if (g.it ?? g.it2) out.push(el('em', {}, MD.inline(g.it ?? g.it2)));
+      else if (g.url) {
+        const url = g.url.replace(/[.,;:!?)\]*]+$/, (t) => (t[0] === ')' && g.url.includes('(') ? t[0] : ''));
+        used = url.length;
+        out.push(MD.link(url, [url]));
+      } else out.push(MD.link(g.href, g.label ? MD.inline(g.label) : [g.href]));
+      text = text.slice(m.index + used);
+    }
+    return out;
+  },
+  link: (href, kids) => (/^(https?:\/\/|mailto:)/i.test(href) ? el('a', { href, target: '_blank', rel: 'noopener noreferrer', title: href }, kids)
+    : el('span', { title: href }, kids)),
+  /** Bring box up to date with text, touching only the blocks that changed. */
+  draw(box, text) {
+    const old = box._src || [], now = MD.blocks(text);
+    let same = 0;
+    while (same < old.length && same < now.length && old[same] === now[same].src) same++;
+    while (box.childNodes.length > same) box.lastChild.remove();
+    box.append(...now.slice(same).map((b) => b.make()));
+    box._src = now.map((b) => b.src);
+  },
+};
+async function copyText(text, btn) {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch (e) {
+    const t = el('textarea', { value: text });
+    document.body.append(t);
+    t.select();
+    document.execCommand('copy');
+    t.remove();
+  }
+  const was = [...btn.childNodes];
+  btn.replaceChildren('已复制');
+  setTimeout(() => btn.replaceChildren(...was), 1200);
+}
+
+// ---------- what a tool does, in words ----------
+const FILE_TOOLS = /^(edit_file|write_file|edit|write|multiedit|notebookedit|file_change|apply_patch)$/i;
+const TOOLS = [
+  [/^(run_shell|bash|powershell|shell|command_execution)$/i, '运行命令', 'run'], [/^(read_file|read|notebookread)$/i, '读文件', 'file'],
+  [/^(edit_file|edit|multiedit|notebookedit|file_change|apply_patch)$/i, '改文件', 'pen'], [/^(write_file|write)$/i, '写文件', 'pen'],
+  [/^(search_files|grep|glob)$/i, '找文件', 'look'], [/^(list_dir|ls)$/i, '看文件夹', 'folder'], [/^(web_search|websearch)$/i, '上网搜索', 'globe'],
+  [/^(web_fetch|webfetch)$/i, '读网页', 'globe'], [/^(agent|task)$/i, '派出子任务', 'tool'], [/^todo/i, '列待办', 'tool'], [/^skill$/i, '看技能说明', 'file'],
+  [/ok.?use/i, '操作桌面', 'screen'], [/self_dev/i, '改 voice-claude 自己', 'tool'],
+];
+function toolWords(name) {
+  const short = name.replace(/^mcp__.+?__/, '');
+  const hit = TOOLS.find(([re]) => re.test(short)) || (short !== name && TOOLS.find(([re]) => re.test(name)));
+  return hit ? { name: hit[1], icon: hit[2], extra: /^mcp__/.test(name) && !/web_|self_dev/.test(short) ? short : '' } : { name: short || '工具', icon: 'tool', extra: '' };
+}
+const baseName = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
+function toolArg(input) {
+  if (input === null || typeof input !== 'object') return String(input ?? '');
+  const path = input.file_path || input.path || input.notebook_path;
+  if (path) return baseName(path);
+  if (Array.isArray(input.files)) return input.files.map(baseName).join('、');
+  const v = input.command || input.query || input.pattern || input.url || input.description || input.name || input.target || input.text
+    || Object.values(input).find((x) => typeof x === 'string');
+  return Array.isArray(v) ? v.join(' ') : String(v ?? '');
+}
+const inputText = (input) => (input && typeof input === 'object'
+  ? Object.entries(input).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v, null, 2)}`).join('\n') : String(input ?? ''));
+
+/** One thing it did: a tool call, its result, and for a file the change. */
+class Step {
+  constructor(rec) {
+    this.rec = { input: {}, ...rec };
+    this.state = el('span.step-state');
+    this.name = el('span.step-name');
+    this.arg = el('span.step-arg');
+    this.icon = el('span');
+    this.body = el('div.step-body');
+    this.head = el('button.step-head', { onclick: () => this.toggle(), 'aria-expanded': 'false' }, this.icon, this.name, this.arg, this.state);
+    this.el = el('div.step', {}, this.head, this.body);
+    this.draw();
+  }
+  toggle() {
+    const open = this.el.classList.toggle('open');
+    this.head.setAttribute('aria-expanded', String(open));
+    if (open) this.fill();
+  }
+  update(rec) {
+    Object.assign(this.rec, rec, { input: rec.input && Object.keys(rec.input).length ? rec.input : this.rec.input });
+    this.draw();
+  }
+  get over() { return 'ok' in this.rec || !!this.stopped; }
+  end() { if (!this.over) { this.stopped = true; this.draw(); } }
+  draw() {
+    const r = this.rec, w = toolWords(r.name || '');
+    this.icon.replaceChildren(svg(w.icon));
+    this.name.textContent = r.diff && r.action === 'create' ? '新建文件' : r.diff && r.action === 'delete' ? '删除文件' : w.name;
+    this.arg.textContent = (w.extra ? w.extra + ' ' : '') + (r.path ? baseName(r.path) : toolArg(r.input)).split('\n')[0].slice(0, 200);
+    this.arg.title = r.path || '';
+    const s = this.state;
+    s.className = 'step-state' + (r.ok === false ? ' bad-word' : !this.over ? ' run' : '');
+    const n = r.diff ? r.diff.split('\n').filter((l) => /^[+-](?!\+\+ |-- )/.test(l)) : [];
+    const plus = n.filter((l) => l[0] === '+').length;
+    s.textContent = r.ok === false ? '没做成' : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : r.duration_ms >= 1000 ? (r.duration_ms / 1000).toFixed(1) + ' 秒' : '';
+    if (this.el.classList.contains('open')) this.fill();
+  }
+  fill() {
+    const r = this.rec, kids = [];
+    if (r.diff) {
+      if (r.path) kids.push(el('h5', {}, r.path));
+      kids.push(el('div.diff', {}, el('pre', {}, r.diff.replace(/\n$/, '').split('\n').filter((l) => !/^(--- |\+\+\+ )/.test(l)).map((l) =>
+        el('span' + (l[0] === '+' ? '.add' : l[0] === '-' ? '.del' : l.startsWith('@@') ? '.hunk' : ''), {}, l || ' ')))));
+      if (r.ok === false && r.output) kids.push(el('h5', {}, '结果'), el('pre', {}, r.output));
+    } else {
+      const inp = inputText(r.input);
+      if (inp) kids.push(el('h5', {}, '参数'), el('pre', {}, inp));
+      if (this.over) kids.push(el('h5', {}, '结果'), el('pre', {}, r.output || (this.stopped ? '停了' : '（没有输出）')));
+    }
+    this.body.replaceChildren(...kids);
+  }
+}
+
+// ---------- one turn: what you said and the answer ----------
+const chars = (s) => Array.from(s);
+const STEPS_SHOWN = 4;
+class Turn {
+  constructor(rec, running) {
+    this.id = rec.id || '';
+    this.said = rec.user || '';
+    this.text = [];
+    this.steps = new Map();
+    this.parts = [];
+    this.running = running;
+    this.rolledBack = !!rec.rolled_back;
+    this.body = el('div.body');
+    this.tail = el('div');
+    this.used = el('span.used');
+    this.saidActs = el('div.acts');
+    this.acts = el('div.acts');
+    this.el = el('section.turn', {}, this.said || (rec.files || []).length ? el('div.said', {}, this.said && el('div.bubble', {}, this.said),
+      (rec.files || []).length > 0 && el('div.with', {}, svg('clip'), rec.files.join('、')), this.saidActs) : null, this.body, this.tail, this.acts);
+    this.status = rec.status || 'running';
+    this.message = '';
+    this.drawTail();
+  }
+  static stored(rec) {
+    const t = new Turn(rec, rec.status === 'running');
+    const text = chars(rec.assistant || '');
+    let at = 0;
+    for (const c of (rec.tools || []).map((c, i) => ({ ...c, i })).sort((a, b) => (a.at || 0) - (b.at || 0) || a.i - b.i)) {
+      const to = Math.min(c.at || 0, text.length);
+      if (to > at) { t.write(at, text.slice(at, to).join('')); at = to; }
+      const r = { ...c };
+      if (rec.status === 'running' && !('output' in c)) delete r.ok;
+      else r.ok = c.ok !== false;
+      t.step(r);
+    }
+    if (at < text.length) t.write(at, text.slice(at).join(''));
+    for (const d of rec.diffs || []) t.diff(d);
+    if (!t.running) t.end(rec.status);
+    t.flush();
+    return t;
+  }
+  /** at: where this piece belongs in the answer; what is already there is not put in twice. False: something is missing. */
+  write(at, piece) {
+    const p = chars(piece), have = this.text.length;
+    if (at === undefined || at === null) at = have;
+    if (at > have) return false;
+    const fresh = p.slice(have - at);
+    if (!fresh.length) return true;
+    let last = this.parts[this.parts.length - 1];
+    if (!last || !last.md) {
+      last = { md: el('div.md'), from: have };
+      this.parts.push(last);
+      this.body.append(last.md);
+    }
+    this.text.push(...fresh);
+    this.dirty = true;
+    redraw(this);
+    return true;
+  }
+  flush() {
+    const last = this.parts[this.parts.length - 1];
+    if (this.dirty && last && last.md) MD.draw(last.md, this.text.slice(last.from).join(''));
+    this.dirty = false;
+    this.drawTail();
+  }
+  step(rec) {
+    const id = rec.id || 'x' + this.steps.size;
+    const had = this.steps.get(id);
+    if (had) { had.update(rec); return had; }
+    this.flush();
+    const s = new Step({ ...rec, id });
+    this.steps.set(id, s);
+    let last = this.parts[this.parts.length - 1];
+    if (!last || !last.steps) {
+      last = { steps: [], el: el('div.steps') };
+      last.more = el('button.more', { hidden: true, onclick: () => { last.all = true; this.fold(last); } });
+      last.el.append(last.more);
+      this.parts.push(last);
+      this.body.append(last.el);
+    }
+    last.steps.push(s);
+    last.el.append(s.el);
+    this.fold(last);
+    return s;
+  }
+  fold(p) { // a long run of steps shows its latest ones
+    const hide = p.all ? 0 : Math.max(0, p.steps.length - STEPS_SHOWN);
+    p.steps.forEach((s, i) => { s.el.hidden = i < hide && !s.el.classList.contains('open') && s.rec.ok !== false; });
+    const n = p.steps.filter((s) => s.el.hidden).length;
+    p.more.hidden = n < 2;
+    if (n === 1) p.steps.forEach((s) => { s.el.hidden = false; });
+    p.more.textContent = `前面还有 ${n} 步`;
+  }
+  diff(d) {
+    if (d.id && [...this.steps.values()].some((s) => s.rec.diff_id === d.id)) return;
+    const same = (s) => { const i = s.rec.input || {}; return FILE_TOOLS.test((s.rec.name || '').replace(/^mcp__.+?__/, '')) && !s.rec.diff
+      && baseName(i.path || i.file_path || i.notebook_path || '') === baseName(d.path) && s.rec.ok !== false; };
+    const s = [...this.steps.values()].find(same) || this.step({ id: 'd-' + (d.id || this.steps.size), name: 'edit_file', ok: true });
+    s.update({ diff: d.diff || '', diff_id: d.id, path: d.path, action: d.action });
+    this.drawTail();
+  }
+  end(status, message) {
+    this.running = false;
+    this.status = status || 'ok';
+    this.message = message || '';
+    this.steps.forEach((s) => s.end());
+    this.flush();
+  }
+  get hasDiffs() { return [...this.steps.values()].some((s) => s.rec.diff); }
+  drawTail() {
+    const kids = [];
+    if (this.running) {
+      const busy = [...this.steps.values()].some((s) => !s.over);
+      if (this.writing) kids.push(el('div.wait', {}, el('i'), this.writing));
+      else if (!busy && !(this.parts.length && this.parts[this.parts.length - 1].md)) kids.push(el('div.wait', {}, el('i'), '思考中…'));
+    } else if (this.status === 'failed') kids.push(el('div.bad', {}, this.message || '没发出去', ' ', el('button.act', { onclick: () => { setBox(this.said); this.drop(); } }, '改了再发')));
+    else if (this.status === 'interrupted') kids.push(el('div.cutoff', {}, '停了'));
+    else if (this.status === 'error') kids.push(el('div.bad', {}, this.message || '出错了，没有答完'));
+    else if (!this.text.length && !this.steps.size) kids.push(el('div.cutoff', {}, '没有回答'));
+    this.tail.replaceChildren(...kids);
+    const acts = [];
+    if (!this.running && this.text.length) {
+      const b = el('button.act', { onclick: () => copyText(this.text.join(''), b) }, svg('copy'), '复制');
+      acts.push(b);
+    }
+    if (!this.running && this.hasDiffs) {
+      acts.push(this.rolledBack ? el('span.used', {}, '文件已改回') : el('button.act', { onclick: () => this.rollBack() }, svg('back'), '改回文件'));
+    }
+    this.acts.replaceChildren(...acts, this.used);
+    this.saidActs.replaceChildren(...(this.running || this.status === 'failed' || !this.id ? [] : [
+      el('button.act', { title: '从这一句起撤回，文字回到输入框', onclick: () => this.rewind() }, svg('back'), '撤回重说')]));
+  }
+  drop() { S.turns = S.turns.filter((t) => t !== this); this.el.remove(); drawHello(); }
+  async rewind() {
+    const after = S.turns.length - 1 - S.turns.indexOf(this);
+    const a = await ask({ title: '撤回重说', text: after > 0 ? `这一句和后面 ${after} 轮都会撤回。` : '这一句和它的回答会撤回。', buttons: [['no', '取消'], ['yes', '撤回']] });
+    if (a && a.button === 'yes') act('rewind', { line: S.active, turn: this.id, text: this.said });
+  }
+  async rollBack() {
+    const files = [...new Set([...this.steps.values()].filter((s) => s.rec.diff).map((s) => baseName(s.rec.path)))];
+    const a = await ask({ title: '改回文件', text: `这一轮改过的 ${files.length} 个文件改回原样：${files.join('、')}`, buttons: [['no', '取消'], ['yes', '改回']] });
+    if (a && a.button === 'yes') {
+      const r = await act('rollback', { line: S.active, turn: this.id });
+      if (r.ok) toast(r.message || '改回了');
+    }
+  }
+}
+const waiting = new Set();
+let frame = 0;
+function redraw(turn) { // text arrives in small pieces: drawn at most every few frames
+  waiting.add(turn);
+  if (frame) return;
+  frame = setTimeout(() => {
+    frame = 0;
+    const stick = atEnd();
+    waiting.forEach((t) => t.flush());
+    waiting.clear();
+    if (stick) toEnd();
+  }, 60);
+}
+
+// ---------- the conversation ----------
+const wrap = $('feedWrap'), feed = $('feed');
+const atEnd = () => wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 90;
+let stuck = true; // at the end when you last scrolled: a request card or a taller box must not hide it
+function toEnd() { wrap.scrollTop = wrap.scrollHeight; stuck = true; }
+new ResizeObserver(() => { if (stuck) toEnd(); }).observe(wrap);
+/** Change the conversation, staying at its end if you were there. */
+function grow(fn) {
+  const stick = atEnd();
+  fn();
+  if (stick) toEnd();
+  $('toEnd').hidden = atEnd();
+}
+const STARTS = ['查一下今天国内 AI 有什么新消息', '看看我桌面上开着哪些窗口', '这个文件夹里有什么', '帮我写一个待办清单文件'];
+function drawHello() {
+  const had = feed.querySelector('.hello');
+  if (had) had.remove();
+  if (S.turns.length || !S.loaded || feed.querySelector('.turn')) return;
+  const works = S.providers.providers.some((p) => p.ok);
+  const kids = !S.ready ? [el('h2', {}, S.problem ? '后台服务没有启动' : '正在启动…'), S.problem && el('div.bad', {}, S.problem)]
+    : !works ? [el('h2', {}, '先接入一家 AI'), el('button.btn.primary', { onclick: () => openSettings('access') }, '填 API key')]
+      : [el('h2', {}, '说吧'), el('div.starts', {}, STARTS.map((s) => el('button.start', { onclick: () => send(s) }, s)))];
+  feed.prepend(el('div.hello', {}, kids));
+}
+function showHistory(h) {
+  S.turns = [];
+  waiting.clear();
+  S.historySeq = h ? h.seq || 0 : 0;
+  S.active = h ? h.line : S.active;
+  feed.replaceChildren();
+  for (const rec of (h && h.turns) || []) {
+    const t = Turn.stored(rec);
+    S.turns.push(t);
+    feed.append(t.el);
+  }
+  S.chat = (h && h.chat) || null;
+  drawHello();
+  drawTop();
+  drawChats();
+  toEnd();
+  $('toEnd').hidden = true;
+}
+let reloading = 0;
+function reloadHistory(line) { // several reasons at once: one request
+  if (line && line !== S.active) return;
+  clearTimeout(reloading);
+  reloading = setTimeout(async () => {
+    const want = S.active;
+    const h = await api('history?line=' + encodeURIComponent(want));
+    if (h.ok && want === S.active) {
+      const was = wrap.scrollTop, stick = atEnd();
+      showHistory(h);
+      if (!stick) wrap.scrollTop = was;
+    }
+  }, 80);
+}
+/** The turn an event belongs to; a turn this page has not seen begin is fetched. */
+function turnFor(d) {
+  let t = d.turn ? S.turns.find((x) => x.id === d.turn) : S.turns[S.turns.length - 1];
+  if (!t && d.turn) {
+    t = S.turns.find((x) => !x.id && x.running);
+    if (t) t.id = d.turn;
+  }
+  if (!t) reloadHistory(d.line);
+  return t;
+}
+
+const ON = {
+  turn_start(d) {
+    S.turns.filter((x) => x.running).forEach((x) => x.end('interrupted')); // stopped, and you said the next thing before its end came
+    const t = new Turn({ user: d.parts.join('\n'), files: d.files }, true);
+    S.turns.push(t);
+    feed.append(t.el);
+    drawHello();
+    toEnd();
+  },
+  turn_id(d) {
+    const t = S.turns.find((x) => x.id === d.turn) || S.turns.find((x) => !x.id && x.running);
+    if (t) t.id = d.turn;
+    else reloadHistory(d.line);
+  },
+  turn_failed(d) {
+    const t = [...S.turns].reverse().find((x) => x.running && (!x.id || x.said === d.text));
+    if (t) t.end('failed', d.message);
+    else toast(d.message);
+  },
+  text(d) { const t = turnFor(d); if (t) { t.writing = ''; if (!t.write(d.at, d.text || '')) reloadHistory(d.line); } },
+  tool(d) { if (d.action !== undefined) return; const t = turnFor(d); if (t) { t.writing = ''; t.step({ id: d.id, name: d.name, input: d.input }); t.drawTail(); } },
+  tool_result(d) { const t = turnFor(d); if (t) { t.step({ id: d.id, name: d.name, input: d.input, output: d.output, ok: d.ok !== false, duration_ms: d.duration_ms }); t.drawTail(); } },
+  diff(d) { const t = turnFor(d); if (t) t.diff(d); },
+  writing(d) {
+    const t = S.turns[S.turns.length - 1];
+    if (!t || !t.running) return;
+    t.writing = d.done ? '' : `正在写：${toolWords(d.tool || '').name}，${d.chars || 0} 字`;
+    t.drawTail();
+  },
+  done(d) {
+    const t = turnFor(d);
+    if (!t) return;
+    t.end(d.status, d.status === 'error' ? (t.text.length ? '出错了，没有答完' : d.last) : '');
+    if (d.status === 'error' && t.text.join('').trimEnd().endsWith(String(d.last || '').trim())) { t.status = 'ok'; t.drawTail(); } // the answer is the vendor's refusal, in words
+  },
+  usage(d) { const t = S.turns.find((x) => x.id === d.turn); if (t) t.used.textContent = String(d.text || '').replace(/^· 本轮用量：/, ''); },
+  note(d) { feed.append(el('div.note', {}, d.text)); },
+  order(d) { feed.append(el('div.order', {}, d.text)); },
+  relay(d) { const m = el('div.md'); MD.draw(m, d.text || ''); feed.append(el('div.relay', {}, el('b', {}, d.who), m)); },
+};
+
+// ---------- the list of conversations ----------
+const vendorName = (id) => { const p = S.providers.providers.find((x) => x.id === id); return (p ? p.name : id || '').split('（')[0]; };
+function dayOf(ts) {
+  const d = new Date(ts * 1000), now = new Date(), days = Math.round((new Date(now.getFullYear(), now.getMonth(), now.getDate()) - new Date(d.getFullYear(), d.getMonth(), d.getDate())) / 864e5);
+  return days <= 0 ? '今天' : days === 1 ? '昨天' : days < 7 ? '7 天内' : '更早';
+}
+function timeOf(ts) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  return dayOf(ts) === '今天' || dayOf(ts) === '昨天' ? d.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }) : `${d.getMonth() + 1}月${d.getDate()}日`;
+}
+let renaming = '';
+function drawChats() {
+  const box = $('chats');
+  if (renaming && box.querySelector('input')) return;
+  const q = S.query.trim().toLowerCase();
+  const list = S.chats.filter((c) => c.kind !== 'manager' && (!q || `${c.title} ${c.cwd}`.toLowerCase().includes(q)));
+  const kids = [];
+  let day = '';
+  for (const c of list) {
+    const d = dayOf(c.updated_at || Date.now() / 1000);
+    if (d !== day) kids.push(el('div.day', {}, (day = d)));
+    kids.push(c.line === renaming ? renameRow(c) : el('div.chat' + (c.line === S.active ? '.now' : ''), { onclick: () => openChat(c.line), title: `${c.title}\n${c.cwd}` },
+      el('button.chat-main', { 'aria-current': c.line === S.active ? 'true' : undefined },
+        el('span.chat-name', {}, c.state === 'working' && el('i.dot.work', { title: '在做' }), el('b', {}, c.title), c.unread > 0 && el('span.count', { title: '没看的' }, String(c.unread))),
+        el('div.chat-sub', {}, [vendorName(c.provider), timeOf(c.updated_at)].filter(Boolean).join(' · '))),
+      el('div.ops', { onclick: (e) => e.stopPropagation() }, iconBtn('pen', '改名', () => { renaming = c.line; box.replaceChildren(); drawChats(); box.querySelector('input').select(); }),
+        iconBtn('trash', '删除', () => removeChat(c)))));
+  }
+  if (!kids.length) kids.push(el('div.none', {}, q ? '没有找到' : '还没有对话'));
+  const top = box.scrollTop;
+  box.replaceChildren(...kids);
+  box.scrollTop = top;
+}
+function renameRow(c) {
+  let over = false;
+  const done = async (save) => {
+    if (over) return;
+    over = true;
+    renaming = '';
+    const title = input.value.trim();
+    if (save && title && title !== c.title) { const r = await act('chats/rename', { line: c.line, title }); if (r.ok) c.title = title; }
+    $('chats').replaceChildren();
+    drawChats();
+    drawTop();
+  };
+  const input = el('input.field', { value: c.title, 'aria-label': '对话名字', onblur: () => done(true), onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) done(true); if (e.key === 'Escape') { e.stopPropagation(); done(false); } } });
+  return el('div.chat', {}, input);
+}
+async function openChat(line) {
+  if (line === S.active) { $('box').focus(); return; }
+  S.opening = line;
+  const r = await act('chats/select', { line });
+  if (S.opening !== line) return; // another one was clicked meanwhile
+  S.opening = '';
+  if (r.ok) opened(r);
+}
+function opened(r) {
+  if (r.history && r.history.ok) { S.active = r.line; showHistory(r.history); }
+  else reloadAll();
+  $('box').focus();
+}
+async function newChat(extra = {}) {
+  const r = await act('chats/new', extra);
+  if (r.ok) opened(r);
+}
+async function newInFolder() {
+  const r = await act('pick_folder');
+  if (r.ok && r.path) newChat({ cwd: r.path });
+}
+async function removeChat(c) {
+  let a = await ask({ title: `删除「${c.title}」`, text: '对话记录会一起删除，找不回来。', buttons: [['no', '取消'], ['yes', '删除']] });
+  if (!a || a.button !== 'yes') return;
+  let r = await api('chats/delete', { line: c.line });
+  if (r.busy) {
+    a = await ask({ title: `「${c.title}」还在做事`, text: '停下它并删除？', buttons: [['no', '取消'], ['yes', '停下并删除']] });
+    if (!a || a.button !== 'yes') return;
+    r = await api('chats/delete', { line: c.line, force: true });
+  }
+  if (!r.ok) toast(r.message || '没有删掉');
+  else reloadAll();
+}
+function drawTop() {
+  const c = S.chats.find((x) => x.line === S.active) || S.chat;
+  $('chatTitle').textContent = c ? c.title : '';
+  const cwd = $('cwd');
+  cwd.hidden = !(c && c.cwd);
+  if (c && c.cwd) { cwd.textContent = baseName(c.cwd); cwd.title = `打开文件夹：${c.cwd}`; }
+  drawModels(c);
+  document.title = c && c.title ? `${c.title} · voice-claude` : 'voice-claude';
+}
+function drawModels(c) {
+  const sel = $('model');
+  if (document.activeElement === sel) return;
+  sel.replaceChildren();
+  sel.disabled = !S.ready;
+  let found = false;
+  for (const p of byVendor()) {
+    const g = el('optgroup', { label: p.name.split('（')[0] });
+    if (!p.ok) { g.append(el('option', { value: 'access|' + p.id }, '接入…')); sel.append(g); continue; }
+    const now = c && c.provider === p.id ? c.model || p.model : '';
+    const ids = [...new Set([...Object.values(p.model_ids || {}), now].filter(Boolean))];
+    if (!ids.length) ids.push('');
+    for (const id of ids) {
+      const on = !!c && c.provider === p.id && (id === now || ids.length === 1);
+      found = found || on;
+      g.append(el('option', { value: `${p.id}|${id}`, selected: on }, id || p.name));
+    }
+    sel.append(g);
+  }
+  if (!found) sel.prepend(el('option', { value: '', selected: true, disabled: true }, '选模型'));
+}
+const byVendor = () => { const order = ['deepseek', 'kimi', 'claude', 'openai']; return [...S.providers.providers].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)); };
+
+// ---------- the text box ----------
+const box = $('box');
+function fitBox() { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, innerHeight * 0.4) + 'px'; }
+function setBox(text) { box.value = box.value.trim() ? `${text}\n${box.value}` : text; fitBox(); drawSend(); box.focus(); }
+function drawSend() {
+  const b = $('send'), empty = !box.value.trim() && !S.attachments.length, stop = empty && S.voice.busy;
+  b.className = 'send' + (stop ? ' stop' : '');
+  b.title = stop ? '停下（Esc）' : S.voice.busy ? '排队（Enter）' : '发送（Enter）';
+  b.setAttribute('aria-label', b.title);
+  b.disabled = !stop && (empty || !S.ready);
+  b.replaceChildren(svg(stop ? 'stop' : 'send'));
+}
+let sending = false;
+async function send(text) {
+  const mine = text === undefined;
+  if (sending || (mine && !box.value.trim() && !S.attachments.length)) return;
+  sending = true;
+  const said = mine ? box.value : text, answering = mine ? S.answering : '';
+  if (mine) { box.value = ''; S.answering = ''; fitBox(); drawSend(); } // what you type meanwhile is the next message
+  const r = await act('send', { text: said, line: S.active, answering });
+  sending = false;
+  if (r.ok) toEnd();
+  else if (mine) setBox(said);
+}
+box.addEventListener('input', () => {
+  if (!box.value) S.answering = '';
+  else if (!S.answering && box.value.length < 3 && S.ask) S.answering = S.ask.id; // begun while the request was on screen
+  fitBox();
+  drawSend();
+});
+box.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
+});
+box.addEventListener('paste', (e) => {
+  const d = e.clipboardData;
+  if (d && !d.types.includes('text/plain') && [...d.items].some((i) => i.kind === 'file')) { e.preventDefault(); act('attach/clipboard'); }
+});
+$('send').onclick = () => ($('send').classList.contains('stop') ? act('stop') : send());
+
+function drawFiles() {
+  const f = $('files');
+  f.hidden = !S.attachments.length;
+  f.replaceChildren(...S.attachments.map((a) => el('span.file', { title: a.path }, el('span', {}, a.name), iconBtn('x', '去掉', () => act('attach/remove', { path: a.path })))));
+  drawSend();
+}
+let dragging = 0;
+const hasFiles = (e) => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+addEventListener('dragenter', (e) => { if (hasFiles(e)) { dragging++; $('drop').hidden = false; } });
+addEventListener('dragleave', (e) => { if (hasFiles(e) && --dragging <= 0) { dragging = 0; $('drop').hidden = true; } });
+addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
+addEventListener('drop', (e) => { dragging = 0; $('drop').hidden = true; if (hasFiles(e)) e.preventDefault(); }); // their paths come through pywebview (workbench.py)
+
+// ---------- voice, queue, request ----------
+const button = (id, icon, word, cls, title, pressed) => {
+  const b = $(id);
+  b.className = 'btn quiet' + (cls ? ' ' + cls : '');
+  b.title = title || word;
+  b.setAttribute('aria-label', word);
+  if (pressed !== undefined) b.setAttribute('aria-pressed', String(pressed));
+  b.replaceChildren(svg(icon), el('span.word', {}, word));
+};
+function drawVoice() {
+  const v = S.voice, off = v.loading ? '正在加载语音模型' : v.ready ? '' : `语音没有加载${v.problem ? '：' + v.problem : ''}`;
+  const rec = v.key === 'recording';
+  button('talk', 'mic', rec ? '说完了' : '说话', rec ? 'rec' : '', off || (rec ? '发出去' : `说话（按 ${S.keys.talk || ''}）`));
+  button('conv', 'talk', '连续对话', v.conversation ? 'live' : '', off || `连续对话（双击 ${S.keys.talk || ''}）`, !!v.conversation);
+  button('mute', v.muted ? 'mute' : 'mic', v.muted ? '已静音' : '静音', v.muted ? 'off' : '', off || (v.muted ? '打开麦克风' : '关掉麦克风'), !!v.muted);
+  $('mute').hidden = !v.conversation && !v.muted;
+  button('aloud', v.read_aloud ? 'aloud' : 'quiet', v.read_aloud ? '朗读' : '不朗读', v.read_aloud ? 'on' : '', v.read_aloud ? '回答念出来：开' : '回答念出来：关', !!v.read_aloud);
+  for (const id of ['talk', 'conv', 'mute']) $(id).disabled = !v.ready;
+  const s = $('status');
+  s.textContent = v.gone ? '后台服务断开' : v.loading && v.key === 'idle' ? '正在加载语音模型' : !v.ready && !v.loading && v.problem && v.key === 'idle' ? '语音没有加载' : v.text || '';
+  s.title = off || v.text || '';
+  s.className = 'status' + (/^(disconnected|failed|estopped)$/.test(v.key) || v.gone ? ' bad-word' : '');
+  const lit = v.ready && ['recording', 'listening', 'you_talking', 'you_stopped'].includes(v.key);
+  $('level').hidden = !lit;
+  const q = $('queue');
+  q.hidden = !(v.queue || []).length;
+  q.replaceChildren(...(v.queue || []).map((t) => el('div.queued', {}, el('em', {}, '排队'), el('span', { title: t }, t), iconBtn('pen', '拿回来改', async () => { const r = await act('queue/drop', { text: t }); if (r.ok) setBox(r.text); }),
+    iconBtn('x', '不发了', () => act('queue/drop', { text: t })))));
+  gone(v.gone ? `后台服务断开了：${v.gone}` : '');
+  drawSend();
+}
+let askTimer = 0;
+function drawAsk() {
+  const box2 = $('ask'), a = S.ask;
+  clearInterval(askTimer);
+  box2.hidden = !a;
+  if (!a) { box2.replaceChildren(); box.placeholder = '发消息'; return; }
+  const chat = a.line && a.line !== S.active && S.chats.find((c) => c.line === a.line);
+  const answer = (yes, text) => act('answer', { id: a.id, yes, text });
+  const bar = el('i.bar');
+  const field = a.kind === 'question' && el('input.field', { placeholder: '回答', 'aria-label': '回答', onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) answer(true, field.value); } });
+  const no = el('button.btn', { onclick: () => answer(false) }, a.kind === 'question' ? '不回答' : '不允许');
+  const yes = el('button.btn.primary', { onclick: () => answer(true, field ? field.value : '') }, field ? '回答' : '允许');
+  box2.replaceChildren(chat ? el('small', {}, chat.title) : '', el('b', {}, a.question), a.detail ? el('pre', {}, a.detail) : '',
+    el('div.row', {}, field || el('span.grow'), no, yes), bar);
+  const tick = () => { bar.style.width = Math.max(0, Math.min(100, (a.until - Date.now() / 1000) / a.seconds * 100)) + '%'; };
+  tick();
+  askTimer = setInterval(tick, 500);
+  if (field && !box.value) field.focus();
+}
+function drawJobs() {
+  const j = $('jobs');
+  j.hidden = !S.jobs.length;
+  j.replaceChildren(el('b', {}, `后台在跑 ${S.jobs.length} 件`), ...S.jobs.map((x) => el('div', { title: x.note }, x.note || x.id)));
+}
+function gone(text) { const g = $('gone'); g.hidden = !text; g.textContent = text; }
+
+// ---------- questions ----------
+/** {title, text, buttons: [[id, word], …], check} -> {button, checked}, or null when closed. The last button goes on. */
+const questions = [];
+let question = null;
+function ask(q) {
+  return new Promise((done) => { questions.push({ ...q, done }); nextQuestion(); });
+}
+function nextQuestion() {
+  if (question || !questions.length) return;
+  question = questions.shift();
+  const q = question, back = document.activeElement;
+  const tick = q.check ? el('input', { type: 'checkbox' }) : null;
+  const end = (button) => {
+    if (question !== q) return;
+    question = null;
+    $('dialog').hidden = true;
+    if (back && back.focus) back.focus();
+    q.done(button ? { button, checked: !!(tick && tick.checked) } : null);
+    nextQuestion();
+  };
+  q.end = end;
+  $('dialogPanel').replaceChildren(el('h3', {}, q.title), el('p', {}, q.text || ''), tick ? el('label.box', {}, tick, q.check) : '',
+    el('div.row', {}, q.buttons.map(([id, word], i) => el('button.btn' + (i === q.buttons.length - 1 ? '.primary' : ''), { onclick: () => end(id) }, word))));
+  $('dialog').hidden = false;
+  $('dialogPanel').querySelector('.row button:last-child').focus();
+}
+$('dialog').addEventListener('mousedown', (e) => { if (e.target === $('dialog') && question) question.end(null); });
+async function serverQuestion(d) {
+  if ((question && question.id === d.id) || questions.some((q) => q.id === d.id)) return;
+  const r = await ask({ id: d.id, title: d.title, text: d.text, check: d.check, buttons: d.buttons.map((b) => [b.id, b.label]) });
+  if (r !== undefined) api('dialog', r ? { id: d.id, button: r.button, checked: r.checked } : { id: d.id });
+}
+
+// ---------- settings ----------
+const PAGES = { access: 'AI 服务商', look: '外观', listen: '麦克风和断句', aloud: '朗读', wake: '唤醒和值守', persona: '人设', permissions: '权限', search: '搜索', usage: '用量', about: '更新和文件' };
+let set = {}; // the last GET /api/settings
+async function openSettings(page) {
+  S.page = page && PAGES[page] ? page : S.page || 'access';
+  $('settings').hidden = false;
+  $('tabs').replaceChildren(...Object.entries(PAGES).map(([id, name]) => el('button.tab' + (id === S.page ? '.now' : ''), { onclick: () => openSettings(id) }, name)));
+  $('pageTitle').textContent = PAGES[S.page];
+  $('saved').textContent = '';
+  $('pageBody').replaceChildren();
+  await drawPage(true);
+}
+function closeSettings() { $('settings').hidden = true; S.page = null; box.focus(); }
+async function drawPage(fresh) {
+  const page = S.page;
+  if (!page) return;
+  if (page === 'access') await api('providers/refresh', {});
+  else if (page !== 'usage' || fresh) set = await api('settings');
+  if (S.page !== page) return;
+  const body = $('pageBody'), typing = body.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),textarea');
+  if (typing && !fresh) return; // not under your fingers
+  const kids = await DRAW[page]();
+  if (S.page !== page) return;
+  const top = body.scrollTop;
+  body.replaceChildren(...kids);
+  body.scrollTop = top;
+}
+let redrawPage = 0;
+function pageChanged() { if (S.page && S.page !== 'usage') { clearTimeout(redrawPage); redrawPage = setTimeout(() => drawPage(false), 150); } }
+async function change(name, value) {
+  const r = await api('settings', { name, value });
+  const s = $('saved');
+  s.textContent = r.ok === false ? '' : r.message || '已保存';
+  if (r.ok === false) toast(r.message || '没有保存');
+  setTimeout(() => { s.textContent = ''; }, 4000);
+  document.activeElement && document.activeElement.blur && $('pageBody').contains(document.activeElement) && document.activeElement.matches('input') && document.activeElement.blur();
+  await drawPage(false);
+  return r;
+}
+const row = (what, how, small, bad) => el('div.set', {}, el('div.what', {}, what, small ? el('small' + (bad ? '.bad-word' : ''), {}, small) : null), el('div.how', {}, how));
+const toggle = (on, name, label) => el('button.switch', { role: 'switch', 'aria-checked': String(!!on), 'aria-label': label, onclick: (e) => { e.currentTarget.setAttribute('aria-checked', String(!on)); change(name, !on); } });
+const seg = (now, options, go) => el('div.seg', {}, options.map(([v, w]) => el('button', { 'aria-pressed': String(v === now), onclick: () => go(v) }, w)));
+const pick = (now, options, go, label) => el('select.field', { 'aria-label': label, onchange: (e) => go(e.target.value) },
+  options.some((o) => o.id === now) ? null : el('option', { value: '', selected: true, disabled: true }, now || '选一个'), options.map((o) => el('option', { value: o.id, selected: o.id === now }, o.name)));
+const stepper = (now, step, low, high, go, unit = '') => el('div.how', {}, el('button.btn', { disabled: now <= low, 'aria-label': '减', onclick: () => go(Math.max(low, +(now - step).toFixed(2))) }, '−'),
+  el('span', {}, `${now}${unit}`), el('button.btn', { disabled: now >= high, 'aria-label': '加', onclick: () => go(Math.min(high, +(now + step).toFixed(2))) }, '+'));
+function keyRow(title, shown, save, clear, more) {
+  const f = el('input.field', { type: 'password', placeholder: shown || 'API key', 'aria-label': `${title} API key`, autocomplete: 'off', spellcheck: false });
+  const go = async (e) => { if (!f.value.trim()) return f.focus(); e.currentTarget.disabled = true; await save(f.value.trim()); };
+  f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) btn.click(); });
+  const btn = el('button.btn', { onclick: go }, '保存');
+  return el('div.set.stack', {}, el('h4', {}, title, shown ? el('span.badge.good', {}, '已填') : null), el('div.how', {}, f, more, btn, shown ? el('button.btn.quiet', { onclick: clear }, '清除') : null));
+}
+const action = async (name, more = {}) => { const r = await act('action', { name, ...more }); return r; };
+
+const DRAW = {
+  access() {
+    return byVendor().map((p) => {
+      const said = el('small'), say = (r) => { said.textContent = r.message || (r.ok ? '好了' : '没成'); said.className = r.ok ? '' : 'bad-word'; };
+      const run = (word, fn) => async (e) => { const b = e.currentTarget, was = b.textContent; b.disabled = true; b.textContent = word; const r = await fn(); if (b.isConnected) { b.disabled = false; b.textContent = was; } if (r) say(r); };
+      const f = el('input.field', { type: 'password', placeholder: p.configured ? p.account || '已填' : `API key（${p.key_prefix}…）`, 'aria-label': `${p.name} API key`, autocomplete: 'off', spellcheck: false });
+      const save = el('button.btn' + (p.configured ? '' : '.primary'), { onclick: run('保存中…', async () => { if (!f.value.trim()) { f.focus(); return null; } const r = await api('providers/key', { provider: p.id, key: f.value.trim(), switch: !S.providers.providers.some((x) => x.ok) }); if (r.ok) { f.value = ''; f.blur(); pageChanged(); } return r; }) }, '保存');
+      f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) save.click(); });
+      said.textContent = p.message || '';
+      if (!p.ok && p.configured) said.className = 'bad-word';
+      const login = p.methods.includes('login');
+      return el('div.set.stack', {}, el('h4', {}, p.name, p.is_default && el('span.badge', {}, '新对话用它'), p.ok && el('span.badge.good', {}, '已接入')), el('div.what', {}, said),
+        el('div.how', {}, f, save, p.configured && el('button.btn.quiet', { onclick: run('清除中…', () => api('providers/clear', { provider: p.id })) }, '清除')),
+        el('div.how', {}, p.ok && !p.is_default && el('button.btn', { onclick: run('切换中…', () => api('providers/switch', { provider: p.id })) }, '新对话用它'),
+          p.ok && el('button.btn', { onclick: run('测试中…', () => api('providers/test', { provider: p.id })) }, '测试'),
+          login && p.login_state !== 'logged_in' && el('button.btn', { onclick: run('等你登录…', () => api('providers/login', { provider: p.id })) }, p.id === 'openai' ? '用 ChatGPT 登录' : '用 Claude 账号登录'),
+          login && p.login_state === 'logged_in' && p.id === 'openai' && el('button.btn.quiet', { onclick: run('退出中…', () => api('providers/logout', { provider: p.id })) }, '退出登录'),
+          p.url && el('a.btn.quiet', { href: p.url, target: '_blank', rel: 'noopener noreferrer' }, '申请 key')));
+    });
+  },
+  look: () => [
+    row('颜色', seg(set.theme, [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']], (v) => { setTheme(v); change('theme', v); })),
+    row('字号', stepper(set.font_size, 1, 8, 24, (v) => change('font_size', v))),
+  ],
+  async listen() {
+    const s = set.sound, off = s.loading ? '正在加载语音模型' : s.ready ? '' : `语音没有加载${s.problem ? '：' + s.problem : ''}`;
+    const names = (list) => (list || []).map((d) => ({ id: d, name: d }));
+    const out = [];
+    if (off) out.push(row(el('span', {}, '语音'), null, off, !s.loading));
+    const mic = el('span', {}, s.microphone || '…'), spk = el('span', {}, s.speaker || '…');
+    out.push(row('麦克风', mic), row('扬声器', spk),
+      row('什么时候算说完', seg(set.end_by, [['pause', '停顿'], ['phrase', '说「说完了」']], (v) => change('end_by', v))));
+    if (set.end_by === 'pause') out.push(row('停顿多久', stepper(set.silence, 0.5, 0.5, 10, (v) => change('silence', v), ' 秒')));
+    if (s.ready) api('devices').then((d) => { // half a second: the page does not wait for it
+      if (!d.ok) return;
+      mic.replaceWith(pick(s.microphone, names(d.microphones), (v) => change('microphone', v), '麦克风'));
+      spk.replaceWith(pick(s.speaker, names(d.speakers), (v) => change('speaker', v), '扬声器'));
+    });
+    return out;
+  },
+  aloud() {
+    const k = set.keys, group = el('input.field.short', { placeholder: 'GroupId', value: k.group || '', 'aria-label': 'MiniMax GroupId' });
+    const find = el('input.field', { placeholder: '名字或 ID', 'aria-label': 'Fish Audio 声音' });
+    const out = [row('朗读回答', toggle(set.read_aloud, 'read_aloud', '朗读回答')),
+      row('用谁念', pick(set.engine, set.engines, (v) => change('engine', v), '用谁念')),
+      row('声音', pick(set.voice, set.voices, (v) => change('voice', v), '声音'))];
+    if (set.engine === 'fish') out.push(row('找别的声音', [find, el('button.btn', { onclick: () => find.value.trim() && change('voice', find.value.trim()) }, '找')]));
+    out.push(row('语速', stepper(set.speed, 0.1, 0.6, 1.6, (v) => change('speed', v))),
+      keyRow('MiniMax', k.minimax, (key) => change('minimax_key', { key, group: group.value.trim() }), () => change('minimax_key', ''), group),
+      keyRow('Fish Audio', k.fish, (key) => change('fish_key', key), () => change('fish_key', '')));
+    return out;
+  },
+  wake() {
+    const w = set.wake, f = el('input.field', { value: w.keyword, 'aria-label': '唤醒词' });
+    f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) change('wake_word', f.value.trim()); });
+    return [row('唤醒词', [f, el('button.btn', { onclick: () => change('wake_word', f.value.trim()) }, '保存')], w.problem, true),
+      row('守卫', w.running ? el('button.btn', { onclick: () => action('stop_standby') }, '关掉') : el('button.btn', { onclick: () => action('enter_standby') }, '退到守卫'), w.running ? '在听唤醒词' : '没有运行'),
+      row('退出 voice-claude 时', pick(w.on_quit, w.quit_words, (v) => change('standby_on_quit', v), '退出 voice-claude 时')),
+      row('开机自动运行守卫', toggle(w.autostart, 'autostart', '开机自动运行守卫'))];
+  },
+  persona: () => [!set.personas.length ? row('人设', null, '还没有') : row('人设', pick(set.persona, set.personas.map((n) => ({ id: n, name: n })), (v) => change('persona', v), '人设'))],
+  permissions: () => [row('通透模式', toggle(set.transparent, 'transparent', '通透模式'), '只有高风险的操作才问'),
+    ...set.permissions.map((p) => row(p.name, seg(p.value, [['ask', '询问'], ['allow', '允许'], ['deny', '禁止']], (v) => change('permission', { id: p.id, value: v }))))],
+  search: () => [row('搜索引擎', pick(set.search, set.searches, (v) => change('search', v), '搜索引擎')),
+    keyRow('博查', set.keys.search, (key) => change('search_key', key), () => change('search_key', ''))],
+  async usage() {
+    const u = await api('usage');
+    return (u.rows || []).map((r) => row(r.name, null, r.value, r.warn));
+  },
+  about() {
+    const said = el('span', {}, `版本 ${set.version}`), go = el('button.btn.primary', { hidden: true, onclick: () => { go.disabled = true; go.textContent = '更新中…'; action('update'); } }, '更新');
+    const check = el('button.btn', { onclick: async () => { check.disabled = true; check.textContent = '检查中…'; const r = await api('action', { name: 'check_update' }); check.disabled = false; check.textContent = '检查更新'; said.textContent = r.message || '没有查到'; go.hidden = !r.newer; } }, '检查更新');
+    return [row(said, [go, check]), set.backup && row('上一个版本', el('button.btn', { onclick: () => action('undo_update') }, '退回')),
+      row('白板', el('button.btn', { onclick: () => action('board', { line: S.active }) }, '打开')), row('记录', el('button.btn', { onclick: () => action('records') }, '打开')),
+      row('配置文件', el('button.btn', { onclick: () => action('config') }, '打开')), row('voice-claude', el('button.btn', { onclick: () => action('quit') }, '退出'))].filter(Boolean);
+  },
+};
+
+// ---------- colours and size ----------
+const dark = matchMedia('(prefers-color-scheme: dark)');
+function setTheme(t) {
+  S.theme = t;
+  const on = t === 'dark' || (t === 'auto' && dark.matches);
+  document.documentElement.dataset.theme = on ? 'dark' : 'light';
+  $('themeBtn').replaceChildren(svg(on ? 'sun' : 'moon'));
+}
+dark.addEventListener('change', () => setTheme(S.theme));
+const setSize = (n) => { document.documentElement.style.setProperty('--zoom', Math.max(0.8, Math.min(2, n / 11))); fitBox(); };
+
+// ---------- events ----------
+function onEvent(name, d) {
+  if (!S.loaded) { early.push([name, d]); return; }
+  if (name in ON) {
+    if (d.line && d.line !== S.active) return; // it is in that conversation's history when you open it
+    if (d.seq <= S.historySeq && name !== 'note') return;
+    grow(() => ON[name](d));
+    return;
+  }
+  switch (name) {
+    case 'voice': S.voice = d; drawVoice(); break;
+    case 'level': $('level').firstElementChild.style.width = Math.min(100, Math.sqrt(d.level) * 160) + '%'; break;
+    case 'chats':
+      if (d.seq <= S.historySeq) break;
+      S.chats = d.chats;
+      drawChats();
+      if (d.active && d.active !== S.active && !S.opening) { S.active = d.active; reloadHistory(); }
+      drawTop();
+      break;
+    case 'providers': S.providers = d; drawTop(); drawHello(); if (S.page === 'access') pageAccess(); break;
+    case 'ask': S.ask = d; S.answering = ''; drawAsk(); break;
+    case 'ask_over': if (S.ask && S.ask.id === d.id) { S.ask = null; S.answering = ''; drawAsk(); } break;
+    case 'dialog': serverQuestion(d); break;
+    case 'dialog_over':
+      if (question && question.id === d.id) question.end(null);
+      for (let i = questions.length - 1; i >= 0; i--) if (questions[i].id === d.id) questions.splice(i, 1);
+      break;
+    case 'attachments': S.attachments = d.files; drawFiles(); break;
+    case 'jobs': S.jobs = d.jobs; drawJobs(); break;
+    case 'draft': setBox(d.text); break;
+    case 'font': setSize(d.size); pageChanged(); break;
+    case 'theme': setTheme(d.theme); pageChanged(); break;
+    case 'saved': pageChanged(); break;
+    case 'show_page': openSettings(d.page === 'settings' ? '' : d.page); break;
+    case 'usage_changed': if (S.page === 'usage') drawPage(true); break;
+    case 'reload': if (d.line) reloadHistory(d.line); else reloadAll(); break;
+    case 'closing': gone('正在退出…'); if (events) events.close(); break;
+  }
+}
+function pageAccess() { // from the event itself: asking again here would never end
+  const body = $('pageBody'), a = document.activeElement;
+  if (body.contains(a) && a.matches('input') && a.value) return;
+  const top = body.scrollTop;
+  body.replaceChildren(...DRAW.access());
+  body.scrollTop = top;
+}
+let loading = null;
+function reloadAll() { return loading || (loading = load().finally(() => { loading = null; })); }
+async function load() {
+  S.loaded = false;
+  const r = await api('state');
+  if (r.ok === false) { gone(r.message || '连不上 voice-claude'); setTimeout(reloadAll, 1500); return; }
+  gone('');
+  Object.assign(S, { ready: r.ready, problem: r.problem, chats: r.chats, providers: r.providers.providers ? r.providers : { providers: [] }, voice: r.voice, keys: r.keys, ask: r.ask,
+    attachments: r.attachments, jobs: r.jobs, active: r.active || '', loaded: true });
+  setTheme(r.theme);
+  setSize(r.font_size);
+  showHistory(r.history);
+  drawVoice(); drawAsk(); drawFiles(); drawJobs();
+  r.dialogs.forEach(serverQuestion);
+  const late = early;
+  early = [];
+  late.forEach(([n, d]) => onEvent(n, d));
+}
+let events = null, lost = 0;
+function connect() {
+  events = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
+  events.addEventListener('hello', () => { clearTimeout(lost); lost = 0; reloadAll(); });
+  for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'draft', 'font', 'theme', 'saved', 'show_page',
+    'usage_changed', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
+  events.onerror = () => { if (!lost) lost = setTimeout(() => gone('连不上 voice-claude'), 2500); };
+}
+
+// ---------- buttons and keys ----------
+$('themeBtn').onclick = () => { const v = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; setTheme(v); api('settings', { name: 'theme', value: v }); };
+$('settingsBtn').append(svg('gear'));
+$('settingsBtn').onclick = () => openSettings();
+$('closeSettings').append(svg('x'));
+$('closeSettings').onclick = closeSettings;
+$('settings').addEventListener('mousedown', (e) => { if (e.target === $('settings')) closeSettings(); });
+$('newChat').append(svg('plus'), '新对话');
+$('newChat').onclick = () => newChat();
+$('newInFolder').append(svg('folder'));
+$('newInFolder').onclick = newInFolder;
+$('sideBtn').append(svg('side'));
+$('sideBtn').onclick = () => $('app').classList.toggle('folded');
+$('boardBtn').append(svg('board'), el('span.word', {}, '白板'));
+$('boardBtn').title = '白板';
+$('boardBtn').onclick = () => action('board', { line: S.active });
+$('cwd').onclick = () => action('folder', { line: S.active });
+$('attach').append(svg('clip'));
+$('attach').onclick = () => act('attach/pick');
+$('toEnd').append(svg('down'));
+$('toEnd').title = '到最新';
+$('toEnd').setAttribute('aria-label', '到最新');
+$('toEnd').onclick = toEnd;
+$('talk').onclick = () => act('voice/tap');
+$('conv').onclick = () => act('voice/talk');
+$('mute').onclick = () => act('voice/mute');
+$('aloud').onclick = () => act('settings', { name: 'read_aloud', value: !S.voice.read_aloud });
+$('search').addEventListener('input', (e) => { S.query = e.target.value; drawChats(); });
+$('model').addEventListener('change', async (e) => {
+  const [provider, model] = e.target.value.split('|');
+  e.target.blur();
+  if (provider === 'access') openSettings('access');
+  else { const r = await act('providers/switch', { line: S.active, provider, model }); if (r.ok && r.message) toast(r.message); }
+  drawTop();
+});
+wrap.addEventListener('scroll', () => { stuck = atEnd(); $('toEnd').hidden = stuck; });
+addEventListener('keydown', (e) => {
+  if (e.isComposing) return;
+  const mod = e.ctrlKey && !e.altKey && !e.shiftKey, key = e.key.toLowerCase();
+  if (e.key === 'Escape') {
+    if (question) question.end(null);
+    else if (!$('settings').hidden) closeSettings();
+    else if (S.voice.busy && !box.value.trim()) act('stop');
+  } else if (mod && key === 'n') { e.preventDefault(); newChat(); }
+  else if (mod && key === 'k') { e.preventDefault(); $('app').classList.remove('folded'); $('search').focus(); }
+  else if (mod && key === ',') { e.preventDefault(); openSettings(); }
+});
+drawVoice();
+drawSend();
+connect();

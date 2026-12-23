@@ -141,7 +141,7 @@ class LineTests(unittest.TestCase):
         self.line.say("画一只鲸鱼")
         self.line.on_session("api_error", {"status": 402, "text": "DeepSeek 余额不足，充值后再说。", "final": True})
         self.line.on_session("done", {"status": "error", "message": "API Error: 402 Insufficient Balance", "api_status": 402})
-        self.assertIn(("text", {"text": "DeepSeek 余额不足，充值后再说。"}), self.events)
+        self.assertIn(("text", {"text": "DeepSeek 余额不足，充值后再说。", "at": 0}), self.events)
         done = [d for k, d in self.events if k == "done"][-1]
         self.assertEqual(done, {"status": "error", "last": "DeepSeek 余额不足，充值后再说。", "kind": "error", "api_status": 402})
         self.assertEqual(self.line.reply, "DeepSeek 余额不足，充值后再说。")

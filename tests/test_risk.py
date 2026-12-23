@@ -313,3 +313,44 @@ class RiskTests(unittest.TestCase):
         self.assertEqual([(i, k) for i, k, w in risk.classify_steps(actions, facts, "")], [(2, risk.DELETE)])
         self.assertEqual(risk.classify_steps(["click", "click"], None, "1. 点一下保存\n2. 点一下删除"), [(1, risk.DELETE, "删除")])
         self.assertEqual(risk.classify_steps(["type"], [{"kind": "type", "text": "x"}], ""), [])
+
+
+class DangerousCommandTests(unittest.TestCase):
+    """shell_dangers / launch_dangers: what the native engine and ok-use ask about before running it."""
+
+    ASKED = ("del a.txt", "rm -rf build", "r^m build", "python -c \"import shutil; shutil.rmtree('x')\"", "find . -name '*.o' -delete",
+             "taskkill /im x.exe", "kill 123", "shutdown /s", "reg add HKCU\\x", "schtasks /create /tn a", "winget install x",
+             "git push origin main", "git -C repo push", "curl -X POST http://x.test", "irm http://x.test -Method Post",
+             "start notepad", "cd x; Start-Process a", "cmd /c start a", "claude -p hi", "[IO.File]::Delete('x')",
+             "Set-ItemProperty -Path HKCU:\\x -Name a", "ssh host ls", "setx PATH x", "sc.exe stop x", "net stop x", "gh pr create", "sudo ls")
+    EVERYDAY = ("dir", "git status", "git diff --stat", "git commit -m 'kill the bug'", "python app.py", "npm install", "npm run build",
+                "pytest -q", "Get-ChildItem -Recurse", "ls -la", "type a.txt", "python -m pip install requests", "curl -s https://x.test/api",
+                "node index.js", "git log --format=%H", "cat start.txt", "echo hello", "Get-Process", "git pull", "mkdir out",
+                "Get-Content a.txt | Select-String kill", "python -m unittest discover tests", "git stash list", "npm start", "docker start x")
+
+    def test_commands_that_are_asked_about(self):
+        for c in self.ASKED:
+            self.assertTrue(risk.shell_dangers(c, no), c)
+
+    def test_everyday_commands_run_without_asking(self):
+        for c in self.EVERYDAY:
+            self.assertEqual(risk.shell_dangers(c, no), "", c)
+
+    def test_an_encoded_command_is_read(self):
+        import base64
+        for said, asked in (("del a.txt", True), ("Get-Date", True)):  # hidden is asked about whatever it says
+            enc = base64.b64encode(said.encode("utf-16-le")).decode()
+            self.assertEqual(bool(risk.shell_dangers("powershell -enc " + enc, no)), asked or len(enc) >= 24, said)
+
+    def test_launching(self):
+        for target, args in (("notepad.exe", ""), ("calc", ""), ("https://a.test/claude", ""), ("ms-settings:display", ""), ("cmd.exe", ""),
+                             (r"C:\Program Files\App\app.exe", "--x"), (r"D:\doc\a.docx", ""), ("explorer.exe", "D:\\"), ("chrome.exe", "https://a.test")):
+            self.assertEqual(risk.launch_dangers(target, args), "", (target, args))
+        for target, args in (("cmd.exe", "/c del x"), ("powershell", "-c ls"), ("cmd /c dir", ""), ("a.bat", ""), ("claude", ""),
+                             (r"C:\Users\x\Downloads\s.exe", ""), ("wscript.exe", "a.vbs"), (r"\\srv\s\a.exe", "")):
+            self.assertTrue(risk.launch_dangers(target, args), (target, args))
+
+    def test_changing_a_file_is_still_asked_in_transparent_mode(self):
+        for kind in ("update", "edit", "overwrite"):
+            self.assertEqual(risk.classify("native_write", "", "", {"kind": "file_change", "changes": [{"path": "a.txt", "kind": kind}]})[0],
+                             risk.OVERWRITE, kind)

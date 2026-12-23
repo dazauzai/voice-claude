@@ -13,17 +13,10 @@ from pathlib import Path
 
 from . import overlay as overlaymod, text as textmod
 from .app_quit import APPROVING
-from .ui_theme import JOB_WORDS, heard_suffix, is_ascii, parse_job_note, truncate_to_width, wrap_mode
+from .ui_theme import JOB_WORDS, heard_suffix, is_ascii, key_name, parse_job_note, truncate_to_width, wrap_mode
 from .ui_widgets import AnsweredCard
 
 log = logging.getLogger("voiceclaude.app")  # the window's logger: tests watch voiceclaude.app's log
-
-KEY_NAMES = {"right ctrl": "右 Ctrl", "left ctrl": "左 Ctrl", "right alt": "右 Alt", "pause": "Pause", "scroll lock": "Scroll Lock"}
-
-
-def key_name(key: str) -> str:
-    return KEY_NAMES.get(key, key.upper() if key.startswith("f") else key)
-
 
 class TranscriptMixin:
     """Everything that draws into self.textbox or the docked card; Tk thread only (the voice side reaches it through
@@ -63,38 +56,6 @@ class TranscriptMixin:
         """Back to just before that sentence; the sentence goes into the text box to change and send again."""
         line, turn, text = self._turns[tag]
         self._start_rewind(line, text, turn=turn)
-
-    def _start_rewind(self, line: str, text: str, **which) -> None:
-        """which: turn=… (that sentence and after) or steps=… (the last ones). On its own thread: the service may ask
-        about files and restarts the line."""
-        fn = getattr(self.client, "rewind", None)
-        if fn is None or not self.ready or self.daemon_gone:
-            self._note("（后台服务未连接，不能撤回）" if fn is not None else "（后台服务版本过旧，不能撤回）")
-            return
-        if self._rewinding:
-            self._note("（上一次撤回还没完成）")
-            if self.speaker is not None:
-                self.speaker.say("上一次撤回还没完成。")
-            return
-        self._rewinding = True
-
-        def go():
-            try:
-                r = fn(line=line, **which)
-            except Exception as e:
-                r = {"ok": False, "message": f"没能撤回：{e}"}
-            here = True
-            if r.get("ok") and line and line != self.client.active:
-                with self.lock:  # a turn or a queue on the line in front stays there
-                    here = not self.turn_open and not self.queued
-                if here:
-                    try:
-                        self.client.switch(line)  # the corrected sentence goes to the line it was taken from
-                    except Exception as e:
-                        log.warning("switch after rewind failed: %s", e)
-                        here = False
-            self.ui_q.put(("call", lambda: self._rewound_here(r, text, here)))
-        threading.Thread(target=go, daemon=True, name="rewind").start()
 
     def _rewound_here(self, r: dict, text: str, here: bool = True) -> None:
         self._rewinding = False

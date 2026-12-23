@@ -32,7 +32,7 @@ _LOCK = threading.Lock()
 
 # what looks private, taken out in case it slips through (the tool asks for none of it); research data stays: rs ids,
 # years, grouped counts, genome positions, unix times, git remotes
-_EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+(?![\w.-]*:)")  # (git@github.com:... is a remote, not an address)
+_EMAIL = re.compile(r"(?<![\w.+-])[\w.+-]+@[\w-]+(?:\.[\w-]+)+(?![\w.-]*:)")  # (git@github.com:... is a remote, not an address)
 _PHONE_PLUS = re.compile(r"(?<![\w+])\+\d{1,3}(?:[ -]?\d{2,5}){2,4}(?![\w-])")  # +61 435 103 401, +61 435103401
 _PHONE_ZERO = re.compile(r"(?<!\d )(?<![\w.-])0\d{2,4}(?:[ -]\d{3,8}){1,3}(?![\w-])")  # 0412 345 678, 0435-103401
 _PHONE_PAREN = re.compile(r"\(\d{2,4}\)[ -]?\d{3,4}[ -]\d{3,4}(?![\w-])")  # (415) 555-2671

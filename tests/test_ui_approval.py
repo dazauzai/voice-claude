@@ -2,6 +2,7 @@
 talk key and the left button mean 不行); otherwise they still mute. The window is built hidden; no daemon,
 microphone or model is used."""
 import threading
+import time
 import tkinter as tk
 import unittest
 from unittest import mock
@@ -103,6 +104,31 @@ class ApprovalKeyTests(unittest.TestCase):
             self.app._toggle_mute()
             t.join(5)
         self.assertEqual(back, [])
+
+    def test_a_request_the_service_no_longer_waits_for(self):
+        """What asked was stopped or closed: its card goes, and the next request is asked, not refused by itself."""
+        a = self.app
+        threading.Thread(target=a._handle_ask, args=({"request": "r1", "line": "p-1", "question": "删掉它？"},), daemon=True).start()
+        self.until(lambda: a.approval is not None)
+        threading.Thread(target=a._handle_ask, args=({"request": "r2", "line": "p-1", "question": "再问一次？"},), daemon=True).start()
+        a._on_daemon("ask_closed", {"request": "r1"})
+        self.until(lambda: a.approval is not None and a.approval["question"] == "再问一次？")
+        self.assertFalse(a.client.answer.called)
+        a._resolve_approval(True)
+        self.until(lambda: a.client.answer.called)
+        a.client.answer.assert_called_once_with("r2", True, "")
+        a._on_daemon("ask_closed", {"request": "r3"})  # closed before it came up: never shown
+        a._handle_ask({"request": "r3", "line": "p-1", "question": "晚了"})
+        self.assertIsNone(a.approval)
+        a.client.answer.assert_called_once()
+
+    def until(self, what):
+        for _ in range(300):
+            self.pump()
+            if what():
+                return
+            time.sleep(0.01)
+        self.fail("it did not happen")
 
     def test_talk_key_still_says_no(self):
         t, out = self.ask()

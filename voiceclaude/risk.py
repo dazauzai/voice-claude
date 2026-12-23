@@ -178,6 +178,94 @@ def shell(command: str, exists: Callable[[str], bool] | None = None) -> tuple[st
     return None, ""
 
 
+# ---------- what a command does beyond deleting and overwriting: asked before a line runs it (engine_native, ok-use) ----------
+
+_DANGERS: tuple[tuple[str, re.Pattern], ...] = (
+    ("删除", re.compile(r"\b(?:shutil\.rmtree|os\.(?:remove|unlink|rmdir|removedirs)|fs\.(?:rm|unlink|rmdir)(?:Sync)?)\b|\.unlink\(|"
+                      r"\]::Delete\b|\.Delete\(|(?<![\w-])-delete(?![\w-])|clear-recyclebin|(?<![\w.-])(?:shred|sdelete|cipher)(?![\w.-])", re.I)),
+    ("结束程序", re.compile(r"(?<![\w.-])(?:taskkill|stop-process|spps|pkill|killall|stop-service|spsv)(?:\.exe)?(?![\w.-])|"
+                        r"(?:^|[;&|(]\s*)kill\s|\bwmic\b[^|;\n]*\b(?:delete|terminate)\b", re.I)),
+    ("关机或重启", re.compile(r"(?<![\w.-])(?:shutdown|restart-computer|stop-computer|logoff)(?:\.exe)?(?![\w.-])", re.I)),
+    ("改系统设置", re.compile(
+        r"(?<![\w.-])(?:reg(?:\.exe)?\s+(?:add|delete|import|copy|restore|load)|regedit|schtasks(?:\.exe)?\s[^|;\n]*/(?:create|delete|change)|"
+        r"(?:un)?register-scheduledtask|sc(?:\.exe)?\s+(?:config|create|delete|stop|start)|(?:new|set)-service|"
+        r"net1?(?:\.exe)?\s+(?:user|localgroup|stop|start|share|use)|netsh|icacls|takeown|cacls|attrib|bcdedit|vssadmin|setx|"
+        r"set-executionpolicy|(?:set|add)-mppreference|disable-\w+|dism|diskpart|mountvol|fsutil)(?![\w-])|"
+        r"\b(?:set|new|remove|rename)-item(?:property)?\b[^|;\n]*\b(?:hklm|hkcu|hkcr|hku|registry)[:\\]|"
+        r"\[(?:system\.)?environment\]::setenvironmentvariable", re.I)),
+    ("用管理员权限", re.compile(r"\brunas\b|(?<![\w.-])(?:sudo|gsudo)(?![\w.-])", re.I)),
+    ("运行网上下载的或加密的代码", re.compile(
+        r"(?<![\w.-])(?:iex|invoke-expression|mshta|regsvr32|rundll32|certutil|bitsadmin)(?:\.exe)?(?![\w.-])|"
+        r"\|\s*(?:ba|z|da)?sh\b|\|\s*(?:powershell|pwsh|python|node|cmd)\b|\bdownload(?:string|file)\b|"
+        r"(?:^|\s)[-/]e(?:c|nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{24,}", re.I)),
+    ("安装或卸载程序", re.compile(
+        r"(?<![\w.-])(?:msiexec|winget\s+(?:install|uninstall|upgrade|import)|choco\s+(?:install|uninstall|upgrade)|"
+        r"scoop\s+(?:install|uninstall)|(?:add|remove)-appxpackage|install-module|install-package)(?![\w-])", re.I)),
+    ("把东西发到网上", re.compile(
+        r"\bgit\s+(?:-\S+\s+\S+\s+)*push\b|(?<![\w.\\/-])(?:scp|sftp|ftp|ssh|rclone|twine)(?:\.exe)?\s|"
+        r"\b(?:npm|yarn|pnpm|cargo)\s+publish\b|\bgh\s+(?:pr|issue|release|repo|gist|api|workflow|secret)\b|send-mailmessage|"
+        r"\b(?:curl|wget)(?:\.exe)?\b[^|;\n]*(?:\s-(?:d|F|T)\b|\s--(?:data|form|upload-file|post)|\s-X\s*(?:post|put|patch|delete))|"
+        r"\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|;\n]*-(?:method\s+[\"']?(?:post|put|patch|delete)|body|infile)", re.I)),
+    ("打开程序或窗口", re.compile(
+        r"(?:^|[;&|(]\s*|\bcmd(?:\.exe)?\s+/[ck]\s+[\"']?)(?:start|start-process|saps|invoke-item|ii|explorer|notepad)(?:\.exe)?(?![\w.-])", re.I)),
+)
+
+
+def shell_dangers(command: str, exists: Callable[[str], bool] | None = None) -> str:
+    """In a few words, why this command is asked about before it runs ("" = an everyday one): it deletes, overwrites,
+    ends programs, changes the system, sends something out, runs downloaded code. Errs toward asking; what a script
+    file does cannot be seen from here."""
+    cmd = command or ""
+    kind, why = shell(cmd, exists)
+    if kind:
+        return why
+    plain = _unescaped(cmd)
+    if SHELL_DELETE.search(plain):
+        return "删除"
+    for text in (cmd, plain, *(_decoded(cmd) or [])):
+        if text is not cmd and text is not plain and shell(text, exists)[0]:
+            return shell(text, exists)[1]
+        for label, rx in _DANGERS:
+            if rx.search(text):
+                return label
+    return ""
+
+
+# Programs that run whatever they are given, and files that are programs themselves: starting one with something to run
+# is running a command.
+SHELL_HOSTS = {"cmd", "powershell", "pwsh", "wsl", "bash", "sh", "wt", "conhost", "wscript", "cscript", "mshta", "rundll32",
+               "regsvr32", "python", "pythonw", "py", "node", "msiexec", "reg", "regedit", "schtasks", "sc", "net", "certutil",
+               "wmic", "installutil", "msbuild", "java", "javaw", "perl", "ruby", "deno", "bun", "npx", "uvx", "forfiles"}
+SCRIPT_FILES = {".bat", ".cmd", ".ps1", ".vbs", ".vbe", ".js", ".jse", ".wsf", ".wsh", ".hta", ".msi", ".msix", ".appx", ".reg",
+                ".scr", ".com", ".pif", ".cpl", ".jar", ".py", ".pyw", ".inf"}
+
+
+def launch_dangers(target: str, arguments: str = "") -> str:
+    """Why starting this is asked about first; "" for an app, a document, a folder or a web page."""
+    target, arguments = (target or "").strip().strip('"'), (arguments or "").strip()
+    line = f"{target} {arguments}".strip()
+    if re.match(r"^(?:https?|ms-settings|mailto):", target, re.I):
+        return ""
+    if starts_claude(line):
+        return STARTS_CLAUDE_WHY
+    # `target` may itself be a command line ("cmd /c dir"), as in the Run dialog
+    program = _first_program(target)
+    whole = os.path.exists(os.path.expandvars(target))
+    rest = arguments or ("" if whole else " ".join(target.split()[1:]))
+    if program in SHELL_HOSTS and rest:
+        return shell_dangers(line) or "会运行命令"
+    ext = os.path.splitext(target)[1].lower()
+    if " " in ext:
+        ext = os.path.splitext(target.split()[0])[1].lower()
+    if ext in SCRIPT_FILES:
+        return "会运行脚本或安装包"
+    low = os.path.normcase(os.path.expandvars(target))
+    if low.startswith("\\\\") or (ext == ".exe" and re.search(r"[\\/](?:downloads|temp|tmp)[\\/]", low)):
+        return "会运行下载来的程序"
+    why = shell_dangers(line)
+    return "" if why == "打开程序或窗口" else why
+
+
 MODIFIERS = {"ctrlleft": "ctrl", "ctrlright": "ctrl", "control": "ctrl", "shiftleft": "shift", "shiftright": "shift",
              "altleft": "alt", "altright": "alt", "option": "alt", "winleft": "win", "winright": "win", "command": "win",
              "del": "delete"}
@@ -208,7 +296,11 @@ def classify(action: str, question: str = "", detail: str = "", facts: dict | No
     exists = exists or os.path.exists
     facts = facts or {}
     kind = str(facts.get("kind") or "")
-    if kind == "job_stop":  # stopping a background job starts nothing, whatever its command was
+    if kind == "steps":  # several steps behind one question: the worst of them
+        found = [r for r in (classify(action, "", "", f, exists) for f in facts.get("steps") or []) if r[0]]
+        rank = (SEND, CLAUDE, DELETE, OVERWRITE)
+        return min(found, key=lambda r: rank.index(r[0]), default=(None, ""))
+    if kind in ("job_stop", "kill_process", "foreground"):  # nothing deleted or overwritten, whatever the words are
         return None, ""
     if kind == "update":  # applying replaces the program's own files (a backup is kept); staging touches nothing
         return (OVERWRITE, "会覆盖 voice-claude 的程序文件（留有备份）") if facts.get("mode") in ("apply", "now") else (None, "")
@@ -262,7 +354,7 @@ def classify(action: str, question: str = "", detail: str = "", facts: dict | No
         for c in facts.get("changes") or []:
             k = str(c.get("kind") or "").lower()
             p = str(c.get("path") or "")
-            if k in ("update", "move") or (k == "add" and p and exists(p)):
+            if k in ("update", "move", "edit", "overwrite") or (k == "add" and p and exists(p)):
                 return OVERWRITE, f"会覆盖已有文件 {Path(p).name or p}"
         if not facts.get("changes"):
             return OVERWRITE, "可能覆盖已有文件"  # a file change we know nothing about: ask

@@ -38,6 +38,13 @@ class GatewayTests(unittest.TestCase):
         mock.patch.object(paths, "AUTH_FILE", self.tmp / "auth.json").start()
         mock.patch.object(access, "_restrict_to_me", lambda p: None).start()
         mock.patch.object(access, "gateway_problem", lambda: "").start()
+        real = access._defaults
+
+        def through_the_gateway():  # as with via = "litellm" in the user's config; a key goes straight by default
+            d = real()
+            d["openai"].via = "litellm"
+            return d
+        mock.patch.object(access, "_defaults", through_the_gateway).start()
         self.spawned = []
 
         def spawn(args, **kw):

@@ -1,5 +1,5 @@
 """The daemon's `request` events (docs/protocol.md): settings only the window can change or read (font, devices,
-the reading voice, the pet, standby, updates), one method per path, answered through client.reply. Mixed into App;
+the reading voice, standby, updates), one method per path, answered through client.reply. Mixed into both windows;
 separate because the table of paths is long, flat and grows with every spoken tool, while nothing else in the
 window needs to know it."""
 from __future__ import annotations
@@ -7,7 +7,7 @@ from __future__ import annotations
 import logging
 import threading
 
-from . import audio, board_window, config, personas, standby, tts, update, voices
+from . import audio, board_window, personas, standby, tts, update, voices
 from .app_quit import STANDBY_QUIT_WORDS
 
 log = logging.getLogger("voiceclaude.app")  # the window's logger: tests watch voiceclaude.app's log
@@ -25,6 +25,8 @@ REQUEST_PATHS = {
     "apply_persona": "_req_apply_persona",
     "clipboard": "_req_clipboard",
     "set_tts_engine": "_req_set_tts_engine",
+    "set_read_aloud": "_req_set_read_aloud",
+    "set_theme": "_req_set_theme",
     "set_end_by": "_req_set_end_by",
     "list_voices": "_req_list_voices",
     "set_voice": "_req_set_voice",
@@ -37,8 +39,16 @@ REQUEST_PATHS = {
 
 
 class RequestsMixin:
-    """A daemon request runs on its own thread (see App._on_daemon): a handler either does the work itself or hands it
+    """A daemon request runs on its own thread (see VoiceLoop._on_daemon): a handler either does the work itself or hands it
     to the Tk thread through self.ui_q and waits for it."""
+
+    def _on_ui(self, fn, wait: float = 5.0):
+        """Run fn where the window's own state may be touched, and wait for what it returns (None when it takes longer)."""
+        out: list = []
+        done = threading.Event()
+        self.ui_q.put(("call", lambda: (out.append(fn()), done.set())))
+        done.wait(wait)
+        return out[0] if out else None
 
     def _handle_request(self, data: dict):
         """Settings the daemon's tools can only change here (font, devices)."""
@@ -59,7 +69,7 @@ class RequestsMixin:
 
     def _req_get_settings(self, args: dict) -> dict:
         return {"ok": True, "message": f"字号 {self.font_size}；麦克风 {self.mic.name}；扬声器 {self.player.name}；"
-                                       f"朗读引擎 {self.ENGINE_NAMES.get(self.cfg.tts_engine, '本机')}；"
+                                       f"朗读{'开' if self.cfg.read_aloud else '关'}；朗读引擎 {self.ENGINE_NAMES.get(self.cfg.tts_engine, '本机')}；"
                                        f"声音 {self._online_voice() or voices.name_of(self.speaker.voice)}；语速 {self.speaker.speed}；"
                                        f"停顿阈值 {self.cfg.silence_seconds:g} 秒；断句："
                                        + ("说完了再发（说完了模式）" if self.cfg.end_by == "phrase" else "停顿就发（停顿模式）")
@@ -79,13 +89,14 @@ class RequestsMixin:
         elif voice and engine == "kokoro" and self.speaker is not None:
             sid = voices.resolve(voice)
             if sid is not None:
-                self.speaker.voice = sid
+                self.speaker.voice = self.cfg.voice = sid
                 self._persist("tts", "voice", sid)
                 parts.append(f"声音 {voices.name_of(sid)}")
         try:
             speed = max(0.6, min(1.6, float(args.get("speed", 1.0))))
         except (TypeError, ValueError):
             speed = 1.0
+        self.cfg.speed = speed
         if self.speaker is not None:
             self.speaker.speed = speed
             self._persist("tts", "speed", speed)
@@ -96,11 +107,7 @@ class RequestsMixin:
 
     def _req_open_board(self, args: dict) -> dict:
         """The line's own request: open its board, or bring it to the front."""
-        outcome: list = []
-        done = threading.Event()
-        self.ui_q.put(("call", lambda: (outcome.append(self._open_board(str(args.get("line") or ""))), done.set())))
-        done.wait(5.0)
-        what = outcome[0] if outcome else ""
+        what = self._on_ui(lambda: self._open_board(str(args.get("line") or ""))) or ""
         return {"ok": what in (board_window.OPENED, board_window.FRONT, board_window.COMING),
                 "message": {board_window.OPENED: "白板刚打开", board_window.FRONT: "白板本来就开着，拉到最前了",
                             board_window.COMING: "白板正在打开，稍等它出来"}.get(what, what or "白板打不开")}
@@ -144,9 +151,7 @@ class RequestsMixin:
                 return {"ok": True, "message": "守卫关掉了；窗口关掉以后不再听唤醒词"}
             return {"ok": True, "message": "守卫本来就没在听"}
         if action in ("autostart_on", "autostart_off"):
-            done = threading.Event()
-            self.ui_q.put(("call", lambda: (self._set_autostart(action == "autostart_on"), done.set())))
-            done.wait(5.0)
+            self._on_ui(lambda: self._set_autostart(action == "autostart_on"))
             on = standby.autostart_enabled()
             return {"ok": on == (action == "autostart_on"),
                     "message": f"开机自动进入值守：{'开' if on else '关'}" + ("" if on == (action == "autostart_on") else f"（没改成：{self._wake_problem()}）")}
@@ -178,11 +183,15 @@ class RequestsMixin:
                 reason = str(e)
         if reason:
             return {"ok": False, "message": f"{self.ENGINE_NAMES[engine]} {reason}，没换，还是{self.ENGINE_NAMES[self.cfg.tts_engine]}"}
-        done = threading.Event()
-        self.ui_q.put(("call", lambda: (self._set_tts_engine(engine), done.set())))
-        done.wait(5.0)
+        self._on_ui(lambda: self._set_tts_engine(engine))
         return {"ok": True, "message": f"朗读引擎已换成{self.ENGINE_NAMES[engine]}"
                                        + ("（试念了一句，能用）" if engine != "kokoro" else "")}
+
+    def _req_set_read_aloud(self, args: dict) -> dict:
+        return {"ok": True, "message": self._set_read_aloud(bool(args.get("on", True)))}
+
+    def _req_set_theme(self, args: dict) -> dict:
+        return {"ok": False, "message": "这个小窗口只有一种颜色，工作台才能换"}
 
     def _req_set_end_by(self, args: dict) -> dict:
         mode = str(args.get("mode", "")).strip().lower()
@@ -214,13 +223,13 @@ class RequestsMixin:
         sid = voices.resolve(name)
         if sid is None:
             return {"ok": False, "message": "没有这个声音。可选：" + voices.menu()}
-        self.speaker.voice = sid
+        self.speaker.voice = self.cfg.voice = sid
         self._persist("tts", "voice", sid)
         return {"ok": True, "message": f"声音已换成{voices.name_of(sid)}"}
 
     def _req_set_speed(self, args: dict) -> dict:
         speed = max(0.6, min(1.6, float(args.get("speed", 1.0))))
-        self.speaker.speed = speed
+        self.speaker.speed = self.cfg.speed = speed
         self._persist("tts", "speed", speed)
         return {"ok": True, "message": f"语速已改成 {speed:g}"}
 

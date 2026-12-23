@@ -133,7 +133,11 @@ class Line:
         if self.quiet and not getattr(self.session, "turn_active", False):
             self.quiet = False  # a quiet turn that never ended (its process went away): this is the user's turn
         try:
-            self.session.send(f"{self.pending_note}\n{text}" if self.pending_note else text)
+            words = f"{self.pending_note}\n{text}" if self.pending_note else text
+            if self.engine == "native":  # it keeps the conversation itself, under the same id
+                self.session.send(words, turn_id=entry["turn"])
+            else:
+                self.session.send(words)
         except Exception:
             self.turn_log[:] = [e for e in self.turn_log if e is not entry]
             if self._say_seq == mine:  # nothing said since: undo this call's own changes
@@ -141,6 +145,7 @@ class Line:
                 if self.state == WORKING:  # a DEAD from the process going away meanwhile stays
                     self.state, self.busy_since = before[0], before[1]
                 self.reply, self.last_said = before[2], before[3]
+            self._end_store_turn("（没有发出去）", "error")
             raise
         self.sending = False
         self.pending_note = ""
@@ -173,6 +178,8 @@ class Line:
     def close(self) -> None:
         if self.session is not None:
             self.session.close()
+        self._end_store_turn(self.reply, "interrupted")
+        self.store.flush()
         self.state, self.quiet = CLOSED, False
 
     def nudge(self, text: str) -> bool:
@@ -183,7 +190,7 @@ class Line:
         self.quiet, self.nudged_at = True, self.now()
         self.state, self.busy_since = WORKING, self.now()
         try:
-            self.session.send(text)
+            self.session.send(text, quiet=True) if self.engine == "native" else self.session.send(text)
         except Exception:
             self.quiet, self.state, self.busy_since = False, IDLE, None
             return False
@@ -197,6 +204,15 @@ class Line:
     def keep_alive(self) -> bool:
         """Lines that must not be closed by the idle/limit rules."""
         return self.state in (STARTING, WORKING, WAITING) or bool(self.unread())
+
+    def _end_store_turn(self, reply: str, status: str) -> None:
+        """The current turn's end in the line's own record (the native engine writes its own)."""
+        turn, self._active_store_turn = self._active_store_turn, ""
+        if turn and self.engine != "native":
+            try:
+                self.store.finish_turn(turn, reply, status=status)
+            except Exception:
+                log.warning("[%s] the turn's end was not stored", self.id, exc_info=True)
 
     # ---------- mailbox ----------
 
@@ -235,7 +251,7 @@ class Line:
     # ---------- events from the session ----------
 
     def on_session(self, kind: str, data: Any) -> None:
-        if self.quiet and kind in ("text", "tool", "writing", "api_error"):
+        if self.quiet and kind in ("text", "tool", "tool_result", "diff", "writing", "api_error"):
             return  # the service's own turn: not the user's conversation
         if self.quiet and kind == "mark":
             # its end moves the last turn's end, so a rewind of the next sentence drops that sentence alone; a rewind
@@ -265,19 +281,21 @@ class Line:
                 self.state = IDLE
             self.on_event(self.id, "ready", {"session_id": self.session_id, "first": first})
         elif kind == "text":
+            at = len(self.reply)  # where it goes in the answer: a page that loaded the answer so far knows what it has
             self.reply += data
             self.last_text = self.reply
-            self.on_event(self.id, "text", {"text": data})
+            self.on_event(self.id, "text", {"text": data, "at": at})
         elif kind == "api_error":
             # the vendor refused (no balance, a bad key, a rate limit): said and shown as this turn's answer, in the
             # window's words; Claude Code itself streams nothing then
             text = str(data.get("text") or "")
             sep = "\n" if self.reply and not self.reply.endswith("\n") else ""
+            at = len(self.reply)
             self.reply += sep + text
             self.last_text = self.reply
             if data.get("final"):
                 self.api_error = text
-            self.on_event(self.id, "text", {"text": sep + text})
+            self.on_event(self.id, "text", {"text": sep + text, "at": at})
         elif kind == "mark":
             # the engine's ids for the current turn (Claude Code prompt / last entry uuid, Codex turn id, Native turn id)
             if self.turn_log:
@@ -303,7 +321,7 @@ class Line:
             if self.engine != "native" and self._active_store_turn:
                 try:
                     self.store.record_tool_call(self._active_store_turn, tool_id=tool_id, name=str(data.get("name", "")),
-                                                arguments=inp)
+                                                arguments=inp, at=len(self.reply))
                 except Exception:
                     pass
             ev = {"name": data.get("name", ""), "detail": str(detail)[:120], "input": inp}
@@ -311,6 +329,13 @@ class Line:
                 ev["id"] = tool_id
             self.on_event(self.id, "tool", ev)
         elif kind == "tool_result":
+            if self.engine != "native" and self._active_store_turn and data.get("id"):
+                try:
+                    self.store.record_tool_call(self._active_store_turn, tool_id=str(data["id"]), name=str(data.get("name") or ""),
+                                                arguments=data.get("input") or {}, output=str(data.get("output") or ""),
+                                                ok=bool(data.get("ok", True)), duration_ms=int(data.get("duration_ms") or 0))
+                except Exception:
+                    log.debug("[%s] tool result not stored", self.id, exc_info=True)
             self.on_event(self.id, "tool_result", data)
         elif kind == "diff":
             self.on_event(self.id, "diff", data)
@@ -318,12 +343,7 @@ class Line:
             status = "error" if self.api_error else data.get("status", "ok")
             last = self.api_error or last_sentence(data.get("message") or self.reply)
             what = classify_done(status, data.get("message") or self.reply)
-            if self.engine != "native" and self._active_store_turn:
-                try:
-                    self.store.finish_turn(self._active_store_turn, self.reply or str(data.get("message") or ""), status=status)
-                except Exception:
-                    pass
-                self._active_store_turn = ""
+            self._end_store_turn(self.reply or str(data.get("message") or ""), status)
             if self.state != DEAD:  # a turn ending after its process went away: the line stays dead (and reconnects)
                 self.state = WAITING if what == "needs_you" else IDLE
             self.busy_since = None
@@ -342,6 +362,7 @@ class Line:
             self.on_event(self.id, "rewind_failed", data or {})
         elif kind == "exit":
             busy = self.state in (WORKING, WAITING)  # the user is waiting for an answer that will never come
+            self._end_store_turn(self.reply, "interrupted")
             self.state, self.quiet = DEAD, False  # a quiet turn that went with the process never ends
             self.busy_since = None
             self.post("error", "程序退出了")

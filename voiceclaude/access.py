@@ -80,6 +80,16 @@ def save_auth(data: dict, path: Path | None = None) -> None:
     threading.Thread(target=_restrict_to_me, args=(path,), daemon=True, name="auth-acl").start()
 
 
+def redact(text: str) -> str:
+    """Text on its way to a model or a file, without the keys saved here or set in the environment."""
+    values = [v for v in load_auth().values() if isinstance(v, str)]
+    values += [v for k, v in os.environ.items() if re.search(r"(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD)$", k, re.I)]
+    for v in values:
+        if len(v) >= 12 and v in text:
+            text = text.replace(v, "（密钥，已隐藏）")
+    return text
+
+
 def mask(key: str) -> str:
     return f"…{key[-4:]}" if len(key) >= 8 else "…"
 
@@ -125,6 +135,7 @@ class Provider:
 
     def as_dict(self) -> dict:
         return {"id": self.id, "name": self.name, "model": self.model, "models": list(self.models),
+                "model_ids": dict(self.models),
                 "installed": self.installed, "install_hint": self.install_hint, "key_prefix": self.key_prefix,
                 "url": self.url, "subscription": "login" in self.methods, "methods": list(self.methods),
                 "login_command": self.login_command,
@@ -132,7 +143,7 @@ class Provider:
 
 
 def _defaults() -> dict[str, Provider]:
-    # Model ids per the vendors' own pages, October 2026.
+    # Model ids per the vendors' own pages, December 2026.
     return {
         "claude": Provider("claude", "Claude（Anthropic）", "anthropic_api_key", "sk-ant-",
                            "sk-ant- 开头；有自己登录的 Claude Code 可以不填",
@@ -146,8 +157,9 @@ def _defaults() -> dict[str, Provider]:
         # Per Moonshot's own guide: native OpenAI-compatible route works directly in China with zero Claude Code wrapper.
         # Overseas accounts: base_url = https://api.moonshot.ai/anthropic (or chat_url = https://api.moonshot.ai/v1/chat/completions).
         "kimi": Provider("kimi", "Kimi（月之暗面）", "kimi_api_key", "sk-", "platform.kimi.com（原 moonshot.cn）申请，sk- 开头",
-                         base_url="https://api.moonshot.cn/anthropic", model="kimi-k3[1m]", deep_model="kimi-k3[1m]",
-                         small_model="kimi-k2.7-code", models={"k3": "kimi-k3[1m]", "code": "kimi-k2.7-code", "k2.6": "kimi-k2.6"},
+                         base_url="https://api.moonshot.cn/anthropic", model="kimi-k3", deep_model="kimi-k3.1-pro",
+                         small_model="kimi-k3.1-pro-highspeed",  # the k2 models are being switched off (December 2026)
+                         models={"k3": "kimi-k3", "pro": "kimi-k3.1-pro", "fast": "kimi-k3.1-pro-highspeed"},
                          via="native", url="https://platform.kimi.com/console/api-keys", host="api.moonshot.cn"),
         "openai": Provider("openai", "GPT（OpenAI）", "openai_api_key", "sk-", "platform.openai.com 申请，sk- 开头",
                            model="gpt-6.1-sol", deep_model="gpt-6.1-sol", small_model="gpt-6-luna",
@@ -411,7 +423,7 @@ def clear_fish_key(path: Path | None = None) -> tuple[bool, str]:
     return True, "Fish Audio 的 key 删掉了。"
 
 
-# ---------- optional Bocha web search key ----------
+# ---------- web search: a Bocha key (Bing and Baidu need none) ----------
 
 SEARCH_KEY_FIELD = "bocha_api_key"
 
@@ -423,11 +435,19 @@ def search_api_key(path: Path | None = None) -> str:
 def set_search_api_key(key: str, path: Path | None = None) -> tuple[bool, str]:
     key = key.strip()
     if len(key) < 12 or any(c.isspace() for c in key):
-        return False, "搜索 API key 格式不对。"
+        return False, "博查的 key 样子不对（一长串，中间没有空格）。"
     data = load_auth(path)
     data[SEARCH_KEY_FIELD] = key
     save_auth(data, path)
-    return True, f"搜索 API key 存好了（{mask(key)}）。"
+    log.info("search key saved (%s)", mask(key))
+    return True, f"博查的 key 存好了（{mask(key)}）。"
+
+
+def clear_search_api_key(path: Path | None = None) -> tuple[bool, str]:
+    data = load_auth(path)
+    data.pop(SEARCH_KEY_FIELD, None)
+    save_auth(data, path)
+    return True, "搜索的 key 删掉了。"
 
 
 # ---------- finding Claude Code ----------

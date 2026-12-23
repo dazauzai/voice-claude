@@ -59,28 +59,25 @@ command = "claude"
 
 [providers]
 # 谁来答话："claude"（Anthropic：自己登录的 Claude Code 或 API key）、"deepseek"、"kimi"、"openai"（GPT：登录了 Codex 就用
-# ChatGPT 订阅、引擎是 Codex；否则用 API key，引擎是 Claude Code + LiteLLM）。其余几家都由 Claude Code 当引擎。
+# ChatGPT 订阅、引擎是 Codex；否则用 API key）。DeepSeek、Kimi 和 GPT 的 key 由程序自己的引擎直连，不用装 Claude Code。
 # key 在「AI 服务商」页填（存在 ~/.voice-claude/auth.json，不在这里）。口头"切到 DeepSeek / 换成 GPT / 用 Claude"会先问你。
 default = "claude"
 
 [providers.deepseek]
-# 直连 DeepSeek 自己的 Anthropic 兼容接口。模型名以 api-docs.deepseek.com 为准（2026-10：deepseek-flash、deepseek-v4-pro）。
+# 模型名以 api-docs.deepseek.com 为准（2026-12：deepseek-flash 能看图，deepseek-v4-pro 只看文字）。
 model = "deepseek-flash"                                       # 线路和总机用的
 models = { flash = "deepseek-flash", pro = "deepseek-v4-pro" } # 口头"切到 pro"能认的名字
 thinking = true                                                # false = 关掉思考模式，回答更快（语音问答可以试试）
 
 [providers.kimi]
-# 直连月之暗面的 Anthropic 兼容接口（platform.kimi.com 的 Claude Code 指南就是这么配的）。海外账号把 base_url 改成 https://api.moonshot.ai/anthropic。
-model = "kimi-k3[1m]"                                          # [1m] = 100 万 token 上下文
-small_model = "kimi-k2.7-code"                                 # 它的思考模式关不掉：把 thinking 设成 false 时请换成 "kimi-k2.6"
-models = { k3 = "kimi-k3[1m]", code = "kimi-k2.7-code", "k2.6" = "kimi-k2.6" }
+# 海外账号把 base_url 改成 https://api.moonshot.ai/anthropic。k2 系列 2026 年 12 月底停用。
+model = "kimi-k3"
+models = { k3 = "kimi-k3", pro = "kimi-k3.1-pro", fast = "kimi-k3.1-pro-highspeed" }
 # base_url = "https://api.moonshot.ai/anthropic"
 
 [providers.openai]
-# 两种接入：装了 Codex 并 codex login（用你的 ChatGPT 订阅，Codex 当引擎，我们不碰令牌）优先；
-# 否则填 OpenAI 的 key，经本机的 LiteLLM 翻译层（.venv\Scripts\python -m pip install "litellm[proxy]>=1.106.2"），只听 127.0.0.1、只拿到这一把 key。
+# 两种接入：装了 Codex 并 codex login（用你的 ChatGPT 订阅，Codex 当引擎，我们不碰令牌）优先；否则填 OpenAI 的 key，直连。
 model = "gpt-6.1-sol"
-small_model = "gpt-6-luna"                                     # Claude Code 自己的小活（起标题、子代理）用的
 models = { sol = "gpt-6.1-sol", luna = "gpt-6-luna" }
 
 [tts]
@@ -130,6 +127,11 @@ show_hints = true
 aside_for_desktop = true
 # 退出时守卫（听唤醒词的那个）怎么办：ask 每次问，keep 保留不问，stop 关掉不问。
 standby_on_quit = "ask"
+
+[search]
+# 上网搜索用谁：auto（有博查的 key 就先用博查，否则 Bing 中国，再百度）/ bing_cn / baidu / bocha。
+# 博查的 key 在设置的「搜索」里填，不写在这个文件里。
+provider = "auto"
 
 [wake]
 # 轻量值守：只开着唤醒词，说出唤醒词就打开完整窗口；从值守打开的窗口空闲一阵后自己回到值守。

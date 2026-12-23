@@ -42,7 +42,7 @@ PERMISSION_LABELS = {
     "other_connectors": "账号里的其他连接器", "background_job": "后台运行命令", "switch_provider": "切换厂商",
     "codex_shell": "Codex 在沙箱外运行命令", "codex_edit": "Codex 改文件",
     "ok_use_command": "ok-use 运行系统命令", "ok_use_kill": "ok-use 结束进程", "ok_use_delete": "ok-use 删除或覆盖文件",
-    "native_shell": "运行高危系统命令", "native_write": "覆写已有文件",
+    "ok_use_foreground": "占用鼠标键盘", "native_shell": "运行高危系统命令", "native_write": "修改已有文件",
     "self_dev_apply": "自我修改并重启",
     "send_to_session": "发消息给别的 Claude 会话", "update": "更新 voice-claude",
 }
@@ -62,6 +62,7 @@ def normalize_permission_value(value: str) -> str | None:
 
 END_BY = ("pause", "phrase")  # [audio] end_by
 TTS_ENGINES = ("kokoro", "minimax", "openai", "fish")  # [tts] engine
+THEMES = ("auto", "light", "dark")  # [ui] theme
 STANDBY_ON_QUIT = ("ask", "keep", "stop")  # [ui] standby_on_quit
 UPDATE_PROXIES = ("https://ghfast.top/", "https://gh-proxy.com/")  # [update] proxy: GitHub through a relay, for China
 
@@ -104,6 +105,8 @@ class Config:
     openai_voice: str = "alloy"
     fish_voice: str = ""  # Fish Audio: a voice's reference_id from its library ("" = its default voice)
     fish_model: str = "s2.1-pro-free"  # Fish Audio's model: the free one needs no API credit; s2.1-pro once credit is added
+    theme: str = "auto"  # [ui] theme of the workbench: "auto" (as Windows), "light", "dark"
+    read_aloud: bool = True  # [tts] read_aloud: answers are read out, not only shown
     font_size: int = 11
     show_hints: bool = True  # [ui] the one-line shortcut hint under the buttons ("隐藏" in the window turns it off)
     aside_for_desktop: bool = True  # [ui] the window shrinks to a corner while a line works on the desktop
@@ -131,9 +134,12 @@ def load(path: Path | None = None) -> Config:
     c = Config()
     hk, au, cl, tts, ui, dm, mg = (data.get(k, {}) for k in ("hotkey", "audio", "claude", "tts", "ui", "daemon", "manager"))
     c.font_size = int(ui.get("font_size", c.font_size))
+    c.theme = str(ui.get("theme", c.theme)).strip().lower()
     c.show_hints = bool(ui.get("show_hints", c.show_hints))
     c.aside_for_desktop = bool(ui.get("aside_for_desktop", c.aside_for_desktop))
     c.standby_on_quit = str(ui.get("standby_on_quit", c.standby_on_quit)).strip().lower()
+    if c.theme not in THEMES:
+        c.theme = "auto"
     if c.standby_on_quit not in STANDBY_ON_QUIT:
         c.standby_on_quit = "ask"
     up = data.get("update", {}) or {}
@@ -174,6 +180,7 @@ def load(path: Path | None = None) -> Config:
     c.tts_engine = str(tts.get("engine", c.tts_engine)).strip().lower()
     if c.tts_engine not in TTS_ENGINES:
         c.tts_engine = "kokoro"
+    c.read_aloud = bool(tts.get("read_aloud", c.read_aloud))
     c.minimax_voice = str(tts.get("minimax_voice", c.minimax_voice)).strip()
     c.openai_voice = str(tts.get("openai_voice", c.openai_voice)).strip() or "alloy"
     c.fish_voice = str(tts.get("fish_voice", c.fish_voice)).strip()

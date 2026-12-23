@@ -109,8 +109,8 @@ class ProviderTests(unittest.TestCase):
         from voiceclaude import config
         self.assertEqual(tuple(access.PROVIDER_ORDER), ("claude", "deepseek", "kimi", "openai"))
         k = access.provider_for("kimi")
-        self.assertEqual((k.base_url, k.model, k.small_model, k.host), ("https://api.moonshot.cn/anthropic", "kimi-k3[1m]", "kimi-k2.7-code", "api.moonshot.cn"))
-        self.assertEqual(k.models["k3"], "kimi-k3[1m]")
+        self.assertEqual((k.base_url, k.model, k.small_model, k.host), ("https://api.moonshot.cn/anthropic", "kimi-k3", "kimi-k3.1-pro-highspeed", "api.moonshot.cn"))
+        self.assertEqual(k.models["k3"], "kimi-k3")
         self.assertTrue(k.url.startswith("https://platform.kimi.com"))
         from voiceclaude import config as _cfg
         cfg = _cfg.Config()
@@ -224,7 +224,7 @@ class ProviderTests(unittest.TestCase):
         access.set_provider_key("kimi", self.KEY)
         kenv = access.env_overrides(access.detect_provider("kimi", find=lambda c: r"C:\claude.exe"))
         self.assertEqual((kenv["ANTHROPIC_BASE_URL"], kenv["ANTHROPIC_MODEL"], kenv["ANTHROPIC_DEFAULT_HAIKU_MODEL"]),
-                         ("https://api.moonshot.cn/anthropic", "kimi-k3[1m]", "kimi-k2.7-code"))
+                         ("https://api.moonshot.cn/anthropic", "kimi-k3", "kimi-k3.1-pro-highspeed"))
         cfg = config.Config()
         cfg.providers = {"deepseek": {"thinking": False}}
         self.assertEqual(access.env_overrides(st, cfg)["MAX_THINKING_TOKENS"], "0")

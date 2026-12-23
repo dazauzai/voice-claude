@@ -1,15 +1,20 @@
-"""Tests for safe self-modification (voiceclaude/self_dev.py) and immutable watchdog (scripts/watchdog.py)."""
+"""voice-claude changing itself: the copy, the check, what may never be applied from there, and the way back."""
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from voiceclaude import self_dev
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
+import watchdog  # noqa: E402
 
 
 def _git(repo: Path, *args: str) -> str:
@@ -23,6 +28,7 @@ class SelfDevTests(unittest.TestCase):
         self.repo = self.tmp / "repo"
         self.repo.mkdir()
         _git(self.repo, "init")
+        _git(self.repo, "config", "core.autocrlf", "false")
         _git(self.repo, "config", "user.email", "test@example.com")
         _git(self.repo, "config", "user.name", "Test")
         (self.repo / "voiceclaude").mkdir()
@@ -39,106 +45,245 @@ class SelfDevTests(unittest.TestCase):
     def tearDown(self):
         mock.patch.stopall()
 
-    def test_start_verify_apply_and_rollback(self):
-        st = self_dev.start("add feature", repo=self.repo)
+    def edit(self, wt: Path, name: str, text: str) -> None:
+        p = wt / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, "utf-8", newline="\n")
+
+    def begin(self, goal: str = "add feature") -> Path:
+        st = self_dev.start(goal, repo=self.repo)
         self.assertTrue(st["ok"], st)
-        wt = Path(st["worktree"])
-        self.assertTrue(wt.is_dir())
-        safe_commit = st["safe_commit"]
+        return Path(st["worktree"])
 
-        # Edit inside isolated worktree — live repo remains untouched until apply
-        (wt / "voiceclaude" / "feature.py").write_text("VALUE = 2\n", "utf-8")
-        self.assertEqual((self.repo / "voiceclaude" / "feature.py").read_text("utf-8"), "VALUE = 1\n")
-
-        # Apply before verify must be refused
-        refused = self_dev.apply(launch_watchdog=False)
-        self.assertFalse(refused["ok"])
-        self.assertIn("验收", refused["message"])
-
-        # Syntax error fails verification
-        (wt / "voiceclaude" / "feature.py").write_text("def broken(:\n", "utf-8")
-        bad = self_dev.verify(run_tests=False)
-        self.assertFalse(bad["ok"])
-        self.assertEqual(bad["stage"], "py_compile")
-
-        # Fix syntax -> verify passes
-        (wt / "voiceclaude" / "feature.py").write_text("VALUE = 42\n", "utf-8")
-        ok_v = self_dev.verify(run_tests=False)
-        self.assertTrue(ok_v["ok"], ok_v)
-
-        # Sneaking an edit after verify invalidates fingerprint
-        (wt / "voiceclaude" / "feature.py").write_text("VALUE = 99\n", "utf-8")
-        stale = self_dev.apply(launch_watchdog=False)
-        self.assertFalse(stale["ok"])
-
-        # Re-verify and apply cleanly
+    def applied(self) -> dict:
+        wt = self.begin()
+        self.edit(wt, "voiceclaude/feature.py", "VALUE = 2\n")
         self.assertTrue(self_dev.verify(run_tests=False)["ok"])
-        ap = self_dev.apply(commit_message="self-dev: set VALUE=99", launch_watchdog=False)
-        self.assertTrue(ap["ok"], ap)
-        self.assertEqual((self.repo / "voiceclaude" / "feature.py").read_text("utf-8"), "VALUE = 99\n")
+        r = self_dev.apply(launch_watchdog=False)
+        self.assertTrue(r["ok"], r)
+        return r
 
-        # Rollback returns live repo to safe_commit
-        rb = self_dev.rollback(repo=self.repo)
-        self.assertTrue(rb["ok"], rb)
-        self.assertEqual(_git(self.repo, "rev-parse", "HEAD"), safe_commit)
-        self.assertEqual((self.repo / "voiceclaude" / "feature.py").read_text("utf-8"), "VALUE = 1\n")
+    def feature(self) -> str:
+        return (self.repo / "voiceclaude" / "feature.py").read_text("utf-8")
 
-    def test_protected_core_cannot_auto_apply(self):
-        st = self_dev.start("touch risk", repo=self.repo)
-        wt = Path(st["worktree"])
-        (wt / "voiceclaude" / "risk.py").write_text("PROTECTED = False\n", "utf-8")
+    # ----- the way there and back -----
+
+    def test_only_the_verified_tree_is_applied_and_it_can_be_taken_back(self):
+        safe = _git(self.repo, "rev-parse", "HEAD")
+        wt = self.begin()
+        self.edit(wt, "voiceclaude/feature.py", "VALUE = 2\n")
+        self.assertEqual(self.feature(), "VALUE = 1\n")
+        self.assertIn("验收", self_dev.apply(launch_watchdog=False)["message"])
+
+        self.edit(wt, "voiceclaude/feature.py", "def broken(:\n")
+        self.assertEqual(self_dev.verify(run_tests=False)["stage"], "py_compile")
+        self.edit(wt, "voiceclaude/feature.py", "VALUE = 42\n")
+        self.assertTrue(self_dev.verify(run_tests=False)["ok"])
+        self.edit(wt, "voiceclaude/feature.py", "VALUE = 99\n")  # after the check
+        self.assertFalse(self_dev.apply(launch_watchdog=False)["ok"])
+
+        self.assertTrue(self_dev.verify(run_tests=False)["ok"])
+        self.assertTrue(self_dev.apply(commit_message="VALUE=99", launch_watchdog=False)["ok"])
+        self.assertEqual(self.feature(), "VALUE = 99\n")
+        self.assertTrue(self_dev.rollback(repo=self.repo)["ok"])
+        self.assertEqual((_git(self.repo, "rev-parse", "HEAD"), self.feature()), (safe, "VALUE = 1\n"))
+        self.assertFalse(self_dev.rollback(repo=self.repo)["ok"])
+
+    def test_the_whole_of_a_new_file_counts(self):
+        wt = self.begin()
+        self.edit(wt, "voiceclaude/big.py", "#" * 300_000 + "\nA = 1\n")
+        self.assertTrue(self_dev.verify(run_tests=False)["ok"])
+        self.edit(wt, "voiceclaude/big.py", "#" * 300_000 + "\nA = 2\n")
+        self.assertFalse(self_dev.apply(launch_watchdog=False)["ok"])
+
+    def test_the_answer_is_for_what_was_asked_about(self):
+        wt = self.begin()
+        self.edit(wt, "voiceclaude/feature.py", "VALUE = 2\n")
+        self.assertTrue(self_dev.verify(run_tests=False)["ok"])
+        asked = self_dev.ready()["fingerprint"]
+        self.edit(wt, "voiceclaude/feature.py", "VALUE = 3\n")
+        self.assertTrue(self_dev.verify(run_tests=False)["ok"])
+        self.assertFalse(self_dev.apply(launch_watchdog=False, expect=asked)["ok"])
+        self.assertEqual(self.feature(), "VALUE = 1\n")
+
+    def test_starting_again_keeps_what_was_not_applied(self):
+        wt = self.begin("first try")
+        self.edit(wt, "voiceclaude/feature.py", "VALUE = 7\n")
+        branch = _git(wt, "rev-parse", "--abbrev-ref", "HEAD")
+        r = self_dev.start("second try", repo=self.repo)
+        self.assertIn(branch, r["message"])
+        self.assertEqual(_git(self.repo, "show", f"{branch}:voiceclaude/feature.py"), "VALUE = 7")
+        self.assertEqual((Path(r["worktree"]) / "voiceclaude" / "feature.py").read_text("utf-8"), "VALUE = 1\n")
+
+    def test_a_folder_without_git_says_so(self):
+        plain = self.tmp / "plain"
+        plain.mkdir()
+        self.assertFalse(self_dev.start("x", repo=plain)["ok"])
+
+    # ----- nothing of yours is lost -----
+
+    def test_your_own_uncommitted_work_stops_both_ways(self):
+        self.applied()
+        self.edit(self.repo, "voiceclaude/feature.py", "MINE = 1\n")
+        self.assertFalse(self_dev.rollback(repo=self.repo)["ok"])
+        self.assertEqual(self.feature(), "MINE = 1\n")
+        _git(self.repo, "checkout", "--", ".")
+        wt = self.begin()
+        self.edit(wt, "voiceclaude/feature.py", "VALUE = 3\n")
+        self.assertTrue(self_dev.verify(run_tests=False)["ok"])
+        self.edit(self.repo, "notes.txt", "mine")
+        self.assertFalse(self_dev.apply(launch_watchdog=False)["ok"])
+
+    def test_commits_made_meanwhile_stop_both_ways(self):
+        wt = self.begin()
+        self.edit(wt, "voiceclaude/feature.py", "VALUE = 3\n")
+        self.assertTrue(self_dev.verify(run_tests=False)["ok"])
+        self.edit(self.repo, "a.txt", "a")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-m", "yours")
+        self.assertIn("新提交", self_dev.apply(launch_watchdog=False)["message"])
+        self.applied()
+        self.edit(self.repo, "b.txt", "b")
+        _git(self.repo, "add", "-A")
+        _git(self.repo, "commit", "-m", "yours too")
+        head = _git(self.repo, "rev-parse", "HEAD")
+        self.assertFalse(self_dev.rollback(repo=self.repo)["ok"])
+        self.assertEqual(_git(self.repo, "rev-parse", "HEAD"), head)
+
+    # ----- what is never applied from here -----
+
+    def refused(self, wt: Path, name: str) -> None:
         v = self_dev.verify(run_tests=False)
-        self.assertFalse(v["ok"])
-        self.assertEqual(v["stage"], "protected")
-        self.assertIn("voiceclaude/risk.py", v["protected"])
-
-        ap = self_dev.apply(launch_watchdog=False)
-        self.assertFalse(ap["ok"])
-        self.assertIn("受保护内核", ap["message"])
-        # Live protected file untouched
+        self.assertEqual((v["ok"], v["stage"]), (False, "protected"), v)
+        self.assertIn(name, v["protected"])
+        r = self_dev.apply(launch_watchdog=False)
+        self.assertFalse(r["ok"])
+        self.assertIn("受保护", r["message"])
         self.assertEqual((self.repo / "voiceclaude" / "risk.py").read_text("utf-8"), "PROTECTED = True\n")
 
-    def test_watchdog_rolls_back_on_crash_and_accepts_healthy_boot(self):
-        sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "scripts"))
-        import watchdog  # type: ignore
+    def test_a_protected_file(self):
+        wt = self.begin()
+        self.edit(wt, "voiceclaude/risk.py", "PROTECTED = False\n")
+        self.refused(wt, "voiceclaude/risk.py")
 
-        safe_commit = _git(self.repo, "rev-parse", "HEAD")
-        (self.repo / "voiceclaude" / "feature.py").write_text("VALUE = 999\n", "utf-8")
-        _git(self.repo, "add", "-A")
-        _git(self.repo, "commit", "-m", "bad self edit")
+    def test_a_protected_file_committed_inside_the_copy(self):
+        wt = self.begin()
+        self.edit(wt, "voiceclaude/risk.py", "PROTECTED = False\n")
+        _git(wt, "commit", "-am", "sneaky")
+        self.edit(wt, "voiceclaude/feature.py", "VALUE = 2\n")
+        self.refused(wt, "voiceclaude/risk.py")
 
-        health = self.home / "self-dev" / "health.json"
-        notice = self.home / "self-dev" / "rollback-notice.json"
-        launched = []
+    def test_a_protected_file_moved_away(self):
+        wt = self.begin()
+        _git(wt, "mv", "voiceclaude/risk.py", "voiceclaude/danger.py")
+        self.refused(wt, "voiceclaude/risk.py")
 
-        class DeadProc:
-            returncode = 1
-            def poll(self):
-                return 1
+    def test_something_that_would_load_instead_of_a_protected_file(self):
+        for name in ("voiceclaude/risk/__init__.py", "json.py"):
+            wt = self.begin()
+            self.edit(wt, name, "")
+            self.refused(wt, name)
 
-        rc = watchdog.run_watchdog(
-            self.repo, safe_commit, health, notice, timeout=3.0,
-            launch_fn=lambda: (launched.append(1), DeadProc())[1],
-        )
-        self.assertEqual(rc, 1)
-        self.assertEqual(len(launched), 2)  # initial launch + rollback relaunch
-        self.assertEqual(_git(self.repo, "rev-parse", "HEAD"), safe_commit)
-        self.assertTrue(notice.is_file())
-        self.assertIn("自动回滚", self_dev.consume_rollback_notice())
+    # ----- the check -----
+
+    def test_every_core_test_exists_here(self):
+        root = Path(__file__).resolve().parent.parent
+        for m in self_dev.VERIFY_TEST_MODULES:
+            self.assertTrue((root / (m.replace(".", "/") + ".py")).is_file(), m)
+
+    def test_a_missing_core_test_fails_the_check(self):
+        wt = self.begin()
+        self.edit(wt, "voiceclaude/feature.py", "VALUE = 2\n")
+        with mock.patch.object(self_dev, "VERIFY_TEST_MODULES", ("tests.test_gone",)):
+            r = self_dev.verify()
+        self.assertFalse(r["ok"])
+        self.assertIn("tests.test_gone", r["message"])
+
+    def test_the_tests_run_in_a_home_of_their_own(self):
+        wt = self.begin()
+        self.edit(wt, "tests/test_own.py", "import os, unittest\n"
+                  "class T(unittest.TestCase):\n"
+                  "    def test_home(self):\n"
+                  "        self.assertIn('voice-claude-verify-', os.environ['VOICECLAUDE_HOME'])\n"
+                  "        self.assertEqual(os.environ['VOICECLAUDE_TESTING'], '1')\n")
+        with mock.patch.multiple(self_dev, VERIFY_TEST_MODULES=(), VERIFY_TEST_GROUPS=(), IMPORTS="import voiceclaude"):
+            r = self_dev.verify()
+            self.assertTrue(r["ok"], r)
+            self.assertIn("1 个测试通过", r["message"])
+            self.edit(wt, "tests/test_own.py", "import unittest\nclass T(unittest.TestCase):\n    def test_no(self): self.fail('nope')\n")
+            r = self_dev.verify()
+        self.assertEqual((r["ok"], r["stage"]), (False, "unittest"))
+        self.assertIn("nope", r["message"])
+
+    # ----- the watchdog -----
+
+    class Proc:
+        def __init__(self, code=None):
+            self.returncode = code
+
+        def poll(self):
+            return self.returncode
+
+        def terminate(self):
+            self.returncode = -1
+
+        def wait(self, timeout=None):
+            return self.returncode
+
+    def watch(self, safe, new, launch, **kw):
+        d = self.home / "self-dev"
+        return watchdog.run_watchdog(self.repo, safe, d / "health.json", d / "rollback-notice.json", timeout=3.0,
+                                     launch_fn=launch, new_commit=new, **kw)
+
+    def test_a_version_that_dies_is_replaced_by_the_old_one(self):
+        r = self.applied()
+        starts = []
+        self.assertEqual(self.watch(r["safe_commit"], r["new_commit"], lambda: starts.append(1) or self.Proc(1)), 1)
+        self.assertEqual((len(starts), self.feature()), (2, "VALUE = 1\n"))
+        self.assertIn("已经退回", self_dev.consume_rollback_notice())
         self.assertEqual(self_dev.consume_rollback_notice(), "")
 
-        # Healthy boot returns 0 without rolling back
-        class AliveProc:
-            returncode = None
-            def poll(self):
-                return None
+    def test_a_version_that_reports_stays(self):
+        r = self.applied()
 
-        def healthy_launch():
-            self_dev.write_health_heartbeat("0.3.1")
-            return AliveProc()
+        def launch():
+            with mock.patch.dict(os.environ, {self_dev.BOOT_ENV: "b1"}):
+                self_dev.write_health_heartbeat("9")
+            return self.Proc()
+        self.assertEqual(self.watch(r["safe_commit"], r["new_commit"], launch, boot_id="b1"), 0)
+        self.assertEqual(self.feature(), "VALUE = 2\n")
 
-        rc2 = watchdog.run_watchdog(self.repo, safe_commit, health, notice, timeout=3.0, launch_fn=healthy_launch)
-        self.assertEqual(rc2, 0)
+    def test_another_windows_heartbeat_does_not_count(self):
+        r = self.applied()
+
+        def launch():
+            self_dev.write_health_heartbeat("9")  # a copy the watchdog did not start
+            return self.Proc()
+        self.assertEqual(self.watch(r["safe_commit"], r["new_commit"], launch, boot_id="b1"), 1)
+        self.assertEqual(self.feature(), "VALUE = 1\n")
+
+    def test_the_watchdog_leaves_your_work_alone(self):
+        r = self.applied()
+        self.edit(self.repo, "voiceclaude/feature.py", "MINE = 1\n")
+        self.assertEqual(self.watch(r["safe_commit"], r["new_commit"], lambda: self.Proc(1)), 1)
+        self.assertEqual((self.feature(), _git(self.repo, "rev-parse", "HEAD")), ("MINE = 1\n", r["new_commit"]))
+        self.assertIn("没有自动退回", self_dev.consume_rollback_notice())
+
+    def test_the_failed_versions_service_is_stopped_and_an_older_one_is_not(self):
+        f = self.tmp / "daemon.json"
+        f.write_text(json.dumps({"pid": 4242}), "utf-8")
+        with mock.patch.object(watchdog, "_pid_running", return_value=True), mock.patch.object(watchdog.subprocess, "run") as run:
+            watchdog._stop_service(f, time.time() + 60)
+            run.assert_not_called()
+            watchdog._stop_service(f, time.time() - 60)
+            self.assertIn("4242", run.call_args.args[0])
+
+    def test_it_waits_for_the_old_program(self):
+        seen = iter([True, True, False])
+        with mock.patch.object(watchdog.time, "sleep") as sleep:
+            watchdog.wait_for_exit(1, running=lambda pid: next(seen), window_open=lambda: False)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertTrue(watchdog._pid_running(os.getpid()))
 
 
 if __name__ == "__main__":

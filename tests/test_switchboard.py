@@ -1320,7 +1320,7 @@ class SwitchboardTests(unittest.TestCase):
         line.on_session("done", {"status": "error", "message": "API Error: 402 Insufficient Balance", "api_status": 402})
         self.assertNotIn(("restart", None, None, True), line.session.calls)
         self.assertNotIn("接不上上次的对话", " ".join(self.notices()))
-        self.assertIn(("text", {"line": line.id, "text": "DeepSeek 余额不足，充值后再说。"}), self.events)
+        self.assertIn(("text", {"line": line.id, "turn": line.turn_log[-1]["turn"], "text": "DeepSeek 余额不足，充值后再说。", "at": 0}), self.events)
 
     def test_clearing_the_default_key_falls_back_to_a_working_vendor(self):
         from voiceclaude import access

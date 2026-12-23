@@ -12,7 +12,7 @@ from mcp.server.mcpserver import MCPServer
 PORT = os.environ.get("VOICECLAUDE_PORT", "")
 LINE = os.environ.get("VOICECLAUDE_LINE", "")
 # how long a tool waits for the service: an update is asked out loud first (up to a minute), then downloads and copies
-TIMEOUTS = {"update": 330, "self_dev_verify": 240, "self_dev_apply": 180}
+TIMEOUTS = {"update": 330, "self_dev_verify": 330, "self_dev_apply": 180}
 server = MCPServer("voiceclaude", instructions="语音助手 voice-claude 自身的设置（字号、麦克风、扬声器、模型、权限）和后台任务。")
 
 
@@ -276,6 +276,32 @@ def provider_ready(provider: str) -> str:
 
 
 @server.tool()
+def set_read_aloud(on: bool) -> str:
+    """回答要不要念出来。on=True 念，on=False 只显示文字。用户说"别念了，我看就行""太吵了，不要出声""还是念给我听"就调用。立即生效，不用确认。"""
+    return call("set_read_aloud", on=bool(on))
+
+
+@server.tool()
+def set_theme(theme: str) -> str:
+    """窗口颜色：theme 是 auto（跟随系统）、light（浅色）或 dark（深色）。用户说"换成深色""太亮了"就调用。立即生效，不用确认。"""
+    return call("set_theme", theme=theme)
+
+
+@server.tool()
+def set_search(provider: str) -> str:
+    """换上网搜索用的引擎：provider 是 auto（自动）、bing_cn（必应中国）、baidu（百度）或 bocha（博查，要先在设置的「搜索」里填 key）。
+    用户说"用百度搜""搜索换成必应"就调用。立即生效，不用确认。"""
+    return call("set_search", provider=provider)
+
+
+@server.tool()
+def new_chat(title: str = "", folder: str = "") -> str:
+    """开一个新对话，并把用户带过去；现在这个对话留在列表里。只在用户要开新对话时用。title 对话的名字（不给就用第一句话），
+    folder 在哪个文件夹里做事（要写完整路径，不给就用默认的）。不用确认。"""
+    return call("new_chat", title=title, folder=folder)
+
+
+@server.tool()
 def set_font_size(size: int) -> str:
     """把语音助手窗口的字号改成 size（8 到 40）。用户说"放大两个号"就先用 get_settings 看当前字号再加 2。"""
     return call("set_font_size", size=size)
@@ -312,7 +338,7 @@ def set_permission(name: str, value: str) -> str:
 @server.tool()
 def switch_model(model: str) -> str:
     """切换这条线的模型。在 Claude 上 model 是 opus、sonnet 或 fable（用户说"飞五""飞 five""Fable 5""飞宝"都指 fable，
-    直接传用户说的词也行）；在 DeepSeek 上是 flash 或 pro，在 Kimi 上是 k3、code 或 k2.6，在 GPT 上是 sol 或 luna。这个工具会自己向用户口头申请
+    直接传用户说的词也行）；在 DeepSeek 上是 flash 或 pro，在 Kimi 上是 k3、pro 或 fast，在 GPT 上是 sol 或 luna。这个工具会自己向用户口头申请
     （fable 还会提醒它慢且贵），用户说"可以"才会切换，所以你不需要先问用户；直接调用，然后把结果告诉用户。
     切换在这一轮回答结束后生效，对话内容会保留。工具说"只能是…"时，把可选的名字告诉用户，不要自己换个名字再调一次。"""
     return call("switch_model", model=model)
@@ -381,37 +407,37 @@ def session_diffs(limit: int = 5) -> str:
 
 @server.tool()
 def rollback_diffs(turn_id: str = "") -> str:
-    """回滚当前线路最近一轮（或指定 turn_id）修改过的文件。会先向用户确认。"""
+    """把当前线路最近一轮（或指定 turn_id）改过的文件恢复原样；之后又改过的文件不动。程序会先问用户。"""
     return call("rollback_diffs", turn_id=turn_id)
 
 
 @server.tool()
 def self_dev_start(goal: str) -> str:
-    """开启安全的自我修改会话：创建隔离的 git worktree 和新分支（不直接改正在运行的代码），返回隔离工作区路径。"""
+    """开始修改 voice-claude 自己：建一份单独的副本（git worktree 和新分支），返回它的路径。只改那里面的文件。goal 写这次要改什么。"""
     return call("self_dev_start", goal=goal)
 
 
 @server.tool()
 def self_dev_diff() -> str:
-    """查看自我修改隔离工作区里的全部改动文件与 unified diff（同时检查是否触及受保护内核文件）。"""
+    """看副本里改了哪些文件、怎么改的，有没有改到受保护的文件。"""
     return call("self_dev_diff")
 
 
 @server.tool()
 def self_dev_verify() -> str:
-    """在自我修改隔离工作区里执行强制验收：全量 py_compile 语法检查 + 核心单元测试 + 保护区检查。验收通过后才能 apply。"""
+    """验收副本：语法、能不能载入、核心测试、受保护的文件。通过以后才能 self_dev_apply；要等一两分钟。"""
     return call("self_dev_verify")
 
 
 @server.tool()
 def self_dev_apply(commit_message: str = "", restart: bool = True) -> str:
-    """将已验收通过的自我修改合并生效，并由不可变看门狗脚本重启程序（15 秒内启动失败自动回滚到安全版本）。会先向用户口头/弹窗确认。"""
+    """把验收过的改动用到正在运行的程序上并重启；新版本起不来会自动退回。程序会先问用户，不用你再问。restart=False 只换文件，下次打开时生效。"""
     return call("self_dev_apply", commit_message=commit_message, restart=restart)
 
 
 @server.tool()
 def self_dev_rollback() -> str:
-    """将程序手动退回到上一次自我修改前的安全 Git 提交（会先向用户确认）。"""
+    """撤掉上一次用上的自我修改并重启。程序会先问用户。"""
     return call("self_dev_rollback")
 
 

@@ -64,6 +64,19 @@ def server_spec(script: str) -> dict:
     return {"command": sys.executable, "args": ["-X", "utf8", str(ROOT / "voiceclaude" / script)], "env": {}}
 
 
+def _block_text(content: Any) -> str:
+    """The words of a tool result's content (a string, or a list of blocks)."""
+    if isinstance(content, list):
+        return "".join(str(x.get("text") or "") for x in content if isinstance(x, dict))
+    return content if isinstance(content, str) else ""
+
+
+def desktop_script(cfg: Config) -> str:
+    """The desktop tools a line gets: ok-use where it is chosen and installed, else voice-claude's own."""
+    from . import ok_use_mcp
+    return "ok_use_mcp.py" if getattr(cfg, "desktop_backend", "ok-use") == "ok-use" and ok_use_mcp.is_installed() else "desktop.py"
+
+
 class ClaudeSession:
     """Events: ('ready', dict) ('text', str) ('tool', {name, input}) ('done', {status, message}) ('exit', code).
 
@@ -117,6 +130,7 @@ class ClaudeSession:
         self.hooks_unsupported = False  # the CLI refused the hook: GATED_TOOLS are disallowed instead
         self._init_slot: dict | None = None  # the initialize request of the current process, until send() checks it
         self._gated: dict[str, str] = {}  # tool_use_id -> tool: allowed by the gate, its result not seen yet
+        self._calls: dict[str, tuple[str, float]] = {}  # tool_use_id -> (tool, when): shown, its result not seen yet
         self._writing: dict | None = None  # the tool call being written right now (its arguments still streaming)
 
     # ---------- arguments ----------
@@ -127,8 +141,7 @@ class ClaudeSession:
     def default_servers(self) -> dict[str, dict]:
         servers = {SETTINGS_SERVER: server_spec("mcp_server.py")}
         if self.cfg.desktop_enabled:
-            script = "ok_use_mcp.py" if getattr(self.cfg, "desktop_backend", "ok-use") == "ok-use" else "desktop.py"
-            servers[DESKTOP_SERVER] = server_spec(script)
+            servers[DESKTOP_SERVER] = server_spec(desktop_script(self.cfg))
         return servers
 
     def _mcp_config(self) -> str:
@@ -311,11 +324,8 @@ class ClaudeSession:
         for b in content if isinstance(content, list) else []:
             if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id") in self._gated:
                 tool = self._gated.pop(b["tool_use_id"])
-                c = b.get("content")
-                text = c if isinstance(c, str) else "".join(
-                    x.get("text", "") for x in c if isinstance(x, dict)) if isinstance(c, list) else ""
                 self.on_event("gated_result", {"tool": tool, "tool_use_id": b["tool_use_id"],
-                                               "ok": not b.get("is_error"), "text": text})
+                                               "ok": not b.get("is_error"), "text": _block_text(b.get("content"))})
 
     def restart(self, model: str | None = None, provider: str | None = None, fresh: bool = False):
         """Reconnect, optionally on another model and/or provider, continuing the same conversation (Claude Code
@@ -654,6 +664,12 @@ class ClaudeSession:
             tool_result = isinstance(content, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in content)
             if u:
                 self.on_event("mark", {"last": u} if tool_result else {"prompt": u, "last": u})
+            for b in content if tool_result else []:
+                if isinstance(b, dict) and b.get("tool_use_id") in self._calls:
+                    name, t0 = self._calls.pop(b["tool_use_id"])
+                    self.on_event("tool_result", {"id": b["tool_use_id"], "name": name, "ok": not b.get("is_error"),
+                                                  "output": _block_text(b.get("content"))[:8000],
+                                                  "duration_ms": int((time.monotonic() - t0) * 1000)})
         elif t == "stream_event":
             ev = d.get("event", {})
             if ev.get("type") == "content_block_delta" and ev.get("delta", {}).get("type") == "text_delta":
@@ -665,7 +681,8 @@ class ClaudeSession:
                 self.on_event("mark", {"last": d["uuid"]})
             for block in d.get("message", {}).get("content", []):
                 if block.get("type") == "tool_use":
-                    self.on_event("tool", {"name": block.get("name", ""), "input": block.get("input", {})})
+                    self._calls[str(block.get("id") or "")] = (str(block.get("name") or ""), time.monotonic())
+                    self.on_event("tool", {"name": block.get("name", ""), "input": block.get("input", {}), "id": block.get("id") or ""})
         elif t == "result":
             self._writing_done()
             self._report_usage(d)

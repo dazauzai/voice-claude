@@ -14,7 +14,7 @@ description: 用户说"别每次都问""把截图改成不用问""打开 / 关�
 | 一次批准一串步骤 | batch | 默认 allow；改成 ask 会退回每步都问 |
 | 后台运行命令 | background_job | |
 | 账号里的其他连接器 | other_connectors | 默认 deny；改了要重连引擎 |
-| 发消息给别的会话 | send_to_session | 程序定死每次都问，改不了 |
+| 发消息给别的会话 | send_to_session | 通透模式下也问；要不问，只能把这一项改成 allow |
 
 每项取值 ask（每次问）/ allow（不用问）/ deny（禁止，不问）。`get_permissions` 看现状，`set_permission` 改一项，改权限本身会口头确认。
 

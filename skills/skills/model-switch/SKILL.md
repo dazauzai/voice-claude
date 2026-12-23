@@ -24,7 +24,7 @@ description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / GP
 |---|---|---|---|
 | Claude | 登录过的 Claude Code，或 API key | 要梯子 | opus / sonnet / fable（fable 最强、慢且贵） |
 | DeepSeek | API key | 国内直连 | flash / pro |
-| Kimi | API key | 国内直连 | k3 / code / k2.6 |
+| Kimi | API key | 国内直连 | k3 / pro / fast |
 | GPT | Codex 登录过 ChatGPT，或 API key | 要梯子 | sol / luna |
 
 念法：「Claude 要登录或 key、要梯子；DeepSeek 和 Kimi 国内直连、要 key；GPT 要梯子，登录过 ChatGPT 的 Codex 就能用，否则要 key。」国内网络判断见 china-network。
@@ -56,5 +56,5 @@ description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / GP
 |---|---|
 | 在总机上调 `switch_provider` | 换的是默认和所有项目线，不是一条，先说清 |
 | 换厂商中间用户连着下指令 | 等引擎重连完再接，告诉用户稍等 |
-| Kimi 太慢 | 它的思考模式关不掉，换 k2.6 型号，不用换家 |
+| Kimi 太慢 | 它的思考模式关不掉，换 fast 型号，不用换家 |
 | 用户报"型号不存在" | 型号名在 `[providers.*]` 里改，以各家文档为准，不自己猜 |

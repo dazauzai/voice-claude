@@ -1,90 +1,67 @@
-"""The settings area of the window (docs/architecture.md, "The window"): the 设置 page with its rows, the 权限
-sub-page and the AI 服务商 page, and the setters those rows (and the daemon's spoken tools) call: font, devices,
-reading engine and voice, the pet, the sentence end, standby, updates. Mixed into App; separate because it is the
+"""The settings area of the classic window (docs/architecture.md, "The window"): the 设置 page with its rows, the 权限
+sub-page and the AI 服务商 page. What the rows do is in settings_ops.py. Mixed into App; separate because it is the
 largest, most self-contained part of the window and none of the voice flow depends on how it looks."""
 from __future__ import annotations
 
 import logging
-import os
 import threading
 import time
 import tkinter as tk
-from pathlib import Path
 from tkinter import ttk
 
-from . import __version__, access, audio, board_window, config, paths, personas, standby, tts, update, usage_view, wake
-from .app_quit import STANDBY_QUIT_WORDS, ask_ok
+from . import __version__, access, audio, config, personas, standby, tts, update, usage_view
+from .app_quit import STANDBY_QUIT_WORDS
+from .settings_ops import FONT_MAX, FONT_MIN, SettingsOps
 from .ui_access import AccessPage, describe as describe_access, describe_is_error
 from .ui_theme import COLORS, PERMISSION_NAMES, PERMISSION_WORDS, permissions_summary
 from .ui_widgets import CheckRow, NavGroup, Segmented, flat_button, header_padx, page_header, place_button, style_button
 
 log = logging.getLogger("voiceclaude.app")  # the window's logger: tests watch voiceclaude.app's log
 
-FONT_MIN, FONT_MAX = 8, 40
 CONFIG_CAPTION = "快捷键、停顿时长、朗读声音和服务参数"
 
 
-class SettingsPageMixin:
-    """The settings pages and the setters behind their rows. Needs App's state, widgets and queues (self.cfg, self.theme,
-    self.ui_q, self.speaker, …); every method runs on the Tk thread unless its docstring says otherwise."""
+class SettingsPageMixin(SettingsOps):
+    """The settings pages. Needs App's state, widgets and queues (self.cfg, self.theme, self.ui_q, self.speaker, …);
+    every method runs on the Tk thread unless its docstring says otherwise."""
+
+    # ---------- the rows show what was set ----------
+
+    def _set_tts_engine(self, engine: str) -> None:
+        super()._set_tts_engine(engine)
+        if hasattr(self, "engine_var"):
+            self.engine_var.set(self.ENGINE_NAMES[self.cfg.tts_engine])
+
+    def _set_read_aloud(self, on: bool) -> str:
+        said = super()._set_read_aloud(on)
+        if hasattr(self, "aloud_var"):
+            self.aloud_var.set(self.cfg.read_aloud)
+        return said
+
+    def _set_end_by(self, mode: str) -> str:
+        said = super()._set_end_by(mode)
+        if hasattr(self, "end_by_var"):
+            self.end_by_var.set(self.cfg.end_by == "phrase")
+        return said
+
+    def _set_silence(self, seconds: float) -> str:
+        said = super()._set_silence(seconds)
+        if hasattr(self, "silence_label"):
+            self.silence_label.config(text=f"{self.cfg.silence_seconds:g} 秒")
+        return said
+
+    def _show_autostart(self, on: bool) -> None:
+        if hasattr(self, "autostart_var"):
+            self.autostart_var.set(on)
+
+    def _show_standby_on_quit(self, value: str) -> None:
+        if hasattr(self, "standby_quit_var"):
+            self.standby_quit_var.set(STANDBY_QUIT_WORDS[value])
+
+    def _open_problem(self, text: str) -> None:
+        self.config_caption.configure(text=text, fg=COLORS["state_error"])
 
     # ---------- updating ----------
-
-    def _check_update(self) -> dict:
-        info = update.check(proxies=self.cfg.update_proxy, mirror=self.cfg.update_mirror)
-        self._update_info = info
-        return info
-
-    def _update(self, mode: str, path: str = "") -> dict:
-        """download: stage the newest version; apply: copy the staged one over the program files; now: both;
-        from_zip: stage a zip brought by hand. Never touches .venv, models or the configuration."""
-        try:
-            if mode == "from_zip":
-                staged = update.from_zip(Path(path))
-                return {"ok": True, "message": f"压缩包里的 {update.staged_version(staged)} 准备好了；说「应用更新」或点设置里的更新"}
-            if mode in ("download", "now"):
-                info = getattr(self, "_update_info", None) or self._check_update()
-                if info.get("error"):
-                    return {"ok": False, "message": update.words(info)}
-                if not info["newer"]:
-                    return {"ok": True, "message": update.words(info)}
-                staged = update.download(info)
-                if mode == "download":
-                    return {"ok": True, "message": f"{update.staged_version(staged)} 下载好了（程序文件，几 MB）；应用后重启生效"}
-            else:
-                staged = update.latest_staged()
-                if staged is None:
-                    return {"ok": False, "message": "还没下载：先 check_update，再 update download"}
-            r = update.apply(staged)
-            msg = f"更新到 {r['version']} 了，重启 voice-claude 生效（设置 → 退出，再双击打开）"
-            if r["requirements_changed"]:
-                msg += "；依赖有变化，重启前先双击 install.bat"
-            self._note(f"（{msg}）")
-            return {"ok": True, "message": msg}
-        except Exception as e:
-            log.warning("update %s: %s", mode, e)
-            return {"ok": False, "message": f"更新没成：{e}"}
-
-    def _undo_update(self) -> dict:
-        """Back to the version before the last update (the backup apply made); restart to take effect."""
-        try:
-            version = update.undo_latest()
-        except Exception as e:
-            log.warning("undo update: %s", e)
-            return {"ok": False, "message": f"没退回去：{e}"}
-        msg = f"退回到 {version} 了，重启 voice-claude 生效（设置 → 退出，再双击打开）"
-        self._note(f"（{msg}）")
-        return {"ok": True, "message": msg}
-
-    def _settings_undo_update(self) -> None:
-        backup = update.latest_backup()
-        if backup is None:
-            self._note("（没有可以退回的版本：还没更新过）")
-            return
-        version = backup.name[len("backup-"):]
-        if not ask_ok(self.root, "退回上一版", f"把程序文件退回到 {version}（更新前的备份）？模型和设置不动，之后要重启。"):
-            return
-        threading.Thread(target=self._undo_update, daemon=True, name="undo-update").start()
 
     def _settings_check_update(self) -> None:
         """The settings row's button: check, say, and turn the button into 更新到 X when there is one."""
@@ -104,41 +81,7 @@ class SettingsPageMixin:
             self.ui_q.put(("call", lambda: self._update_button.config(state="normal", text="检查更新", command=self._settings_check_update)))
         threading.Thread(target=work, daemon=True, name="update").start()
 
-    # ---------- reading, the pet and the sentence end (settings page rows and spoken tools) ----------
-
-    def _online_voice(self) -> str:
-        """The voice id the online engine reads with now ("" for Kokoro)."""
-        e = self.cfg.tts_engine
-        if e == "minimax":
-            return self.cfg.minimax_voice or tts.MiniMax.DEFAULT_VOICE
-        if e == "openai":
-            return self.cfg.openai_voice or "alloy"
-        if e == "fish":
-            return self.cfg.fish_voice or "默认"
-        return ""
-
-    def _set_online_voice(self, engine: str, vid: str) -> None:
-        """Written to config and read with at once: the engine is built again with the new voice."""
-        if engine == "minimax":
-            self.cfg.minimax_voice = vid
-            self._persist("tts", "minimax_voice", vid)
-        elif engine == "fish":
-            self.cfg.fish_voice = vid
-            self._persist("tts", "fish_voice", vid)
-        else:
-            self.cfg.openai_voice = vid
-            self._persist("tts", "openai_voice", vid)
-        if self.speaker is not None and self.cfg.tts_engine == engine:
-            self.speaker.online = self._online_engine()
-
-    def _set_tts_engine(self, engine: str) -> None:
-        engine = engine if engine in self.ENGINE_NAMES else "kokoro"
-        self.cfg.tts_engine = engine
-        self._persist("tts", "engine", engine)
-        if self.speaker is not None:
-            self.speaker.online = self._online_engine()
-        if hasattr(self, "engine_var"):
-            self.engine_var.set(self.ENGINE_NAMES[engine])
+    # ---------- keys, personas ----------
 
     def _save_fish(self) -> None:
         key = self.fish_key_entry.get().strip()
@@ -160,25 +103,6 @@ class SettingsPageMixin:
             ok, msg = self._pick_fish_voice(want)
             self.ui_q.put(("call", lambda: self._key_result(self.fish_voice_state, ok, msg)))
         threading.Thread(target=work, daemon=True, name="fish-voice").start()
-
-    def _pick_fish_voice(self, want: str) -> tuple[bool, str]:
-        """A Fish Audio voice from an id or a name (searched); set as the voice, kept among the recent ones."""
-        if not want:
-            self._set_online_voice("fish", "")
-            return True, "Fish Audio 用它的默认声音"
-        if tts.FISH_ID.match(want):
-            vid, title = want, tts.fish_title(want)
-        else:
-            try:
-                found = tts.FishAudio.search(want, access.fish_key())
-            except Exception as e:
-                return False, f"Fish Audio 音色库搜不了：{tts.plain_reason(e)}"
-            if not found:
-                return False, f"Fish Audio 音色库里没有叫「{want}」的"
-            vid, title = found[0]["id"], found[0]["title"]
-        self._set_online_voice("fish", vid)
-        tts.fish_recent_add(vid, title or want)
-        return True, f"声音已换成 {title or want}（{vid}）"
 
     def _switch_persona(self) -> None:
         """The page's 切换: through the service, so the style reaches every line's prompt too."""
@@ -220,32 +144,7 @@ class SettingsPageMixin:
         if self.topmost_var.get():
             self.root.attributes("-topmost", True)
 
-    def _set_end_by(self, mode: str) -> str:
-        """停顿模式 (pause) or 说完了模式 (phrase); remembered. The words said back."""
-        mode = "phrase" if mode == "phrase" else "pause"
-        self.cfg.end_by = mode
-        self._persist("audio", "end_by", mode)
-        if hasattr(self, "end_by_var"):
-            self.end_by_var.set(mode == "phrase")
-        return "好，说「说完了」再发。" if mode == "phrase" else f"好，停 {self.cfg.silence_seconds:g} 秒就发。"
-
-    def _set_silence(self, seconds: float) -> str:
-        seconds = round(max(0.5, min(10.0, float(seconds))) * 2) / 2
-        self.cfg.silence_seconds = seconds
-        if self.endpointer is not None:
-            self.endpointer.silence_blocks = int(seconds * audio.SAMPLE_RATE / audio.BLOCK)
-        self._persist("audio", "silence_seconds", seconds)
-        if hasattr(self, "silence_label"):
-            self.silence_label.config(text=f"{seconds:g} 秒")
-        return f"停顿 {seconds:g} 秒就发。"
-
     # ---------- settings ----------
-
-    def _persist(self, section: str, key: str, value) -> None:
-        """Write one setting back to config.toml and show 已保存 on the settings page for two seconds (the same
-        spot every time). Any thread: the hint goes through the UI queue."""
-        config.save(section, key, value)
-        self.ui_q.put(("call", self._show_saved))
 
     def _show_saved(self, text: str = "已保存") -> None:
         lab = getattr(self, "saved_hint", None)
@@ -262,67 +161,6 @@ class SettingsPageMixin:
     def _key_result(self, label: tk.Label, ok: bool, text: str) -> None:
         """The line by a key row: green 已保存（…末四位）or the red reason; stays until the next action there."""
         label.config(text=text, fg=COLORS["state_listen"] if ok else COLORS["state_error"])
-
-    def _set_font(self, size: int):
-        self.font_size = max(FONT_MIN, min(FONT_MAX, size))
-        self._persist("ui", "font_size", self.font_size)
-        self.ui_q.put(("font", self.font_size))
-
-    def _set_mic(self, name: str):
-        with self.lock:
-            try:
-                new = audio.Microphone(name, self.audio_q.put)
-            except ValueError:  # connected after startup: PortAudio does not know it yet
-                self._restart_audio(name, self.player.name.strip())
-                new = self.mic
-            else:
-                new.start()
-                old, self.mic = self.mic, new
-                if old:
-                    old.stop()
-            self.endpointer.reset()
-        self._persist("audio", "microphone", name.strip())  # your choice, even when it is not there right now
-        if name.strip().lower() in new.name.lower():
-            self._note(f"麦克风已切换到 {new.name}")
-        else:
-            self._note(f"没找到麦克风「{name}」，先用 {new.name}；它接上后再选一次。")
-        self.ui_q.put(("devices", self.mic.name, self.player.name))
-
-    def _set_speaker(self, name: str):
-        with self.lock:
-            try:
-                self.player.set_device(name)
-            except ValueError:  # connected after startup: PortAudio does not know it yet
-                self._restart_audio(self.mic.name.strip(), name)
-            audio.OUTPUT_DEVICE = self.player.device
-        self._persist("audio", "speaker", name.strip())  # your choice, even when it is not there right now: it used to
-        # keep the fallback's name (Realtek) here, and the choice was lost for good
-        if name.strip().lower() in self.player.name.lower():
-            self._note(f"扬声器已切换到 {self.player.name}")
-        else:
-            self._note(f"没找到扬声器「{name}」，先用 {self.player.name}；它接上后再选一次。")
-        self.ui_q.put(("devices", self.mic.name, self.player.name))
-
-    def _restart_audio(self, mic_name: str, speaker_name: str) -> None:
-        """A device connected after startup: close the microphone and the speaker, start PortAudio again so it sees
-        it, and open both again (the one asked for must be there now; the other falls back to the default if it went
-        away). What was being said stops."""
-        with self.lock:
-            if self.speaker is not None:
-                self.speaker.stop()
-            if self.mic is not None:
-                self.mic.stop()
-            old = self.player
-            if old is not None:
-                old.close()
-                old.thread.join(1.0)
-            audio.restart_portaudio()
-            self.player = audio.Player(speaker_name, fallback=True)
-            audio.OUTPUT_DEVICE = self.player.device
-            if self.speaker is not None:
-                self.speaker.replace_player(self.player)
-            self.mic = audio.Microphone(mic_name, self.audio_q.put, fallback=True)
-            self.mic.start()
 
     # ----- the settings area: 设置, its 权限 sub-page, the AI 服务商 page -----
     def _page_frame(self, name: str, title: str, on_back) -> tuple[tk.Frame, tk.Frame, tk.Canvas]:
@@ -403,6 +241,8 @@ class SettingsPageMixin:
                            style="Card.TCombobox", font=t.font("ctrl"))
         box.bind("<<ComboboxSelected>>", lambda e: self._set_tts_engine(by_name.get(self.engine_var.get(), "kokoro")))
         box.pack(side="right", fill="x", expand=True, padx=(px(16), 0), ipady=px(3))
+        self.aloud_var = tk.BooleanVar(value=self.cfg.read_aloud)
+        CheckRow(g, t, "朗读回答", self.aloud_var, self._set_read_aloud, bg).pack(fill="x", padx=(0, 0), pady=(px(2), px(2)))
         # the key rows: paste → 保存 → the answer on the line under the row (green 已保存（…末四位）or the red reason)
         def key_state(parent, text):
             lab = tk.Label(parent, text=text, font=t.font("cap"), fg=COLORS["text_secondary"], bg=bg, anchor="e")
@@ -638,39 +478,6 @@ class SettingsPageMixin:
             log.debug("could not reload permissions", exc_info=True)
         self._refresh_permissions()
 
-    def _wake_problem(self) -> str:
-        """Why standby could not listen for the wake word, or ""."""
-        if not wake.model_ready():
-            return "唤醒词模型没下载"
-        keyword, threshold = self.wake_settings()
-        try:
-            wake.keyword_lines(keyword, threshold)
-        except wake.WakeWordError as e:
-            return str(e)
-        return ""
-
-    def _set_standby_on_quit(self, value: str) -> None:
-        value = value if value in STANDBY_QUIT_WORDS else "ask"
-        self.cfg.standby_on_quit = value
-        self._persist("ui", "standby_on_quit", value)
-
-    def _stop_standby(self):
-        try:
-            standby.stop_standby()
-        except Exception as e:
-            self._note(f"（没能关掉值守：{e}）")
-            return
-        self.from_standby = False  # no standby to go back to: the window stays until you close it
-        self._note("（值守关掉了；窗口关掉以后不再听唤醒词）")
-
-    def _enter_standby(self):
-        """Close this window and leave only the wake word listening (once the quit is confirmed)."""
-        problem = self._wake_problem()
-        if problem:
-            self._note(f"（不能进入值守：{problem}）")
-            return
-        self._request_quit(then=standby.start_standby)
-
     def _open_settings(self):
         self._close_panel()
         self._reload_permissions()
@@ -761,39 +568,6 @@ class SettingsPageMixin:
         self.perm_message.configure(text=why)
         self.perm_message.pack(fill="x", padx=self.theme.px(16), pady=(0, self.theme.px(8)), before=self.perm_table)
         self.root.after(4000, lambda: self.perm_message.winfo_exists() and self.perm_message.pack_forget())
-
-    def _open_config(self):
-        try:
-            os.startfile(str(config.user_config_path()))
-        except Exception as e:
-            self.config_caption.configure(text=f"无法打开：{e}", fg=COLORS["state_error"])
-
-    def _open_board(self, line: str = ""):
-        """The whiteboard of a project line (the active one unless given), in its own window. 打开白板, the settings
-        row, or a line asking to look at a board nobody shows."""
-        line = line or str(getattr(self.client, "active", "") or "")
-        if not line or self._gone():
-            self._note("（没有连上后台服务，白板打不开）")
-            return "没有连上后台服务，白板打不开"
-        name = str((self.lines.get(line) or {}).get("name") or "")
-        try:
-            outcome = board_window.open_board(line, name)
-            if outcome in (board_window.OPENED, board_window.FRONT, board_window.COMING):
-                self._yield_to_board()
-            return outcome
-        except Exception as e:
-            log.warning("board window: %s", e)
-            self._note(f"（白板打不开：{e}）")
-            return f"白板打不开：{e}"
-
-    def _open_records(self):
-        """The records folder: one <project>.md per project, voice-claude's long-term memory (written by the lines'
-        record tool, read back into their prompts)."""
-        try:
-            paths.RECORDS_DIR.mkdir(parents=True, exist_ok=True)
-            os.startfile(str(paths.RECORDS_DIR))
-        except Exception as e:
-            self.config_caption.configure(text=f"无法打开：{e}", fg=COLORS["state_error"])
 
     def _open_access(self, access: dict | None = None):
         if access is not None:

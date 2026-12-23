@@ -1,0 +1,182 @@
+"""session_store.py: the conversation on disk, and a rollback that loses nobody's work."""
+from __future__ import annotations
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from voiceclaude import session_store
+
+
+class StoreCase(unittest.TestCase):
+    def setUp(self):
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        self.tmp = Path(t.name)
+        self.store = session_store.SessionStore("s1", path=self.tmp / "s" / "s1.json")
+
+    def change(self, turn, name, after: bytes | None):
+        """What the engine does: note the old bytes, write the new ones, record both."""
+        p = self.tmp / name
+        existed, before = session_store.snapshot(p)
+        p.unlink() if after is None else p.write_bytes(after)
+        return self.store.record_file_diff(turn["id"], str(p), before, after, existed=existed)
+
+    def again(self):
+        return session_store.SessionStore("s1", path=self.store.path)
+
+
+class RollbackTests(StoreCase):
+    def test_edit_create_delete_are_put_back_exactly(self):
+        gbk = "一\r\n二\r\n".encode("gb18030")
+        (self.tmp / "old.txt").write_bytes(gbk)
+        (self.tmp / "gone.txt").write_bytes(b"keep me")
+        t = self.store.begin_turn("改")
+        self.assertEqual(self.change(t, "old.txt", b"new")["action"], "edit")
+        self.assertEqual(self.change(t, "new.txt", b"x")["action"], "create")
+        self.assertEqual(self.change(t, "gone.txt", None)["action"], "delete")
+        r = self.again().rollback_turn(t["id"])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((self.tmp / "old.txt").read_bytes(), gbk)
+        self.assertEqual((self.tmp / "gone.txt").read_bytes(), b"keep me")
+        self.assertFalse((self.tmp / "new.txt").exists())
+
+    def test_a_dry_run_changes_nothing(self):
+        (self.tmp / "a.txt").write_bytes(b"1")
+        t = self.store.begin_turn("改")
+        self.change(t, "a.txt", b"2")
+        self.assertTrue(self.store.rollback_turn(t["id"], dry_run=True)["ok"])
+        self.assertEqual((self.tmp / "a.txt").read_bytes(), b"2")
+
+    def test_a_binary_file_that_was_there_is_never_deleted(self):
+        (self.tmp / "p.bin").write_bytes(b"\x00\x01old")
+        t = self.store.begin_turn("改")
+        self.assertEqual(self.change(t, "p.bin", b"\x00new")["action"], "edit")
+        self.store.rollback_turn(t["id"])
+        self.assertEqual((self.tmp / "p.bin").read_bytes(), b"\x00\x01old")
+
+    def test_a_file_too_large_to_keep_is_left_alone(self):
+        p = self.tmp / "big.txt"
+        p.write_bytes(b"after")
+        t = self.store.begin_turn("改")
+        self.store.record_file_diff(t["id"], str(p), None, b"after", existed=True)
+        r = self.store.rollback_turn(t["id"])
+        self.assertFalse(r["ok"])
+        self.assertEqual((r["skipped"], p.read_bytes()), ([str(p)], b"after"))
+
+    def test_what_somebody_changed_since_is_left_alone(self):
+        (self.tmp / "a.txt").write_bytes(b"1")
+        t = self.store.begin_turn("改")
+        self.change(t, "a.txt", b"2")
+        self.change(t, "b.txt", b"made")
+        (self.tmp / "a.txt").write_bytes(b"the user's own")
+        (self.tmp / "b.txt").write_bytes(b"the user's too")
+        r = self.store.rollback_turn(t["id"])
+        self.assertFalse(r["ok"])
+        self.assertEqual(len(r["changed"]), 2)
+        self.assertIn("后来又被改过", r["message"])
+        self.assertEqual((self.tmp / "a.txt").read_bytes(), b"the user's own")
+        self.assertTrue((self.tmp / "b.txt").exists())
+
+    def test_several_turns_go_back_to_before_the_first(self):
+        (self.tmp / "a.txt").write_bytes(b"0")
+        ids = []
+        for i in (1, 2, 3):
+            t = self.store.begin_turn(f"第 {i} 次")
+            ids.append(t["id"])
+            self.change(t, "a.txt", str(i).encode())
+        self.store.rollback(ids[1:])
+        self.assertEqual((self.tmp / "a.txt").read_bytes(), b"1")
+
+    def test_without_an_id_the_latest_changes_not_yet_put_back(self):
+        for i in (1, 2):
+            self.change(self.store.begin_turn("改"), f"{i}.txt", b"x")
+        self.store.begin_turn("只是问问")
+        self.assertTrue(self.store.rollback_turn()["ok"])
+        self.assertEqual([p.name for p in self.tmp.glob("*.txt")], ["1.txt"])
+        self.assertTrue(self.store.rollback_turn()["ok"])
+        self.assertEqual(list(self.tmp.glob("*.txt")), [])
+        self.assertFalse(self.store.rollback_turn()["ok"])
+
+    def test_records_of_the_first_version_still_work(self):
+        p = self.tmp / "a.txt"
+        p.write_bytes(b"new")
+        self.store.path.parent.mkdir(exist_ok=True)
+        self.store.path.write_text(json.dumps({"line_id": "s1", "version": 1, "turns": [
+            {"id": "t1", "user": "改", "assistant": "好", "tools": [], "diffs": [
+                {"id": "d1", "path": str(p), "action": "edit", "before": "old", "after": "new", "diff": ""}]}]}), "utf-8")
+        self.assertTrue(self.again().rollback_turn("t1")["ok"])
+        self.assertEqual(p.read_bytes(), b"old")
+
+
+class ConversationTests(StoreCase):
+    def turn(self, user, reply, status="ok"):
+        t = self.store.begin_turn(user)
+        self.store.finish_turn(t["id"], reply, status)
+        return t["id"]
+
+    def test_it_is_all_there_after_a_restart(self):
+        t = self.store.begin_turn("你好\n第二行", provider="deepseek", turn_id="t-abc")
+        self.store.record_tool_call(t["id"], tool_id="c1", name="read_file", arguments={"path": "a"})
+        self.store.record_tool_call(t["id"], tool_id="c1", name="read_file", arguments={"path": "a"}, output="内容", duration_ms=5)
+        self.store.finish_turn(t["id"], "好")
+        s = self.again()
+        self.assertEqual(s.meta()["title"], "你好")
+        self.assertEqual([x["output"] for x in s.turns[0]["tools"]], ["内容"])
+        self.assertEqual(s.export_chat_messages(), [{"role": "user", "content": "你好\n第二行"}, {"role": "assistant", "content": "好"}])
+
+    def test_a_turn_cut_off_by_a_crash_is_kept_and_marked(self):
+        self.store.begin_turn("做到一半")
+        s = self.again()
+        self.assertEqual(s.turns[0]["status"], "interrupted")
+        self.assertIn("没有答完", s.export_chat_messages()[1]["content"])
+
+    def test_starting_over_keeps_the_words_to_read_only(self):
+        self.turn("以前", "好")
+        self.store.start_over()
+        self.turn("现在", "好")
+        self.assertEqual(len(self.store.turns), 2)
+        self.assertEqual([m["content"] for m in self.store.export_chat_messages()], ["现在", "好"])
+
+    def test_rewinding_drops_the_rest_and_its_file_copies(self):
+        self.turn("一", "1")
+        t = self.store.begin_turn("二")
+        self.change(t, "a.txt", b"x")
+        self.assertTrue(list(self.store.files_dir.iterdir()))
+        self.assertEqual(len(self.store.truncate_before(t["id"])), 1)
+        self.assertEqual([x["user"] for x in self.store.turns], ["一"])
+        self.assertEqual(list(self.store.files_dir.iterdir()), [])
+
+    def test_keys_are_not_stored(self):
+        t = self.store.begin_turn("x")
+        self.store.record_tool_call(t["id"], name="run_shell", arguments={"command": "set K=sk-abcdefghijklmnop1234"}, output="sk-abcdefghijklmnop1234")
+        self.store.flush()
+        self.assertNotIn("abcdefghijklmnop", self.store.path.read_text("utf-8"))
+
+    def test_the_handoff_names_the_files(self):
+        t = self.store.begin_turn("改一下")
+        self.change(t, "a.txt", b"x")
+        self.store.finish_turn(t["id"], "改好了")
+        out = self.store.export_handoff_context()
+        self.assertIn("改一下", out)
+        self.assertIn("a.txt", out)
+        self.assertEqual(self.store.export_handoff_context(skip=t["id"]), "")
+
+    def test_a_deleted_conversation_stays_deleted(self):
+        t = self.store.begin_turn("x")
+        self.change(t, "a.txt", b"x")
+        self.store.delete_file()
+        self.store.finish_turn(t["id"], "太晚了")
+        self.store.save()
+        self.assertEqual(list(self.store.path.parent.iterdir()), [])
+
+    def test_an_unreadable_file_is_kept_aside(self):
+        self.store.path.parent.mkdir(exist_ok=True)
+        self.store.path.write_text("{broken", "utf-8")
+        self.assertEqual(self.again().turns, [])
+        self.assertTrue(self.store.path.with_suffix(".broken").exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

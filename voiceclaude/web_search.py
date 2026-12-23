@@ -1,16 +1,19 @@
-"""China-friendly web search and page text fetcher (pure Python stdlib, zero external dependencies).
+"""Web search and page reading that work in mainland China, with the standard library only.
 
 Used both directly by NativeSession (DeepSeek / Kimi / OpenAI API key) and via mcp_server.py so every
 engine can search the web reliably from mainland China without relying on Anthropic's server-side WebSearch.
 
 Provider order:
-1. Optional custom/API provider configured in [search] (bocha / tavily / searxng) when configured.
-2. Bing China (https://cn.bing.com/search) — directly reachable in mainland China.
-3. Baidu (https://www.baidu.com/s) — automatic fallback.
+1. Bocha (https://open.bochaai.com), when it has a key.
+2. Bing China (https://cn.bing.com/search).
+3. Baidu (https://www.baidu.com/s).
+[search] provider in config.toml picks one of them; "auto" tries them in that order.
 """
 from __future__ import annotations
 
 import html
+import http.client
+import ipaddress
 import json
 import logging
 import re
@@ -30,6 +33,73 @@ USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 DEFAULT_TIMEOUT = 10.0
+MAX_PAGE_BYTES = 3 * 1024 * 1024  # of a page; the rest is not read
+PROVIDER_NAMES = {"auto": "自动", "bing_cn": "Bing 中国", "baidu": "百度", "bocha": "博查"}
+LOCAL_ADDRESS = "本机和局域网的地址不从这里读，用命令行"
+FAKE_IPS = ipaddress.ip_network("198.18.0.0/15")  # what a proxy program's DNS answers for every site (Clash and the like)
+
+
+class LocalAddress(OSError):
+    """The page would come from this computer or its network: nothing a web page's text may lead the model to."""
+
+    def __init__(self):
+        super().__init__(LOCAL_ADDRESS)
+
+
+def is_local(address: str) -> bool:
+    try:
+        ip = ipaddress.ip_address(address.split("%")[0].strip("[]"))
+    except ValueError:
+        name = address.rstrip(".").lower()
+        return name == "localhost" or name.endswith((".localhost", ".local", ".internal")) or "." not in name
+    ip = getattr(ip, "ipv4_mapped", None) or ip
+    return not ip.is_global and not (ip.version == 4 and ip in FAKE_IPS)
+
+
+class _HTTP(http.client.HTTPConnection):
+    def connect(self):
+        super().connect()
+        _refuse_local(self)
+
+
+class _HTTPS(http.client.HTTPSConnection):
+    def connect(self):
+        super().connect()
+        _refuse_local(self)
+
+
+def _refuse_local(conn) -> None:
+    """The address really connected to, so a name that points home is caught too. Through a proxy it is the proxy's."""
+    if not conn._tunnel_host and is_local(conn.sock.getpeername()[0]):
+        conn.close()
+        raise LocalAddress
+
+
+class _HTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        if is_local(urllib.parse.urlsplit(req.full_url).hostname or ""):
+            raise LocalAddress
+        return self.do_open(http.client.HTTPConnection if req.has_proxy() else _HTTP, req)
+
+
+class _HTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        if is_local(urllib.parse.urlsplit(req.full_url).hostname or ""):
+            raise LocalAddress
+        return self.do_open(_HTTPS, req, context=self._context)
+
+
+def _decode(raw: bytes, charset: str | None) -> str:
+    """By the header, else by the page's own <meta charset>, else UTF-8 (many Chinese pages are still GBK)."""
+    if not charset:
+        m = re.search(rb"<meta[^>]+charset=[\"']?\s*([\w-]+)", raw[:4096], re.I)
+        charset = m.group(1).decode("ascii") if m else "utf-8"
+    if charset.lower() in ("gb2312", "gbk"):
+        charset = "gb18030"  # their superset
+    try:
+        return raw.decode(charset, errors="replace")
+    except LookupError:
+        return raw.decode("utf-8", errors="replace")
 
 
 @dataclass
@@ -54,9 +124,11 @@ def _http_get(url: str, timeout: float = DEFAULT_TIMEOUT, headers: dict[str, str
     if headers:
         hdrs.update(headers)
     req = urllib.request.Request(url, headers=hdrs, method="GET")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        charset = resp.headers.get_content_charset() or "utf-8"
-        return resp.read().decode(charset, errors="replace")
+    with urllib.request.build_opener(_HTTPHandler, _HTTPSHandler).open(req, timeout=timeout) as resp:
+        kind = resp.headers.get_content_type()
+        if not kind.startswith("text/") and not kind.endswith(("json", "xml")):
+            raise ValueError(f"不是网页（{kind}）")
+        return _decode(resp.read(MAX_PAGE_BYTES), resp.headers.get_content_charset())
 
 
 def _http_post_json(url: str, payload: dict, headers: dict[str, str] | None = None,
@@ -220,7 +292,7 @@ def search_baidu(query: str, limit: int = 5, *, getter: Callable[[str], str] = _
 
 
 def search_bocha(query: str, api_key: str, limit: int = 5, *, poster: Callable = _http_post_json) -> list[SearchResult]:
-    """Bocha AI Search API (https://api.bochaai.com/v1/web-search) — China-native AI search API."""
+    """Bocha's search API (https://api.bochaai.com/v1/web-search), with the user's own key."""
     data = poster(
         "https://api.bochaai.com/v1/web-search",
         {"query": query, "summary": True, "count": limit},
@@ -241,11 +313,13 @@ def search_bocha(query: str, api_key: str, limit: int = 5, *, poster: Callable =
 
 def search(query: str, limit: int = 5, *, provider: str = "auto", api_key: str = "",
            getter: Callable[[str], str] = _http_get, poster: Callable = _http_post_json) -> dict:
-    """Run a China-friendly web search. Returns {'ok': bool, 'results': [...], 'source': str, 'message': str}."""
+    """{'ok': bool, 'results': [...], 'source': str, 'message': str}."""
     q = (query or "").strip()
     if not q:
         return {"ok": False, "results": [], "source": "", "message": "搜索关键词不能为空。"}
     limit = max(1, min(10, int(limit or 5)))
+    if provider == "bocha" and not api_key:
+        return {"ok": False, "results": [], "source": "", "message": "博查搜索还没有 key：在设置的「搜索」里填，或者换成 Bing、百度。"}
     errors: list[str] = []
 
     order = []
@@ -275,12 +349,12 @@ def search(query: str, limit: int = 5, *, provider: str = "auto", api_key: str =
                     "results": [r.as_dict() for r in res],
                     "message": format_results(res),
                 }
-            errors.append(f"{src}: 未解析到结果")
+            errors.append(f"{PROVIDER_NAMES[src]}没有结果")
         except Exception as e:
             log.debug("web search %s failed: %s", src, e)
-            errors.append(f"{src}: {e}")
+            errors.append(f"{PROVIDER_NAMES[src]}：{e}")
 
-    return {"ok": False, "results": [], "source": "", "message": "网页搜索未返回结果（" + "；".join(errors) + "）。"}
+    return {"ok": False, "results": [], "source": "", "message": "没搜到：" + "；".join(errors)}
 
 
 def format_results(results: list[SearchResult]) -> str:

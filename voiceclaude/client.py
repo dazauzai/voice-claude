@@ -20,6 +20,7 @@ COMMAND_TIMEOUT = 15.0
 class DaemonClient:
     def __init__(self, on_event: Callable[[str, dict], None]):
         self.on_event = on_event
+        self.markdown = False  # the window draws Markdown and reads nothing out (answer_style)
         self.sock: socket.socket | None = None
         self.wfile = None
         self.lock = threading.Lock()
@@ -56,7 +57,7 @@ class DaemonClient:
         self.sock = sock
         self.wfile = sock.makefile("w", encoding="utf-8", newline="\n")
         rfile = sock.makefile("r", encoding="utf-8")
-        self._send({"hello": token, "role": "frontend", "pid": os.getpid()})
+        self._send({"hello": token, "role": "frontend", "pid": os.getpid(), "markdown": self.markdown})
         reply = json.loads(rfile.readline() or "{}")
         if not reply.get("ok"):
             sock.close()
@@ -139,8 +140,11 @@ class DaemonClient:
     def rename_chat(self, line: str, title: str) -> dict:
         return self._call("rename_chat", line=line, title=title)
 
-    def delete_chat(self, line: str) -> dict:
-        return self._call("delete_chat", line=line)
+    def delete_chat(self, line: str, force: bool = False) -> dict:
+        return self._call("delete_chat", timeout=30.0, line=line, force=force)
+
+    def chat_history(self, line: str) -> dict:
+        return self._call("chat_history", line=line)
 
     def status(self) -> dict:
         return self._call("status")
@@ -180,6 +184,25 @@ class DaemonClient:
     def switch_provider(self, provider: str, line: str = "") -> dict:
         """line="" = the default (new lines; open lines follow after their turns); a line id = that line only."""
         return self._call("switch_provider", provider=provider, line=line)
+
+    def choose_model(self, line: str, model: str) -> dict:
+        return self._call("choose_model", line=line, model=model)
+
+    def set_permission(self, name: str, value: str) -> dict:
+        """Picked by the user on a settings page: changed without asking again."""
+        return self._call("set_permission", name=name, value=value)
+
+    def set_search_provider(self, provider: str) -> dict:
+        return self._call("set_search_provider", provider=provider)
+
+    def answer_style(self, markdown: bool) -> dict:
+        """Answers written to be read on the page (Markdown), or to be listened to."""
+        self.markdown = bool(markdown)
+        return self._call("answer_style", markdown=self.markdown)
+
+    def service_settings(self) -> dict:
+        """The permission table, 通透模式 and the search engine as the service has them."""
+        return self._call("service_settings")
 
     def login_provider(self, provider: str, mode: str = "browser") -> dict:
         """Run the vendor's own login (claude auth login / codex login). mode "device" returns a code and url to

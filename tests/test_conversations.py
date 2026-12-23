@@ -1,0 +1,500 @@
+"""Conversations in the service (switchboard.py): made, opened again, renamed and deleted by the workbench; what each one
+keeps to itself; and the requests, models, rewinds and file changes that belong to one."""
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from voiceclaude import access, config, engine_native, jobs, paths, projects, prompts, self_dev, session_store, switchboard
+from voiceclaude.line import CLOSED, IDLE, WORKING
+from voiceclaude.projects import Project
+from voiceclaude.switchboard import MANAGER, Switchboard
+
+KEY = "sk-test-0123456789abcdef0123456789abcd"
+
+
+def until(what, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end and not what():
+        time.sleep(0.01)
+    return what()
+
+
+class Scripted:
+    """An engine whose turns the test drives."""
+
+    def __init__(self, line, resume):
+        self.line, self.resume, self.sent, self.calls = line, resume, [], []
+        self.model, self.provider, self.turn_active = "deepseek-flash", line.provider, False
+
+    def start(self):
+        self.line.on_session("ready", {"session_id": self.resume or "s-" + self.line.id})
+
+    def send(self, text):
+        self.sent.append(text)
+        self.turn_active = True
+
+    def answers(self, text, status="ok"):
+        self.line.on_session("text", text)
+        self.turn_active = False
+        self.line.on_session("done", {"status": status, "message": text})
+
+    def interrupt(self):
+        self.calls.append("interrupt")
+
+    def restart(self, model=None, provider=None, fresh=False):
+        self.calls.append(("restart", model, provider, fresh))
+        self.model = model or self.model
+
+    def close(self):
+        self.calls.append("close")
+        self.turn_active = False
+
+    kill = close
+
+
+class Case(unittest.TestCase):
+    factory = staticmethod(Scripted)
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(t.cleanup)
+        self.tmp = Path(t.name)
+        for name in ("HOME_DIR", "MANAGER_DIR", "MANAGER_LOG_DIR", "SCRATCH_DIR", "JOBS_DIR", "LINES_DIR", "LINES_FILE", "USAGE_FILE",
+                     "PROJECTS_FILE", "AUTH_FILE"):
+            self.patch(mock.patch.object(paths, name, self.tmp / name.lower()))
+        self.patch(mock.patch.object(access, "check_reach", lambda pid, cfg=None: (True, "")))  # no network in tests
+        self.patch(mock.patch.object(switchboard, "config_save", lambda *a, **k: None))
+        access.save_auth({"deepseek_api_key": KEY, "kimi_api_key": KEY})
+        self.work = self.tmp / "work"
+        self.work.mkdir()
+        self.events: list[tuple[str, dict]] = []
+        self.sb = self.service()
+
+    def patch(self, p):
+        p.start()
+        self.addCleanup(p.stop)
+
+    def service(self) -> Switchboard:
+        cfg = config.Config()
+        cfg.provider, cfg.working_directory = "deepseek", str(self.work)
+        j = jobs.Jobs(self.tmp / "jobs", self.tmp / "jobs.json", lambda j: None, poll_seconds=0.5)
+        self.addCleanup(j.close)
+        sb = Switchboard(cfg, jobs=j, emit=lambda k, d: self.events.append((k, d)), forward=lambda p, d: {"ok": True},
+                         session_factory=self.factory, scan_projects=lambda: [Project(key=projects.norm_key(str(self.work)), name="Work",
+                                                                                     display_name="Work", cwd=str(self.work), session_id="")],
+                         detect_access=lambda cmd: access.AccessStatus(True, "deepseek_key", "测试", provider="deepseek"), ask_timeout=5)
+        sb.start()
+        return sb
+
+    def of(self, kind):
+        return [d for k, d in list(self.events) if k == kind]
+
+    def answered(self, yes=True):
+        """Answers every request; the list of what was asked."""
+        asked = []
+
+        def emit(kind, data):
+            self.events.append((kind, data))
+            if kind == "ask":
+                asked.append(data)
+                threading.Thread(target=self.sb.answer, args=(data["request"], yes), daemon=True).start()
+        self.sb.emit = emit
+        return asked
+
+
+class ConversationTests(Case):
+    def test_made_opened_again_renamed_and_deleted(self):
+        a = self.sb.create_chat(title="  写\n论文 ", cwd=str(self.work))
+        self.assertEqual((a["ok"], a["chat"]["title"], self.sb.active_id), (True, "写 论文", a["line"]))
+        self.sb.say(a["line"], "列个提纲")
+        self.sb.lines[a["line"]].session.answers("好的。")
+        b = self.sb.create_chat()
+        self.assertEqual((b["chat"]["title"], Path(b["chat"]["cwd"]), self.sb.active_id), ("新对话", self.work, b["line"]))
+        self.assertEqual({c["line"] for c in self.sb.list_chats()["chats"]}, {a["line"], b["line"]})  # the manager is not one
+        back = self.sb.select_chat(a["line"])
+        self.assertEqual([(t["user"], t["assistant"], t["status"]) for t in back["turns"]], [("列个提纲", "好的。", "ok")])
+        self.assertEqual(self.sb.active_id, a["line"])
+        self.assertTrue(self.sb.rename_chat(a["line"], "论文终稿")["ok"])
+        self.assertEqual((self.sb.lines[a["line"]].name, self.sb.chat_history(a["line"])["chat"]["title"]), ("论文终稿", "论文终稿"))
+        self.assertFalse(self.sb.rename_chat(a["line"], "  ")["ok"])
+        self.assertTrue(self.sb.delete_chat(a["line"])["ok"])
+        self.assertEqual([c["line"] for c in self.sb.list_chats()["chats"]], [b["line"]])
+        self.assertEqual(self.sb.active_id, b["line"])  # you are in the next one
+
+    def test_its_name_is_its_first_sentence_until_you_give_one(self):
+        a = self.sb.create_chat()["line"]
+        self.sb.say(a, "帮我写一个待办清单")
+        self.assertEqual(self.sb.list_chats()["chats"][0]["title"], "帮我写一个待办清单")
+        self.sb.rename_chat(a, "清单")
+        self.sb.lines[a].session.answers("好。")
+        self.sb.say(a, "再加一条")
+        self.assertEqual(self.sb.list_chats()["chats"][0]["title"], "清单")
+
+    def test_a_deleted_one_does_not_come_back(self):
+        a = self.sb.create_chat()["line"]
+        self.sb.create_chat()
+        self.sb.say(a, "你好")
+        session = self.sb.lines[a].session
+        r = self.sb.delete_chat(a)
+        self.assertEqual((r["ok"], r["busy"]), (False, True))  # it is answering
+        self.assertTrue(self.sb.delete_chat(a, force=True)["ok"])
+        self.assertIn("close", session.calls)
+        session.line.on_session("text", "还在说")  # what it still says is written nowhere
+        session.line.on_session("done", {"status": "ok", "message": "还在说"})
+        n = len(self.sb.lines)
+        for r in (self.sb.select_chat(a), self.sb.rename_chat(a, "x"), self.sb.chat_history(a), self.sb.select_chat("nope"), self.sb.select_chat("")):
+            self.assertFalse(r["ok"], r)
+        self.assertEqual((len(self.sb.lines), session_store.session_file(a).exists()), (n, False))
+        self.assertFalse(self.sb.delete_chat(MANAGER)["ok"])
+
+    def test_a_deleted_one_ends_its_request(self):
+        a = self.sb.create_chat()["line"]
+        self.sb.say(a, "打开记事本")
+        out = []
+        threading.Thread(target=lambda: out.append(self.sb.gate(a, "open_app", "打开记事本？")), daemon=True).start()
+        self.assertTrue(until(lambda: self.of("ask")))
+        self.assertTrue(self.sb.delete_chat(a, force=True)["ok"])
+        self.assertTrue(until(lambda: out))
+        self.assertFalse(out[0][0])
+        self.assertEqual([d["request"] for d in self.of("ask_closed")], [self.of("ask")[0]["request"]])
+
+    def test_a_request_is_closed_when_time_runs_out_not_when_it_is_answered(self):
+        a = self.sb.create_chat()["line"]
+        self.sb.ask_timeout = 0.2
+        self.assertFalse(self.sb.gate(a, "open_app", "打开？")[0])
+        self.assertEqual(len(self.of("ask_closed")), 1)
+        self.sb.ask_timeout = 5
+        self.answered(yes=False)
+        self.assertFalse(self.sb.gate(a, "open_app", "打开？")[0])
+        self.answered(yes=True)
+        self.assertTrue(self.sb.gate(a, "open_app", "打开？")[0])
+        self.assertEqual(len(self.of("ask_closed")), 1)
+
+    def test_closed_ones_are_there_and_go_on_where_they_were(self):
+        """The service was restarted: everything is in the list, readable without opening, and continues."""
+        self.patch(mock.patch.object(Switchboard, "_engine_for", return_value="claude"))  # what a line on a fake says it is
+        a = self.sb.create_chat(title="甲")["line"]
+        self.sb.say(a, "你好")
+        self.sb.lines[a].session.answers("你好呀。")
+        b = self.sb.create_chat(title="乙")["line"]
+        self.sb._save_lines()
+        self.sb.shutdown()
+        self.sb = self.service()
+        self.assertEqual({c["title"] for c in self.sb.list_chats()["chats"]}, {"甲", "乙"})
+        h = self.sb.chat_history(a)
+        self.assertEqual((h["ok"], h["turns"][0]["assistant"], a in self.sb.lines), (True, "你好呀。", False))
+        self.assertTrue(self.sb.select_chat(a)["ok"])
+        self.assertEqual(self.sb.lines[a].session.resume, "s-" + a)  # the engine's own conversation
+        self.sb._close_line(self.sb.lines[a], "测试")
+        self.assertEqual(self.sb.lines.get(a) is None or self.sb.lines[a].state == CLOSED, True)
+        self.assertTrue(self.sb.select_chat(a)["ok"])
+        self.assertEqual((self.sb.lines[a].state, len(self.sb.select_chat(b)["turns"])), (IDLE, 0))
+
+    def test_several_in_one_folder_do_not_touch_the_projects_own_record(self):
+        self.sb.switch_to_project("Work")
+        project = self.sb.active_id
+        self.sb.say(project, "项目里的话")
+        self.sb.lines[project].session.answers("好。")
+        self.sb._save_lines()
+        a = self.sb.create_chat(cwd=str(self.work))["line"]
+        self.sb.say(a, "对话里的话")
+        self.sb.lines[a].session.answers("好。")
+        self.sb._save_lines()
+        self.assertEqual(json.loads(paths.LINES_FILE.read_text("utf-8"))[projects.norm_key(str(self.work))]["session_id"], "s-" + project)
+        self.assertEqual(session_store.SessionStore(a).data["session"]["id"], "s-" + a)
+        self.assertEqual([t["user"] for t in self.sb.chat_history(project)["turns"]], ["项目里的话"])
+
+    def test_what_a_running_turn_has_said_so_far(self):
+        a = self.sb.create_chat()["line"]
+        self.sb.say(a, "讲个故事")
+        s = self.sb.lines[a].session
+        s.line.on_session("text", "从前，")
+        s.line.on_session("text", "有个人")
+        h = self.sb.chat_history(a)
+        self.assertEqual((h["reply"], h["turns"][-1]["status"], h["turns"][-1]["assistant"]), ("从前，有个人", "running", ""))
+        self.assertEqual([(d["at"], d["turn"]) for d in self.of("text")], [(0, h["turns"][-1]["id"]), (3, h["turns"][-1]["id"])])
+        s.answers("。")
+        h = self.sb.chat_history(a)
+        self.assertEqual((h["reply"], h["turns"][-1]["assistant"]), ("", "从前，有个人。"))
+
+    def test_a_folder_of_its_own(self):
+        there = self.tmp / "别处"
+        there.mkdir()
+        a = self.sb.create_chat(cwd=str(there), provider="kimi")
+        self.assertEqual((self.sb.lines[a["line"]].cwd, a["chat"]["provider"]), (str(there), "kimi"))
+        self.assertEqual(self.sb.create_chat(provider="nobody")["chat"]["provider"], "deepseek")
+
+    def test_one_that_cannot_start_leaves_nothing_behind(self):
+        with mock.patch.object(Scripted, "start", side_effect=RuntimeError("没有接入")):
+            r = self.sb.create_chat()
+        self.assertEqual((r["ok"], "没有接入" in r["message"]), (False, True))
+        self.assertEqual(self.sb.list_chats()["chats"], [])
+
+    def test_more_than_the_limit_closes_the_oldest_not_a_busy_one(self):
+        self.sb.max_lines = 2
+        a = self.sb.create_chat()["line"]
+        self.sb.say(a, "慢慢做")
+        b = self.sb.create_chat()["line"]
+        self.sb.lines[b].last_used = 1
+        c = self.sb.create_chat()["line"]
+        self.assertEqual(self.sb.lines[a].state, WORKING)
+        self.assertTrue(b not in self.sb.lines or self.sb.lines[b].state == CLOSED)
+        self.assertEqual({x["line"] for x in self.sb.list_chats()["chats"]}, {a, b, c})
+        self.assertTrue(self.sb.select_chat(b)["ok"])
+
+
+    def test_one_asked_for_in_words(self):
+        a = self.sb.create_chat()["line"]
+        r = self.sb.control_request(a, "new_chat", {"title": "周报", "folder": str(self.tmp / "没有")})
+        self.assertEqual((r["ok"], self.sb.active_id), (False, a))
+        r = self.sb.control_request(a, "new_chat", {"title": "周报", "folder": str(self.work)})
+        self.assertTrue(r["ok"])
+        self.assertEqual((self.sb.lines[self.sb.active_id].name, self.sb.active_id == a), ("周报", False))
+
+
+class AnswerStyleTests(Case):
+    """Answers are written for the page while nothing is read out, and to be listened to otherwise."""
+
+    def setUp(self):
+        super().setUp()
+        self.line = self.sb.lines[self.sb.create_chat()["line"]]
+        self.line.session.system_prompt = "x"
+
+    def test_a_line_that_is_open_hears_of_it_once(self):
+        self.assertIn("会被朗读出来", self.sb._line_prompt(self.line))
+        for on in (True, False, True):
+            self.sb.set_answer_style(on)
+        self.assertIn("不朗读", self.line.session.system_prompt)
+        self.assertNotIn("会被朗读出来", self.line.session.system_prompt)
+        self.assertIn("record", self.line.session.system_prompt)  # everything else is as before
+        self.assertEqual(self.line.pending_note, prompts.STYLE_NOTES[True])
+        self.sb.set_answer_style(True)
+        self.sb.say(self.line.id, "你好")
+        self.assertEqual(self.line.session.sent, [prompts.STYLE_NOTES[True] + "\n你好"])
+        self.assertEqual(self.line.store.turns[-1]["user"], "你好")  # the note is not what you said
+
+    def test_what_else_the_model_has_to_hear_stays(self):
+        self.line.pending_note = "（说明：两个文件改回去了）"
+        self.sb.set_answer_style(True)
+        self.sb.set_answer_style(False)
+        self.assertEqual(self.line.pending_note, "（说明：两个文件改回去了）\n" + prompts.STYLE_NOTES[False])
+
+    def test_one_that_reads_its_prompt_every_turn_needs_no_note(self):
+        self.line.engine = "native"
+        self.sb.set_answer_style(True)
+        self.assertEqual((self.line.pending_note, "不朗读" in self.line.session.system_prompt), ("", True))
+
+    def test_new_ones_start_with_it(self):
+        self.sb.set_answer_style(True)
+        line = self.sb.lines[self.sb.create_chat()["line"]]
+        self.assertEqual(line.pending_note, "")
+        self.assertIn("Markdown 排版", self.sb._line_prompt(line))
+
+
+class ModelTests(Case):
+    def test_only_the_vendors_own_models(self):
+        a = self.sb.create_chat()["line"]
+        s = self.sb.lines[a].session
+        self.assertFalse(self.sb.choose_model(a, "gpt-6")["ok"])
+        self.assertFalse(self.sb.choose_model("nope", "deepseek-v4-pro")["ok"])
+        self.assertTrue(self.sb.choose_model(a, "deepseek-flash")["ok"])
+        self.assertEqual(s.calls, [])  # it is on that one already
+        self.assertTrue(self.sb.choose_model(a, "deepseek-v4-pro")["ok"])
+        self.assertEqual(s.model, "deepseek-v4-pro")
+
+    def test_after_the_turn_when_it_is_answering(self):
+        a = self.sb.create_chat()["line"]
+        s = self.sb.lines[a].session
+        self.sb.say(a, "你好")
+        self.assertTrue(self.sb.choose_model(a, "deepseek-v4-pro")["ok"])
+        self.assertEqual(s.model, "deepseek-flash")
+        s.answers("好。")
+        self.assertTrue(until(lambda: s.model == "deepseek-v4-pro"))
+
+
+class PermissionTests(Case):
+    def test_the_users_click_is_the_yes(self):
+        asked = self.answered(yes=False)
+        self.assertTrue(self.sb._set_permission("", "click", "allow", chosen=True)["ok"])
+        self.assertEqual((self.sb.cfg.permissions["click"], asked), ("allow", []))
+        self.assertFalse(self.sb._set_permission("", "scroll", "allow")["ok"])  # a model's wish is asked about
+        self.assertEqual((self.sb.cfg.permissions["scroll"], len(asked)), ("ask", 1))
+
+    def test_desktop_steps_only_for_the_line_in_front_and_never_what_is_forbidden(self):
+        a = self.sb.create_chat()["line"]
+        b = self.sb.create_chat()["line"]
+        self.assertFalse(self.sb.desktop_check(a, ["click"])[0])
+        self.assertTrue(self.sb.desktop_check(b, ["click", "type"])[0])
+        self.sb.cfg.permissions["type"] = "deny"
+        ok, why = self.sb.desktop_check(b, ["click", "type"])
+        self.assertEqual((ok, "输入文字" in why, "点击" in why), (False, True, False))
+
+    def test_which_search(self):
+        self.assertFalse(self.sb.set_search_provider("google")["ok"])
+        self.assertFalse(self.sb.set_search_provider("bocha")["ok"])  # no key
+        self.assertTrue(self.sb.set_search_provider("baidu")["ok"])
+        self.assertEqual(self.sb.cfg.search["provider"], "baidu")
+        access.set_search_api_key("sk-bocha-0123456789abcdef")
+        self.assertTrue(self.sb.set_search_provider("bocha")["ok"])
+
+
+class SelfDevTests(Case):
+    READY = {"ok": True, "files": ["voiceclaude/app.py", "voiceclaude/risk.py"], "sensitive": ["voiceclaude/risk.py"], "fingerprint": "f1"}
+
+    def setUp(self):
+        super().setUp()
+        self.line = self.sb.create_chat()["line"]
+        self.restarted = threading.Event()
+        self.sb.restart_hook = self.restarted.set
+
+    def go(self, path, **data):
+        return self.sb.control_request(self.line, path, data)
+
+    def test_nothing_is_asked_about_a_change_that_would_be_refused(self):
+        asked = self.answered()
+        with mock.patch.object(self_dev, "ready", return_value={"ok": False, "message": "还没验证"}), mock.patch.object(self_dev, "apply") as apply:
+            self.assertFalse(self.go("self_dev_apply")["ok"])
+        self.assertEqual((asked, apply.called), ([], False))
+
+    def test_a_no_changes_nothing(self):
+        self.answered(yes=False)
+        with mock.patch.object(self_dev, "ready", return_value=self.READY), mock.patch.object(self_dev, "diff", return_value={"message": "…"}), \
+                mock.patch.object(self_dev, "apply") as apply:
+            self.assertFalse(self.go("self_dev_apply")["ok"])
+        self.assertFalse(apply.called or self.restarted.is_set())
+
+    def test_a_yes_covers_only_what_was_shown_and_then_it_restarts(self):
+        asked = self.answered()
+        self.sb.cfg.transparent = True  # asked all the same
+        with mock.patch.object(self_dev, "ready", return_value=self.READY), mock.patch.object(self_dev, "diff", return_value={"message": "+x"}), \
+                mock.patch.object(self_dev, "apply", return_value={"ok": True, "message": "", "restarting": True}) as apply:
+            self.assertTrue(self.go("self_dev_apply", commit_message="修字")["ok"])
+        self.assertEqual((apply.call_args.kwargs["expect"], apply.call_args.kwargs["launch_watchdog"]), ("f1", True))
+        self.assertIn("risk.py 管着权限", asked[0]["question"])
+        self.assertEqual(asked[0]["detail"], "+x")
+        self.assertTrue(self.restarted.wait(3))
+
+    def test_going_back(self):
+        asked = self.answered()
+        with mock.patch.object(self_dev, "can_rollback", return_value={"ok": False, "message": "没有可以撤的"}):
+            self.assertFalse(self.go("self_dev_rollback")["ok"])
+        self.assertEqual(asked, [])
+        with mock.patch.object(self_dev, "can_rollback", return_value={"ok": True, "goal": "修字"}), \
+                mock.patch.object(self_dev, "rollback", return_value={"ok": True, "message": "", "restarting": True}):
+            self.assertTrue(self.go("self_dev_rollback")["ok"])
+        self.assertIn("修字", asked[0]["question"])
+        self.assertTrue(self.restarted.wait(3))
+
+
+class NativeTests(Case):
+    """With the real DeepSeek engine; only the vendor is scripted."""
+
+    def setUp(self):
+        self.script, self.payloads = [], []
+        self.patch(mock.patch.object(engine_native, "_stream_openai_compat", self.llm))
+        self.factory = lambda line, resume: Scripted(line, resume) if line.kind == MANAGER else self.sb._claude_session(line, resume)
+        super().setUp()
+        self.line = self.sb.create_chat()["line"]
+
+    def llm(self, url, key, payload, on_delta, stop):
+        self.payloads.append(json.loads(json.dumps(payload)))
+        step = self.script.pop(0)
+        if isinstance(step, str):
+            on_delta(step)
+            step = {"content": step, "tool_calls": [], "finish": "stop"}
+        return {"usage": {"input": 5, "output": 2, "cache_read": 0, "cache_write": 0}, **step}
+
+    def write(self, name, content):
+        return {"content": "", "finish": "tool_calls", "tool_calls": [{"id": f"c-{name}-{len(self.payloads)}", "type": "function", "function": {
+            "name": "write_file", "arguments": json.dumps({"path": name, "content": content})}}]}
+
+    def turn(self, text, *script, line=""):
+        self.script += script
+        n = len(self.of("done"))
+        self.assertTrue(self.sb.say(line or self.line, text)["ok"])
+        self.assertTrue(until(lambda: len(self.of("done")) > n, 15), "the turn did not end")
+        self.assertTrue(until(lambda: self.sb.lines[line or self.line].state != WORKING))
+        return self.sb.chat_history(line or self.line)["turns"][-1]
+
+    def test_back_to_an_earlier_sentence_with_its_files(self):
+        asked = self.answered()
+        old = self.work / "a.txt"
+        old.write_text("原来的", "utf-8")
+        self.turn("第一句", "一。")
+        t2 = self.turn("改文件", self.write("a.txt", "新的"), self.write("b.txt", "多出来的"), "好了。")
+        self.turn("第三句", "三。")
+        self.assertEqual((old.read_text("utf-8"), len(t2["diffs"])), ("新的", 2))
+        n = len(asked)
+        r = self.sb.rewind(self.line, turn=t2["id"])
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((r["text"], r["files_restored"] >= 1, len(asked)), ("改文件", True, n + 1))
+        self.assertEqual((old.read_text("utf-8"), (self.work / "b.txt").exists()), ("原来的", False))
+        self.assertEqual([t["user"] for t in self.sb.chat_history(self.line)["turns"]], ["第一句"])
+        self.assertEqual(self.of("rewound")[-1]["turn"], t2["id"])
+        self.turn("重新说", "好。")
+        self.assertEqual([m["content"].split("\n")[-1] for m in self.payloads[-1]["messages"] if m["role"] == "user"], ["第一句", "重新说"])
+
+    def test_a_no_keeps_the_files_and_still_goes_back(self):
+        self.answered()
+        t = self.turn("建文件", self.write("b.txt", "x"), "好了。")
+        self.answered(yes=False)
+        r = self.sb.rewind(self.line, turn=t["id"])
+        self.assertEqual((r["ok"], r["files_restored"], (self.work / "b.txt").exists()), (True, 0, True))
+        self.assertIn("保持现在的样子", r["message"])
+        self.assertEqual(self.sb.chat_history(self.line)["turns"], [])
+
+    def test_what_you_changed_since_is_not_touched(self):
+        self.answered()
+        t = self.turn("建文件", self.write("b.txt", "x"), "好了。")
+        (self.work / "b.txt").write_text("我自己改的", "utf-8")
+        r = self.sb.control_request(self.line, "rollback_diffs", {"turn_id": t["id"]})
+        self.assertFalse(r["ok"])
+        r = self.sb.rewind(self.line, turn=t["id"])
+        self.assertTrue(r["ok"])
+        self.assertEqual((self.work / "b.txt").read_text("utf-8"), "我自己改的")
+
+    def test_files_back_the_conversation_stays(self):
+        self.answered()
+        f = self.work / "a.txt"
+        f.write_text("原来的", "utf-8")
+        t = self.turn("改", self.write("a.txt", "新的"), "好了。")
+        self.answered(yes=False)
+        self.assertFalse(self.sb.control_request(self.line, "rollback_diffs", {"turn_id": t["id"]})["ok"])
+        self.assertEqual(f.read_text("utf-8"), "新的")
+        asked = self.answered()
+        self.assertTrue(self.sb.control_request(self.line, "rollback_diffs", {"turn_id": t["id"]})["ok"])
+        self.assertEqual((f.read_text("utf-8"), len(asked)), ("原来的", 1))
+        turns = self.sb.chat_history(self.line)["turns"]
+        self.assertEqual((len(turns), turns[0]["rolled_back"]), (1, True))
+        self.assertFalse(self.sb.control_request(self.line, "rollback_diffs", {"turn_id": t["id"]})["ok"])  # done already
+
+    def test_another_model_goes_on_with_what_was_said(self):
+        self.turn("我叫小李", "记住了。")
+        self.assertTrue(self.sb.choose_model(self.line, "deepseek-v4-pro")["ok"])
+        self.turn("我叫什么", "小李。")
+        self.assertEqual(self.payloads[-1]["model"], "deepseek-v4-pro")
+        self.assertEqual([m["content"].split("\n")[-1] for m in self.payloads[-1]["messages"][1:]], ["我叫小李", "记住了。", "我叫什么"])
+        self.assertTrue(self.sb.switch_provider("kimi", line_id=self.line)["ok"])
+        self.assertTrue(until(lambda: self.sb.lines[self.line].provider == "kimi"))
+        self.turn("再说一遍", "小李。")
+        self.assertTrue(self.payloads[-1]["model"].startswith("kimi"))
+        self.assertEqual(len([m for m in self.payloads[-1]["messages"] if m["role"] == "user"]), 3)
+
+    def test_opened_after_a_restart_it_still_knows(self):
+        self.turn("我叫小李", "记住了。")
+        self.sb._save_lines()
+        self.sb.shutdown()
+        self.sb = self.service()
+        self.assertTrue(self.sb.select_chat(self.line)["ok"])
+        self.turn("我叫什么", "小李。")
+        self.assertEqual(len([m for m in self.payloads[-1]["messages"] if m["role"] == "user"]), 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

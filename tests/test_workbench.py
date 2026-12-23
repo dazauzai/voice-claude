@@ -1,155 +1,878 @@
-"""Tests for the Modern Desktop Workbench (direct chat CRUD, HTTP/SSE auth, approvals, and state sync)."""
+"""workbench.py and workbench_server.py: the page's requests and events against the real service (daemon, switchboard,
+client) with a scripted model, and once with the real DeepSeek engine behind it. No window, no sound."""
 from __future__ import annotations
 
+import http.client
 import json
+import re
+import socket
 import tempfile
 import threading
+import time
 import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
-from voiceclaude import config, session_store, switchboard, workbench
-from voiceclaude.jobs import Jobs
+from voiceclaude import access, config, daemon, engine_native, paths, testing, workbench, workbench_server
+from voiceclaude.switchboard import MANAGER
+
+KEY = "sk-test-0123456789abcdef0123456789abcd"
 
 
-class FakeSession:
-    def __init__(self, line, resume=""):
-        self.line = line
+def until(what, timeout=5.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        got = what()
+        if got:
+            return got
+        time.sleep(0.01)
+    return what()
+
+
+class Page:
+    """The page's side: the event stream, and requests."""
+
+    def __init__(self, port: int, token: str):
+        self.port, self.token, self.events = port, token, []
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+        conn.request("GET", f"/api/events?token={token}")
+        self.sock = conn.sock  # the response takes it over
+        self.res = conn.getresponse()
+        threading.Thread(target=self._read, daemon=True).start()
+
+    def _read(self):
+        name = ""
+        try:
+            while raw := self.res.readline():
+                line = raw.decode("utf-8").rstrip("\n")
+                if line.startswith("event: "):
+                    name = line[7:]
+                elif line.startswith("data: "):
+                    self.events.append((name, json.loads(line[6:])))
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    def of(self, kind: str) -> list[dict]:
+        return [d for k, d in list(self.events) if k == kind]
+
+    def kinds(self, *wanted: str) -> list[str]:
+        return [k for k, _ in list(self.events) if k in wanted]
+
+    def close(self):
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+
+    def raw(self, path: str, body=None, token: str | None = None, data: bytes | None = None):
+        """(status, headers, text)"""
+        if body is not None:
+            data = json.dumps(body).encode("utf-8")
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data,
+                                     headers={"X-VC-Token": self.token if token is None else token})
+        try:
+            with urllib.request.urlopen(req, timeout=20) as r:
+                return r.status, r.headers, r.read().decode("utf-8")
+        except urllib.error.HTTPError as e:
+            with e:
+                return e.code, e.headers, e.read().decode("utf-8")
+
+    def __call__(self, path: str, body=None) -> dict:
+        return json.loads(self.raw("/api/" + path, body)[2])
+
+
+class HttpTests(unittest.TestCase):
+    """The server alone."""
+
+    def setUp(self):
+        self.ctrl = SimpleNamespace(token="secret-token", bus=workbench_server.EventBus(), closing=False, routes=lambda: {
+            "GET /api/hi": lambda d: {"ok": True, "got": d}, "POST /api/hi": lambda d: {"ok": True, "got": d},
+            "POST /api/break": lambda d: 1 / 0, "POST /api/none": lambda d: None})
+        srv = workbench_server.make_http_server(self.ctrl)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(setattr, self.ctrl, "closing", True)
+        self.assertEqual(srv.server_address[0], "127.0.0.1")
+        self.page = Page(srv.server_address[1], "secret-token")
+        self.addCleanup(self.page.close)
+
+    def test_nothing_without_the_token(self):
+        for path, body in (("/", None), ("/index.html", None), ("/api/hi", None), ("/api/events", None), ("/api/hi", {"a": 1}), ("/api/nope", None)):
+            for token in ("", "wrong", "错的"):
+                code, _, text = self.page.raw(path + ("" if token != "错的" else "?token=%E9%94%99"), body, token="" if token == "错的" else token)
+                self.assertEqual(code, 403, path)
+                self.assertNotIn("secret-token", text)
+        self.assertEqual(self.page.raw("/api/hi")[0], 200)
+        self.assertEqual(json.loads(self.page.raw("/api/hi?token=secret-token&line=a%20b", token="")[2])["got"], {"line": "a b"})
+
+    def test_the_page_runs_only_its_own_script(self):
+        code, headers, html = self.page.raw("/?token=secret-token", token="")
+        self.assertEqual(code, 200)
+        self.assertIn('content="secret-token"', html)
+        policy = headers["Content-Security-Policy"]
+        self.assertIn("default-src 'none'", policy)
+        self.assertNotIn("unsafe-inline", re.search(r"script-src[^;]*", policy).group())
+        self.assertEqual(re.findall(r"<script(?![^>]*\bsrc=)", html), [])  # the policy would block it
+        self.assertEqual(re.findall(r"\son\w+=", html), [])
+        self.assertNotIn("http", html)  # nothing from the network: it opens offline
+        for name in ("app.js", "app.css"):
+            code, headers, text = self.page.raw("/" + name, token="")
+            self.assertEqual((code, headers["Cache-Control"]), (200, "no-store"))
+            self.assertGreater(len(text), 1000)
+            self.assertNotIn("secret-token", text)
+        self.assertEqual(self.page.raw("/../workbench.py")[0], 404)
+        self.assertEqual(self.page.raw("/index_before.html")[0], 404)
+
+    def test_requests_that_make_no_sense(self):
+        self.assertEqual(self.page.raw("/api/nope", {})[0], 404)
+        self.assertEqual(self.page.raw("/api/hi", data=b"not json")[0], 400)
+        self.assertEqual(self.page.raw("/api/hi", data=b"[1]")[0], 400)
+        code, _, text = self.page.raw("/api/break", {})
+        self.assertEqual((code, json.loads(text)["ok"]), (500, False))
+        self.assertEqual(self.page("none", {}), {"ok": True})
+        c = http.client.HTTPConnection("127.0.0.1", self.page.port, timeout=5)
+        c.putrequest("POST", "/api/hi")
+        c.putheader("Content-Length", str(workbench_server.MAX_BODY + 1))
+        c.endheaders()
+        self.assertEqual(c.getresponse().status, 413)
+        c.close()
+
+    def test_events_are_numbered_and_a_slow_page_starts_over(self):
+        self.assertTrue(until(lambda: self.page.of("hello")))
+        self.ctrl.bus.publish("a", {"x": "你好\n第二行"})
+        self.ctrl.bus.publish("b")
+        self.assertTrue(until(lambda: self.page.of("b")))
+        self.assertEqual((self.page.of("a")[0], self.page.of("b")[0]), ({"x": "你好\n第二行", "seq": 1}, {"seq": 2}))
+        bus = workbench_server.EventBus()
+        q = bus.subscribe()
+        with mock.patch.object(bus, "MAX_WAITING", 3):
+            for i in range(5):
+                bus.publish("t", {"i": i})
+        self.assertEqual([q.get_nowait()[0] for _ in range(q.qsize())], ["reload", "t"])
+        bus.unsubscribe(q)
+        self.assertEqual(bus.listeners, 0)
+
+
+class Scripted:
+    """A session whose turns the test drives."""
+
+    def __init__(self, line, resume):
+        self.line, self.resume, self.sent, self.calls = line, resume, [], []
         self.model = "deepseek-flash"
         self.turn_active = False
 
     def start(self):
-        self.line.on_session("ready", {"session_id": f"s-{self.line.id}"})
+        self.line.on_session("ready", {"session_id": "s-" + self.line.id})
 
     def send(self, text):
+        self.sent.append(text)
         self.turn_active = True
-        self.line.on_session("text", f"回复：{text}")
+
+    def says(self, text):
+        self.line.on_session("text", text)
+
+    def tool(self, _id, name, output=None, ok=True, **args):
+        self.line.on_session("tool", {"id": _id, "name": name, "input": args})
+        if output is not None:
+            self.line.on_session("tool_result", {"id": _id, "name": name, "input": args, "output": output, "ok": ok, "duration_ms": 5})
+
+    def done(self, status="ok"):
         self.turn_active = False
-        self.line.on_session("done", {"status": "ok", "message": f"回复：{text}"})
+        self.line.on_session("done", {"status": status, "message": self.line.reply})
 
     def interrupt(self):
-        self.turn_active = False
-
-    def close(self):
-        pass
-
-    def kill(self):
-        pass
+        self.calls.append("interrupt")
+        if self.turn_active:
+            self.done("interrupted")
 
     def restart(self, model=None, provider=None, fresh=False):
-        if model:
-            self.model = model
+        self.calls.append(("restart", model, provider))
+        self.model = model or self.model
+
+    def close(self):
+        self.calls.append("close")
+        self.turn_active = False
+
+    kill = close
 
 
-class WorkbenchChatCrudTests(unittest.TestCase):
+class Case(unittest.TestCase):
+    """The service, the controller and its HTTP server; self.page is one open page."""
+
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
-        mock.patch.object(session_store.paths, "HOME_DIR", self.tmp).start()
+        t = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(t.cleanup)
+        self.tmp = Path(t.name)
+        for name in ("HOME_DIR", "MANAGER_DIR", "MANAGER_LOG_DIR", "SCRATCH_DIR", "JOBS_DIR", "LINES_DIR", "LINES_FILE", "PROJECTS_FILE",
+                     "JOBS_FILE", "DAEMON_INFO", "DAEMON_LOG", "AUTH_FILE", "USAGE_FILE"):
+            self.patch(mock.patch.object(paths, name, self.tmp / name.lower()))
+        self.saved = []
+        for target in ("voiceclaude.switchboard.config_save", "voiceclaude.config.save"):
+            self.patch(mock.patch(target, lambda *a, **k: self.saved.append(a)))
+        self.patch(mock.patch.object(access, "check_reach", lambda pid, cfg=None: (True, "")))  # no network in tests
+        access.save_auth({"deepseek_api_key": KEY})
+        self.work = self.tmp / "work"
+        self.work.mkdir()
         self.cfg = config.Config()
-        self.cfg.working_directory = str(self.tmp)
-        self.cfg.provider = "deepseek"
-        self.jobs = Jobs(self.tmp / "jobs", self.tmp / "jobs.json", lambda j: None)
-        self.events = []
-        self.sb = switchboard.Switchboard(
-            self.cfg, jobs=self.jobs,
-            emit=lambda k, d: self.events.append((k, d)),
-            forward=lambda p, d: {"ok": True},
-            session_factory=lambda ln, resume: FakeSession(ln, resume),
-            scan_projects=lambda: [],
-        )
+        self.cfg.provider, self.cfg.working_directory = "deepseek", str(self.work)
+        self.sessions = {}
+        self.server, self.sb, _, _ = daemon.build(
+            self.cfg, session_factory=self.make_session, scan_projects=lambda: [], ask_timeout=20,
+            detect_access=lambda cmd: access.AccessStatus(True, "deepseek_key", "测试", provider="deepseek", model="deepseek-flash"))
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(lambda: self.assertTrue(self.server.finished.wait(15), "the service did not finish shutting down"))
+        self.addCleanup(self.server.shutdown)
+        self.sb.start()
+        self.patch(mock.patch.object(daemon, "read_info", lambda: {"port": self.server.port, "token": self.server.token, "pid": 1}))
+        self.ctrl = workbench.WorkbenchController(self.window_config())
+        srv = workbench_server.make_http_server(self.ctrl)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        self.addCleanup(self.ctrl.quit)
+        self.page = Page(srv.server_address[1], self.ctrl.token)
+        self.addCleanup(self.page.close)
+        self.assertTrue(until(lambda: self.ctrl.bus.listeners))
+        self.ctrl.start()
+        self.assertTrue(until(lambda: self.page.of("reload")), "the window did not get ready")
+        self.first = self.page("state")["active"]
 
-    def tearDown(self):
-        mock.patch.stopall()
+    def patch(self, p):
+        p.start()
+        self.addCleanup(p.stop)
 
-    def test_create_list_select_rename_delete_chats(self):
-        c1 = self.sb.create_chat(title="写论文", cwd=str(self.tmp), provider="deepseek")
-        self.assertTrue(c1["ok"])
-        lid1 = c1["line"]
-        self.assertEqual(self.sb.active_id, lid1)
+    def window_config(self):
+        cfg = config.Config()  # the window reads its own copy of config.toml
+        cfg.provider, cfg.working_directory = "deepseek", str(self.work)
+        return cfg
 
-        # Sending a message persists into unified SessionStore
-        self.sb.say(lid1, "帮我列个提纲")
-        c2 = self.sb.create_chat(title="修 Bug", cwd=str(self.tmp), provider="deepseek")
-        lid2 = c2["line"]
-        self.assertEqual(self.sb.active_id, lid2)
+    def make_session(self, line, resume):
+        s = self.sessions[line.id] = Scripted(line, resume)
+        return s
 
-        listed = self.sb.list_chats()
-        ids = [c["line"] for c in listed["chats"]]
-        self.assertIn(lid1, ids)
-        self.assertIn(lid2, ids)
+    def model(self, line="") -> Scripted:
+        return self.sessions[line or self.ctrl.client.active]
 
-        # Select back to c1 -> returns full persisted turn history
-        sel = self.sb.select_chat(lid1)
-        self.assertTrue(sel["ok"])
-        self.assertEqual(self.sb.active_id, lid1)
-        self.assertEqual(len(sel["turns"]), 1)
-        self.assertEqual(sel["turns"][0]["user"], "帮我列个提纲")
-        self.assertIn("回复：帮我列个提纲", sel["turns"][0]["assistant"])
+    def say(self, text, **more):
+        """Send, and wait for the model to have it."""
+        m = self.model()
+        n = len(m.sent)
+        r = self.page("send", {"text": text, "line": self.ctrl.client.active, **more})
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(until(lambda: len(m.sent) > n), "the message did not reach the model")
+        return m
 
-        # Rename & delete
-        self.assertTrue(self.sb.rename_chat(lid1, "论文终稿")["ok"])
-        self.assertEqual(self.sb.lines[lid1].name, "论文终稿")
-        self.assertTrue(self.sb.delete_chat(lid1)["ok"])
-        ids_after = [c["line"] for c in self.sb.list_chats()["chats"]]
-        self.assertNotIn(lid1, ids_after)
+    def voice(self, **want) -> dict:
+        """The latest voice snapshot, once it says this."""
+        self.assertTrue(until(lambda: all(self.ctrl.voice()[k] == v for k, v in want.items())), (want, self.ctrl.voice()))
+        self.assertTrue(until(lambda: (self.page.of("voice") or [{}])[-1].get("busy") == self.ctrl.voice()["busy"]))
+        return self.ctrl.voice()
+
+    def asks(self, question="打开记事本？", action="open_app", line="", **kw):
+        """A line's request; (its answer, once there is one)."""
+        out = []
+        t = threading.Thread(target=lambda: out.append(self.sb.gate(line or self.ctrl.client.active, action, question, "细节", **kw)), daemon=True)
+        t.start()
+        self.assertTrue(until(lambda: self.ctrl.card and self.ctrl.card["question"].endswith(question)), "the request did not come up")
+        return out
 
 
-class WorkbenchHttpTests(unittest.TestCase):
-    def setUp(self):
-        self.cfg = config.Config()
-        self.fake_client = mock.Mock()
-        self.fake_client.connected = True
-        self.fake_client.info = {"control_port": 0}
-        self.fake_client.list_chats.return_value = {"ok": True, "active": "chat-1", "chats": [{"line": "chat-1", "title": "测试", "provider": "deepseek", "active": True}]}
-        self.fake_client.select_chat.return_value = {"ok": True, "line": "chat-1", "chat": {"line": "chat-1", "title": "测试"}, "turns": []}
-        self.fake_client.create_chat.return_value = {"ok": True, "line": "chat-2", "chat": {"line": "chat-2", "title": "新对话"}, "turns": []}
-        self.fake_client.list_providers.return_value = {"ok": True, "default": "deepseek", "providers": []}
+class TalkTests(Case):
+    def test_it_opens_in_a_conversation(self):
+        st = self.page("state")
+        self.assertTrue(st["ready"])
+        self.assertNotEqual(st["active"], "manager")
+        self.assertEqual([c["line"] for c in st["chats"] if c["active"]], [st["active"]])
+        self.assertEqual((st["history"]["turns"], st["ask"], st["dialogs"], st["attachments"]), ([], None, [], []))
+        self.assertEqual((st["voice"]["busy"], st["voice"]["ready"], st["theme"]), (False, False, "auto"))
+        self.assertIn("deepseek", [p["id"] for p in st["providers"]["providers"]])
+        self.assertNotIn(KEY, json.dumps(st))
 
-        self.ctrl = workbench.WorkbenchController(self.cfg, client_factory=lambda cb: self.fake_client, enable_voice=False)
+    def test_a_turn_as_it_happens_and_as_it_is_kept(self):
+        m = self.say("你好")
+        self.voice(busy=True)
+        m.says("先看看。\n")
+        m.tool("c1", "read_file", "1\tx", path="a.txt")
+        m.says("看完了😀。")
+        running = self.page("history?line=" + self.first)["turns"][-1]
+        self.assertEqual((running["status"], running["assistant"]), ("running", "先看看。\n看完了😀。"))
+        m.says("好了。")
+        self.assertTrue(until(lambda: len(self.page.of("text")) == 3))
+        # a page that loaded the answer so far knows where the next piece goes (counted in characters, not UTF-16)
+        self.assertEqual([d["at"] for d in self.page.of("text")], [0, 5, 10])
+        self.assertEqual(len(running["assistant"]), 10)
+        m.done()
+        self.voice(busy=False)
+        self.assertEqual(self.page.kinds("turn_start", "text", "tool", "tool_result", "done"), ["turn_start", "text", "tool", "tool_result", "text", "text", "done"])
+        ids = {d["turn"] for k, d in self.page.events if k in ("turn_id", "text", "tool", "tool_result", "done")}
+        turn = self.page("state")["history"]["turns"][-1]
+        self.assertEqual(ids, {turn["id"]})
+        self.assertEqual((turn["user"], turn["status"], turn["tools"][0]["at"], turn["tools"][0]["output"]), ("你好", "ok", 5, "1\tx"))
+        self.assertEqual({d["line"] for k, d in self.page.events if k in ("turn_start", "text", "done")}, {self.first})
+
+    def test_said_while_it_works_waits_and_can_be_taken_back(self):
+        m = self.say("第一句")
+        for t in ("第二句", "第三句", "第四句"):
+            self.assertTrue(self.page("send", {"text": t, "line": self.first})["ok"])
+        self.assertEqual(self.ctrl.voice()["queue"], ["第二句", "第三句", "第四句"])
+        self.assertEqual(self.page("queue/drop", {"text": "第三句"}), {"ok": True, "text": "第三句"})
+        self.assertFalse(self.page("queue/drop", {"text": "第三句"})["ok"])
+        self.assertEqual(m.sent, ["第一句"])
+        m.says("好。")
+        m.done()
+        self.assertTrue(until(lambda: len(m.sent) == 2))
+        self.assertEqual(m.sent[1], "第二句\n第四句")
+        self.assertEqual(self.page.of("turn_start")[-1]["parts"], ["第二句", "第四句"])
+
+    def test_stop(self):
+        m = self.say("写一篇长的")
+        m.says("从前")
+        self.page("send", {"text": "还有", "line": self.first})
+        self.assertTrue(self.page("stop", {})["ok"])
+        self.voice(busy=False, queue=[])
+        self.assertEqual((m.calls, m.sent), (["interrupt"], ["写一篇长的"]))
+        self.assertEqual(self.page("state")["history"]["turns"][-1]["status"], "interrupted")
+        self.say("换一个")  # and the next one goes out at once
+        self.voice(busy=True)
+
+    def test_an_order_is_not_a_message(self):
+        self.page("send", {"text": "打开设置", "line": self.first})
+        self.page("send", {"text": "取消排队", "line": self.first})
+        self.assertTrue(until(lambda: self.page.of("order")))
+        self.assertEqual(self.page.of("order")[-1]["text"], "取消排队")
+        self.assertNotIn("取消排队", self.model().sent)
+
+    def test_files_go_with_the_message_and_show_as_names(self):
+        f = self.work / "图.png"
+        f.write_bytes(b"\x89PNG")
+        self.assertTrue(self.ctrl.attach_paths([str(f)])["ok"])
+        self.assertTrue(until(lambda: self.page.of("attachments")))
+        self.assertEqual(self.page("state")["attachments"], [{"path": str(f), "name": "图.png"}])
+        self.assertFalse(self.ctrl.attach_paths([str(self.work)])["ok"])  # a folder
+        m = self.say("看这个")
+        self.assertIn(str(f), m.sent[0])
+        self.assertEqual((self.page.of("turn_start")[0]["parts"], self.page.of("turn_start")[0]["files"]), (["看这个"], ["图.png"]))
+        t = self.page("state")["history"]["turns"][-1]
+        self.assertEqual((t["user"], t["files"]), ("看这个", ["图.png"]))
+        self.assertTrue(until(lambda: self.page("state")["attachments"] == []))
+
+    def test_a_message_that_did_not_go_out(self):
+        with mock.patch.object(self.ctrl.client, "say", return_value={"ok": False, "message": "没有余额"}):
+            self.assertTrue(self.page("send", {"text": "你好", "line": self.first})["ok"])
+            self.assertTrue(until(lambda: self.page.of("turn_failed")))
+        d = self.page.of("turn_failed")[0]
+        self.assertEqual((d["line"], d["text"]), (self.first, "你好"))
+        self.assertIn("没有余额", d["message"])
+        self.voice(busy=False)
+
+    def test_nothing_is_lost_while_it_cannot_be_sent(self):
+        self.ctrl.ready = False
+        self.assertEqual(self.page("send", {"text": "你好", "line": self.first})["ok"], False)
         self.ctrl.ready = True
-        self.ctrl.active_line = "chat-1"
-        self.srv = workbench.make_http_server(self.ctrl)
-        self.port = self.srv.server_address[1]
-        threading.Thread(target=self.srv.serve_forever, daemon=True).start()
+        self.ctrl.daemon_gone = "关了"
+        r = self.page("send", {"text": "你好", "line": self.first})
+        self.assertEqual((r["ok"], "关了" in r["message"]), (False, True))
+        self.ctrl.daemon_gone = ""
+        self.assertFalse(self.page("send", {"text": "  ", "line": self.first})["ok"])
+        self.assertEqual(self.model().sent, [])
 
-    def tearDown(self):
-        self.ctrl._closing = True
-        self.srv.shutdown()
-        self.srv.server_close()
+    def test_going_back_to_before_a_sentence(self):
+        m = self.say("第一句")
+        m.says("好。")
+        m.done()
+        self.voice(busy=False)
+        turn = self.page("state")["history"]["turns"][-1]["id"]
+        with mock.patch.object(self.ctrl.client, "rewind", return_value={"ok": True, "message": "撤回了", "text": "第一句"}) as rewind:
+            self.assertTrue(self.page("rewind", {"line": self.first, "turn": turn, "text": "第一句"})["ok"])
+            self.assertTrue(until(lambda: self.page.of("draft")))
+        self.assertEqual(rewind.call_args.kwargs, {"line": self.first, "turn": turn})
+        self.assertEqual(self.page.of("draft")[0]["text"], "第一句")
+        self.assertEqual(self.page.of("reload")[-1]["line"], self.first)
+        self.assertFalse(self.page("rewind", {"line": self.first})["ok"])  # not known yet
 
-    def _req(self, path: str, body=None, token=None):
-        tok = self.ctrl.token if token is None else token
-        data = json.dumps(body).encode("utf-8") if body is not None else None
-        headers = {"X-VC-Token": tok}
-        if data is not None:
-            headers["Content-Type"] = "application/json"
-        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", data=data, headers=headers,
-                                     method="POST" if body is not None else "GET")
-        with urllib.request.urlopen(req, timeout=5) as r:
-            return r.status, r.read().decode("utf-8")
 
-    def test_auth_and_endpoints(self):
-        with self.assertRaises(urllib.error.HTTPError) as ctx:
-            self._req("/api/state", token="wrong")
-        self.assertEqual(ctx.exception.code, 403)
+class RequestTests(Case):
+    def test_answered_with_a_click(self):
+        self.say("打开记事本")
+        got = self.asks()
+        card = self.page.of("ask")[0]
+        self.assertEqual((card["question"], card["detail"], card["kind"], card["line"]), ("打开记事本？", "细节", "approve", self.first))
+        self.assertEqual(self.page("state")["ask"]["id"], card["id"])  # a page opened now shows it too
+        self.assertFalse(self.page("answer", {"id": "other", "yes": True})["ok"])
+        self.assertTrue(self.page("answer", {"id": card["id"], "yes": True})["ok"])
+        self.assertTrue(until(lambda: got))
+        self.assertTrue(got[0][0])
+        self.assertTrue(until(lambda: self.page.of("ask_over")))
+        self.assertEqual((self.page.of("ask_over")[0]["id"], self.page("state")["ask"]), (card["id"], None))
+        self.assertFalse(self.page("answer", {"id": card["id"], "yes": True})["ok"])
+        got = self.asks("再打开一个？")
+        self.page("answer", {"id": self.ctrl.card["id"], "yes": False})
+        self.assertTrue(until(lambda: got))
+        self.assertFalse(got[0][0])
 
-        code, html = self._req(f"/?token={self.ctrl.token}")
-        self.assertEqual(code, 200)
-        self.assertIn(self.ctrl.token, html)
-        self.assertIn("新建对话", html)
+    def test_answered_in_the_text_box(self):
+        self.say("打开记事本")
+        got = self.asks()
+        self.assertTrue(self.page("send", {"text": "可以", "line": self.first, "answering": self.ctrl.card["id"]})["ok"])
+        self.assertTrue(until(lambda: got))
+        self.assertTrue(got[0][0])
 
-        code, raw = self._req("/api/state")
-        st = json.loads(raw)
-        self.assertEqual((code, st["ok"], st["active"]), (200, True, "chat-1"))
+    def test_what_you_were_already_typing_is_no_answer(self):
+        m = self.say("打开记事本")
+        got = self.asks()
+        self.page("send", {"text": "可以", "line": self.first, "answering": ""})  # begun before the request came up
+        self.page("send", {"text": "顺便看看天气", "line": self.first, "answering": self.ctrl.card["id"]})  # no yes or no
+        time.sleep(0.2)
+        self.assertEqual(got, [])
+        self.assertEqual(self.ctrl.voice()["queue"], ["可以", "顺便看看天气"])
+        self.page("answer", {"id": self.ctrl.card["id"], "yes": False})
+        self.assertTrue(until(lambda: got))
+        self.assertEqual(m.sent, ["打开记事本"])  # still in the turn
 
-        code, raw = self._req("/api/chats/new", {"title": "新任务"})
-        self.assertEqual(json.loads(raw)["line"], "chat-2")
-        self.assertEqual(self.ctrl.active_line, "chat-2")
+    def test_a_question_wants_words(self):
+        self.say("起个名字")
+        out = []
+        threading.Thread(target=lambda: out.append(self.sb.ask_frontend(self.first, "", "叫什么？", kind="question")), daemon=True).start()
+        self.assertTrue(until(lambda: self.ctrl.card))
+        self.assertFalse(self.page("answer", {"id": self.ctrl.card["id"], "yes": True, "text": " "})["ok"])
+        self.assertTrue(self.page("answer", {"id": self.ctrl.card["id"], "yes": True, "text": "待办.md"})["ok"])
+        self.assertTrue(until(lambda: out))
+        self.assertEqual(out, ["待办.md"])
 
-        code, raw = self._req("/api/voice/tts", {})
-        self.assertFalse(json.loads(raw)["tts"])
+    def test_a_request_nobody_waits_for_any_more_goes_away(self):
+        """Its conversation was deleted: the card goes, and the next request is asked, not refused behind your back."""
+        self.say("打开记事本")
+        old = self.first
+        got = self.asks()
+        self.assertTrue(self.page("chats/delete", {"line": old}).get("busy"))
+        self.assertTrue(self.page("chats/delete", {"line": old, "force": True})["ok"])
+        self.assertTrue(until(lambda: got))
+        self.assertFalse(got[0][0])
+        self.assertTrue(until(lambda: self.page("state")["ask"] is None))
+        self.assertTrue(until(lambda: self.page.of("ask_over")))
+        self.voice(busy=False, state="idle")
+        self.assertNotIn(self.ctrl.client.active, ("", "manager", old))  # there is always a conversation
+        self.say("新的一件事")
+        got = self.asks("再问一次？")
+        self.page("answer", {"id": self.ctrl.card["id"], "yes": True})
+        self.assertTrue(until(lambda: got))
+        self.assertTrue(got[0][0])
+
+    def test_two_requests_one_after_the_other(self):
+        self.say("做两件事")
+        first = self.asks("第一件？")
+        second = []
+        threading.Thread(target=lambda: second.append(self.sb.gate(self.first, "open_app", "第二件？")), daemon=True).start()
+        self.page("answer", {"id": self.ctrl.card["id"], "yes": False})
+        self.assertTrue(until(lambda: self.ctrl.card and self.ctrl.card["question"] == "第二件？"))
+        self.page("answer", {"id": self.ctrl.card["id"], "yes": True})
+        self.assertTrue(until(lambda: second))
+        self.assertEqual((first[0][0], second[0][0]), (False, True))
+
+
+class ConversationTests(Case):
+    def test_a_new_one_reuses_the_empty_one(self):
+        self.assertEqual(self.page("chats/new", {})["line"], self.first)
+        self.say("你好").done()
+        r = self.page("chats/new", {})
+        self.assertNotEqual(r["line"], self.first)
+        self.assertEqual((r["history"]["turns"], self.ctrl.client.active), ([], r["line"]))
+        there = self.tmp / "别处"
+        there.mkdir()
+        r = self.page("chats/new", {"cwd": str(there)})
+        self.assertEqual(Path(r["history"]["chat"]["cwd"]), there)
+        self.assertEqual(len(self.page("state")["chats"]), 3)
+
+    def test_leaving_one_that_is_working(self):
+        """It goes on in the background; the other one takes what you say at once; back in the first, the rest waits."""
+        a = self.say("慢慢来")
+        a.says("开始")
+        self.page("send", {"text": "做完再做这个", "line": self.first})
+        other = self.page("chats/new", {})["line"]
+        self.voice(busy=False, queue=[])
+        b = self.say("快的")
+        self.assertEqual(b.sent, ["快的"])
+        b.says("好。")
+        b.done()
+        a.says("，还在做")
+        self.assertEqual(a.sent, ["慢慢来"])
+        a.done()  # its waiting sentence goes to it, not to the one in front
+        self.assertTrue(until(lambda: len(a.sent) == 2))
+        self.assertEqual((a.sent[1], b.sent), ("做完再做这个", ["快的"]))
+        a.says("第二件")
+        r = self.page("chats/select", {"line": self.first})
+        self.assertEqual([(t["user"], t["status"], t["assistant"]) for t in r["history"]["turns"]],
+                         [("慢慢来", "ok", "开始，还在做"), ("做完再做这个", "running", "第二件")])
+        self.voice(busy=True)
+        self.page("send", {"text": "第三件", "line": self.first})
+        self.assertEqual((len(a.sent), self.ctrl.voice()["queue"]), (2, ["第三件"]))
+        a.done()
+        self.assertTrue(until(lambda: len(a.sent) == 3))
+        self.assertEqual((a.sent[2], b.sent, other in self.sessions), ("第三件", ["快的"], True))
+
+    def test_a_new_one_by_voice(self):
+        self.say("你好").done()
+        self.voice(busy=False)
+        self.page("send", {"text": "开个新对话", "line": self.first})
+        self.assertTrue(until(lambda: self.ctrl.client.active not in ("", self.first)))
+        self.assertTrue(until(lambda: self.page.of("chats") and self.page.of("chats")[-1]["active"] == self.ctrl.client.active))
+        self.assertEqual(self.model(self.first).sent, ["你好"])
+
+    def test_sending_goes_to_the_conversation_on_the_page(self):
+        """The page still shows A while a voice command has already brought B to the front."""
+        self.say("你好").done()
+        b = self.page("chats/new", {})["line"]
+        self.voice(busy=False)
+        self.page("send", {"text": "这是给第一个的", "line": self.first})
+        self.assertTrue(until(lambda: len(self.sessions[self.first].sent) == 2))
+        self.assertEqual((self.sessions[b].sent, self.ctrl.client.active), ([], self.first))
+
+    def test_names_and_deleting(self):
+        self.say("你好").done()
+        self.voice(busy=False)
+        self.assertTrue(self.page("chats/rename", {"line": self.first, "title": "论文"})["ok"])
+        self.assertEqual(self.page("state")["chats"][0]["title"], "论文")
+        self.assertTrue(self.page("chats/delete", {"line": self.first})["ok"])
+        st = self.page("state")  # the last one is gone: an empty one is there
+        self.assertEqual((len(st["chats"]), st["history"]["turns"]), (1, []))
+        self.assertNotEqual(st["active"], self.first)
+        for line in (self.first, "nope", ""):  # a page that still showed it must not bring it back empty
+            self.assertFalse(self.page("chats/select", {"line": line})["ok"], line)
+            self.assertFalse(self.page("send", {"text": "还在吗", "line": line})["ok"] if line else False)
+        self.assertFalse(self.page(f"history?line={self.first}")["ok"])
+        self.assertEqual([c["line"] for c in self.page("state")["chats"]], [st["active"]])
+
+    def test_the_list_follows(self):
+        n = len(self.page.of("chats"))
+        self.say("帮我写一个待办清单")
+        self.assertTrue(until(lambda: len(self.page.of("chats")) > n and self.page.of("chats")[-1]["chats"][0]["state"] == "working"))
+        self.assertEqual(self.page.of("chats")[-1]["chats"][0]["title"], "帮我写一个待办清单")
+        self.model().done()
+        self.assertTrue(until(lambda: self.page.of("chats")[-1]["chats"][0]["state"] == "idle"))
+        self.assertEqual(self.page.of("chats")[-1]["active"], self.first)
+
+
+class SettingsTests(Case):
+    def test_what_the_page_shows_has_no_keys(self):
+        access.set_fish_key("fish-0123456789abcdef0123456789abcdef")
+        access.set_search_api_key("sk-bocha-0123456789abcdef")
+        s = self.page("settings")
+        self.assertNotIn("0123456789", json.dumps(s))
+        self.assertTrue(s["keys"]["fish"] and s["keys"]["search"])
+        self.assertEqual((s["theme"], s["end_by"], s["read_aloud"], s["engine"]), ("auto", "pause", True, "kokoro"))
+        self.assertIn(s["voice"], [v["id"] for v in s["voices"]])
+        self.assertEqual({p["id"] for p in s["permissions"]}, set(config.PERMISSION_LABELS))
+
+    def test_every_control_of_the_page_is_known_here(self):
+        js = (workbench_server.UI_DIR / "app.js").read_text("utf-8")
+        names = re.findall(r"change\('(\w+)'", js)
+        self.assertGreater(len(names), 12)
+        for name in names:
+            self.assertTrue(hasattr(self.ctrl, "_change_" + name), name)
+        for name in re.findall(r"action\('(\w+)'", js):
+            self.assertIn(name, self.ctrl.ACTIONS)
+        routes = {r.split(" /api/")[1] for r in self.ctrl.routes()}
+        asked = set(re.findall(r"(?:api|act)\('([\w/]+)", js))
+        self.assertGreater(len(asked), 20)
+        self.assertEqual(asked - routes, set())
+
+    def test_changing_them(self):
+        self.assertTrue(self.page("settings", {"name": "theme", "value": "dark"})["ok"])
+        self.assertIn(("ui", "theme", "dark"), self.saved)
+        self.page("settings", {"name": "theme", "value": "pink"})
+        self.assertEqual(self.ctrl.cfg.theme, "auto")
+        self.page("settings", {"name": "read_aloud", "value": False})
+        self.assertEqual((self.ctrl.cfg.read_aloud, self.ctrl.voice()["read_aloud"]), (False, False))
+        self.assertIn(("tts", "read_aloud", False), self.saved)
+        self.page("settings", {"name": "font_size", "value": 14})
+        self.assertTrue(until(lambda: self.page.of("font")))
+        self.assertEqual(self.page.of("font")[0]["size"], 14)
+        self.page("settings", {"name": "end_by", "value": "phrase"})
+        self.page("settings", {"name": "silence", "value": 3})
+        self.page("settings", {"name": "speed", "value": 1.2})
+        s = self.page("settings")
+        self.assertEqual((s["end_by"], s["silence"], s["speed"], s["font_size"]), ("phrase", 3.0, 1.2, 14))
+        self.assertFalse(self.page("settings", {"name": "nope", "value": 1})["ok"])
+        self.assertFalse(self.page("settings", {"name": "microphone", "value": "x"})["ok"])  # no sound here
+
+    def test_permissions_by_click(self):
+        self.assertTrue(self.page("settings", {"name": "permission", "value": {"id": "open_app", "value": "deny"}})["ok"])
+        self.assertEqual(self.sb.cfg.permissions["open_app"], "deny")
+        self.assertEqual(next(p["value"] for p in self.page("settings")["permissions"] if p["id"] == "open_app"), "deny")
+        self.assertFalse(self.page("settings", {"name": "permission", "value": {"id": "open_app", "value": "maybe"}})["ok"])
+        self.assertFalse(self.page("settings", {"name": "permission", "value": {"id": "fly", "value": "allow"}})["ok"])
+        self.assertIsNone(self.ctrl.card)  # the click is the yes
+
+    def test_search(self):
+        self.assertFalse(self.page("settings", {"name": "search", "value": "bocha"})["ok"])  # no key yet
+        self.assertFalse(self.page("settings", {"name": "search_key", "value": "x"})["ok"])
+        self.assertTrue(self.page("settings", {"name": "search_key", "value": "sk-bocha-0123456789abcdef"})["ok"])
+        self.assertTrue(self.page("settings", {"name": "search", "value": "bocha"})["ok"])
+        self.assertEqual(self.page("settings")["search"], "bocha")
+        self.assertTrue(self.page("settings", {"name": "search_key", "value": ""})["ok"])
+        self.assertEqual(self.page("settings")["keys"]["search"], "")
+
+    def test_voice_keys(self):
+        self.assertTrue(self.page("settings", {"name": "fish_key", "value": "fish-0123456789abcdef0123456789abcdef"})["ok"])
+        self.assertTrue(self.page("settings")["keys"]["fish"])
+        self.page("settings", {"name": "fish_key", "value": ""})
+        self.assertEqual(self.page("settings")["keys"]["fish"], "")
+
+    def test_usage_and_actions(self):
+        self.assertTrue(self.page("usage")["rows"])
+        self.assertFalse(self.page("action", {"name": "nope"})["ok"])
+        with mock.patch.object(workbench.update, "check", return_value={"error": "", "newer": False, "current": "0.3.1", "latest": "0.3.1"}):
+            r = self.page("action", {"name": "check_update"})
+        self.assertEqual((r["ok"], r["newer"]), (True, False))
+        self.assertIn("最新", r["message"])
+        with mock.patch.object(workbench.os, "startfile", create=True) as start:
+            self.assertTrue(self.page("action", {"name": "folder", "line": self.first})["ok"])
+        self.assertEqual(Path(start.call_args.args[0]), self.work)
+
+    def test_a_model_for_this_conversation(self):
+        r = self.page("providers/switch", {"line": self.first, "provider": "deepseek", "model": "deepseek-v4-pro"})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(self.model().model, "deepseek-v4-pro")
+        self.assertTrue(until(lambda: any(c["model"] == "deepseek-v4-pro" for d in self.page.of("chats") for c in d["chats"])))
+        self.assertEqual(self.cfg.provider, "deepseek")
+
+
+    def test_what_is_not_read_out_is_written_for_the_page(self):
+        self.assertFalse(self.sb.markdown)
+        self.page("settings", {"name": "read_aloud", "value": False})
+        self.assertTrue(until(lambda: self.sb.markdown))
+        self.page("send", {"text": "打开朗读", "line": self.first})
+        self.assertTrue(until(lambda: not self.sb.markdown))
+        self.assertTrue(self.ctrl.cfg.read_aloud)
+        self.assertEqual(self.page.of("order")[-1]["text"], "打开朗读")
+
+    def test_colours_by_voice(self):
+        self.assertTrue(self.sb.control_request(self.first, "set_theme", {"theme": "深色"})["ok"])
+        self.assertTrue(until(lambda: self.page.of("theme")))
+        self.assertEqual((self.page.of("theme")[0]["theme"], self.ctrl.cfg.theme), ("dark", "dark"))
+        self.assertFalse(self.sb.control_request(self.first, "set_theme", {"theme": "粉色"})["ok"])
+
+
+class WindowTests(Case):
+    def test_a_question_on_the_page(self):
+        out = []
+        threading.Thread(target=lambda: out.append(self.ctrl._ask_ok("退回上一个版本", "确定吗？")), daemon=True).start()
+        self.assertTrue(until(lambda: self.page.of("dialog")))
+        d = self.page.of("dialog")[0]
+        self.assertEqual(([b["label"] for b in d["buttons"]], self.page("state")["dialogs"][0]["id"]), (["取消", "确定"], d["id"]))
+        self.assertFalse(self.page("dialog", {"id": "other", "button": "yes"})["ok"])
+        self.assertTrue(self.page("dialog", {"id": d["id"], "button": "yes"})["ok"])
+        self.assertTrue(until(lambda: out))
+        self.assertEqual((out, self.page("state")["dialogs"]), ([True], []))
+        threading.Thread(target=lambda: out.append(self.ctrl._ask_ok("再问", "")), daemon=True).start()
+        self.assertTrue(until(lambda: len(self.page.of("dialog")) == 2))
+        self.page("dialog", {"id": self.page.of("dialog")[1]["id"]})  # closed: no
+        self.assertTrue(until(lambda: len(out) == 2))
+        self.assertFalse(out[1])
+
+    def test_no_page_no_question(self):
+        self.leave()
+        self.assertIsNone(self.ctrl._dialog("标题", "", [("yes", "确定")]))
+
+    def test_closing_the_window(self):
+        with mock.patch.object(self.ctrl, "_request_quit") as asked:
+            self.assertFalse(self.ctrl.request_close())  # the page asks first
+            self.assertTrue(until(lambda: asked.called))
+        self.ctrl.window = window = mock.Mock()
+        self.ctrl.quit()
+        self.assertTrue(window.destroy.called)
+        self.assertTrue(self.ctrl.request_close())  # now it may
+        self.assertTrue(until(lambda: self.page.of("closing")))
+
+    def leave(self):
+        """The page is gone; the server notices when it next writes to it."""
+        self.page.close()
+        self.assertTrue(until(lambda: self.ctrl.bus.publish("wake") or not self.ctrl.bus.listeners))
+
+    def test_a_page_that_never_came_up_does_not_keep_it_open(self):
+        self.leave()
+        self.ctrl.window = window = mock.Mock()
+        self.assertFalse(self.ctrl.request_close())
+        self.assertTrue(until(lambda: window.destroy.called))
+        self.assertTrue(self.server.finished.wait(10))  # and the service goes with it
+
+    def test_quitting_asks_about_what_still_runs(self):
+        self.say("慢慢来")
+        self.assertTrue(self.page("action", {"name": "quit"})["ok"])
+        self.assertTrue(until(lambda: self.page.of("dialog")), "it did not ask")
+        d = self.page.of("dialog")[0]
+        self.assertIn("正在回答", d["text"])
+        self.page("dialog", {"id": d["id"], "button": "no"})
+        self.assertTrue(until(lambda: self.page.of("dialog_over")))
+        time.sleep(0.1)
+        self.assertFalse(self.ctrl.closing or self.server.finished.is_set())
+        self.page("action", {"name": "quit"})
+        self.assertTrue(until(lambda: len(self.page.of("dialog")) == 2))
+        self.page("dialog", {"id": self.page.of("dialog")[1]["id"], "button": "yes"})
+        self.assertTrue(until(lambda: self.ctrl.closing, 15), "it did not quit")
+        self.assertTrue(self.server.finished.wait(10))
+        self.assertTrue(until(lambda: self.page.of("closing")))
+
+    def test_the_service_goes_away(self):
+        self.server.shutdown()
+        self.assertTrue(until(lambda: self.ctrl.voice()["gone"]))
+        self.assertTrue(until(lambda: (self.page.of("voice") or [{}])[-1].get("gone")))
+        self.assertTrue(self.page("state")["ok"])  # the page can still be loaded
+        self.assertFalse(self.page("send", {"text": "你好", "line": self.first})["ok"])
+
+    def test_notes_are_not_shown_twice(self):
+        for text in ("（申请）打开？", "· 麦克风：x", "（你说：可以）", "（撤销了排队：x）", "—— 撤回 ——", ""):
+            self.ctrl._note(text)
+        self.ctrl._note("（换到 DeepSeek 了）")
+        self.assertTrue(until(lambda: self.page.of("note")))
+        self.assertEqual([d["text"] for d in self.page.of("note")], ["换到 DeepSeek 了"])  # nor the greeting of the service
+
+    def test_the_voice_buttons_without_sound(self):
+        for path in ("voice/tap", "voice/talk", "voice/mute"):
+            r = self.page(path, {})
+            self.assertEqual((r["ok"], "语音没有加载" in r["message"]), (False, True))
+
+    def test_sound_that_does_not_load_leaves_a_window_to_type_in(self):
+        with mock.patch.object(self.ctrl, "_open_sound", side_effect=FileNotFoundError("缺少语音模型")):
+            self.ctrl._start_sound()
+        v = self.ctrl.voice()
+        self.assertEqual((v["ready"], v["loading"], v["problem"]), (False, False, "缺少语音模型"))
+        self.say("打字还能用")
+
+    def test_the_voice_buttons_with_it(self):
+        self.ctrl.voice_ready = True
+        with mock.patch.object(self.ctrl, "_on_tap") as tap, mock.patch.object(self.ctrl, "_on_double") as double:
+            self.assertTrue(self.page("voice/tap", {})["ok"])
+            self.assertTrue(self.page("voice/talk", {})["ok"])
+        self.assertTrue(tap.called and double.called)
+        self.page("voice/mute", {})
+        self.assertTrue(self.ctrl.voice()["muted"])
+
+    def test_it_never_opens_in_a_test(self):
+        self.assertEqual(workbench.unavailable(), testing.REFUSAL)
+        with self.assertRaises(RuntimeError):
+            workbench.WorkbenchApp(self.cfg).run()
+
+    def test_which_window_opens(self):
+        from voiceclaude import __main__ as entry
+        opened = []
+
+        def window(name):
+            return lambda cfg, woken, from_standby: SimpleNamespace(run=lambda: opened.append((name, woken, from_standby)))
+        for args, why, want in (([], "", ("workbench", False, False)), ([], "没有 WebView2", ("classic", False, False)),
+                                (["--classic"], "", ("classic", False, False)), (["--woken", "--standby"], "", ("classic", True, True))):
+            with mock.patch.object(workbench, "unavailable", return_value=why), mock.patch.object(workbench, "WorkbenchApp", window("workbench")), \
+                    mock.patch("voiceclaude.app.App", window("classic")), mock.patch.object(entry, "end_soon"), \
+                    mock.patch("voiceclaude.standby.hold_mutex"), mock.patch.object(entry.logging, "FileHandler", lambda *a, **k: mock.Mock()), \
+                    mock.patch.object(entry.logging, "basicConfig", lambda **k: None), mock.patch.object(entry.config, "load", config.Config), \
+                    mock.patch("sys.argv", ["voiceclaude", *args]):
+                entry.main()
+            self.assertEqual(opened[-1], want, args)
+
+    def test_why_it_cannot_open(self):
+        with mock.patch.object(testing, "under_test_runner", return_value=False), mock.patch.object(workbench.os, "name", "nt"):
+            with mock.patch.dict("sys.modules", {"webview": None}):
+                self.assertIn("pywebview", workbench.unavailable())
+            with mock.patch.dict("sys.modules", {"webview": mock.Mock()}):
+                with mock.patch.object(workbench, "_webview2_there", return_value=False):
+                    self.assertIn("WebView2", workbench.unavailable())
+                with mock.patch.object(workbench, "_webview2_there", return_value=True):
+                    self.assertEqual(workbench.unavailable(), "")
+
+
+class DeepSeekTests(Case):
+    """The page over the real engine: only the vendor is scripted."""
+
+    def setUp(self):
+        self.script, self.payloads = [], []
+        self.patch(mock.patch.object(engine_native, "_stream_openai_compat", self.llm))
+        super().setUp()
+
+    def make_session(self, line, resume):
+        if line.kind == MANAGER:
+            return super().make_session(line, resume)
+        s = self.sessions[line.id] = self.sb._claude_session(line, resume)
+        return s
+
+    def llm(self, url, key, payload, on_delta, stop):
+        self.payloads.append(json.loads(json.dumps(payload)))
+        self.assertEqual(key, KEY)
+        step = self.script.pop(0)
+        if isinstance(step, str):
+            for i in range(0, len(step), 3):
+                on_delta(step[i:i + 3])
+            step = {"content": step, "tool_calls": [], "finish": "stop"}
+        return {"usage": {"input": 5, "output": 2, "cache_read": 0, "cache_write": 0}, **step}
+
+    @staticmethod
+    def call(name, _id="c1", **args):
+        return {"content": "", "finish": "tool_calls", "tool_calls": [
+            {"id": _id, "type": "function", "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}]}
+
+    def test_a_file_is_changed_only_after_the_yes_and_can_be_put_back(self):
+        f = self.work / "待办.md"
+        f.write_text("# 待办\n- 旧\n", "utf-8")
+        edit = self.call("edit_file", path="待办.md", old_text="- 旧", new_text="- 新")
+        self.script = [edit, "没有改。", {**edit}, "改好了。"]
+        self.assertTrue(self.page("send", {"text": "把旧改成新", "line": self.first})["ok"])
+        self.assertTrue(until(lambda: self.ctrl.card), "it did not ask")
+        self.assertIn("待办.md", self.ctrl.card["question"])
+        self.assertIn("+- 新", self.ctrl.card["detail"])
+        self.assertEqual(f.read_text("utf-8"), "# 待办\n- 旧\n")
+        self.page("answer", {"id": self.ctrl.card["id"], "yes": False})
+        self.assertTrue(until(lambda: self.page.of("done")))
+        self.assertEqual((f.read_text("utf-8"), self.page.of("diff")), ("# 待办\n- 旧\n", []))
+        self.voice(busy=False)
+
+        self.assertTrue(self.page("send", {"text": "改吧", "line": self.first})["ok"])
+        self.assertTrue(until(lambda: self.ctrl.card))
+        self.page("answer", {"id": self.ctrl.card["id"], "yes": True})
+        self.assertTrue(until(lambda: len(self.page.of("done")) == 2))
+        self.assertEqual(f.read_text("utf-8"), "# 待办\n- 新\n")
+        d = self.page.of("diff")[0]
+        turn = self.page("state")["history"]["turns"][-1]
+        self.assertEqual((d["turn"], d["id"], d["action"]), (turn["id"], turn["diffs"][0]["id"], "edit"))
+        self.assertEqual((turn["assistant"], turn["status"]), ("改好了。", "ok"))
+        self.voice(busy=False)
+
+        out = []
+        threading.Thread(target=lambda: out.append(self.page("rollback", {"line": self.first, "turn": turn["id"]})), daemon=True).start()
+        until(lambda: out or self.ctrl.card)
+        if self.ctrl.card:
+            self.page("answer", {"id": self.ctrl.card["id"], "yes": True})
+        self.assertTrue(until(lambda: out))
+        self.assertTrue(out[0]["ok"], out)
+        self.assertEqual(f.read_text("utf-8"), "# 待办\n- 旧\n")
+        self.assertTrue(self.page("state")["history"]["turns"][-1]["rolled_back"])
+        self.assertTrue(until(lambda: any(d.get("line") == self.first for d in self.page.of("reload"))))  # the page shows it
+
+    def test_going_back_drops_the_sentence_from_what_the_model_sees(self):
+        self.script = ["一。", "二。", "三。"]
+        for n, text in enumerate(("第一句", "第二句"), 1):
+            self.page("send", {"text": text, "line": self.first})
+            self.assertTrue(until(lambda: len(self.page.of("done")) == n))
+            self.voice(busy=False)
+        turns = self.page("state")["history"]["turns"]
+        self.page("rewind", {"line": self.first, "turn": turns[1]["id"], "text": "第二句"})
+        self.assertTrue(until(lambda: self.page.of("draft")))
+        self.assertEqual(self.page.of("draft")[0]["text"], "第二句")
+        self.assertEqual([t["user"] for t in self.page("state")["history"]["turns"]], ["第一句"])
+        self.page("send", {"text": "改过的第二句", "line": self.first})
+        self.assertTrue(until(lambda: len(self.page.of("done")) == 3))
+        said = [m["content"] for m in self.payloads[-1]["messages"] if m["role"] == "user"]
+        self.assertEqual((len(said), "第一句" in said[0], "改过的第二句" in said[1]), (2, True, True))
+
+    def test_usage_comes_with_its_turn(self):
+        self.script = ["好。"]
+        self.page("send", {"text": "你好", "line": self.first})
+        self.assertTrue(until(lambda: self.page.of("usage")))
+        d = self.page.of("usage")[0]
+        self.assertEqual((d["line"], d["turn"]), (self.first, self.page("state")["history"]["turns"][-1]["id"]))
+        self.assertIn("输出 2", d["text"])
 
 
 if __name__ == "__main__":

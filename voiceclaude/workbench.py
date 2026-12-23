@@ -1,801 +1,1064 @@
-"""Modern pywebview Desktop Workbench for voice-claude (v2-harness).
+"""The workbench: the default window. A page in Edge WebView2 (workbench_ui/) with every conversation in a sidebar, tool
+calls and file changes in the transcript, and the settings; `--classic` opens the small Tk window (app.py) instead.
 
-Replaces the legacy small Tk floating window as the default UI (`--classic` still launches legacy Tk App):
-- Claude / ChatGPT desktop-style layout: persistent left sidebar with "+ 新建对话", instant conversation switching,
-  rename/delete, model/provider switcher right next to the composer, Light/Dark theme toggle, rich Markdown + code
-  blocks, inline collapsible Tool Call cards, inline syntax-colored File Diff cards with 1-click rollback, and inline
-  high-risk Approval cards.
-- Full voice capabilities preserved: local SenseVoice ASR, Silero VAD, Kokoro / online TTS (with toggleable read-aloud),
-  tap-to-talk, continuous conversation, spoken approvals ("可以"/"不行"), and global hotkeys (Right Ctrl / Right Alt).
-- Talks to the existing background `daemon.py` via `DaemonClient`; exposes a loopback-only token-authenticated HTTP +
-  SSE server rendered inside a native Windows Edge WebView2 window via `pywebview`.
-"""
+The voice side is the classic window's own (voice_loop.py), so a hotkey, a spoken 可以 or a queued sentence behave the
+same in both. This class gives it a face: what it wants shown becomes events for the page (workbench_server.py), and the
+page's requests become calls here. Typing works without the speech models: until they are there, Silence stands in."""
 from __future__ import annotations
 
-import json
 import logging
 import os
 import queue
 import secrets
 import threading
 import time
-import urllib.parse
-from http import HTTPStatus
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import uuid
 from pathlib import Path
 from typing import Any
 
-from . import __version__, audio, board_window, config, paths, self_dev, testing, text as textmod, tts
-from .client import DaemonClient
+from . import __version__, access, attachments, audio, board_window, config, personas, standby, testing, \
+    text as textmod, tts, update, usage_view, voices, web_search
+from .app_attachments import AttachmentsMixin
+from .app_quit import APPROVING, BUSY, IDLE, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin
+from .app_requests import RequestsMixin
+from .settings_ops import SettingsOps
+from .ui_theme import PERMISSION_NAMES, classify_status, key_name, status_display
+from .voice_loop import NEW_CHAT, Silence, VoiceLoop
+from .workbench_server import EventBus, make_http_server
 
 log = logging.getLogger("voiceclaude.workbench")
 
-UI_DIR = Path(__file__).resolve().parent / "workbench_ui"
+ICON = config.ROOT / "voiceclaude" / "assets" / "voice-claude.ico"
+LINE_EVENTS = {"text", "writing", "tool", "tool_result", "diff", "done"}  # shown in the conversation they belong to
+# what the voice side also writes as notes for the classic window; the page shows each of these in its own way
+THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
+SHOWN_OTHERWISE = ("· ", "——", "（申请）", "（问你）", "（你说：", "（按键：", "（点了：", "（输入：", "出错：", "（撤销了排队")
 
 
-class EventBus:
-    """Thread-safe fan-out bus for Server-Sent Events (SSE) clients."""
-
-    def __init__(self):
-        self._lock = threading.Lock()
-        self._subs: list[queue.Queue] = []
-
-    def subscribe(self) -> queue.Queue:
-        q: queue.Queue = queue.Queue(maxsize=500)
-        with self._lock:
-            self._subs.append(q)
-        return q
-
-    def unsubscribe(self, q: queue.Queue) -> None:
-        with self._lock:
-            if q in self._subs:
-                self._subs.remove(q)
-
-    def publish(self, event: str, data: dict[str, Any]) -> None:
-        payload = (event, data)
-        with self._lock:
-            subs = list(self._subs)
-        for q in subs:
-            try:
-                q.put_nowait(payload)
-            except queue.Full:
-                try:
-                    q.get_nowait()
-                    q.put_nowait(payload)
-                except queue.Empty:
-                    pass
-
-
-class WorkbenchController:
-    """Owns DaemonClient connection, voice pipeline, approval flow, and HTTP/SSE API state."""
+class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, AttachmentsMixin):
+    TICK = 0.1
+    DIALOG_SECONDS = 300
 
     def __init__(self, cfg: config.Config, *, woken: bool = False, from_standby: bool = False,
                  client_factory=None, enable_voice: bool = True):
-        self.cfg = cfg
-        self.woken = woken
-        self.from_standby = from_standby
+        super().__init__(cfg, woken=woken, from_standby=from_standby)
+        if client_factory is not None:
+            self.client = client_factory(self._on_daemon)
+        self.client.markdown = not cfg.read_aloud
+        self.speaker = self.player = self.mic = self.endpointer = self.answer_endpointer = Silence(cfg)
         self.enable_voice = enable_voice and not testing.under_test_runner()
+        self.voice_ready, self.voice_loading, self.voice_problem = False, self.enable_voice, ""
         self.token = secrets.token_urlsafe(24)
         self.bus = EventBus()
-        self.lock = threading.RLock()
-        self.window: Any = None  # pywebview Window, set by WorkbenchApp
+        self.window: Any = None  # the pywebview window
+        self.problem = ""  # why the service could not be reached
+        self.card: dict | None = None  # the request being asked (the shared quit rules look at it too)
+        self.parked: dict[str, list[str]] = {}  # queued in a conversation you left: sent there when its turn ends
+        self.dialogs: dict[str, dict] = {}
+        self._sending = ("", "")  # (line, text) of the message on its way
+        self._taken = self._stopped = ""  # the line whose turn was joined midway / was just stopped (_take_up)
+        self._status_raw = "正在连接后台服务…"
+        self._lines_snapshot: tuple = ({}, "", "")
+        self._devices = ("", "")
+        self._level = 0.0
+        self._shown_voice: dict = {}
+        self._chats_dirty = False
+        self._chats_at = 0.0
+        self._healthy = False
+        self._aside = False
 
-        # Daemon & chat state
-        self.client: DaemonClient = (client_factory(self._on_daemon) if client_factory else DaemonClient(self._on_daemon))
-        self.ready = False
-        self.daemon_gone = ""
-        self.active_line = ""
-        self.turn_open = False
-        self.reply_buf = ""
-        self.splitter: textmod.SentenceSplitter | None = None
-        self.approval: dict[str, Any] | None = None
-        self.boards: dict[str, Any] = {}
+    # ---------- startup and the end ----------
 
-        # Voice state
-        self.voice_state = "idle"  # idle | recording | listening | busy | approving
-        self.conversation = False
-        self.muted = False
-        self.tts_enabled = True
-        self.voice_ready = False
-        self.mic: Any = None
-        self.player: Any = None
-        self.recognizer: Any = None
-        self.speaker: Any = None
-        self.endpointer: Any = None
-        self.answer_endpointer: Any = None
-        self.hotkey: Any = None
-        self.send_hotkey: Any = None
-        self._rec_chunks: list[Any] = []
-        self._transcribing = False
-        self._closing = False
+    def start(self) -> None:
+        for fn, name in ((self._ui_loop, "wb-ui"), (self._start, "wb-start")):
+            threading.Thread(target=fn, daemon=True, name=name).start()
 
-    # ---------- startup & shutdown ----------
-
-    def start_background_init(self) -> None:
-        threading.Thread(target=self._init_all, daemon=True, name="wb-init").start()
-
-    def _init_all(self) -> None:
+    def _start(self) -> None:
         try:
-            self.bus.publish("status", {"state": "starting", "text": "正在连接后台服务…"})
-            info = self.client.connect(start_if_missing=True)
-            self.active_line = str(info.get("active") or "")
-            # Ensure user lands directly in a real conversation (never stuck on "manager")
-            chats_res = self.client.list_chats()
-            chats = chats_res.get("chats") or []
-            if chats:
-                pick = next((c["line"] for c in chats if c.get("active")), chats[0]["line"])
-                sel = self.client.select_chat(pick)
-                if sel.get("ok"):
-                    self.active_line = sel["line"]
-            else:
-                created = self.client.create_chat(title="新对话")
-                if created.get("ok"):
-                    self.active_line = created["line"]
-
+            self._open_service()
             self.ready = True
-            self.bus.publish("status", {"state": "idle", "text": "就绪"})
-            self._push_chats_update()
-            self._push_providers_update()
-
-            if not testing.under_test_runner():
-                try:
-                    self_dev.write_health_heartbeat(__version__)
-                    rb_msg = self_dev.consume_rollback_notice()
-                    if rb_msg:
-                        self.bus.publish("notice", {"text": rb_msg})
-                except Exception:
-                    log.debug("health heartbeat skipped", exc_info=True)
-
-            if self.enable_voice:
-                self._init_voice()
+            self._land()
+            self._status("空闲")
         except Exception as e:
-            log.exception("workbench init failed")
-            self.bus.publish("status", {"state": "error", "text": f"启动失败：{e}"})
-            self.bus.publish("notice", {"text": f"启动失败：{e}"})
+            log.exception("the service cannot be reached")
+            self.problem = str(e)
+            self._status("启动失败")
+            self.bus.publish("reload")
+            return
+        self.bus.publish("reload")
+        if self.enable_voice:
+            self._start_sound()
 
-    def _init_voice(self) -> None:
+    def _start_sound(self) -> None:
+        self.voice_loading = True
         try:
-            from . import asr
-            from .hotkey import HotkeyListener
-            missing = config.missing_models()
-            if missing:
-                self.bus.publish("notice", {"text": "语音模型未下载完整，文字对话可正常使用；补下模型请运行 install.bat。"})
-                return
-            self.bus.publish("status", {"state": "starting", "text": "正在加载本地语音模型…"})
-            self.player = audio.Player(self.cfg.speaker, fallback=True)
-            self.speaker = tts.Speaker(self.cfg.voice, self.cfg.speed, self.player, self._on_speech_idle,
-                                       online=tts.online_engine(self.cfg))
-            self.recognizer = asr.Recognizer(self.cfg.replacements)
-            gate = dict(min_level=self.cfg.min_level, level_ratio=self.cfg.level_ratio)
-            self.endpointer = audio.Endpointer(self.cfg.silence_seconds, **gate)
-            self.answer_endpointer = audio.Endpointer(0.8, min_speech=0.15, **gate)
-            self.mic = audio.Microphone(self.cfg.microphone, self._on_audio_chunk, fallback=True)
-            self.mic.start()
-            if not os.environ.get("VOICECLAUDE_NO_HOTKEY"):
-                self.hotkey = HotkeyListener(self.cfg.hotkey, self.cfg.double_tap_seconds,
-                                             self.voice_tap, self.voice_toggle_conversation,
-                                             self._emergency_stop, self.cfg.hold_seconds)
-                self.hotkey.start()
-                if self.cfg.send_key:
-                    self.send_hotkey = HotkeyListener(self.cfg.send_key, self.cfg.double_tap_seconds,
-                                                      self._on_send_key_tap, self.interrupt_turn, delay_tap=True)
-                    self.send_hotkey.start()
-            self.voice_ready = True
-            self._push_voice_state()
-            self.bus.publish("status", {"state": "idle", "text": "就绪（语音已加载）"})
-            if self.woken:
-                self.voice_tap()
+            self._open_sound()
+            self._start_hotkeys()
+            self.voice_ready, self.voice_problem = True, ""
+            self._greet()
         except Exception as e:
-            log.exception("voice init failed (text mode remains available)")
-            self.bus.publish("notice", {"text": f"语音模块未启用（文字对话不受影响）：{e}"})
-            self.bus.publish("status", {"state": "idle", "text": "就绪（文字模式）"})
+            log.exception("no sound")
+            self.voice_problem = str(e)
+            self._note(f"（语音没有加载：{e}）")
+        finally:
+            self.voice_loading = False
 
-    def shutdown(self) -> None:
+    def _greet(self) -> None:
+        if self.woken:
+            super()._greet()
+
+    def _land(self) -> None:
+        """Always in a conversation, never on the manager: the one in front, else the latest, else a new one."""
+        chats = self.client.list_chats().get("chats") or []
+        pick = next((c["line"] for c in chats if c.get("active")), chats[0]["line"] if chats else "")
+        r = self.client.select_chat(pick) if pick else self.client.create_chat(title=NEW_CHAT)
+        if not r.get("ok"):
+            log.info("no conversation in front: %s", r.get("message"))
+        self._chats_dirty = True
+
+    @property
+    def closing(self) -> bool:
+        return self._closing
+
+    def request_close(self) -> bool:
+        """The window's ×. True: close now. Otherwise the same questions as 退出 are asked on the page first."""
+        if self._closing:
+            return True
+        threading.Thread(target=self._close_asked, daemon=True, name="wb-close").start()
+        return False
+
+    def _close_asked(self) -> None:
+        if self.bus.listeners:
+            self._request_quit()
+            return
+        log.info("no page to ask on: closing")  # a page that never came up must not keep the window open
+        self._quit_requested = True
+        try:
+            if getattr(self.client, "connected", False):
+                self.client.shutdown(jobs="keep", lines_confirmed=True)
+        except Exception as e:
+            log.warning("shutdown: %s", e)
+        self.quit()
+
+    def quit(self) -> None:
         if self._closing:
             return
         self._closing = True
-        for obj in (self.hotkey, self.send_hotkey, self.mic, self.speaker, self.player):
-            if obj is not None:
+        self.bus.publish("closing")
+        self._close_sound()
+        self.client.close()
+        try:
+            board_window.close_all()  # the boards are the window's: they go with it
+        except Exception:
+            log.warning("board windows not closed", exc_info=True)
+        if self.window is not None:
+            try:
+                self.window.destroy()
+            except Exception:
+                log.info("the window is already gone", exc_info=True)
+
+    # ---------- the window's own thread ----------
+
+    def _ui_loop(self) -> None:
+        last = 0.0
+        while not self._closing:
+            try:
+                self._ui_item(self.ui_q.get(timeout=self.TICK))
+            except queue.Empty:
+                pass
+            except Exception:
+                log.exception("ui item failed")
+            now = time.monotonic()
+            if now - last >= self.TICK and not self._closing:
+                last = now
                 try:
-                    obj.stop()
+                    self._tick(now)
                 except Exception:
-                    pass
+                    log.exception("ui tick failed")
+
+    def _ui_item(self, item: tuple) -> None:
+        kind = item[0]
+        if kind == "call":
+            item[1]()
+        elif kind == "level":
+            self._level = max(self._level, float(item[1]))
+        elif kind == "font":
+            self.bus.publish("font", {"size": item[1]})
+        elif kind == "devices":
+            self._devices = (str(item[1]).strip(), str(item[2]).strip())
+            self.bus.publish("saved")
+
+    def _tick(self, now: float) -> None:
+        self._tick_wake(now)
+        self._end_stuck_turn()
+        if self.from_standby and self._maybe_back_to_standby(now):
+            return
+        self._push_voice()
+        if self.state in (RECORDING, LISTENING, APPROVING) and self.voice_ready:
+            self.bus.publish("level", {"level": round(self._level, 4)})
+        self._level = 0.0
+        if self._chats_dirty and self.ready and now - self._chats_at > 0.3:
+            self._chats_dirty, self._chats_at = False, now
+            self._push_chats()
+
+    def _push_voice(self) -> None:
+        shown = self.voice()
+        if shown != self._shown_voice:
+            self._shown_voice = shown
+            self.bus.publish("voice", shown)
+
+    def _push_chats(self) -> None:
         try:
-            if self.client.connected:
-                self.client.shutdown(jobs="keep", lines_confirmed=True)
-                self.client.close()
-        except Exception:
-            pass
-
-    # ---------- daemon event handling ----------
-
-    def _on_daemon(self, kind: str, data: dict) -> None:
-        if kind == "ask":
-            threading.Thread(target=self._handle_ask, args=(data,), daemon=True).start()
-            return
-        if kind == "request":
-            threading.Thread(target=self._handle_request, args=(data,), daemon=True).start()
-            return
-        if kind == "notice":
-            txt = str(data.get("text") or "")
-            if txt:
-                self.bus.publish("notice", {"text": txt})
-                if self.tts_enabled and self.speaker is not None:
-                    self.speaker.say(txt)
-            return
-        if kind == "line":
-            self._push_chats_update()
-            return
-        if kind == "bye":
-            self.daemon_gone = str(data.get("reason") or "后台服务已断开")
-            self.bus.publish("status", {"state": "error", "text": self.daemon_gone})
-            self.bus.publish("notice", {"text": self.daemon_gone})
-            return
-
-        line_id = str(data.get("line") or self.active_line)
-        if kind == "text":
-            delta = str(data.get("text") or "")
-            self.reply_buf += delta
-            self.bus.publish("text", {"line": line_id, "text": delta})
-            if self.tts_enabled and self.speaker is not None and self.splitter is not None:
-                for sentence in self.splitter.feed(delta):
-                    self.speaker.say(sentence)
-        elif kind == "tool":
-            self.bus.publish("tool", {"line": line_id, **data})
-        elif kind == "tool_result":
-            self.bus.publish("tool_result", {"line": line_id, **data})
-        elif kind == "diff":
-            self.bus.publish("diff", {"line": line_id, **data})
-        elif kind == "usage":
-            self.bus.publish("usage", {"line": line_id, **data})
-        elif kind == "done":
-            self.turn_open = False
-            if self.tts_enabled and self.speaker is not None and self.splitter is not None and data.get("status") == "ok":
-                for sentence in self.splitter.flush():
-                    self.speaker.say(sentence)
-            self.splitter = None
-            with self.lock:
-                if self.voice_state == "busy":
-                    self.voice_state = "listening" if self.conversation else "idle"
-            self._push_voice_state()
-            self.bus.publish("done", {"line": line_id, **data})
-            self._push_chats_update()
-
-    def _handle_ask(self, data: dict) -> None:
-        req_id = str(data.get("request") or "")
-        question = str(data.get("question") or "")
-        detail = str(data.get("detail") or "")
-        kind = str(data.get("kind") or "approve")
-        ev = threading.Event()
-        with self.lock:
-            prev = self.voice_state
-            self.approval = {"request": req_id, "question": question, "detail": detail, "kind": kind,
-                             "event": ev, "answer": None, "text": "", "prev": prev, "started": time.time()}
-            self.voice_state = "approving"
-            if self.answer_endpointer is not None:
-                self.answer_endpointer.reset()
-        self._push_voice_state()
-        self.bus.publish("ask", {"request": req_id, "question": question, "detail": detail, "kind": kind, "timeout": 60})
-        if self.tts_enabled and self.speaker is not None:
-            self.speaker.say(question)
-        ev.wait(60)
-        with self.lock:
-            a = self.approval or {}
-            yes = a.get("answer") is True
-            txt = str(a.get("text") or "")
-            self.voice_state = a.get("prev", "idle") if self.voice_state == "approving" else self.voice_state
-            self.approval = None
-        self._push_voice_state()
-        self.bus.publish("ask_resolved", {"request": req_id, "yes": yes, "text": txt})
-        try:
-            self.client.answer(req_id, yes, txt)
-        except Exception:
-            log.exception("failed to send approval answer")
-
-    def resolve_approval(self, yes: bool, text: str = "") -> dict[str, Any]:
-        with self.lock:
-            if not self.approval:
-                return {"ok": False, "message": "当前没有等待处理的申请"}
-            self.approval["answer"] = bool(yes)
-            self.approval["text"] = text
-            self.approval["event"].set()
-            return {"ok": True}
-
-    def _handle_request(self, data: dict) -> None:
-        path = str(data.get("path") or "")
-        args = data.get("data") or {}
-        req_id = str(data.get("request") or "")
-        result: dict[str, Any] = {"ok": True, "message": "好了"}
-        try:
-            if path == "open_board":
-                result = self.open_board(str(args.get("line") or self.active_line))
-            elif path == "open_settings":
-                self.bus.publish("open_modal", {"modal": "providers" if args.get("page") == "access" else "settings"})
-                result = {"ok": True, "message": "已打开设置"}
-            elif path == "get_settings":
-                result = {"ok": True, "message": f"语音状态：{'已就绪' if self.voice_ready else '文字模式'}，朗读：{'开' if self.tts_enabled else '关'}"}
-            else:
-                result = {"ok": False, "message": f"工作台暂不支持请求 {path}"}
+            r = self.client.list_chats()
         except Exception as e:
-            result = {"ok": False, "message": f"处理请求失败：{e}"}
-        try:
-            self.client.reply(req_id, result)
-        except Exception:
-            pass
-
-    # ---------- voice pipeline ----------
-
-    def _push_voice_state(self) -> None:
-        self.bus.publish("voice_state", {
-            "ready": self.voice_ready,
-            "state": self.voice_state,
-            "conversation": self.conversation,
-            "muted": self.muted,
-            "tts": self.tts_enabled,
-        })
-
-    def _on_speech_idle(self) -> None:
-        with self.lock:
-            if self.conversation and not self.turn_open and self.voice_state in ("busy", "idle"):
-                self.voice_state = "listening"
-                if self.endpointer is not None:
-                    self.endpointer.reset()
-        self._push_voice_state()
-
-    def _on_send_key_tap(self) -> None:
-        with self.lock:
-            if self.approval is not None:
-                self.resolve_approval(True)
-                return
-        self.voice_toggle_mute()
-
-    def _emergency_stop(self) -> None:
-        if self.speaker is not None:
-            self.speaker.stop()
-        self.resolve_approval(False)
-        try:
-            self.client.stop_all()
-        except Exception:
-            pass
-        self.bus.publish("notice", {"text": "已紧急停止全部任务。"})
-
-    def voice_tap(self) -> dict[str, Any]:
-        if not self.voice_ready:
-            return {"ok": False, "message": "语音模块未加载"}
-        with self.lock:
-            if self.approval is not None:
-                self.resolve_approval(False)
-                return {"ok": True, "state": self.voice_state}
-            if self.voice_state == "recording":
-                chunks = list(self._rec_chunks)
-                self._rec_chunks.clear()
-                self.voice_state = "idle"
-                self._push_voice_state()
-                if chunks:
-                    import numpy as np
-                    samples = np.concatenate(chunks)
-                    threading.Thread(target=self._transcribe_and_send, args=(samples,), daemon=True).start()
-                return {"ok": True, "state": "idle"}
-            if self.turn_open or (self.speaker is not None and self.speaker.busy):
-                self.interrupt_turn()
-                return {"ok": True, "state": "idle"}
-            self._rec_chunks.clear()
-            self.voice_state = "recording"
-        audio.tone("start")
-        self._push_voice_state()
-        return {"ok": True, "state": "recording"}
-
-    def voice_toggle_conversation(self) -> dict[str, Any]:
-        if not self.voice_ready:
-            return {"ok": False, "message": "语音模块未加载"}
-        with self.lock:
-            self.conversation = not self.conversation
-            if self.conversation:
-                self.voice_state = "listening"
-                if self.endpointer is not None:
-                    self.endpointer.reset()
-            elif self.voice_state == "listening":
-                self.voice_state = "idle"
-        audio.tone("start" if self.conversation else "stop")
-        self._push_voice_state()
-        return {"ok": True, "conversation": self.conversation}
-
-    def voice_toggle_mute(self) -> dict[str, Any]:
-        with self.lock:
-            self.muted = not self.muted
-        self._push_voice_state()
-        return {"ok": True, "muted": self.muted}
-
-    def voice_toggle_tts(self) -> dict[str, Any]:
-        with self.lock:
-            self.tts_enabled = not self.tts_enabled
-            if not self.tts_enabled and self.speaker is not None:
-                self.speaker.stop()
-        self._push_voice_state()
-        return {"ok": True, "tts": self.tts_enabled}
-
-    def _on_audio_chunk(self, chunk) -> None:
-        if self.muted or self._closing:
+            log.warning("no list of conversations: %s", e)
             return
-        with self.lock:
-            st = self.voice_state
-            if st == "recording":
-                self._rec_chunks.append(chunk.copy())
-                return
-            if st == "approving" and self.answer_endpointer is not None:
-                done = self.answer_endpointer.feed(chunk)
-                if done is not None:
-                    threading.Thread(target=self._transcribe_answer, args=(done,), daemon=True).start()
-                return
-            if st == "listening" and self.endpointer is not None and not self._transcribing:
-                done = self.endpointer.feed(chunk)
-                if done is not None:
-                    threading.Thread(target=self._transcribe_and_send, args=(done,), daemon=True).start()
+        if r.get("ok"):
+            self.bus.publish("chats", {"active": self._front(r), "chats": r.get("chats") or []})
 
-    def _transcribe_answer(self, samples) -> None:
-        try:
-            spoken = self.recognizer.transcribe(samples)
-        except Exception:
+    def _push_providers(self) -> dict:
+        r = self.client.list_providers()
+        if r.get("ok"):
+            self.bus.publish("providers", r)
+        return r
+
+    def _front(self, chats: dict) -> str:
+        """The conversation in front; "" while only the manager is."""
+        line = str(getattr(self.client, "active", "") or chats.get("active") or "")
+        return line if any(c["line"] == line for c in chats.get("chats") or []) else ""
+
+    # ---------- what the voice side wants shown (voice_loop.py) ----------
+
+    def _status(self, s: str) -> None:
+        self._status_raw = s
+
+    def _append(self, s: str) -> None:
+        """The answer goes to the page as events with their conversation and turn (_line_event)."""
+
+    def _line(self, who: str, s: str) -> None:
+        """What you said is shown when it is sent (_say), waits in the queue (voice()), or was an order (_route)."""
+
+    def _note(self, s: str) -> None:
+        text = str(s).strip()
+        if not text or text.startswith(SHOWN_OTHERWISE):
             return
-        if not spoken or textmod.is_filler(spoken):
-            return
-        ans = textmod.yes_or_no(spoken)
-        if ans is not None:
-            self.resolve_approval(ans, spoken)
+        if text.startswith("（") and text.endswith("）"):
+            text = text[1:-1]
+        self.bus.publish("note", {"line": self.client.active, "text": text})
 
-    def _transcribe_and_send(self, samples) -> None:
-        self._transcribing = True
-        try:
-            spoken = self.recognizer.transcribe(samples)
-            if not spoken or textmod.is_filler(spoken):
-                return
-            if self.conversation and textmod.is_exit_phrase(spoken):
-                self.voice_toggle_conversation()
-                return
-            self.send_message(spoken, line_id=self.active_line, from_voice=True)
-        except Exception:
-            log.exception("voice transcribe failed")
-        finally:
-            self._transcribing = False
+    def _asked(self, question: str, detail: str, kind: str) -> None:
+        self.card = {"id": uuid.uuid4().hex[:8], "question": question, "detail": detail, "kind": kind,
+                     "line": str(self._asking.get("line") or ""), "seconds": self.ASK_SECONDS, "until": time.time() + self.ASK_SECONDS}
+        self.bus.publish("ask", self.card)
 
-    # ---------- chat & provider actions ----------
+    def _ask_over(self, answer: bool | None, text: str) -> None:
+        card, self.card = self.card, None
+        if card is not None:
+            self.bus.publish("ask_over", {"id": card["id"], "answer": answer, "text": text})
 
-    def _push_chats_update(self) -> None:
-        try:
-            res = self.client.list_chats()
-            if res.get("ok"):
-                self.bus.publish("chats", res)
-        except Exception:
-            pass
+    def _mark_turn(self, line: str, turn: str, parts: list[str]) -> None:
+        self.bus.publish("turn_id", {"line": line, "turn": turn})
 
-    def _push_providers_update(self) -> None:
-        try:
-            res = self.client.list_providers()
-            if res.get("ok"):
-                self.bus.publish("providers", res)
-        except Exception:
-            pass
+    def _show_transparent(self, on: bool) -> None:
+        self.transparent = on
+        self.bus.publish("saved")
 
-    def get_full_state(self) -> dict[str, Any]:
-        chats_res = self.client.list_chats() if self.ready else {"chats": [], "active": ""}
-        prov_res = self.client.list_providers() if self.ready else {"providers": [], "default": self.cfg.provider}
-        turns: list[dict] = []
-        active_chat = None
-        if self.ready and self.active_line:
-            try:
-                sel = self.client.select_chat(self.active_line)
-                if sel.get("ok"):
-                    turns = sel.get("turns") or []
-                    active_chat = sel.get("chat")
-            except Exception:
-                pass
-        return {
-            "ok": True,
-            "ready": self.ready,
-            "active": self.active_line,
-            "active_chat": active_chat,
-            "chats": chats_res.get("chats") or [],
-            "turns": turns,
-            "providers": prov_res,
-            "voice": {
-                "ready": self.voice_ready, "state": self.voice_state,
-                "conversation": self.conversation, "muted": self.muted, "tts": self.tts_enabled,
-            },
-            "approval": ({k: self.approval[k] for k in ("request", "question", "detail", "kind")}
-                         if self.approval else None),
-        }
+    def _show_saved(self, text: str = "已保存") -> None:
+        self.bus.publish("saved")
 
-    def send_message(self, text: str, line_id: str = "", from_voice: bool = False) -> dict[str, Any]:
-        msg = (text or "").strip()
-        if not msg:
-            return {"ok": False, "message": "消息不能为空"}
-        if not self.ready:
-            return {"ok": False, "message": "后台服务还在启动中，请稍等片刻"}
-        target = line_id or self.active_line
-        if not target:
-            cr = self.client.create_chat(title="新对话")
-            if not cr.get("ok"):
-                return cr
-            target = cr["line"]
-            self.active_line = target
-        self.active_line = target
-        self.turn_open = True
-        self.reply_buf = ""
-        self.splitter = textmod.SentenceSplitter()
+    def _show_autostart(self, on: bool) -> None:
+        self.bus.publish("saved")
+
+    def _show_standby_on_quit(self, value: str) -> None:
+        self.bus.publish("saved")
+
+    def _usage_changed(self) -> None:
+        self.bus.publish("usage_changed")
+
+    def _open_access(self, access_info: dict | None = None) -> None:
+        self.bus.publish("show_page", {"page": "access"})
+
+    def _open_settings(self) -> None:
+        self.bus.publish("show_page", {"page": "settings"})
+
+    def _insert_labelled(self, kind: str, label: str, text: str) -> None:
+        self.bus.publish("relay", {"line": self.client.active, "who": label, "text": text})
+
+    def _refresh_attach_row(self) -> None:
+        self.bus.publish("attachments", {"files": self._files()})
+
+    def _step_aside(self) -> None:
+        """The workbench is an ordinary window: nothing to shrink."""
+
+    def _record_tool_event(self, item: dict) -> None:
+        """Shown from the event itself (_line_event); likewise a result and a file change."""
+
+    _record_tool_result = _insert_diff_notice = _record_tool_event
+
+    def _refresh_lines(self) -> None:
+        active = self.client.active
+        self._lines_snapshot = (dict(self.lines), active, str(self.lines.get(active, {}).get("name", active or "")))
+        self._chats_dirty = True
+
+    def _files(self) -> list[dict]:
         with self.lock:
-            self.voice_state = "busy"
-        self._push_voice_state()
-        self.bus.publish("user_echo", {"line": target, "text": msg, "from_voice": from_voice})
+            files = list(self.attachments)
+        return [{"path": f, "name": Path(f).name} for f in files]
 
-        def _go():
-            try:
-                r = self.client.say(target, msg)
-                if not r.get("ok"):
-                    self.turn_open = False
-                    self.bus.publish("done", {"line": target, "status": "error", "last": r.get("message", "发送失败")})
-                self._push_chats_update()
-            except Exception as e:
-                self.turn_open = False
-                self.bus.publish("done", {"line": target, "status": "error", "last": str(e)})
-
-        threading.Thread(target=_go, daemon=True, name="wb-say").start()
-        return {"ok": True, "line": target}
-
-    def interrupt_turn(self) -> dict[str, Any]:
-        if self.speaker is not None:
-            self.speaker.stop()
-        if self.ready and self.active_line:
-            try:
-                self.client.interrupt(self.active_line)
-            except Exception:
-                pass
-        self.turn_open = False
+    def voice(self) -> dict:
+        """The state the page shows around the conversation: the status words, the buttons, the queue."""
         with self.lock:
-            self.voice_state = "listening" if self.conversation else "idle"
-        self._push_voice_state()
+            state, queued, busy = self.state, list(self.queued) + [f"（没说完）{t}" for t in self.held], self.turn_open
+        raw = self._status_raw
+        key, text = classify_status(raw), raw
+        if state == BUSY and self.conversation and self.player.ducked:
+            key, text = ("you_stopped", "停了，在听你说") if self.cut else ("you_talking", "你在说…")
+        return {"text": status_display(text, self.muted), "key": key, "state": state, "busy": busy, "queue": queued,
+                "conversation": self.conversation, "muted": self.muted, "read_aloud": self.cfg.read_aloud,
+                "transparent": self.transparent, "ready": self.voice_ready, "loading": self.voice_loading,
+                "problem": self.voice_problem, "gone": self.daemon_gone}
+
+    # ---------- questions on the page ----------
+
+    def _dialog(self, title: str, text: str, buttons: list[tuple[str, str]], check: str = "") -> tuple[str, bool] | None:
+        """(the button's id, the box ticked), or None: closed, not answered, or no page to ask on. The last button is
+        the one that goes on."""
+        if not self.bus.listeners:
+            return None
+        d = {"id": uuid.uuid4().hex[:8], "title": title, "text": text, "check": check,
+             "buttons": [{"id": i, "label": w} for i, w in buttons]}
+        done, out = threading.Event(), []
+        self.dialogs[d["id"]] = {"shown": d, "done": done, "out": out}
+        self.bus.publish("dialog", d)
+        done.wait(self.DIALOG_SECONDS)
+        self.dialogs.pop(d["id"], None)
+        self.bus.publish("dialog_over", {"id": d["id"]})
+        return out[0] if out else None
+
+    def answer_dialog(self, d: dict) -> dict:
+        waiting = self.dialogs.get(str(d.get("id") or ""))
+        if waiting is None:
+            return {"ok": False, "message": "这个问题已经过去了"}
+        if d.get("button"):
+            waiting["out"].append((str(d["button"]), bool(d.get("checked"))))
+        waiting["done"].set()
         return {"ok": True}
 
-    def create_chat(self, title: str = "", cwd: str = "", provider: str = "") -> dict[str, Any]:
-        r = self.client.create_chat(title=title, cwd=cwd, provider=provider)
-        if r.get("ok"):
-            self.active_line = r["line"]
-            self._push_chats_update()
-        return r
+    def _ask_ok(self, title: str, text: str) -> bool:
+        r = self._dialog(title, text, [("no", "取消"), ("yes", "确定")])
+        return r is not None and r[0] == "yes"
 
-    def select_chat(self, line_id: str) -> dict[str, Any]:
-        r = self.client.select_chat(line_id)
-        if r.get("ok"):
-            self.active_line = r["line"]
-            self._push_chats_update()
-        return r
+    def _ask_standby(self) -> tuple[str, bool] | None:
+        return self._dialog("退出 voice-claude", "守卫（听唤醒词的那个）还在。退出后保留它吗？",
+                            [("stop", "关掉守卫"), ("keep", "保留守卫")], check="记住，以后不再问")
 
-    def rename_chat(self, line_id: str, title: str) -> dict[str, Any]:
-        r = self.client.rename_chat(line_id, title)
-        if r.get("ok"):
-            self._push_chats_update()
-        return r
+    def _off_ui(self, fn) -> None:
+        """A question waits for you: not on the thread that keeps the page up to date."""
+        threading.Thread(target=fn, daemon=True, name="wb-question").start()
 
-    def delete_chat(self, line_id: str) -> dict[str, Any]:
-        r = self.client.delete_chat(line_id)
-        if r.get("ok"):
-            self.active_line = str(r.get("active") or "")
-            self._push_chats_update()
-        return r
+    def _on_ui(self, fn, wait: float = 5.0):
+        return fn()  # nothing here belongs to one thread
 
-    def open_board(self, line_id: str = "") -> dict[str, Any]:
-        lid = line_id or self.active_line
-        if not lid or lid == "manager":
-            return {"ok": False, "message": "请先打开一个对话再开白板"}
-        info = self.client.info or {}
-        cport = int(info.get("control_port") or 0)
-        btok = str(info.get("board_token") or "")
-        if not cport:
-            return {"ok": False, "message": "白板服务未就绪"}
-        key = lid.removeprefix("p-")
-        url = f"http://127.0.0.1:{cport}/board/?project={urllib.parse.quote(key)}&token={urllib.parse.quote(btok)}"
-        import webbrowser
-        webbrowser.open(url)
-        return {"ok": True, "message": "白板已在浏览器打开", "url": url}
+    def _settings_undo_update(self) -> None:
+        self._off_ui(super()._settings_undo_update)
 
-    def pick_folder(self) -> dict[str, Any]:
-        if self.window is None:
-            return {"ok": False, "path": ""}
-        try:
-            import webview
-            res = self.window.create_file_dialog(webview.FOLDER_DIALOG)
-            if res and len(res) > 0:
-                return {"ok": True, "path": str(res[0])}
-            return {"ok": False, "path": ""}
-        except Exception as e:
-            return {"ok": False, "path": "", "message": str(e)}
+    def _quit_unanswered(self) -> None:
+        self._off_ui(super()._quit_unanswered)
 
+    def _after(self, ms: int, fn) -> None:
+        t = threading.Timer(ms / 1000, fn)
+        t.daemon = True
+        t.start()
 
-def make_http_server(ctrl: WorkbenchController) -> ThreadingHTTPServer:
-    """Create the loopback-only HTTP + SSE server backing the pywebview workbench."""
+    def _draft(self) -> str:
+        return ""
 
-    class Handler(BaseHTTPRequestHandler):
-        protocol_version = "HTTP/1.1"
+    def _reading_settings(self) -> bool:
+        return False
 
-        def log_message(self, fmt, *args):
-            log.debug("wb-http: " + fmt, *args)
+    # ---------- events of the lines ----------
 
-        def _authorized(self, qs: dict[str, list[str]]) -> bool:
-            hdr = self.headers.get("X-VC-Token", "")
-            qtok = (qs.get("token") or [""])[0]
-            return secrets.compare_digest(hdr or qtok, ctrl.token)
+    def _on_daemon(self, kind: str, data: dict) -> None:
+        if kind == "caught_up":
+            data["done"].set()
+            return
+        if kind in LINE_EVENTS:
+            self._line_event(kind, data)
+        elif kind == "usage":
+            self.bus.publish("usage", {"line": data.get("line"), "turn": data.get("turn"), "text": usage_view.turn_line(data)})
+            self._usage_changed()
+            return
+        elif kind == "job":
+            job = str(data.get("job") or "")
+            self.jobs[job] = {"id": job, "state": str(data.get("state") or ""), "note": str(data.get("note") or ""),
+                              "started": (self.jobs.get(job) or {}).get("started", time.time())}
+            self.bus.publish("jobs", {"jobs": self._running_jobs()})
+            return
+        elif kind == "notice" and data.get("greeting"):  # where the microphone is: the page shows it
+            return
+        elif kind in ("rewound", "rolled_back"):  # the history is shorter now, or its files are as they were
+            self.bus.publish("reload", {"line": data.get("line")})
+            return
+        super()._on_daemon(kind, data)
 
-        def _send_json(self, obj: dict[str, Any], status: int = 200) -> None:
-            body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
-            self.send_response(status)
-            self.send_header("Content-Type", "application/json; charset=utf-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            self.wfile.write(body)
+    def _line_event(self, kind: str, data: dict) -> None:
+        line = str(data.get("line") or self.client.active or "")
+        self.bus.publish(kind, {**data, "line": line})
+        if kind == "done" and line != self.client.active:
+            self._send_parked(line)
 
-        def _read_json(self) -> dict[str, Any]:
-            n = int(self.headers.get("Content-Length") or 0)
-            if n <= 0:
-                return {}
+    def _on_line(self, data: dict) -> None:
+        line, old = data["line"], getattr(self, "turn_line", None)
+        moved = bool(data.get("active")) and old is not None and old != line
+        if moved:
+            with self.lock:
+                if self.queued:  # said to the conversation you are leaving: it still goes there
+                    self.parked.setdefault(old, []).extend(self.queued)
+                    self.queued.clear()
+        super()._on_line(data)
+        if data.get("active"):
+            self._take_up(line, data.get("state") == "working")
+        if moved and (self.lines.get(old) or {}).get("state") != "working":
+            self._send_parked(old)
+
+    def _take_up(self, line: str, working: bool) -> None:
+        """The conversation in front may be in a turn this window did not start (you came back to it, the whiteboard
+        was handed over, the window has just opened): what you say waits for its end, and the answer is read out."""
+        over = False
+        with self.lock:
+            waiting = self.parked.pop(line, [])
+            if working:
+                if not self.turn_open and not self._rewinding and self._stopped != line and self.state in (IDLE, LISTENING):
+                    self.splitter = textmod.SentenceSplitter()
+                    self.reply = ""
+                    self.turn_open = True
+                    self._turn_seq += 1
+                    self._taken = line
+                    self.state = BUSY
+                    self._status("思考中…")
+            else:
+                if self._taken == line and self.turn_open:  # a turn of the service's own has no done
+                    self.turn_open, self.splitter, over = False, None, True
+                self._taken = self._stopped = ""
+            self.queued[:0] = waiting
+        if over:
+            self._check_turn_finished()
+        if not working and not self._rewinding:
+            self._send_queued()
+
+    def _begin_turn(self, drop_reading: bool = True) -> bool:
+        self._taken = self._stopped = ""
+        return super()._begin_turn(drop_reading)
+
+    def _stop_turn(self, why: str) -> None:
+        if self.turn_open:
+            self._stopped = self.client.active  # its last events must not open it again
+        super()._stop_turn(why)
+
+    def _send_parked(self, line: str) -> None:
+        with self.lock:
+            parts = self.parked.pop(line, [])
+        if not parts:
+            return
+
+        def go():
+            self.bus.publish("turn_start", {"line": line, "parts": parts, "files": []})
             try:
-                return json.loads(self.rfile.read(n).decode("utf-8"))
-            except Exception:
-                return {}
-
-        def do_GET(self):
-            parsed = urllib.parse.urlparse(self.path)
-            qs = urllib.parse.parse_qs(parsed.query)
-            if parsed.path in ("/", "/index.html"):
-                if not self._authorized(qs):
-                    self.send_error(HTTPStatus.FORBIDDEN, "Missing token")
-                    return
-                html_path = UI_DIR / "index.html"
-                raw = html_path.read_text("utf-8").replace("__VC_TOKEN__", ctrl.token)
-                body = raw.encode("utf-8")
-                self.send_response(200)
-                self.send_header("Content-Type", "text/html; charset=utf-8")
-                self.send_header("Content-Length", str(len(body)))
-                self.send_header("Cache-Control", "no-store")
-                self.end_headers()
-                self.wfile.write(body)
-                return
-
-            if not self._authorized(qs):
-                self._send_json({"ok": False, "message": "Unauthorized"}, 403)
-                return
-
-            if parsed.path == "/api/state":
-                self._send_json(ctrl.get_full_state())
-                return
-
-            if parsed.path == "/api/events":
-                self.send_response(200)
-                self.send_header("Content-Type", "text/event-stream; charset=utf-8")
-                self.send_header("Cache-Control", "no-cache")
-                self.send_header("Connection", "keep-alive")
-                self.end_headers()
-                q = ctrl.bus.subscribe()
-                try:
-                    while not ctrl._closing:
-                        try:
-                            ev, data = q.get(timeout=15.0)
-                            frame = f"event: {ev}\ndata: {json.dumps(data, ensure_ascii=False)}\n\n".encode("utf-8")
-                            self.wfile.write(frame)
-                            self.wfile.flush()
-                        except queue.Empty:
-                            self.wfile.write(b": ping\n\n")
-                            self.wfile.flush()
-                except (BrokenPipeError, ConnectionResetError, OSError):
-                    pass
-                finally:
-                    ctrl.bus.unsubscribe(q)
-                return
-
-            self._send_json({"ok": False, "message": "Not found"}, 404)
-
-        def do_POST(self):
-            parsed = urllib.parse.urlparse(self.path)
-            qs = urllib.parse.parse_qs(parsed.query)
-            if not self._authorized(qs):
-                self._send_json({"ok": False, "message": "Unauthorized"}, 403)
-                return
-            data = self._read_json()
-            p = parsed.path
-            try:
-                if p == "/api/chats/new":
-                    self._send_json(ctrl.create_chat(str(data.get("title") or ""), str(data.get("cwd") or ""), str(data.get("provider") or "")))
-                elif p == "/api/chats/select":
-                    self._send_json(ctrl.select_chat(str(data.get("line") or "")))
-                elif p == "/api/chats/rename":
-                    self._send_json(ctrl.rename_chat(str(data.get("line") or ""), str(data.get("title") or "")))
-                elif p == "/api/chats/delete":
-                    self._send_json(ctrl.delete_chat(str(data.get("line") or "")))
-                elif p == "/api/send":
-                    self._send_json(ctrl.send_message(str(data.get("text") or ""), str(data.get("line") or "")))
-                elif p == "/api/interrupt":
-                    self._send_json(ctrl.interrupt_turn())
-                elif p == "/api/stop_all":
-                    ctrl._emergency_stop()
-                    self._send_json({"ok": True})
-                elif p == "/api/answer":
-                    self._send_json(ctrl.resolve_approval(bool(data.get("yes")), str(data.get("text") or "")))
-                elif p == "/api/providers/switch":
-                    r = ctrl.client.switch_provider(str(data.get("provider") or ""), str(data.get("line") or ""))
-                    ctrl._push_providers_update()
-                    ctrl._push_chats_update()
-                    self._send_json(r)
-                elif p == "/api/providers/key":
-                    r = ctrl.client.set_provider_key(str(data.get("provider") or ""), str(data.get("key") or ""), bool(data.get("switch", True)))
-                    ctrl._push_providers_update()
-                    self._send_json(r)
-                elif p == "/api/providers/clear":
-                    r = ctrl.client.clear_provider_key(str(data.get("provider") or ""))
-                    ctrl._push_providers_update()
-                    self._send_json(r)
-                elif p == "/api/providers/login":
-                    r = ctrl.client.login_provider(str(data.get("provider") or ""), str(data.get("mode") or "browser"))
-                    self._send_json(r)
-                elif p == "/api/providers/test":
-                    r = ctrl.client.test_provider(str(data.get("provider") or ""))
-                    self._send_json(r)
-                elif p == "/api/providers/refresh":
-                    r = ctrl.client.list_providers()
-                    ctrl.bus.publish("providers", r)
-                    self._send_json(r)
-                elif p == "/api/voice/tap":
-                    self._send_json(ctrl.voice_tap())
-                elif p == "/api/voice/conv":
-                    self._send_json(ctrl.voice_toggle_conversation())
-                elif p == "/api/voice/mute":
-                    self._send_json(ctrl.voice_toggle_mute())
-                elif p == "/api/voice/tts":
-                    self._send_json(ctrl.voice_toggle_tts())
-                elif p == "/api/diffs/rollback":
-                    r = ctrl.client.rollback_diffs(str(data.get("line") or ctrl.active_line), str(data.get("turn_id") or ""))
-                    self._send_json(r)
-                elif p == "/api/pick_folder":
-                    self._send_json(ctrl.pick_folder())
-                elif p == "/api/board/open":
-                    self._send_json(ctrl.open_board(str(data.get("line") or ctrl.active_line)))
-                else:
-                    self._send_json({"ok": False, "message": f"Unknown endpoint {p}"}, 404)
+                r = self.client.say(line, "\n".join(parts))
             except Exception as e:
-                log.exception("wb-http POST %s failed", p)
-                self._send_json({"ok": False, "message": str(e)}, 500)
+                r = {"ok": False, "message": str(e)}
+            if r.get("ok"):
+                self.bus.publish("turn_id", {"line": line, "turn": str(r.get("turn") or "")})
+            else:
+                self.bus.publish("turn_failed", {"line": line, "text": "\n".join(parts), "message": str(r.get("message") or "没发出去")})
+        threading.Thread(target=go, daemon=True, name="wb-parked").start()
 
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
-    srv.daemon_threads = True
-    return srv
+    # ---------- what you say ----------
+
+    def _route(self, text: str) -> list[str] | None:
+        waiting = len(self.queued)
+        parts = super()._route(text)
+        if parts is None and len(self.queued) <= waiting:  # an order to voice-claude itself, not a message
+            self.bus.publish("order", {"line": self.client.active, "text": text})
+            if textmod.fixed_phrase(text) == "open_access":
+                self._open_access()
+        return parts
+
+    def _say(self, text: str, parts: list[str] | None = None) -> None:
+        line = self.client.active
+        self._sending = (line, "\n".join(parts or [text]))
+        self._push_voice()
+        self.bus.publish("turn_start", {"line": line, "parts": parts or [text], "files": [f["name"] for f in self._files()]})
+        super()._say(text, parts)
+
+    def _say_failed(self, note: str, spoken: str, seq: int | None = None) -> None:
+        line, text = self._sending
+        self.bus.publish("turn_failed", {"line": line, "text": text, "message": note.strip("（）")})
+        with self.lock:
+            if seq is not None and seq != self._turn_seq:
+                return
+            self.speaker.say(spoken)
+            self.turn_open = False
+            self._after_turn()
+
+    def send(self, d: dict) -> dict:
+        """The text box. answering: the id of the request on screen when you began to type, if it was one."""
+        text, line = str(d.get("text") or "").strip(), str(d.get("line") or "")
+        if not text and not self.attachments:
+            return {"ok": False, "message": ""}
+        if not self.ready:
+            return {"ok": False, "message": self.problem or "正在连接后台服务"}
+        if self.daemon_gone:
+            return {"ok": False, "message": f"后台服务断开了：{self.daemon_gone}"}
+        if not line or line != self.client.active:
+            r = self._bring_front(line) if line else self.create_chat({})
+            if not r.get("ok"):
+                return r
+        text = text or "看附件。"
+        with self.lock:
+            self._idle_since = time.monotonic()
+            if self.state == RECORDING:
+                return {"ok": False, "message": "正在录音"}
+            log.info("you (typed): %s", text)
+            if self.approval is not None:
+                if self.card is not None and str(d.get("answering") or "") == self.card["id"]:
+                    if self.approval["kind"] == "question":
+                        self._resolve_approval(True, text)
+                        return {"ok": True}
+                    answer = textmod.typed_answer(text)
+                    if answer is not None:
+                        self._resolve_approval(answer, via="typed", typed=text)
+                        return {"ok": True}
+                self.queued.append(text)  # a message, begun before the request came up: it goes after the answer
+                return {"ok": True}
+            parts = self._route(text)
+            self.endpointer.reset()  # a sound picked up while you typed must not hold back the turn's requests
+        if parts:
+            threading.Thread(target=self._say, args=("\n".join(parts), parts), daemon=True).start()
+        return {"ok": True}
+
+    def drop_queued(self, d: dict) -> dict:
+        with self.lock:
+            text = str(d.get("text") or "")
+            if text not in self.queued:
+                return {"ok": False, "message": "这句已经发出去了"}
+            self.queued.remove(text)
+        return {"ok": True, "text": text}
+
+    def stop(self, d: dict) -> dict:
+        """■ stops the answer (and drops what waits behind it), in the conversation in front."""
+        with self.lock:
+            if not self.ready or self.daemon_gone:
+                return {"ok": False, "message": "后台服务未连接"}
+            self._stop_turn("")
+            line = self.client.active
+        self._safe(self.client.interrupt, line)
+        return {"ok": True}
+
+    def stop_all(self, d: dict) -> dict:
+        self._on_hold()
+        return {"ok": True}
+
+    def answer(self, d: dict) -> dict:
+        with self.lock:
+            if self.approval is None or self.card is None or str(d.get("id") or "") != self.card["id"]:
+                return {"ok": False, "message": "这个申请已经过去了"}
+            text = str(d.get("text") or "").strip()
+            if self.approval["kind"] == "question" and d.get("yes") and not text:
+                return {"ok": False, "message": "写一句回答"}
+            self._resolve_approval(bool(d.get("yes")), text, via="button" if d.get("yes") else "")
+        return {"ok": True}
+
+    def rewind(self, d: dict) -> dict:
+        line, turn = str(d.get("line") or self.client.active), str(d.get("turn") or "")
+        if not turn:
+            return {"ok": False, "message": "这一句还没有编号，等它答完"}
+        self._start_rewind(line, str(d.get("text") or ""), turn=turn)
+        return {"ok": True}
+
+    def _rewound_here(self, r: dict, text: str, here: bool = True) -> None:
+        self._rewinding = False
+        said = str(r.get("message") or "")
+        if said:
+            self.speaker.say(said)
+            self._note(f"（{said}）")
+        if r.get("ok"):
+            self.bus.publish("draft", {"text": str(r.get("text") or text)})  # comes back to be changed and sent again
+            self.bus.publish("reload", {"line": r.get("line") or self.client.active})
+        self._send_queued()
+
+    # ---------- the voice buttons ----------
+
+    def _need_voice(self) -> dict | None:
+        if self.voice_ready:
+            return None
+        if self.voice_loading:
+            return {"ok": False, "message": "正在加载语音模型"}
+        return {"ok": False, "message": f"语音没有加载：{self.voice_problem or '重启后再试'}"}
+
+    def tap(self, d: dict) -> dict:
+        no = self._need_voice()
+        if no is None:
+            self._on_tap()
+        return no or {"ok": True}
+
+    def talk(self, d: dict) -> dict:
+        no = self._need_voice()
+        if no is None:
+            self._on_double()
+        return no or {"ok": True}
+
+    def mute(self, d: dict) -> dict:
+        no = self._need_voice()
+        if no is None:
+            with self.lock:
+                if self.approval is None:  # the button is only a mute button here: a request has buttons of its own
+                    self._toggle_mute(via="button")
+        return no or {"ok": True}
+
+    # ---------- conversations ----------
+
+    def _bring_front(self, line: str) -> dict:
+        r = self.client.select_chat(line)
+        if r.get("ok"):
+            self._caught_up()
+        return r
+
+    def _caught_up(self) -> None:
+        """The events up to now are handled: a sentence sent next must not meet an older 'another line is in front'."""
+        events = getattr(self.client, "events", None)
+        if isinstance(events, queue.Queue):
+            done = threading.Event()
+            events.put(("caught_up", {"line": "", "done": done}))
+            done.wait(2.0)
+
+    def history(self, line: str) -> dict:
+        """A conversation as the page shows it: the stored turns, the running one with what it has said so far. Events up
+        to seq are in it; later ones may be too, and say where they belong (a text's at, a tool's id)."""
+        seq = self.bus.seq
+        r = self.client.chat_history(line)
+        if not r.get("ok"):
+            return r
+        turns = []
+        for t in r.get("turns") or []:
+            said, files = attachments.split(str(t.get("user") or ""))
+            t = {**t, "user": said, "files": [Path(f).name for f in files]}
+            if t.get("status") == "running":
+                t["assistant"] = str(r.get("reply") or "")
+            turns.append(t)
+        return {"ok": True, "line": line, "chat": r.get("chat"), "turns": turns, "seq": seq}
+
+    def state_now(self, d: dict) -> dict:
+        """Everything the page needs to draw itself."""
+        out: dict[str, Any] = {"ok": True, "ready": self.ready, "problem": self.problem, "version": __version__,
+                               "theme": self.cfg.theme, "font_size": self.font_size, "voice": self.voice(),
+                               "keys": {"talk": key_name(self.cfg.hotkey), "send": key_name(self.cfg.send_key) if self.cfg.send_key else ""},
+                               "ask": self.card, "dialogs": [w["shown"] for w in list(self.dialogs.values())],
+                               "attachments": self._files(), "jobs": self._running_jobs(),
+                               "active": "", "chats": [], "history": None, "providers": {"default": self.cfg.provider, "providers": []}}
+        if self.ready and not self.daemon_gone:
+            r = self.client.list_chats()
+            out["chats"], out["active"] = r.get("chats") or [], self._front(r)
+            out["providers"] = self.client.list_providers()
+            if out["active"]:
+                h = self.history(out["active"])
+                out["history"] = h if h.get("ok") else None
+            if not self._healthy:  # the page is up and has the service's answers: this version works
+                self._healthy = True
+                threading.Thread(target=self._report_healthy, daemon=True, name="wb-healthy").start()
+        return out
+
+    def create_chat(self, d: dict) -> dict:
+        cwd, provider = str(d.get("cwd") or ""), str(d.get("provider") or "")
+        if not cwd:  # an empty one is already there: use it instead of piling them up
+            r = self.client.list_chats()
+            line = self._front(r)
+            now = next((c for c in r.get("chats") or [] if c["line"] == line), None)
+            if now and not now.get("turn_count") and now.get("state") != "working" and provider in ("", now.get("provider")):
+                return {"ok": True, "line": line, "history": self.history(line)}
+        r = self.client.create_chat(title=NEW_CHAT, cwd=cwd, provider=provider)
+        return self._chat_opened(r)
+
+    def _new_chat(self) -> None:
+        """Said: 新对话."""
+        r = self.create_chat({})
+        if r.get("ok"):
+            self.speaker.say("新对话开好了。")
+        else:
+            self._say_back(str(r.get("message") or "新对话没有开成。"))
+
+    def select_chat(self, d: dict) -> dict:
+        line = str(d.get("line") or "")
+        if line != self.client.active:
+            self.speaker.stop()  # you went to another conversation: the last one's answer stays on its page
+        return self._chat_opened(self.client.select_chat(line))
+
+    def _chat_opened(self, r: dict) -> dict:
+        self._chats_dirty = True
+        if not r.get("ok"):
+            return r
+        self._caught_up()
+        return {"ok": True, "line": r["line"], "history": self.history(r["line"])}
+
+    def rename_chat(self, d: dict) -> dict:
+        self._chats_dirty = True
+        return self.client.rename_chat(str(d.get("line") or ""), str(d.get("title") or ""))
+
+    def delete_chat(self, d: dict) -> dict:
+        line = str(d.get("line") or "")
+        r = self.client.delete_chat(line, force=bool(d.get("force")))
+        if r.get("ok"):
+            self.parked.pop(line, None)
+            if not self.client.list_chats().get("chats"):
+                self._land()
+            self._caught_up()
+            self._chats_dirty = True
+        return r
+
+    def roll_back(self, d: dict) -> dict:
+        return self.client.rollback_diffs(str(d.get("line") or self.client.active), str(d.get("turn") or ""))
+
+    # ---------- AI 服务商 ----------
+
+    def switch_provider(self, d: dict) -> dict:
+        """With a line: that conversation (and its model); without: the default for all."""
+        line, provider, model = (str(d.get(k) or "") for k in ("line", "provider", "model"))
+        r = {"ok": True, "message": ""}
+        now = next((c for c in self.client.list_chats().get("chats") or [] if c["line"] == line), {}) if line else {}
+        if now.get("provider") != provider:
+            r = self.client.switch_provider(provider, line)
+        if r.get("ok") and line and model:
+            r = self.client.choose_model(line, model)
+        self._push_providers()
+        self._chats_dirty = True
+        return r
+
+    def provider_key(self, d: dict) -> dict:
+        r = self.client.set_provider_key(str(d.get("provider") or ""), str(d.get("key") or ""), bool(d.get("switch", True)))
+        self._push_providers()
+        if r.get("ok") and not self._front(self.client.list_chats()):
+            self._land()  # the first key: now there can be a conversation
+            self.bus.publish("reload")
+        return r
+
+    def provider_clear(self, d: dict) -> dict:
+        r = self.client.clear_provider_key(str(d.get("provider") or ""))
+        self._push_providers()
+        return r
+
+    # ---------- attachments ----------
+
+    def attach_paths(self, files: list[str]) -> dict:
+        added = self._attach(files, via="drop")
+        if not added and files:
+            return {"ok": False, "message": "只能附文件，不能附文件夹" if any(os.path.isdir(f) for f in files) else "这几个已经附上了"}
+        return {"ok": True}
+
+    def attach_clipboard(self, d: dict) -> dict:
+        files, _ = attachments.read_clipboard()
+        return self.attach_paths(files) if files else {"ok": False, "message": "剪贴板里没有文件或图片"}
+
+    def attach_pick(self, d: dict) -> dict:
+        files = self._file_dialog("OPEN", allow_multiple=True)
+        return self.attach_paths(files) if files else {"ok": True}
+
+    def attach_remove(self, d: dict) -> dict:
+        self._remove_attachment(str(d.get("path") or ""))
+        return {"ok": True}
+
+    def pick_folder(self, d: dict) -> dict:
+        got = self._file_dialog("FOLDER")
+        return {"ok": True, "path": got[0] if got else ""}
+
+    def _file_dialog(self, kind: str, **kw) -> list[str]:
+        if self.window is None:
+            return []
+        import webview
+        return [str(p) for p in self.window.create_file_dialog(getattr(webview.FileDialog, kind), **kw) or []]
+
+    # ---------- settings ----------
+
+    def settings(self, d: dict) -> dict:
+        engine = self.cfg.tts_engine
+        if engine == "fish":
+            options = [{"id": v["id"], "name": v.get("title") or v["id"]} for v in tts.fish_recent()]
+        elif engine in tts.ONLINE_VOICES:
+            options = [{"id": vid, "name": f"{what}（{sex}）"} for vid, what, sex in tts.ONLINE_VOICES[engine]]
+        else:
+            options = [{"id": str(sid), "name": name} for name, sid in voices.NAMED.items()]
+        voice = self._online_voice() if engine != "kokoro" else str(self.speaker.voice)
+        if voice and voice != "默认" and all(o["id"] != voice for o in options):
+            options.append({"id": voice, "name": voices.name_of(int(voice)) if engine == "kokoro" else (tts.fish_title(voice) or voice)})
+        service = self.client.service_settings() if self.ready and not self.daemon_gone else {}
+        keyword, _ = self.wake_settings()
+        fish, (minimax, group), search = access.fish_key(), access.minimax_key(), access.search_api_key()
+        return {"ok": True, "version": __version__, "theme": self.cfg.theme, "font_size": self.font_size,
+                "sound": {"ready": self.voice_ready, "loading": self.voice_loading, "problem": self.voice_problem,
+                          "microphone": self._devices[0], "speaker": self._devices[1]},
+                "read_aloud": self.cfg.read_aloud, "engine": engine, "engines": [{"id": k, "name": n} for k, n in self.ENGINE_NAMES.items()],
+                "voice": voice, "voices": options, "speed": self.speaker.speed,
+                "end_by": self.cfg.end_by, "silence": self.cfg.silence_seconds,
+                "keys": {"fish": access.mask(fish) if fish else "", "minimax": access.mask(minimax) if minimax else "", "group": group,
+                         "search": access.mask(search) if search else ""},
+                "search": str(service.get("search") or "auto"),
+                "searches": [{"id": k, "name": n} for k, n in web_search.PROVIDER_NAMES.items()],
+                "persona": personas.current()[0], "personas": personas.names(),
+                "permissions": [{"id": k, "name": PERMISSION_NAMES.get(k, label), "value": (service.get("permissions") or {}).get(k, "ask")}
+                                for k, label in config.PERMISSION_LABELS.items()],
+                "transparent": bool(service.get("transparent", self.transparent)),
+                "wake": {"keyword": keyword, "problem": self._wake_problem(), "running": standby.standby_running(),
+                         "autostart": standby.autostart_enabled(), "on_quit": self.cfg.standby_on_quit,
+                         "quit_words": [{"id": k, "name": w} for k, w in STANDBY_QUIT_WORDS.items()]},
+                "backup": bool(update.latest_backup())}
+
+    def devices(self, d: dict) -> dict:
+        return {"ok": True, "microphones": audio.current_devices(False), "speakers": audio.current_devices(True)}
+
+    def usage(self, d: dict) -> dict:
+        r = self.client.usage()
+        return {"ok": True, "rows": [{"name": n, "value": v, "warn": w} for n, v, w in usage_view.settings_rows(r)]}
+
+    def change(self, d: dict) -> dict:
+        """One setting from the settings page: {name, value}."""
+        name, value = str(d.get("name") or ""), d.get("value")
+        fn = getattr(self, f"_change_{name}", None)
+        if fn is None:
+            return {"ok": False, "message": f"没有 {name} 这一项设置"}
+        out = fn(value)
+        return out if isinstance(out, dict) else {"ok": True, "message": out if isinstance(out, str) else ""}
+
+    def _change_theme(self, value) -> None:
+        self.cfg.theme = value if value in config.THEMES else "auto"
+        self._persist("ui", "theme", self.cfg.theme)
+        self.bus.publish("theme", {"theme": self.cfg.theme})
+
+    def _req_set_theme(self, args: dict) -> dict:
+        said = str(args.get("theme") or "").strip().lower()
+        theme = said if said in THEME_NAMES else next((k for k, name in THEME_NAMES.items() if name in said), "")
+        if not theme:
+            return {"ok": False, "message": "颜色只有：" + "、".join(f"{k}（{name}）" for k, name in THEME_NAMES.items())}
+        self._change_theme(theme)
+        return {"ok": True, "message": f"换成{THEME_NAMES[theme]}了"}
+
+    def _set_read_aloud(self, on: bool) -> str:
+        said = super()._set_read_aloud(on)  # answers that are only shown may have lists and tables
+        threading.Thread(target=self._safe, args=(self.client.answer_style, not on), daemon=True, name="wb-style").start()
+        return said
+
+    def _change_font_size(self, value) -> None:
+        self._set_font(int(value))
+
+    def _change_read_aloud(self, value) -> str:
+        return self._set_read_aloud(bool(value))
+
+    def _change_engine(self, value) -> dict:
+        return self._req_set_tts_engine({"engine": value})
+
+    def _change_voice(self, value) -> dict:
+        return self._req_set_voice({"name": str(value)})
+
+    def _change_speed(self, value) -> dict:
+        return self._req_set_speed({"speed": value})
+
+    def _change_end_by(self, value) -> str:
+        return self._set_end_by(str(value))
+
+    def _change_silence(self, value) -> str:
+        return self._set_silence(float(value))
+
+    def _change_microphone(self, value) -> dict | None:
+        return self._need_voice() or self._req_set_microphone({"name": value})
+
+    def _change_speaker(self, value) -> dict | None:
+        return self._need_voice() or self._req_set_speaker({"name": value})
+
+    def _change_fish_key(self, value) -> dict:
+        return self._voice_key("fish", access.set_fish_key(str(value)) if value else access.clear_fish_key())
+
+    def _change_minimax_key(self, value) -> dict:
+        v = value if isinstance(value, dict) else {}
+        return self._voice_key("minimax", access.set_minimax_key(str(v["key"]), str(v.get("group") or "")) if v.get("key")
+                               else access.clear_minimax_key())
+
+    def _voice_key(self, engine: str, result: tuple[bool, str]) -> dict:
+        if result[0] and self.cfg.tts_engine == engine:
+            self.speaker.online = self._online_engine()
+        return {"ok": result[0], "message": result[1]}
+
+    def _change_search_key(self, value) -> dict:
+        ok, msg = access.set_search_api_key(str(value)) if value else access.clear_search_api_key()
+        return {"ok": ok, "message": msg}
+
+    def _change_search(self, value) -> dict:
+        return self.client.set_search_provider(str(value))
+
+    def _change_persona(self, value) -> dict:
+        return self.client.persona_switch(str(value))
+
+    def _change_permission(self, value) -> dict:
+        v = value if isinstance(value, dict) else {}
+        return self.client.set_permission(str(v.get("id") or ""), str(v.get("value") or ""))
+
+    def _change_transparent(self, value) -> dict:
+        """Turning it on is asked like the spoken 打开通透模式."""
+        r = self.client.phrase("transparent_on" if value else "transparent_off")
+        return {"ok": bool(r.get("ok", True)), "message": "" if value else str(r.get("spoken") or "")}
+
+    def _change_wake_word(self, value) -> dict:
+        return self._req_set_wake_word({"keyword": str(value)})
+
+    def _change_standby_on_quit(self, value) -> None:
+        self._set_standby_on_quit(str(value))
+
+    def _change_autostart(self, value) -> dict:
+        return self._req_standby({"action": "autostart_on" if value else "autostart_off"})
+
+    # ---------- things to do ----------
+
+    ACTIONS = {"board": lambda s, d: s._opened(s._open_board(str(d.get("line") or ""))),
+               "records": lambda s, d: s._open_records(),
+               "config": lambda s, d: s._open_config(),
+               "folder": lambda s, d: s._open_folder(str(d.get("line") or "")),
+               "check_update": lambda s, d: s._update_state(),
+               "update": lambda s, d: s._update("now"),
+               "undo_update": lambda s, d: s._settings_undo_update(),
+               "enter_standby": lambda s, d: s._off_ui(s._enter_standby),
+               "stop_standby": lambda s, d: s._stop_standby(),
+               "quit": lambda s, d: s._off_ui(s._request_quit)}
+
+    def action(self, d: dict) -> dict:
+        fn = self.ACTIONS.get(str(d.get("name") or ""))
+        if fn is None:
+            return {"ok": False, "message": "没有这个操作"}
+        out = fn(self, d)
+        return out if isinstance(out, dict) else {"ok": True}
+
+    @staticmethod
+    def _opened(outcome: str | None) -> dict:
+        ok = outcome in (board_window.OPENED, board_window.FRONT, board_window.COMING)
+        return {"ok": ok, "message": "" if ok else str(outcome or "白板打不开")}
+
+    def _update_state(self) -> dict:
+        info = self._check_update()
+        return {"ok": not info.get("error"), "message": update.words(info), "newer": bool(info.get("newer")), "latest": str(info.get("latest") or "")}
+
+    def _open_folder(self, line: str) -> dict:
+        r = self.client.chat_history(line or self.client.active)
+        cwd = str((r.get("chat") or {}).get("cwd") or "")
+        if not os.path.isdir(cwd):
+            return {"ok": False, "message": f"文件夹不在了：{cwd}"}
+        os.startfile(cwd)
+        return {"ok": True}
+
+    def _running_jobs(self) -> list[dict]:
+        return [j for j in list(self.jobs.values()) if j.get("state") == "running"]
+
+    # ---------- the page's requests ----------
+
+    def routes(self) -> dict:
+        return {
+            "GET /api/state": self.state_now,
+            "GET /api/history": lambda d: self.history(str(d.get("line") or self.client.active)),
+            "GET /api/settings": self.settings,
+            "GET /api/devices": self.devices,
+            "GET /api/usage": self.usage,
+            "POST /api/send": self.send,
+            "POST /api/stop": self.stop,
+            "POST /api/stop_all": self.stop_all,
+            "POST /api/answer": self.answer,
+            "POST /api/dialog": self.answer_dialog,
+            "POST /api/queue/drop": self.drop_queued,
+            "POST /api/rewind": self.rewind,
+            "POST /api/rollback": self.roll_back,
+            "POST /api/chats/new": self.create_chat,
+            "POST /api/chats/select": self.select_chat,
+            "POST /api/chats/rename": self.rename_chat,
+            "POST /api/chats/delete": self.delete_chat,
+            "POST /api/providers/switch": self.switch_provider,
+            "POST /api/providers/key": self.provider_key,
+            "POST /api/providers/clear": self.provider_clear,
+            "POST /api/providers/login": lambda d: self.client.login_provider(str(d.get("provider") or ""), str(d.get("mode") or "browser")),
+            "POST /api/providers/logout": lambda d: (self.client.logout_provider(str(d.get("provider") or "")), self._push_providers())[0],
+            "POST /api/providers/test": lambda d: self.client.test_provider(str(d.get("provider") or "")),
+            "POST /api/providers/refresh": lambda d: self._push_providers(),
+            "POST /api/voice/tap": self.tap,
+            "POST /api/voice/talk": self.talk,
+            "POST /api/voice/mute": self.mute,
+            "POST /api/attach/clipboard": self.attach_clipboard,
+            "POST /api/attach/pick": self.attach_pick,
+            "POST /api/attach/remove": self.attach_remove,
+            "POST /api/pick_folder": self.pick_folder,
+            "POST /api/settings": self.change,
+            "POST /api/action": self.action,
+        }
+
+
+# ---------- the window ----------
+
+WEBVIEW2 = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"  # the runtime's own entry
+
+
+def _webview2_there() -> bool:
+    import winreg
+    for hive, base in ((winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node"), (winreg.HKEY_LOCAL_MACHINE, "SOFTWARE"),
+                       (winreg.HKEY_CURRENT_USER, "Software")):
+        try:
+            with winreg.OpenKey(hive, rf"{base}\{WEBVIEW2}") as k:
+                if str(winreg.QueryValueEx(k, "pv")[0] or "0.0.0.0") != "0.0.0.0":
+                    return True
+        except OSError:
+            continue
+    return False
+
+
+def unavailable() -> str:
+    """Why this window cannot open here ("" when it can); the classic one opens then."""
+    if testing.under_test_runner():
+        return testing.REFUSAL
+    if os.name != "nt":
+        return "only on Windows"
+    try:
+        import webview  # noqa: F401
+    except Exception as e:
+        return f"pywebview does not load: {e}"
+    return "" if _webview2_there() else "the WebView2 runtime is not installed"
 
 
 class WorkbenchApp:
-    """Native Windows Edge WebView2 Desktop Workbench window."""
-
     def __init__(self, cfg: config.Config, *, woken: bool = False, from_standby: bool = False):
         self.cfg = cfg
         self.ctrl = WorkbenchController(cfg, woken=woken, from_standby=from_standby)
-        self.srv: ThreadingHTTPServer | None = None
 
     def run(self) -> None:
+        if testing.under_test_runner():
+            raise RuntimeError(testing.REFUSAL)
         import webview
-
-        self.srv = make_http_server(self.ctrl)
-        port = self.srv.server_address[1]
-        threading.Thread(target=self.srv.serve_forever, daemon=True, name="wb-http").start()
-        self.ctrl.start_background_init()
-
-        url = f"http://127.0.0.1:{port}/?token={urllib.parse.quote(self.ctrl.token)}"
-        win = webview.create_window(
-            "voice-claude", url, width=1160, height=780, min_size=(840, 560), text_select=True,
-        )
-        self.ctrl.window = win
+        ctrl = self.ctrl
+        srv = make_http_server(ctrl)
+        threading.Thread(target=srv.serve_forever, daemon=True, name="wb-http").start()
+        ctrl.start()
+        win = webview.create_window("voice-claude", f"http://127.0.0.1:{srv.server_address[1]}/?token={ctrl.token}",
+                                    width=1160, height=780, min_size=(720, 520), text_select=True)
+        ctrl.window = win
+        win.events.closing += lambda: ctrl.request_close()  # False keeps it open
+        win.events.loaded += lambda: self._accept_drops(win)
         try:
-            webview.start(gui="edgechromium")
+            webview.start(gui="edgechromium", icon=str(ICON))
         finally:
-            self.ctrl.shutdown()
-            if self.srv is not None:
-                try:
-                    self.srv.shutdown()
-                    self.srv.server_close()
-                except Exception:
-                    pass
+            ctrl.quit()
+            srv.shutdown()
+            srv.server_close()
+
+    def _accept_drops(self, win) -> None:
+        """Files dragged onto the page: only pywebview knows their paths (the page itself gets a copy without one)."""
+        from webview.dom import DOMEventHandler
+
+        def dropped(e: dict) -> None:
+            files = [f.get("pywebviewFullPath") for f in (e.get("dataTransfer") or {}).get("files") or []]
+            r = self.ctrl.attach_paths([f for f in files if f])
+            if not r["ok"]:
+                self.ctrl._note(r["message"])
+        try:
+            win.dom.document.events.drop += DOMEventHandler(dropped, prevent_default=True, stop_propagation=False)
+        except Exception:
+            log.warning("files cannot be dropped on the page", exc_info=True)

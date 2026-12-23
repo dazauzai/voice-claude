@@ -32,6 +32,9 @@ _TOOL_EXACT = {
     "grep": "正在找文件…", "glob": "正在找文件…", "ls": "正在找文件…",
     "webfetch": "正在查网页…", "websearch": "正在查网页…",
     "agent": "正在派活…", "task": "正在派活…",
+    # the native engine's own (engine_native.py)
+    "run_shell": "正在跑命令…", "read_file": "正在看文件…", "edit_file": "正在改文件…", "write_file": "正在改文件…",
+    "search_files": "正在找文件…", "list_dir": "正在找文件…", "web_fetch": "正在查网页…", "web_search": "正在查网页…",
 }
 
 
@@ -142,6 +145,13 @@ def status_display(text: str, muted: bool) -> str:
 
 
 # ---------- the hint row ----------
+KEY_NAMES = {"right ctrl": "右 Ctrl", "left ctrl": "左 Ctrl", "right alt": "右 Alt", "pause": "Pause", "scroll lock": "Scroll Lock"}
+
+
+def key_name(key: str) -> str:
+    return KEY_NAMES.get(key, key.upper() if key.startswith("f") else key)
+
+
 @dataclass(frozen=True)
 class Hint:
     text: str

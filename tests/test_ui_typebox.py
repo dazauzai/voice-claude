@@ -84,6 +84,23 @@ class TypeBoxTests(unittest.TestCase):
         self.app.client.phrase.assert_called_with("back_to_manager")
         self.assertFalse(self.app.client.say.called)
 
+    def test_reading_out_new_conversations_and_files_put_back(self):
+        a = self.app
+        self.type_and_enter("关掉朗读")
+        self.assertEqual((a.cfg.read_aloud, a.speaker.quiet), (False, True))
+        self.type_and_enter("打开朗读")
+        self.assertEqual((a.cfg.read_aloud, a.speaker.quiet), (True, False))
+        a.speaker.say.assert_called_with("朗读打开了。")
+        a.client.create_chat.return_value = {"ok": True, "line": "chat-1"}
+        a.client.rollback_diffs.return_value = {"ok": True, "message": "恢复 1 个文件。"}
+        self.type_and_enter("新对话")
+        self.assertTrue(self.wait_for(lambda: a.client.create_chat.called))
+        self.type_and_enter("把文件改回去")
+        self.assertTrue(self.wait_for(lambda: a.client.rollback_diffs.called))
+        a.client.rollback_diffs.assert_called_with("p-1")
+        self.assertTrue(self.wait_for(lambda: mock.call("恢复 1 个文件。") in a.speaker.say.call_args_list))
+        self.assertFalse(a.client.say.called)
+
     def ask(self, kind="approve"):
         out = {}
         t = threading.Thread(target=lambda: out.update(answer=self.app._ask("打开记事本，可以吗？", "", kind)), daemon=True)
@@ -159,9 +176,9 @@ class TypeBoxTests(unittest.TestCase):
         t.join(5)
 
     def test_an_answer_begun_at_once_is_not_one(self):
-        self.app.ANSWER_GRACE = 1.0
+        self.app.ANSWER_GRACE = 60.0  # a busy machine takes seconds to put the card up
         t, out = self.ask()
-        self.type_and_enter("可以")  # within a second of the card: it was on its way for something else
+        self.type_and_enter("可以")  # too soon after the card: it was on its way for something else
         self.assertFalse(out)
         self.assertEqual(self.app.typebox.value(), "可以")
         self.app._resolve_approval(False)
@@ -184,7 +201,7 @@ class TypeBoxTests(unittest.TestCase):
         self.assertEqual(out["answer"], (True, ""))
 
     def test_the_grace_counts_from_when_the_input_method_began(self):
-        self.app.ANSWER_GRACE = 1.0
+        self.app.ANSWER_GRACE = 60.0  # a busy machine takes seconds to put the card up
         box = self.app.typebox
         self.edit_box("")
         t, out = self.ask()

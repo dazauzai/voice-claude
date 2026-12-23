@@ -20,7 +20,7 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Mapping
+from typing import Callable, Mapping
 
 from . import config, paths, testing
 from .control import ControlServer
@@ -430,6 +430,7 @@ class DaemonServer:
             old, self.frontend = self.frontend, fe
         if self.sb is not None:
             self.sb.frontend_pid = int(hello.get("pid") or 0)  # the desktop tools never type into the window's process
+            self.sb.set_answer_style(bool(hello.get("markdown")))
         if old is not None:
             old.send({"event": "bye", "reason": "另一个语音端连上来了"})
             old.close()
@@ -439,7 +440,7 @@ class DaemonServer:
         if self.sb:
             greeting = self.sb.greeting()
             if greeting:
-                fe.send({"event": "notice", "text": greeting})
+                fe.send({"event": "notice", "text": greeting, "greeting": True})
         try:
             for line in rfile:
                 line = line.strip()
@@ -515,6 +516,17 @@ class DaemonServer:
             return sb.test_provider(str(cmd.get("provider", "")))
         if name == "switch_provider":
             return sb.switch_provider(str(cmd.get("provider", "")), str(cmd.get("line", "") or ""))
+        if name == "choose_model":
+            return sb.choose_model(str(cmd.get("line", "") or sb.active_id or ""), str(cmd.get("model", "")))
+        if name == "set_permission":  # the settings page of a window: the user picked it there
+            return sb._set_permission("", str(cmd.get("name", "")), cmd.get("value", ""), chosen=True)
+        if name == "set_search_provider":
+            return sb.set_search_provider(str(cmd.get("provider", "")))
+        if name == "answer_style":
+            return sb.set_answer_style(bool(cmd.get("markdown")))
+        if name == "service_settings":  # what the settings page shows of the service's own settings
+            return {"ok": True, "message": "", "permissions": dict(sb.cfg.permissions), "transparent": bool(sb.cfg.transparent),
+                    "search": str((sb.cfg.search or {}).get("provider") or "auto")}
         if name == "login_provider":
             return sb.login_provider(str(cmd.get("provider", "")), str(cmd.get("mode", "browser") or "browser"))
         if name == "logout_provider":
@@ -536,7 +548,9 @@ class DaemonServer:
         if name == "rename_chat":
             return sb.rename_chat(str(cmd.get("line", "") or ""), str(cmd.get("title", "") or ""))
         if name == "delete_chat":
-            return sb.delete_chat(str(cmd.get("line", "") or ""))
+            return sb.delete_chat(str(cmd.get("line", "") or ""), bool(cmd.get("force")))
+        if name == "chat_history":
+            return sb.chat_history(str(cmd.get("line", "") or ""))
         if name == "phrase":
             r = sb.phrase(str(cmd.get("key", "")))
             if r.get("shutdown"):
@@ -552,7 +566,8 @@ class DaemonServer:
             return {"ok": True, "message": (r.get("spoken") or "后台服务正在关闭") if r.get("shutdown") else "先问一下后台任务要不要停"}
         return {"ok": False, "message": f"不认识的命令 {name}"}
 
-    def shutdown(self) -> None:
+    def shutdown(self, restart: bool = False) -> None:
+        """restart: a new version starts right after (self_dev), so the window closes too instead of saying it lost us."""
         if self.stopped.is_set():
             return
         self.stopped.set()
@@ -562,7 +577,7 @@ class DaemonServer:
                 self.sb.shutdown()
             fe = self.frontend
             if fe:
-                fe.send({"event": "bye", "reason": "后台服务已关闭"})
+                fe.send({"event": "bye", "reason": "正在重启" if restart else "后台服务已关闭", "restart": restart})
                 fe.close()
             try:
                 self.srv.close()
@@ -621,6 +636,7 @@ def build(cfg: config.Config, *, port: int = 0, session_factory=None, scan_proje
     sb.boards.port = control.port
     jobs.on_change = sb.on_job_change
     sb.shutdown_hook = server.shutdown
+    sb.restart_hook = lambda: server.shutdown(restart=True)
     server.sb = sb
 
     info_path = paths.DAEMON_INFO  # the file this service writes; resolved now, not when a late shutdown runs

@@ -1,0 +1,432 @@
+"""engine_native.py: the turn loop with a scripted model. The rule that matters most: no existing file changes and no
+risky command runs without the user's yes."""
+from __future__ import annotations
+
+import json
+import queue
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from voiceclaude import access, config, engine_native as en, session_store
+
+USAGE = {"input": 5, "output": 2, "cache_read": 1, "cache_write": 0}
+
+
+def call(name, _id="c1", **args):
+    return {"id": _id, "type": "function", "function": {"name": name, "arguments": json.dumps(args, ensure_ascii=False)}}
+
+
+def tools(*calls, content="", **more):
+    return {"content": content, "tool_calls": list(calls), "usage": USAGE, "finish": "tool_calls", **more}
+
+
+def says(text, **more):
+    return {"content": text, "tool_calls": [], "usage": USAGE, "finish": "stop", **more}
+
+
+class Case(unittest.TestCase):
+    provider = "deepseek"
+    model = None
+
+    def setUp(self):
+        t = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(t.cleanup)
+        self.tmp = Path(t.name) / "work"
+        self.tmp.mkdir()
+        self.cfg = config.Config()
+        self.cfg.working_directory = str(self.tmp)
+        self.store = session_store.SessionStore("n1", path=Path(t.name) / "n1.json")
+        self.events, self.asked, self.payloads = [], [], []
+        self.answer = True  # what the user says to every question
+        self.script = []
+        p = mock.patch.object(en, "RETRY_WAITS", (0.01, 0.01, 0.01))
+        p.start()
+        self.addCleanup(p.stop)
+        self.s = self.session()
+
+    def session(self, **kw):
+        s = en.NativeSession(self.cfg, "系统提示", lambda k, d: self.events.append((k, d)), cwd=str(self.tmp), line_id="n1",
+                             provider=self.provider, model=self.model, store=self.store, ask=self.ask, llm_call=self.llm, **kw)
+        s.start()
+        self.addCleanup(s.close)
+        return s
+
+    def ask(self, action, question, detail="", facts=None):
+        self.asked.append((action, question, detail, facts))
+        return (True, "") if self.answer else (False, "用户没有同意")
+
+    def llm(self, url, key, payload, on_delta, stop):
+        self.payloads.append(json.loads(json.dumps(payload)))
+        step = self.script.pop(0)
+        if callable(step):
+            step = step(on_delta, stop)
+        if isinstance(step, Exception):
+            raise step
+        if step.get("content"):
+            on_delta(step["content"])
+        return step
+
+    def turn(self, text, *script, **kw):
+        self.script = list(script)
+        self.s.send(text, **kw)
+        self.assertTrue(self.s.turn_done.wait(20), "the turn did not end")
+        return self.of("done")[-1]
+
+    def of(self, kind):
+        return [d for k, d in self.events if k == kind]
+
+    def result(self, n=-1):
+        return self.of("tool_result")[n]
+
+
+class FileTests(Case):
+    def test_an_edit_is_asked_about_with_what_changes(self):
+        f = self.tmp / "a.txt"
+        f.write_bytes("你好\r\n世界\r\n".encode("gb18030"))
+        self.turn("改", tools(call("edit_file", path="a.txt", old_text="世界", new_text="大家")), says("好了"))
+        action, question, detail, facts = self.asked[0]
+        self.assertEqual((action, facts["changes"][0]["kind"]), ("native_write", "update"))
+        self.assertIn("a.txt", question)
+        self.assertIn("-世界", detail)
+        self.assertIn("+大家", detail)
+        self.assertEqual(f.read_bytes(), "你好\r\n大家\r\n".encode("gb18030"))
+        self.assertEqual(self.of("diff")[0]["action"], "edit")
+
+    def test_a_no_leaves_the_file_alone(self):
+        f = self.tmp / "a.txt"
+        f.write_text("old", "utf-8")
+        self.answer = False
+        for c in (call("edit_file", path="a.txt", old_text="old", new_text="new"), call("write_file", path="a.txt", content="new")):
+            self.turn("改", tools(c), says("没有改"))
+            self.assertFalse(self.result()["ok"])
+            self.assertEqual(f.read_text("utf-8"), "old")
+        self.assertEqual(len(self.asked), 2)
+        self.assertEqual(self.of("diff"), [])
+
+    def test_one_yes_covers_one_file_for_one_turn(self):
+        (self.tmp / "a.txt").write_text("1 2", "utf-8")
+        (self.tmp / "b.txt").write_text("1", "utf-8")
+        self.turn("改", tools(call("edit_file", path="a.txt", old_text="1", new_text="x")), tools(call("edit_file", path="a.txt", old_text="2", new_text="y")),
+                  tools(call("edit_file", path="b.txt", old_text="1", new_text="x")), says("好"))
+        self.assertEqual(len(self.asked), 2)
+        self.turn("再改", tools(call("edit_file", path="a.txt", old_text="x", new_text="z")), says("好"))
+        self.assertEqual(len(self.asked), 3)
+
+    def test_new_files_in_the_folder_are_not_asked_about_but_outside_are(self):
+        self.turn("建", tools(call("write_file", path="sub/new.txt", content="hi")), says("好"))
+        self.assertEqual((self.asked, (self.tmp / "sub/new.txt").read_text("utf-8")), ([], "hi"))
+        self.answer = False
+        with mock.patch.object(en.native_files, "outside", return_value=True):
+            self.turn("建", tools(call("write_file", path=str(self.tmp.parent / "x.txt"), content="hi")), says("好"))
+        self.assertEqual(len(self.asked), 1)
+        self.assertFalse((self.tmp.parent / "x.txt").exists())
+
+    def test_an_edit_that_does_not_fit_asks_nothing(self):
+        (self.tmp / "a.txt").write_text("a a", "utf-8")
+        self.turn("改", tools(call("edit_file", path="a.txt", old_text="a", new_text="b")), says("不行"))
+        self.assertFalse(self.result()["ok"])
+        self.assertEqual(self.asked, [])
+
+    def test_key_files_are_never_shown(self):
+        self.turn("看", tools(call("read_file", path=str(Path.home() / ".ssh" / "id_rsa"))), says("看不了"))
+        self.assertFalse(self.result()["ok"])
+
+    def test_reading_and_searching(self):
+        (self.tmp / "a.py").write_text("x = 1\ny = 2\n", "utf-8")
+        (self.tmp / "node_modules").mkdir()
+        (self.tmp / "node_modules" / "b.py").write_text("x = 1\n", "utf-8")
+        self.turn("看", tools(call("read_file", path="a.py", start_line=2), call("search_files", "c2", pattern="X ="),
+                            call("search_files", "c3", glob="*.py"), call("search_files", "c4", pattern="x = (")), says("好"))
+        outs = [d["output"] for d in self.of("tool_result")]
+        self.assertIn("2: y = 2", outs[0])
+        self.assertEqual(outs[1], "a.py:1: x = 1")
+        self.assertEqual(outs[2], "a.py")
+        self.assertEqual(outs[3], "没有找到。")
+
+
+class ShellTests(Case):
+    def test_everyday_commands_run_and_risky_ones_ask(self):
+        self.answer = False
+        (self.tmp / "keep.txt").write_text("x", "utf-8")
+        self.turn("跑", tools(call("run_shell", command="Write-Output hi")), tools(call("run_shell", command="Remove-Item keep.txt")), says("好"))
+        self.assertEqual(self.of("tool_result")[0]["output"], "hi")
+        self.assertEqual([a[0] for a in self.asked], ["native_shell"])
+        self.assertTrue((self.tmp / "keep.txt").exists())
+
+    def test_stop_ends_a_running_command(self):
+        self.script = [tools(call("run_shell", command="Start-Sleep 60"), call("read_file", "c2", path="a.txt"))]
+        self.s.send("等")
+        end = time.time() + 10
+        while not self.of("tool") and time.time() < end:
+            time.sleep(0.02)
+        time.sleep(0.5)
+        t0 = time.time()
+        self.s.interrupt()
+        self.assertTrue(self.s.turn_done.wait(8))
+        self.assertLess(time.time() - t0, 8)
+        self.assertEqual(self.of("done")[-1]["status"], "interrupted")
+        self.assertEqual(self.store.turns[-1]["status"], "interrupted")
+        # the next sentence is one the vendor accepts: every call has its result
+        self.turn("继续", says("好"))
+        msgs = self.payloads[-1]["messages"]
+        want = [tc["id"] for m in msgs for tc in m.get("tool_calls") or []]
+        self.assertEqual(want, [m["tool_call_id"] for m in msgs if m["role"] == "tool"])
+
+
+class TalkTests(Case):
+    def test_a_plain_answer(self):
+        done = self.turn("你好", says("你好呀"), turn_id="t-1")
+        self.assertEqual((done["status"], done["message"], done["turn_id"]), ("ok", "你好呀", "t-1"))
+        self.assertEqual([t["id"] for t in self.store.turns], ["t-1"])
+        u = self.of("usage")[0]
+        self.assertEqual((u["tokens"], u["cost_usd"]), (USAGE, None))
+        self.assertIn("系统提示", self.payloads[0]["messages"][0]["content"])
+
+    def test_a_quiet_turn_is_not_the_users(self):
+        self.turn("你好", says("好"))
+        self.turn("记一条", tools(call("list_dir")), says("记了"), quiet=True)
+        self.assertEqual([t["user"] for t in self.store.turns], ["你好"])
+        self.assertEqual(self.store.turns[0]["tools"], [])
+
+    def test_thinking_goes_back_with_its_message(self):
+        self.turn("看", tools(call("list_dir"), reasoning="想一想"), says("好"))
+        self.assertEqual(self.payloads[1]["messages"][2]["reasoning_content"], "想一想")
+
+    def test_a_busy_vendor_is_tried_again(self):
+        self.turn("你好", en.NativeApiError(503, "busy"), en.NativeApiError(429, "slow"), says("好"))
+        self.assertEqual(self.of("done")[-1]["status"], "ok")
+        self.assertEqual([e["final"] for e in self.of("api_error")], [False])
+
+    def test_a_refusal_is_said_in_the_windows_words(self):
+        for status, word in ((402, "余额"), (401, "key")):
+            done = self.turn("你好", en.NativeApiError(status, "nope"))
+            self.assertEqual((done["status"], done["api_status"]), ("error", status))
+            self.assertIn(word, self.of("api_error")[-1]["text"])
+        self.assertEqual(len(self.payloads), 2)  # not tried again
+
+    def test_nothing_is_repeated_once_words_were_said(self):
+        def half(on_delta, stop):
+            on_delta("说了一半")
+            return en.NativeApiError(0, "断了")
+        self.assertEqual(self.turn("你好", half)["status"], "error")
+        self.assertEqual(len(self.payloads), 1)
+        self.assertEqual(self.store.turns[-1]["assistant"], "说了一半")
+
+    def test_an_answer_cut_short_says_so(self):
+        self.assertIn("没有说完", self.turn("你好", says("很长", finish="length"))["message"])
+
+    def test_bad_arguments_and_unknown_tools_are_told_to_the_model(self):
+        bad = {"id": "", "type": "function", "function": {"name": "read_file", "arguments": "{oops"}}
+        self.turn("x", tools(bad, call("nope", "c2")), says("好"))
+        self.assertEqual([d["ok"] for d in self.of("tool_result")], [False, False])
+        msgs = self.payloads[1]["messages"]
+        self.assertTrue(msgs[2]["tool_calls"][0]["id"])
+        self.assertEqual(json.loads(msgs[2]["tool_calls"][0]["function"]["arguments"]), {})
+
+    def test_closing_mid_turn_keeps_what_was_said(self):
+        go = threading.Event()
+
+        def slow(on_delta, stop):
+            on_delta("说到一半")
+            go.set()
+            stop.wait(10)
+            return says("")
+        self.script = [slow]
+        self.s.send("讲")
+        self.assertTrue(go.wait(5))
+        self.s.close()
+        n = len(self.events)
+        time.sleep(0.4)
+        self.assertEqual(len(self.events), n)  # nothing after the end
+        self.assertEqual((self.store.turns[-1]["assistant"], self.store.turns[-1]["status"]), ("说到一半", "interrupted"))
+
+    def test_words_said_while_the_last_turn_is_stopping_come_after_it(self):
+        def slow(on_delta, stop):
+            stop.wait(10)
+            time.sleep(0.3)
+            return {}
+        self.script = [slow, says("第二句的回答")]
+        self.s.send("一")
+        time.sleep(0.2)
+        self.s.interrupt()
+        self.s.send("二")
+        self.assertTrue(self.s.turn_done.wait(10))
+        self.assertEqual([d["status"] for d in self.of("done")], ["interrupted", "ok"])
+
+    def test_a_key_in_a_tools_output_is_hidden(self):
+        with mock.patch.object(access, "load_auth", return_value={"deepseek_api_key": "sk-0123456789abcdef"}):
+            (self.tmp / "log.txt").write_text("key sk-0123456789abcdef", "utf-8")
+            self.turn("看", tools(call("read_file", path="log.txt")), says("好"))
+        self.assertNotIn("0123456789abcdef", json.dumps(self.payloads, ensure_ascii=False))
+
+
+class ConversationTests(Case):
+    def test_a_new_process_goes_on_with_what_was_said(self):
+        self.turn("我叫小明", says("记住了"))
+        self.s.close()
+        self.s = self.session()
+        self.turn("我叫什么", says("小明"))
+        self.assertEqual([m["content"] for m in self.payloads[-1]["messages"][1:]], ["我叫小明", "记住了", "我叫什么"])
+
+    def test_a_restart_on_the_same_vendor_keeps_the_details_another_gets_the_words(self):
+        self.turn("看", tools(call("list_dir")), says("好"))
+        self.s.restart("deepseek-v4-pro")
+        self.assertIn("tool", [m["role"] for m in self.s.messages])
+        self.s.restart(provider="kimi")
+        self.assertEqual([m["role"] for m in self.s.messages], ["user", "assistant"])
+        self.assertEqual(self.s.provider, "kimi")
+
+    def test_a_fresh_start_deletes_nothing(self):
+        self.turn("以前", says("好"))
+        self.s.restart(fresh=True)
+        self.assertEqual((self.s.messages, len(self.store.turns)), ([], 1))
+
+    def test_rewinding_files_and_words(self):
+        f = self.tmp / "a.txt"
+        f.write_text("1", "utf-8")
+        self.turn("一", says("好"), turn_id="t1")
+        self.turn("二", tools(call("edit_file", path="a.txt", old_text="1", new_text="2")), says("好"), turn_id="t2")
+        self.turn("三", tools(call("edit_file", path="a.txt", old_text="2", new_text="3")), says("好"), turn_id="t3")
+        dry = self.s.rewind_files(["t2", "t3"], dry_run=True)
+        self.assertEqual((dry["ok"], dry["files"], f.read_text("utf-8")), (True, [str(f.resolve())], "3"))
+        self.assertTrue(self.s.rewind_files(["t2", "t3"])["ok"])
+        self.s.rewind_to(None, {"turn": "t2"})
+        self.assertEqual(f.read_text("utf-8"), "1")
+        self.assertEqual([m["content"] for m in self.s.messages], ["一", "好"])
+
+
+class LongTests(Case):
+    def test_old_turns_go_first_and_the_shape_stays_right(self):
+        msgs = []
+        for i in range(30):
+            msgs += [{"role": "user", "content": f"问 {i}"}, {"role": "assistant", "content": "", "tool_calls": [call("run_shell", f"c{i}", command="x")]},
+                     {"role": "tool", "tool_call_id": f"c{i}", "content": "y" * 5000}, {"role": "assistant", "content": f"答 {i}"}]
+        msgs.append({"role": "user", "content": "现在的问题"})
+        self.assertTrue(en.compact(msgs, limit=60_000))
+        self.assertLessEqual(en._size_all(msgs), 60_000)
+        self.assertEqual((msgs[0]["role"], msgs[-1]["content"]), ("user", "现在的问题"))
+        self.assertIn("问 0", [m["content"] for m in msgs])  # cut to what was said, not dropped
+        want = [tc["id"] for m in msgs for tc in m.get("tool_calls") or []]
+        self.assertEqual(want, [m["tool_call_id"] for m in msgs if m["role"] == "tool"])
+
+    def test_one_long_turn_keeps_its_latest_results(self):
+        msgs = [{"role": "user", "content": "做"}]
+        for i in range(20):
+            msgs += [{"role": "assistant", "content": "", "tool_calls": [call("run_shell", f"c{i}", command="x")]},
+                     {"role": "tool", "tool_call_id": f"c{i}", "content": "y" * 5000}]
+        self.assertTrue(en.compact(msgs, limit=60_000))
+        self.assertLessEqual(en._size_all(msgs), 40_000)
+        self.assertEqual(len(msgs[-1]["content"]), 5000)
+        self.assertEqual(len(msgs), 41)
+
+    def test_short_conversations_are_left_as_they_are(self):
+        msgs = [{"role": "user", "content": "x"}]
+        self.assertFalse(en.compact(msgs))
+
+
+class PictureTests(Case):
+    def picture(self):
+        from PIL import Image
+        Image.new("RGB", (8, 8), "red").save(self.tmp / "a.png")
+        self.turn("看图", tools(call("read_file", path="a.png")), says("红的"))
+        return self.payloads[1]["messages"][3:]
+
+    def test_deepseek_flash_gets_it_in_the_result(self):
+        (m,) = self.picture()
+        self.assertEqual((m["role"], [p["type"] for p in m["content"]]), ("tool", ["text", "image_url"]))
+
+    def test_a_model_without_eyes_is_told_so(self):
+        self.s.restart("deepseek-v4-pro")
+        (m,) = self.picture()
+        self.assertIn("看不了图", m["content"])
+
+    def test_kimi_gets_it_from_the_user(self):
+        self.s.restart(provider="kimi")
+        tool, user = self.picture()
+        self.assertEqual((tool["role"], user["role"], user["content"][1]["type"]), ("tool", "user", "image_url"))
+
+
+class ServerToolTests(Case):
+    class Fake:
+        name = "voiceclaude"
+
+        def __init__(self):
+            self.calls = []
+
+        def list_tools(self):
+            return [{"name": "record", "description": "记一条", "inputSchema": {"type": "object", "properties": {}}}, {"name": "web_search"}]
+
+        def call_tool(self, name, args, stop=None):
+            self.calls.append((name, args))
+            return {"content": [{"type": "text", "text": "记好了"}]}
+
+        def close(self):
+            pass
+
+    def test_voice_claudes_own_tools_are_offered_and_called(self):
+        fake = self.s.clients["voiceclaude"] = self.Fake()
+        self.turn("记一条", tools(call("mcp__voiceclaude__record", what="x")), says("好"))
+        names = [t["function"]["name"] for t in self.payloads[0]["tools"]]
+        self.assertIn("mcp__voiceclaude__record", names)
+        self.assertEqual(names.count("web_search"), 1)  # the built-in one; not twice
+        self.assertNotIn("mcp__voiceclaude__web_search", names)
+        self.assertEqual(fake.calls, [("record", {"what": "x"})])
+        self.assertEqual(self.result()["output"], "记好了")
+
+
+class WireTests(unittest.TestCase):
+    """The vendor's stream, and what is asked of it."""
+
+    def parse(self, *chunks, stop=None):
+        q, said = queue.Queue(), []
+        for c in chunks:
+            q.put(c if c is None or isinstance(c, Exception) else (c if isinstance(c, bytes) else b"data: " + json.dumps(c).encode() + b"\n"))
+        return en.parse_stream(q, said.append, stop or threading.Event()), said
+
+    def delta(self, finish=None, **d):
+        return {"choices": [{"delta": d, "finish_reason": finish}]}
+
+    def test_words_calls_and_usage_are_put_together(self):
+        r, said = self.parse(b": keep-alive\n", self.delta(reasoning_content="想"), self.delta(content="你"), self.delta(content="好"),
+                             self.delta(tool_calls=[{"index": 0, "id": "c1", "function": {"name": "read_file", "arguments": ""}}]),
+                             self.delta(tool_calls=[{"index": 0, "function": {"arguments": '{"path":'}}]),
+                             self.delta(tool_calls=[{"index": 0, "function": {"arguments": '"a"}'}}, {"index": 1, "id": "c2", "function": {"name": "list_dir", "arguments": "{}"}}]),
+                             {**self.delta("tool_calls"), "usage": {"prompt_tokens": 100, "completion_tokens": 7, "prompt_cache_hit_tokens": 60}},
+                             b"data: [DONE]\n", None)
+        self.assertEqual((r["content"], r["reasoning"], said, r["finish"]), ("你好", "想", ["你", "好"], "tool_calls"))
+        self.assertEqual([(c["id"], c["function"]["arguments"]) for c in r["tool_calls"]], [("c1", '{"path":"a"}'), ("c2", "{}")])
+        self.assertEqual(r["usage"], {"input": 40, "output": 7, "cache_read": 60, "cache_write": 0})
+
+    def test_a_connection_that_drops_is_an_error(self):
+        with self.assertRaises(en.NativeApiError):
+            self.parse(self.delta(content="半句"), None)
+
+    def test_a_stop_does_not_wait_for_the_network(self):
+        stop = threading.Event()
+        threading.Timer(0.2, stop.set).start()
+        t0 = time.time()
+        self.assertEqual(self.parse(self.delta(content="半"), stop=stop)[0]["content"], "半")
+        self.assertLess(time.time() - t0, 2)
+
+    def test_the_address(self):
+        self.assertEqual(en.native_chat_url("deepseek"), "https://api.deepseek.com/v1/chat/completions")
+        cfg = config.Config()
+        cfg.providers = {"kimi": {"base_url": "https://api.moonshot.ai/anthropic"}}
+        self.assertEqual(en.native_chat_url("kimi", cfg), "https://api.moonshot.ai/v1/chat/completions")
+
+    def test_model_ids_effort_and_eyes(self):
+        self.assertEqual(en.chat_model("kimi-k3[1m]"), "kimi-k3")
+        self.assertEqual(en.request_options("deepseek", "deepseek-flash", "low", True), {"reasoning_effort": "low"})
+        self.assertEqual(en.request_options("deepseek", "deepseek-flash", "low", False), {"thinking": {"type": "disabled"}})
+        self.assertEqual(en.request_options("kimi", "kimi-k3[1m]", "xhigh", True), {"reasoning_effort": "high"})
+        self.assertEqual(en.request_options("openai", "gpt-6", "low", True), {})
+        self.assertTrue(en.sees_images("deepseek", "deepseek-flash"))
+        self.assertFalse(en.sees_images("deepseek", "deepseek-v4-pro"))
+
+
+if __name__ == "__main__":
+    unittest.main()

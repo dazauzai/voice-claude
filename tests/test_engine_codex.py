@@ -334,7 +334,7 @@ class CodexSessionTests(unittest.TestCase):
         self.assertEqual(self.facts[0], {"kind": "shell", "command": "rmdir x"})  # the risk check gets the command itself
         self.assertEqual(self.script["decision"], "accept")
         tools = [d for k, d in self.events if k == "tool"]
-        self.assertEqual(tools[0], {"name": "Bash", "input": {"command": "dir"}})
+        self.assertEqual(tools[0], {"name": "Bash", "input": {"command": "dir"}, "id": "c1"})
         # and declined when the user says no
         self.events.clear()
         self.answer = False
@@ -350,7 +350,7 @@ class CodexSessionTests(unittest.TestCase):
         self.assertEqual(self.script["elicitation"]["action"], "accept")
         self.assertEqual(self.script["elicitation_other"]["action"], "decline")
         self.assertEqual(self.asks, [])  # our servers ask the user themselves; no extra question here
-        self.assertIn({"name": "mcp__voiceclaude__get_permissions", "input": {}}, [d for k, d in self.events if k == "tool"])
+        self.assertIn({"name": "mcp__voiceclaude__get_permissions", "input": {}, "id": "m1"}, [d for k, d in self.events if k == "tool"])
 
     def test_failed_turn_and_interrupt(self):
         self.s.start()

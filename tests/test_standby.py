@@ -488,7 +488,7 @@ class WindowSideTests(unittest.TestCase):
                 mock.patch.object(appmod_, "App", Broken), mock.patch.object(standby, "hold_mutex", lambda *a, **k: None), \
                 mock.patch.object(entry.logging, "FileHandler", lambda *a, **k: mock.Mock()), \
                 mock.patch.object(entry.logging, "basicConfig", lambda **k: None), \
-                mock.patch.object(entry.config, "load", config.Config), mock.patch("sys.argv", ["voiceclaude"]):
+                mock.patch.object(entry.config, "load", config.Config), mock.patch("sys.argv", ["voiceclaude", "--classic"]):
             with self.assertRaises(KeyboardInterrupt), self.assertLogs(level="ERROR") as logs:
                 entry.main()
         self.assertEqual(armed, [1])  # ends with a failure code, not 0

@@ -32,6 +32,12 @@ def with_attachments(text: str, files: list[str]) -> str:
     return text.rstrip() + "\n" + HEADER + "\n" + "\n".join(files)
 
 
+def split(text: str) -> tuple[str, list[str]]:
+    """(what you said, the files) of a message made by with_attachments."""
+    said, sep, rest = text.rpartition("\n" + HEADER + "\n")
+    return (said, rest.split("\n")) if sep else (text, [])
+
+
 def describe(files: list[str]) -> str:
     """The transcript's one line under 你: names only, so the path noise stays out of the conversation."""
     names = [Path(f).name for f in files]

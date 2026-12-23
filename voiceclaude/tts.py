@@ -318,10 +318,13 @@ class Speaker:
         self.lock = threading.Lock()
         self.gen = 0
         self.pending = 0
+        self.quiet = False  # 朗读 is off: what would be said is dropped
         self._moved_at = 0.0  # a sentence was asked for from silence, synthesised, or finished
         threading.Thread(target=self._run, daemon=True, name="tts").start()
 
     def say(self, text: str):
+        if self.quiet:
+            return
         with self.lock:
             if self.pending == 0:
                 self._moved_at = awake_clock()

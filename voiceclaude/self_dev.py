@@ -1,16 +1,16 @@
-"""Safe self-modification engine (isolated git worktree -> mandatory verify gate -> approval -> watchdog auto-rollback).
+"""voice-claude changing its own program: a copy to work in, a check that must pass, your yes, and a way back.
 
-Design guarantees:
-1. Never edits the live running repository directly: `start()` creates an isolated `git worktree` and branch under
-   `~/.voice-claude/self-dev/worktree`.
-2. Immutable protected core (`PROTECTED_PATHS`): security gates (`risk.py`, `ok_use_mcp.py`, `access.py`,
-   `self_dev.py`, `scripts/watchdog.py`) cannot be auto-applied — edits stay on the staging branch for manual review.
-3. Hard verification gate: `verify()` runs `py_compile` across all Python files plus unit tests, recording a tree
-   fingerprint. `apply()` refuses unless the current worktree state matches a passing verification.
-4. Watchdog auto-rollback: `apply()` records the pre-apply `safe_commit` and hands restart to `scripts/watchdog.py`,
-   which reverts to `safe_commit` and restarts the known-good version if the new version fails to emit a health
-   heartbeat within 15 seconds.
-"""
+- `start()` makes a git worktree on its own branch under ~/.voice-claude/self-dev/worktree; the running copy is not
+  touched. Changes an earlier, unfinished run left there are committed to that run's branch first.
+- `verify()` compiles and imports the changed program and runs the core tests, and remembers a fingerprint of the
+  exact tree it saw. Everything is compared with the commit the work started from, so what was committed inside the
+  worktree counts too.
+- PROTECTED_PATHS (the permission rules, the key store, this file, the watchdog and the tests that guard them) are
+  never applied from here: such a branch waits for a person to merge it. SENSITIVE_PATHS may change, and the question
+  before applying names them.
+- `apply()` (after your yes, see switchboard) takes only the verified tree, only as a fast-forward and only onto a
+  live copy without uncommitted changes; then scripts/watchdog.py restarts the program and puts the old commit back
+  when the new one does not come up."""
 from __future__ import annotations
 
 import hashlib
@@ -18,10 +18,13 @@ import json
 import logging
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any
 
@@ -30,30 +33,43 @@ from . import paths, testing
 log = logging.getLogger(__name__)
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+BOOT_ENV = "VOICECLAUDE_BOOT_ID"  # set by the watchdog for the program it starts; the heartbeat repeats it
+BOOT_SECONDS = 60  # a cold start loads the speech models before it reports
 
-# Files that self-modification may NOT auto-apply (protects rollback guardian, risk gate, and credential handling).
+# never applied from here
 PROTECTED_PATHS = frozenset({
     "scripts/watchdog.py",
     "voiceclaude/risk.py",
     "voiceclaude/ok_use_mcp.py",
     "voiceclaude/access.py",
     "voiceclaude/self_dev.py",
+    "voiceclaude/native_files.py",
+    "tests/test_self_dev.py",
+    "tests/test_risk.py",
+    "tests/test_ok_use.py",
+    "tests/test_native_files.py",
+    "tests/test_engine_native.py",
+    "tests/test_tool_gate.py",
+})
+# may change, but the question names them: the permission table, the gate and the engines that ask it live here
+SENSITIVE_PATHS = frozenset({
+    "voiceclaude/switchboard.py", "voiceclaude/config.py", "voiceclaude/engine_native.py", "voiceclaude/engine_codex.py",
+    "voiceclaude/claude.py", "voiceclaude/desktop.py", "voiceclaude/daemon.py", "voiceclaude/testing.py",
+    "voiceclaude/paths.py", "voiceclaude/__main__.py",
 })
 
-# Core fast test modules verified on every self-modification (independent of optional audio/GUI hardware).
-VERIFY_TEST_MODULES = (
-    "tests.test_harness_v2",
-    "tests.test_self_dev",
-    "tests.test_access",
-    "tests.test_config",
-    "tests.test_claude_args",
-    "tests.test_engine_codex",
-    "tests.test_line",
-    "tests.test_prompts",
-    "tests.test_risk",
-    "tests.test_text",
-    "tests.test_usage",
+# run by every verify, each group in a process of its own (no sound card, no window)
+VERIFY_TEST_GROUPS = (
+    ("tests.test_self_dev", "tests.test_risk", "tests.test_ok_use", "tests.test_native_files", "tests.test_tool_gate",
+     "tests.test_config", "tests.test_text"),
+    ("tests.test_engine_native", "tests.test_session_store", "tests.test_web_search", "tests.test_access", "tests.test_usage"),
+    ("tests.test_switchboard", "tests.test_line", "tests.test_daemon", "tests.test_daemon_forward"),
+    ("tests.test_claude_args", "tests.test_engine_codex", "tests.test_prompts", "tests.test_tool_servers",
+     "tests.test_desktop", "tests.test_workbench"),
 )
+VERIFY_TEST_MODULES = tuple(m for g in VERIFY_TEST_GROUPS for m in g)
+IMPORTS = "import voiceclaude.daemon, voiceclaude.workbench, voiceclaude.app, voiceclaude.mcp_server"
+TEST_SECONDS = 200
 
 
 def self_dev_dir() -> Path:
@@ -79,15 +95,15 @@ def rollback_notice_file() -> Path:
 
 
 def write_health_heartbeat(version: str = "", commit: str = "") -> Path:
-    """Called by the running app once window + daemon are up so watchdog knows the new build booted cleanly."""
+    """The window calls this once it is up and connected: the watchdog that started it is waiting for exactly this."""
     p = health_file()
-    p.write_text(json.dumps({"ok": True, "ts": time.time(), "pid": os.getpid(),
-                             "version": version, "commit": commit}, ensure_ascii=False), encoding="utf-8")
+    _save_json(p, {"ok": True, "ts": time.time(), "pid": os.getpid(), "boot": os.environ.get(BOOT_ENV, ""),
+                   "version": version, "commit": commit})
     return p
 
 
 def consume_rollback_notice() -> str:
-    """Read and clear any auto-rollback notice left by scripts/watchdog.py."""
+    """What the watchdog had to do, once; "" when nothing."""
     p = rollback_notice_file()
     if not p.exists():
         return ""
@@ -99,12 +115,33 @@ def consume_rollback_notice() -> str:
         return ""
 
 
-def _git(repo: Path, args: list[str], timeout: float = 30.0) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", "-C", str(repo)] + args,
-        capture_output=True, text=True, encoding="utf-8", errors="replace",
-        timeout=timeout, creationflags=CREATE_NO_WINDOW,
-    )
+# ---------- git ----------
+
+def _git(repo: Path, args: list[str], timeout: float = 60.0) -> subprocess.CompletedProcess:
+    cmd = ["git", "-C", str(repo)] + args
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout, creationflags=CREATE_NO_WINDOW)
+    except FileNotFoundError:
+        return subprocess.CompletedProcess(cmd, 127, "", "这台电脑没有装 git")
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 124, "", "git 没有回应")
+
+
+def _commit(worktree: Path, message: str) -> subprocess.CompletedProcess:
+    r = _git(worktree, ["add", "-A"])
+    if r.returncode != 0:
+        return r
+    who = [] if _git(worktree, ["config", "user.email"]).stdout.strip() else ["-c", "user.name=voice-claude", "-c", "user.email=voice-claude@localhost"]
+    return _git(worktree, who + ["commit", "-m", message])
+
+
+def _dirty(repo: Path) -> str:
+    return (_git(repo, ["status", "--porcelain"]).stdout or "").strip()
+
+
+def _head(repo: Path) -> str:
+    return _git(repo, ["rev-parse", "HEAD"]).stdout.strip()
 
 
 def _slug(goal: str) -> str:
@@ -128,269 +165,271 @@ def _save_json(path: Path, data: Any) -> None:
     tmp.replace(path)
 
 
-def _changed_files(worktree: Path) -> list[str]:
-    """Return normalized forward-slash repo-relative paths of modified/untracked files in worktree."""
-    r1 = _git(worktree, ["diff", "--name-only", "HEAD"])
-    r2 = _git(worktree, ["ls-files", "--others", "--exclude-standard"])
-    names = set()
-    for out in (r1.stdout, r2.stdout):
-        for ln in (out or "").splitlines():
-            p = ln.strip().replace("\\", "/")
-            if p:
-                names.add(p)
-    return sorted(names)
+def _untracked(worktree: Path) -> list[str]:
+    out = _git(worktree, ["ls-files", "--others", "--exclude-standard", "-z"]).stdout or ""
+    return sorted(p for p in out.split("\0") if p)
 
 
-def _tree_fingerprint(worktree: Path) -> str:
-    """Hash all tracked diffs + untracked file contents so post-verify edits invalidate the verification stamp."""
+def _changed_files(worktree: Path, base: str) -> list[str]:
+    """Everything that differs from `base`, committed or not. A renamed file counts under both names."""
+    out = _git(worktree, ["diff", "--name-only", "--no-renames", "-z", base]).stdout or ""
+    return sorted({p for p in out.split("\0") if p} | set(_untracked(worktree)))
+
+
+def _tree_fingerprint(worktree: Path, base: str) -> str:
     h = hashlib.sha256()
-    r = _git(worktree, ["diff", "HEAD"])
-    h.update((r.stdout or "").encode("utf-8", errors="replace"))
-    untracked = _git(worktree, ["ls-files", "--others", "--exclude-standard"])
-    for ln in sorted((untracked.stdout or "").splitlines()):
-        p = worktree / ln.strip()
-        h.update(ln.strip().encode("utf-8"))
-        if p.is_file():
-            try:
-                h.update(p.read_bytes()[:256 * 1024])
-            except OSError:
-                pass
+    r = subprocess.run(["git", "-C", str(worktree), "diff", "--binary", "--no-renames", base], capture_output=True,
+                       timeout=60, creationflags=CREATE_NO_WINDOW)
+    h.update(r.stdout or b"")
+    for name in _untracked(worktree):
+        h.update(b"\0" + name.encode("utf-8") + b"\0")
+        p = worktree / name
+        try:
+            h.update(hashlib.sha256(p.read_bytes()).digest())
+        except OSError:
+            h.update(b"unreadable")
     return h.hexdigest()
 
 
 def protected_touched(files: list[str]) -> list[str]:
-    return [f for f in files if f.replace("\\", "/") in PROTECTED_PATHS]
+    """The files among these that are never applied from here. Also what would load in place of one: a package with a
+    protected module's name, or a new module in the program's root folder, which Python finds before its own."""
+    names = {p.lower() for p in PROTECTED_PATHS}
+    packages = tuple(p[:-3].lower() + "/" for p in PROTECTED_PATHS if p.endswith(".py"))
+    out = []
+    for f in files:
+        n = f.replace("\\", "/").lower()
+        if n in names or n.startswith(packages) or ("/" not in n and n.endswith((".py", ".pth"))):
+            out.append(f)
+    return out
 
+
+# ---------- the four steps ----------
 
 def start(goal: str, *, repo: Path | None = None, worktree_root: Path | None = None) -> dict[str, Any]:
-    """Create an isolated git worktree & branch for self-modification."""
     repo = Path(repo or paths.REPO_DIR).resolve()
     if not (repo / ".git").exists():
-        return {"ok": False, "message": f"当前目录不是 Git 仓库（{repo}），无法启动安全自我修改。"}
-
-    head_r = _git(repo, ["rev-parse", "HEAD"])
-    branch_r = _git(repo, ["rev-parse", "--abbrev-ref", "HEAD"])
-    if head_r.returncode != 0:
-        return {"ok": False, "message": f"无法读取当前 Git 提交：{head_r.stderr.strip()}"}
-    safe_commit = head_r.stdout.strip()
-    base_branch = branch_r.stdout.strip()
+        return {"ok": False, "message": f"这份 voice-claude 不是用 git 装的（{repo}），不能自己改自己。"}
+    head = _git(repo, ["rev-parse", "HEAD"])
+    if head.returncode != 0:
+        return {"ok": False, "message": f"读不到当前版本：{head.stderr.strip()}"}
+    safe_commit = head.stdout.strip()
 
     wt = Path(worktree_root or (self_dev_dir() / "worktree")).resolve()
-    # Clean any stale worktree first
+    kept = ""
     if wt.exists():
+        if (wt / ".git").exists() and _dirty(wt):  # an earlier run that was never applied: nothing of it is thrown away
+            r = _commit(wt, "self-dev: 没有应用的改动")
+            if r.returncode != 0:
+                return {"ok": False, "message": f"上一次没应用的改动存不下来：{r.stderr.strip()}（在 {wt}）"}
+            kept = _git(wt, ["rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
         _git(repo, ["worktree", "remove", "--force", str(wt)])
         if wt.exists():
             shutil.rmtree(wt, ignore_errors=True)
     _git(repo, ["worktree", "prune"])
 
     branch = f"self-edit/{time.strftime('%Y%m%d-%H%M%S')}-{_slug(goal)}"
-    add_r = _git(repo, ["worktree", "add", "-b", branch, str(wt), safe_commit])
-    if add_r.returncode != 0:
-        return {"ok": False, "message": f"创建隔离工作区失败：{add_r.stderr.strip()}"}
-
-    st = {
-        "repo": str(repo),
-        "worktree": str(wt),
-        "branch": branch,
-        "base_branch": base_branch,
-        "safe_commit": safe_commit,
-        "goal": goal,
-        "started_at": time.time(),
-        "verified_hash": "",
-        "verified_ok": False,
-    }
-    _save_json(state_file(), st)
+    add = _git(repo, ["worktree", "add", "-b", branch, str(wt), safe_commit])
+    if add.returncode != 0:
+        return {"ok": False, "message": f"建不了工作区：{add.stderr.strip()}"}
+    _save_json(state_file(), {"repo": str(repo), "worktree": str(wt), "branch": branch, "safe_commit": safe_commit,
+                              "goal": goal, "started_at": time.time(), "verified_hash": "", "verified_ok": False})
     return {
-        "ok": True,
-        "worktree": str(wt),
-        "branch": branch,
-        "safe_commit": safe_commit,
-        "message": (
-            f"已创建自我修改隔离工作区：{wt}（分支 {branch}，安全回滚点 {safe_commit[:7]}）。\n"
-            "请只在工作区路径内修改代码与测试，改完后调用 self_dev_verify 验收。"
-        ),
+        "ok": True, "worktree": str(wt), "branch": branch, "safe_commit": safe_commit,
+        "message": f"工作区建好了：{wt}（分支 {branch}，起点 {safe_commit[:7]}）。只改这里面的文件，改完调用 self_dev_verify。"
+                   + (f"\n上一次没应用的改动存在分支 {kept}。" if kept else ""),
     }
+
+
+def _session() -> tuple[dict[str, Any], Path, str]:
+    """(state, worktree, why not)."""
+    st = _load_json(state_file(), {})
+    wt = Path(st.get("worktree") or "")
+    if not st or not wt.is_dir():
+        return {}, wt, "现在没有正在做的自我修改，先调用 self_dev_start。"
+    return st, wt, ""
 
 
 def diff(*, max_chars: int = 6000) -> dict[str, Any]:
-    """Show changed files, protected-core warnings, and unified diff in the staging worktree."""
-    st = _load_json(state_file(), {})
-    wt = Path(st.get("worktree") or "")
-    if not st or not wt.is_dir():
-        return {"ok": False, "message": "当前没有进行中的自我修改会话，请先调用 self_dev_start。"}
-    files = _changed_files(wt)
-    touched_prot = protected_touched(files)
-    stat_r = _git(wt, ["diff", "--stat", "HEAD"])
-    diff_r = _git(wt, ["diff", "HEAD"])
-    body = (diff_r.stdout or "")
+    st, wt, why = _session()
+    if why:
+        return {"ok": False, "message": why}
+    base = st["safe_commit"]
+    files = _changed_files(wt, base)
+    protected = protected_touched(files)
+    stat = _git(wt, ["diff", "--stat", "--no-renames", base]).stdout.strip()
+    body = _git(wt, ["diff", "--no-renames", base]).stdout or ""
+    new = [f for f in _untracked(wt)]
     if len(body) > max_chars:
-        body = body[:max_chars] + "\n…（diff 过长已截断）"
-    warn = f"\n[警告] 触及受保护内核文件（禁止自动热更新）：{', '.join(touched_prot)}" if touched_prot else ""
-    msg = f"分支：{st.get('branch')}\n改动文件（{len(files)}）：{', '.join(files) or '无'}{warn}\n\n{stat_r.stdout.strip()}\n\n{body}"
-    return {"ok": True, "files": files, "protected": touched_prot, "diff": body, "message": msg.strip()}
+        body = body[:max_chars] + "\n…（太长，后面省略）"
+    msg = f"分支 {st.get('branch')}，改了 {len(files)} 个文件：{'、'.join(files) or '无'}"
+    if new:
+        msg += f"\n新文件：{'、'.join(new)}"
+    if protected:
+        msg += f"\n受保护、不能在这里应用：{'、'.join(protected)}"
+    return {"ok": True, "files": files, "protected": protected, "sensitive": sorted(set(files) & SENSITIVE_PATHS),
+            "diff": body, "message": f"{msg}\n\n{stat}\n\n{body}".strip()}
+
+
+def _python(python_exe: str | None) -> str:
+    py = Path(python_exe or sys.executable)
+    console = py.with_name("python.exe")
+    return str(console) if py.name.lower() == "pythonw.exe" and console.exists() else str(py)
+
+
+def _run(py: str, args: list[str], cwd: Path, home: str, timeout: float) -> tuple[bool, str]:
+    env = {k: v for k, v in os.environ.items() if not k.startswith("VOICECLAUDE_")}
+    env.update(VOICECLAUDE_TESTING="1", VOICECLAUDE_HOME=home, PYTHONPATH=str(cwd),  # never the user's own ~/.voice-claude
+               PYTHONPYCACHEPREFIX=str(Path(home) / "pyc"))  # and nothing new in the tree that is being checked
+    try:
+        r = subprocess.run([py, "-X", "utf8", *args], cwd=str(cwd), env=env, capture_output=True, text=True,
+                           encoding="utf-8", errors="replace", timeout=timeout, creationflags=CREATE_NO_WINDOW)
+    except subprocess.TimeoutExpired:
+        return False, f"{timeout:.0f} 秒没有跑完"
+    return r.returncode == 0, ((r.stderr or "") + "\n" + (r.stdout or "")).strip()
 
 
 def verify(*, python_exe: str | None = None, run_tests: bool = True) -> dict[str, Any]:
-    """Run mandatory verification gate in the staging worktree: py_compile + unit tests + protected-path check."""
-    st = _load_json(state_file(), {})
-    wt = Path(st.get("worktree") or "")
-    if not st or not wt.is_dir():
-        return {"ok": False, "message": "当前没有进行中的自我修改会话。"}
-
-    files = _changed_files(wt)
-    if not files:
-        return {"ok": False, "message": "隔离工作区里还没有任何改动。"}
-
-    touched_prot = protected_touched(files)
-    py = python_exe or sys.executable
-    if Path(py).name.lower() == "pythonw.exe" and Path(py).with_name("python.exe").exists():
-        py = str(Path(py).with_name("python.exe"))
-
-    # 1. Syntax check all .py files in worktree
-    py_files = [str(p) for folder in ("voiceclaude", "tests") if (wt / folder).is_dir()
-                for p in (wt / folder).rglob("*.py")]
-    comp = subprocess.run([py, "-X", "utf8", "-m", "py_compile"] + py_files, cwd=str(wt),
-                          capture_output=True, text=True, encoding="utf-8", errors="replace",
-                          timeout=60, creationflags=CREATE_NO_WINDOW)
-    if comp.returncode != 0:
-        st["verified_ok"] = False
-        _save_json(state_file(), st)
-        return {"ok": False, "stage": "py_compile", "message": f"语法检查失败：\n{(comp.stderr or comp.stdout)[:1200]}"}
-
-    # 2. Core unit tests inside isolated worktree (VOICECLAUDE_TESTING=1)
-    test_summary = "skipped"
-    if run_tests:
-        avail_mods = [m for m in VERIFY_TEST_MODULES if (wt / (m.replace(".", "/") + ".py")).is_file()]
-        env = {**os.environ, "VOICECLAUDE_TESTING": "1", "PYTHONPATH": str(wt)}
-        tr = subprocess.run([py, "-X", "utf8", "-m", "unittest"] + avail_mods, cwd=str(wt), env=env,
-                            capture_output=True, text=True, encoding="utf-8", errors="replace",
-                            timeout=180, creationflags=CREATE_NO_WINDOW)
-        out = (tr.stderr or "") + "\n" + (tr.stdout or "")
-        if tr.returncode != 0:
-            st["verified_ok"] = False
-            _save_json(state_file(), st)
-            return {"ok": False, "stage": "unittest", "message": f"单元测试未通过：\n{out[-1500:]}"}
-        test_summary = out.strip().splitlines()[-1] if out.strip() else "OK"
-
-    fp = _tree_fingerprint(wt)
-    st["verified_hash"] = fp
-    st["verified_ok"] = True
-    st["protected_touched"] = touched_prot
+    st, wt, why = _session()
+    if why:
+        return {"ok": False, "message": why}
+    base = st["safe_commit"]
+    st.update(verified_ok=False, verified_hash="")
     _save_json(state_file(), st)
+    files = _changed_files(wt, base)
+    if not files:
+        return {"ok": False, "message": "工作区里还没有改动。"}
+    before = _tree_fingerprint(wt, base)
+    py = _python(python_exe)
+    with tempfile.TemporaryDirectory(prefix="voice-claude-verify-", ignore_cleanup_errors=True) as tmp:
+        folders = [f for f in ("voiceclaude", "scripts", "tests") if (wt / f).is_dir()]
+        ok, out = _run(py, ["-m", "compileall", "-q", "-f", *folders], wt, tmp, 90)
+        if not ok:
+            return {"ok": False, "stage": "py_compile", "message": f"有语法错误：\n{out[-1500:]}"}
+        summary = "没有跑测试"
+        if run_tests:
+            # the changed tests run too; a core test that is gone is a failure, not one test fewer
+            own = tuple(f[:-3].replace("/", ".") for f in files if re.fullmatch(r"tests/test_\w+\.py", f) and (wt / f).is_file())
+            gone = [m for m in VERIFY_TEST_MODULES if not (wt / (m.replace(".", "/") + ".py")).is_file()]
+            if gone:
+                return {"ok": False, "stage": "unittest", "message": f"少了这些测试文件：{'、'.join(gone)}"}
+            extra = tuple(m for m in own if m not in VERIFY_TEST_MODULES)
+            jobs = [["-c", IMPORTS]] + [["-m", "unittest", *g] for g in VERIFY_TEST_GROUPS + ((extra,) if extra else ())]
+            homes = [str(Path(tmp) / f"home{i}") for i in range(len(jobs))]
+            with ThreadPoolExecutor(len(jobs)) as pool:
+                results = list(pool.map(lambda j: _run(py, j[0], wt, j[1], TEST_SECONDS), zip(jobs, homes)))
+            bad = [out for ok, out in results if not ok]
+            if bad:
+                return {"ok": False, "stage": "unittest", "message": "测试没有通过：\n" + "\n……\n".join(b[-1500:] for b in bad)}
+            count = sum(int(m) for _, out in results for m in re.findall(r"^Ran (\d+) test", out, re.M))
+            summary = f"{count} 个测试通过"
+    if _tree_fingerprint(wt, base) != before:
+        return {"ok": False, "stage": "changed", "message": "检查的时候文件又变了，再验收一次。"}
 
-    if touched_prot:
-        return {
-            "ok": False,
-            "stage": "protected",
-            "protected": touched_prot,
-            "message": (
-                f"语法与单测通过（{test_summary}），但修改触及了受保护内核文件：{', '.join(touched_prot)}。\n"
-                f"出于安全限制禁止自动热更新，改动已保留在分支 {st['branch']}，请人工审查合并。"
-            ),
-        }
-    return {
-        "ok": True,
-        "files": files,
-        "fingerprint": fp,
-        "message": f"验收通过！共检查 {len(py_files)} 个 Python 文件，单元测试 {test_summary}，改动 {len(files)} 个文件。可以调用 self_dev_apply 应用。",
-    }
+    protected = protected_touched(files)
+    if protected:
+        return {"ok": False, "stage": "protected", "protected": protected,
+                "message": f"{summary}。但是改到了受保护的文件：{'、'.join(protected)}。这些不能在这里应用；改动在分支 {st['branch']}，要人来看过再合并。"}
+    st.update(verified_ok=True, verified_hash=before)
+    _save_json(state_file(), st)
+    return {"ok": True, "files": files, "fingerprint": before,
+            "message": f"验收通过：{summary}，改了 {len(files)} 个文件。可以调用 self_dev_apply。"}
 
 
-def apply(*, commit_message: str = "", launch_watchdog: bool = True, python_exe: str | None = None) -> dict[str, Any]:
-    """Commit verified worktree changes, fast-forward/merge into the live repo, and optionally launch watchdog restart."""
-    st = _load_json(state_file(), {})
-    wt = Path(st.get("worktree") or "")
-    repo = Path(st.get("repo") or paths.REPO_DIR)
-    if not st or not wt.is_dir():
-        return {"ok": False, "message": "当前没有进行中的自我修改会话。"}
+def ready() -> dict[str, Any]:
+    """May apply() go ahead? {"ok", "message", "files", "sensitive", "fingerprint"}; asked before the question to you."""
+    st, wt, why = _session()
+    if why:
+        return {"ok": False, "message": why}
+    repo, base = Path(st["repo"]), st["safe_commit"]
+    files = _changed_files(wt, base)
+    protected = protected_touched(files)
+    if protected:
+        return {"ok": False, "message": f"改到了受保护的文件：{'、'.join(protected)}。改动在分支 {st['branch']}，要人来看过再合并。"}
+    fp = _tree_fingerprint(wt, base)
+    if not st.get("verified_ok") or fp != st.get("verified_hash"):
+        return {"ok": False, "message": "还没有验收，或者验收以后又改过。先调用 self_dev_verify。"}
+    if _dirty(repo):
+        return {"ok": False, "message": f"程序目录里有没提交的改动（{repo}），先处理好它们再应用。"}
+    if _head(repo) != base:
+        return {"ok": False, "message": f"程序目录在这期间有了新提交，这次的改动要在新版本上重做：再调用 self_dev_start，旧改动会存在分支 {st['branch']}。"}
+    return {"ok": True, "message": "", "files": files, "sensitive": sorted(set(files) & SENSITIVE_PATHS), "fingerprint": fp}
 
-    files = _changed_files(wt)
-    touched_prot = protected_touched(files)
-    if touched_prot:
-        return {"ok": False, "message": f"拒绝自动应用：触及受保护内核文件 {', '.join(touched_prot)}。请人工合并分支 {st.get('branch')}。"}
 
-    if not st.get("verified_ok") or _tree_fingerprint(wt) != st.get("verified_hash"):
-        return {"ok": False, "message": "代码在验收后又有变动（或尚未验收），请先重新运行 self_dev_verify。"}
+def apply(*, commit_message: str = "", launch_watchdog: bool = True, python_exe: str | None = None,
+          expect: str = "") -> dict[str, Any]:
+    """expect: the fingerprint the user was asked about."""
+    r = ready()
+    if not r["ok"]:
+        return r
+    if expect and r["fingerprint"] != expect:
+        return {"ok": False, "message": "问你的时候和现在的改动不一样了，再来一次。"}
+    st, wt, _ = _session()
+    repo, safe_commit = Path(st["repo"]), st["safe_commit"]
+    if _dirty(wt):
+        c = _commit(wt, commit_message.strip() or f"self-dev: {st.get('goal') or 'change'}")
+        if c.returncode != 0:
+            return {"ok": False, "message": f"提交不了：{(c.stderr or c.stdout).strip()}"}
+    new_commit = _head(wt)
+    m = _git(repo, ["merge", "--ff-only", new_commit])
+    if m.returncode != 0:
+        return {"ok": False, "message": f"合不进程序目录，什么都没变：{m.stderr.strip()}"}
 
-    # Ensure live repo has no uncommitted changes that could be clobbered
-    live_dirty = _git(repo, ["status", "--porcelain"])
-    if (live_dirty.stdout or "").strip():
-        return {"ok": False, "message": "主仓库当前有未提交的本地改动，为避免覆盖你的工作，已停止自动合并。"}
-
-    # Commit inside worktree
-    add_r = _git(wt, ["add", "-A"])
-    if add_r.returncode != 0:
-        return {"ok": False, "message": f"git add 失败：{add_r.stderr.strip()}"}
-    msg = commit_message.strip() or f"self-dev: {st.get('goal') or 'self modification'}"
-    com_r = _git(wt, ["commit", "-m", msg])
-    if com_r.returncode != 0:
-        return {"ok": False, "message": f"git commit 失败：{com_r.stderr.strip()}"}
-    new_commit = _git(wt, ["rev-parse", "HEAD"]).stdout.strip()
-
-    # Merge staging branch into live repo
-    safe_commit = _git(repo, ["rev-parse", "HEAD"]).stdout.strip()
-    merge_r = _git(repo, ["merge", "--ff-only", st["branch"]])
-    if merge_r.returncode != 0:
-        merge_r = _git(repo, ["merge", "--no-edit", st["branch"]])
-    if merge_r.returncode != 0:
-        _git(repo, ["merge", "--abort"])
-        return {"ok": False, "message": f"合并到主分支失败，已保持原状：{merge_r.stderr.strip()}"}
-
-    # Record history for rollback
     hist = _load_json(history_file(), [])
-    hist.append({
-        "ts": time.time(),
-        "goal": st.get("goal", ""),
-        "branch": st.get("branch", ""),
-        "safe_commit": safe_commit,
-        "new_commit": new_commit,
-        "files": files,
-    })
+    hist.append({"ts": time.time(), "goal": st.get("goal", ""), "branch": st.get("branch", ""),
+                 "safe_commit": safe_commit, "new_commit": new_commit, "files": r["files"]})
     _save_json(history_file(), hist[-30:])
-
-    # Clean up staging worktree
     _git(repo, ["worktree", "remove", "--force", str(wt)])
     if wt.exists():
         shutil.rmtree(wt, ignore_errors=True)
     _save_json(state_file(), {})
-
-    watchdog_note = ""
-    if launch_watchdog and not testing.under_test_runner():
-        wd = repo / "scripts" / "watchdog.py"
-        if wd.is_file():
-            py = python_exe or sys.executable
-            subprocess.Popen(
-                [py, "-X", "utf8", str(wd), "--repo", str(repo), "--safe-commit", safe_commit,
-                 "--health-file", str(health_file()), "--notice-file", str(rollback_notice_file()),
-                 "--timeout", "15"],
-                cwd=str(repo),
-                creationflags=CREATE_NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0),
-                close_fds=True,
-            )
-            watchdog_note = " 看门狗已接管重启，15 秒内启动失败将自动回滚到上一版。"
-
-    return {
-        "ok": True,
-        "safe_commit": safe_commit,
-        "new_commit": new_commit,
-        "files": files,
-        "message": f"自我修改已应用（提交 {new_commit[:7]}，安全回滚点 {safe_commit[:7]}）。{watchdog_note}",
-    }
+    restarting = launch_watchdog and _launch_watchdog(repo, safe_commit, new_commit, python_exe)
+    return {"ok": True, "safe_commit": safe_commit, "new_commit": new_commit, "files": r["files"], "restarting": restarting,
+            "message": f"改好了（{new_commit[:7]}，之前是 {safe_commit[:7]}）。"
+                       + ("现在重启；起不来会自动退回之前的版本。" if restarting else "重启 voice-claude 后生效。")}
 
 
-def rollback(*, repo: Path | None = None) -> dict[str, Any]:
-    """Roll back the live repository to the previous recorded safe_commit."""
+def _launch_watchdog(repo: Path, safe_commit: str, new_commit: str, python_exe: str | None = None) -> bool:
+    script = repo / "scripts" / "watchdog.py"
+    if testing.under_test_runner() or not script.is_file():
+        return False
+    copy = self_dev_dir() / "watchdog.py"  # git may change the file in the program folder while it runs
+    shutil.copyfile(script, copy)
+    subprocess.Popen(
+        [python_exe or sys.executable, "-X", "utf8", str(copy), "--repo", str(repo), "--safe-commit", safe_commit,
+         "--new-commit", new_commit, "--health-file", str(health_file()), "--notice-file", str(rollback_notice_file()),
+         "--daemon-file", str(paths.DAEMON_INFO), "--wait-pid", str(os.getpid()), "--boot-id", secrets.token_hex(8),
+         "--timeout", str(BOOT_SECONDS)],
+        cwd=str(repo), stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        creationflags=CREATE_NO_WINDOW | getattr(subprocess, "DETACHED_PROCESS", 0), close_fds=True)
+    return True
+
+
+def can_rollback(*, repo: Path | None = None) -> dict[str, Any]:
+    """{"ok", "message", "goal", "commit"}: may the last applied change be taken back without losing anything?"""
     hist = _load_json(history_file(), [])
-    if not hist:
-        return {"ok": False, "message": "没有可退回的自我修改历史记录。"}
-    last = hist[-1]
-    target = str(last.get("safe_commit") or "")
     repo = Path(repo or paths.REPO_DIR).resolve()
-    if not target:
-        return {"ok": False, "message": "历史记录缺少安全回滚点。"}
-    r = _git(repo, ["reset", "--hard", target])
-    if r.returncode != 0:
-        return {"ok": False, "message": f"回滚失败：{r.stderr.strip()}"}
-    hist.pop()
-    _save_json(history_file(), hist)
-    return {"ok": True, "commit": target, "message": f"已退回到安全版本 {target[:7]}（撤销了「{last.get('goal', '')}」），重启后生效。"}
+    if not hist or not hist[-1].get("safe_commit"):
+        return {"ok": False, "message": "没有可以退回的自我修改。"}
+    last = hist[-1]
+    if _head(repo) != last.get("new_commit"):
+        return {"ok": False, "message": "上次自我修改以后程序又有了新的提交，退回去会丢掉它们，所以没有退。"}
+    if _dirty(repo):
+        return {"ok": False, "message": f"程序目录里有没提交的改动（{repo}），退回去会丢掉它们，所以没有退。"}
+    return {"ok": True, "message": "", "goal": str(last.get("goal") or ""), "commit": str(last["safe_commit"])}
+
+
+def rollback(*, repo: Path | None = None, restart: bool = False) -> dict[str, Any]:
+    """The program as it was before the last applied change. That change stays on its self-edit/ branch."""
+    r = can_rollback(repo=repo)
+    if not r["ok"]:
+        return r
+    repo = Path(repo or paths.REPO_DIR).resolve()
+    target = r["commit"]
+    g = _git(repo, ["reset", "--hard", target])
+    if g.returncode != 0:
+        return {"ok": False, "message": f"没有退成：{g.stderr.strip()}"}
+    _save_json(history_file(), _load_json(history_file(), [])[:-1])
+    restarting = restart and _launch_watchdog(repo, target, target)
+    return {"ok": True, "commit": target, "restarting": restarting,
+            "message": f"退回到 {target[:7]} 了（撤掉了「{r['goal']}」），" + ("现在重启。" if restarting else "重启 voice-claude 后生效。")}

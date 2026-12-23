@@ -110,6 +110,14 @@ class StdioTransport:
                 pass
 
 
+def _result_text(item: dict) -> str:
+    """The words of an MCP call's result, or its error."""
+    r, e = item.get("result"), item.get("error")
+    if isinstance(r, dict):
+        return "".join(str(x.get("text") or "") for x in r.get("content") or [] if isinstance(x, dict))
+    return str(e.get("message") or "") if isinstance(e, dict) else ""
+
+
 class CodexSession:
     """Same surface as ClaudeSession: start / send / interrupt / close / kill / restart; events through on_event."""
 
@@ -437,20 +445,28 @@ class CodexSession:
             self.on_event("text", delta)
         elif method == "item/started":
             item = p.get("item") or {}
-            t = item.get("type")
+            t, iid = item.get("type"), str(item.get("id") or "")
             if t == "commandExecution":
-                self.on_event("tool", {"name": "Bash", "input": {"command": str(item.get("command", ""))}})
+                self.on_event("tool", {"name": "Bash", "input": {"command": str(item.get("command", ""))}, "id": iid})
             elif t == "mcpToolCall":
                 self.on_event("tool", {"name": f"mcp__{item.get('server', '')}__{item.get('tool', '')}",
-                                       "input": item.get("arguments") or {}})
+                                       "input": item.get("arguments") or {}, "id": iid})
             elif t == "fileChange":
                 changes = [{"path": str(c.get("path", "")), "kind": str(((c.get("kind") or {}).get("type") if isinstance(c.get("kind"), dict) else c.get("kind")) or "")}
                            for c in (item.get("changes") or []) if isinstance(c, dict)]
                 self.file_changes[str(item.get("id", ""))] = changes
                 self.on_event("tool", {"name": "Edit", "input": {"file_path": "、".join(c["path"] for c in changes)[:120],
-                                                                "files": [c["path"] for c in changes if c["path"]]}})
+                                                                "files": [c["path"] for c in changes if c["path"]]}, "id": iid})
             elif t == "webSearch":
-                self.on_event("tool", {"name": "WebSearch", "input": {"query": str(item.get("query", ""))}})
+                self.on_event("tool", {"name": "WebSearch", "input": {"query": str(item.get("query", ""))}, "id": iid})
+        elif method == "item/completed":
+            item = p.get("item") or {}
+            t = item.get("type")
+            if t in ("commandExecution", "mcpToolCall", "fileChange", "webSearch") and item.get("id"):
+                out = str(item.get("aggregatedOutput") or "") if t == "commandExecution" else _result_text(item) if t == "mcpToolCall" else ""
+                ok = str(item.get("status") or "completed") == "completed" and not item.get("exitCode")
+                self.on_event("tool_result", {"id": str(item["id"]), "name": "", "ok": ok, "output": out[:8000],
+                                              "duration_ms": int(item.get("durationMs") or 0)})
         elif method == "turn/completed":
             turn = p.get("turn") or {}
             status = TURN_STATUS.get(str(turn.get("status")), "ok")

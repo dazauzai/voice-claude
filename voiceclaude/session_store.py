@@ -1,19 +1,19 @@
-"""Unified cross-model session history, expandable tool-call records, and file diff / rollback snapshots.
+"""One line's conversation on disk, the same whichever engine answers: the turns, every tool call with its output, and
+every file change with what the file was before.
 
-Every line (whether powered by NativeSession [DeepSeek / Kimi / OpenAI Key], ClaudeSession, or CodexSession)
-records turns into ~/.voice-claude/sessions/<line_id>.json so:
-1. Switching providers/models never loses conversation continuity (export_handoff_context builds a clean summary
-   or message history for the incoming engine).
-2. Every tool call keeps its full arguments, output, status, and duration so the UI can expand details on click.
-3. Every file edit/create/delete stores before/after snapshots and a unified diff so the user can inspect exact
-   changes and roll back any turn or file across ANY provider (not just Claude Code).
+~/.voice-claude/sessions/<line_id>.json holds the turns; <line_id>.files/ holds file contents by their hash (the bytes,
+so a GBK or CRLF file comes back exactly). That is what the window shows, what a new engine is told when a line
+switches models, and what a rollback puts back. A rollback never touches a file somebody changed since.
 """
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
 import logging
 import os
+import re
+import threading
 import time
 import uuid
 from pathlib import Path
@@ -23,9 +23,15 @@ from . import paths
 
 log = logging.getLogger(__name__)
 
-MAX_SNAPSHOT_BYTES = 512 * 1024  # 512 KB cap per file snapshot to keep session JSON fast
+MAX_SNAPSHOT_BYTES = 20 * 1024 * 1024  # a larger file is changed without a copy: it cannot be rolled back (and says so)
+MAX_DIFF_BYTES = 512 * 1024  # a diff of a larger file is not worked out
 MAX_TOOL_OUTPUT_CHARS = 8000
+MAX_TOOL_INPUT_CHARS = 8000
 MAX_STORED_TURNS = 120
+SAVE_EVERY = 2.0  # seconds: tool calls in quick succession are written together
+UNTITLED = "新对话"
+# what looks like a key in a tool's arguments or output is not kept
+_KEYS = re.compile(r"\b(sk-(?:ant-|proj-)?|ghp_|gho_|github_pat_|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{12,}")
 
 
 def sessions_dir() -> Path:
@@ -39,334 +45,426 @@ def session_file(line_id: str) -> Path:
     return sessions_dir() / f"{safe}.json"
 
 
+def hide_keys(text: str) -> str:
+    return _KEYS.sub(lambda m: m.group(1) + "…", text)
+
+
+def _tidy(value: Any, limit: int = MAX_TOOL_INPUT_CHARS) -> Any:
+    """A tool's arguments as they are kept: no keys, no whole files."""
+    if isinstance(value, str):
+        value = hide_keys(value)
+        return value if len(value) <= limit else value[:limit] + "\n…（已截断）"
+    if isinstance(value, dict):
+        return {str(k): _tidy(v, limit) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_tidy(v, limit) for v in value]
+    return value
+
+
+def _as_bytes(content: str | bytes | None) -> bytes | None:
+    return content.encode("utf-8") if isinstance(content, str) else content
+
+
+def _as_text(raw: bytes | None) -> str | None:
+    """For the diff: None when it is not text."""
+    if raw is None or len(raw) > MAX_DIFF_BYTES:
+        return None
+    from . import native_files  # (it imports paths and access; only needed here)
+    try:
+        return native_files.decode(raw).text.replace("\r\n", "\n")
+    except native_files.NotText:
+        return None
+
+
 def make_unified_diff(path: str, before: str | None, after: str | None, max_lines: int = 200) -> str:
-    """Produce a readable unified diff between before and after file text."""
-    b_lines = [] if before is None else before.splitlines(keepends=True)
-    a_lines = [] if after is None else after.splitlines(keepends=True)
-    from_name = "/dev/null" if before is None else f"a/{Path(path).name}"
-    to_name = "/dev/null" if after is None else f"b/{Path(path).name}"
-    diff = list(difflib.unified_diff(b_lines, a_lines, fromfile=from_name, tofile=to_name, n=3))
+    """A readable unified diff between two versions of a file; None = the file was not there."""
+    name = Path(path).name
+
+    def lines(text: str | None) -> list[str]:
+        out = (text or "").splitlines(keepends=True)
+        if out and not out[-1].endswith("\n"):
+            out[-1] += "\n"
+        return out
+    diff = list(difflib.unified_diff(lines(before), lines(after), fromfile="/dev/null" if before is None else f"a/{name}",
+                                     tofile="/dev/null" if after is None else f"b/{name}", n=3))
     if len(diff) > max_lines:
-        diff = diff[:max_lines] + [f"\n...（共省略 {len(diff) - max_lines} 行 diff）\n"]
+        diff = diff[:max_lines] + [f"…（还有 {len(diff) - max_lines} 行）\n"]
     return "".join(diff)
 
 
-def read_text_snapshot(path: str | Path) -> tuple[bool, str | None]:
-    """Return (exists, text_or_None). Binary or oversized files return (True, None)."""
+def snapshot(path: str | Path) -> tuple[bool, bytes | None]:
+    """(the file is there, its bytes); (True, None) for one too large to keep or not readable."""
     p = Path(path)
-    if not p.exists() or not p.is_file():
+    if not p.is_file():
         return False, None
     try:
-        if p.stat().st_size > MAX_SNAPSHOT_BYTES:
-            return True, None
-        raw = p.read_bytes()
-        if b"\x00" in raw[:4096]:
-            return True, None
-        return True, raw.decode("utf-8", errors="replace")
+        return True, p.read_bytes() if p.stat().st_size <= MAX_SNAPSHOT_BYTES else None
     except OSError:
         return True, None
 
 
 class SessionStore:
-    """Persistent unified session ledger for one line (project / scratch / manager)."""
+    """The record of one line. Safe to use from several threads."""
 
     def __init__(self, line_id: str, path: Path | None = None):
         self.line_id = line_id
         self.path = path or session_file(line_id)
+        self.lock = threading.RLock()
+        self._written = 0.0
+        self._dirty = False
+        self._deleted = False
         self.data: dict[str, Any] = self._load()
+
+    @property
+    def files_dir(self) -> Path:
+        return self.path.with_suffix(".files")
 
     def _load(self) -> dict[str, Any]:
         if self.path.exists():
             try:
                 d = json.loads(self.path.read_text("utf-8"))
                 if isinstance(d, dict) and isinstance(d.get("turns"), list):
+                    d["turns"] = [t for t in d["turns"] if isinstance(t, dict) and t.get("id")]
+                    for t in d["turns"]:
+                        if t.get("status") == "running":  # the program went away in the middle of it
+                            t["status"] = "interrupted"
                     return d
-            except (OSError, json.JSONDecodeError):
-                log.warning("session store unreadable (%s); starting fresh", self.path)
+            except (OSError, ValueError):
+                log.warning("session store unreadable (%s); kept aside, starting fresh", self.path)
+                try:
+                    self.path.replace(self.path.with_suffix(".broken"))
+                except OSError:
+                    pass
         now = time.time()
-        return {
-            "line_id": self.line_id, "version": 1, "title": "", "cwd": "", "provider": "",
-            "created_at": now, "updated_at": now, "turns": [],
-        }
+        return {"line_id": self.line_id, "version": 2, "title": "", "cwd": "", "provider": "", "created_at": now,
+                "updated_at": now, "turns": []}
+
+    # ---------- the conversation's own facts ----------
 
     def set_meta(self, *, title: str | None = None, cwd: str | None = None, provider: str | None = None) -> None:
-        changed = False
-        if title is not None and self.data.get("title") != title:
-            self.data["title"] = title
-            changed = True
-        if cwd is not None and self.data.get("cwd") != cwd:
-            self.data["cwd"] = cwd
-            changed = True
-        if provider is not None and self.data.get("provider") != provider:
-            self.data["provider"] = provider
-            changed = True
-        if changed:
-            self.save()
+        with self.lock:
+            changed = False
+            for key, value in (("title", title), ("cwd", cwd), ("provider", provider)):
+                if value is not None and self.data.get(key) != value:
+                    self.data[key] = value
+                    changed = True
+            if changed:
+                self._write()  # not a new message: its place in the list stays
 
     def meta(self) -> dict[str, Any]:
-        return {
-            "line_id": str(self.data.get("line_id") or self.line_id),
-            "title": str(self.data.get("title") or ""),
-            "cwd": str(self.data.get("cwd") or ""),
-            "provider": str(self.data.get("provider") or ""),
-            "created_at": float(self.data.get("created_at") or self.data.get("updated_at") or 0),
-            "updated_at": float(self.data.get("updated_at") or 0),
-            "turn_count": len(self.turns),
-        }
+        return {"line_id": str(self.data.get("line_id") or self.line_id), "title": str(self.data.get("title") or ""),
+                "cwd": str(self.data.get("cwd") or ""), "provider": str(self.data.get("provider") or ""),
+                "created_at": float(self.data.get("created_at") or self.data.get("updated_at") or 0),
+                "updated_at": float(self.data.get("updated_at") or 0), "turn_count": len(self.turns)}
 
-    def save(self) -> None:
-        self.data["updated_at"] = time.time()
-        if len(self.data["turns"]) > MAX_STORED_TURNS:
-            self.data["turns"] = self.data["turns"][-MAX_STORED_TURNS:]
+    def set_session(self, rec: dict | None) -> None:
+        """The engine's own conversation behind this one ({id, engine, fork_at}), to be continued when it is opened again."""
+        with self.lock:
+            if self.data.get("session") != rec:
+                self.data["session"] = rec
+                self._write()
+
+    def save(self, soon: bool = False) -> None:
+        """soon: may wait for the next save (the next tool call, the end of the turn)."""
+        with self.lock:
+            self.data["updated_at"] = time.time()
+            self._dirty = True
+            if soon and time.monotonic() - self._written < SAVE_EVERY:
+                return
+            self._write()
+
+    def _write(self) -> None:
+        if self._deleted:
+            return
+        if len(self.turns) > MAX_STORED_TURNS:
+            self.data["turns"] = self.turns[-MAX_STORED_TURNS:]
+            self._drop_unused_files()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=1), "utf-8")
         tmp.replace(self.path)
+        self._written, self._dirty = time.monotonic(), False
+
+    def flush(self) -> None:
+        with self.lock:
+            if self._dirty:
+                self._write()
+
+    # ---------- turns ----------
 
     @property
     def turns(self) -> list[dict[str, Any]]:
         return self.data["turns"]
 
     def begin_turn(self, user_text: str, *, provider: str = "", model: str = "", turn_id: str = "") -> dict[str, Any]:
-        tid = turn_id or ("t" + uuid.uuid4().hex[:10])
-        if user_text.strip() and (not self.data.get("title") or self.data.get("title") == "新对话"):
-            first_line = " ".join(user_text.strip().splitlines()[0].split())
-            self.data["title"] = first_line[:28] + ("…" if len(first_line) > 28 else "")
-        if provider:
-            self.data["provider"] = provider
-        entry = {
-            "id": tid,
-            "timestamp": time.time(),
-            "provider": provider,
-            "model": model,
-            "user": user_text,
-            "assistant": "",
-            "status": "running",
-            "tools": [],
-            "diffs": [],
-        }
-        self.turns.append(entry)
-        self.save()
-        return entry
+        with self.lock:
+            if user_text.strip() and self.data.get("title") in ("", None, UNTITLED):
+                first = " ".join(user_text.strip().splitlines()[0].split())
+                self.data["title"] = first[:28] + ("…" if len(first) > 28 else "")
+            if provider:
+                self.data["provider"] = provider
+            if turn_id:  # said again (its first try went to a process that went away)
+                self.data["turns"] = [t for t in self.turns if t["id"] != turn_id]
+            entry = {"id": turn_id or "t" + uuid.uuid4().hex[:10], "timestamp": time.time(), "provider": provider, "model": model,
+                     "user": user_text, "assistant": "", "status": "running", "tools": [], "diffs": []}
+            self.turns.append(entry)
+            self.save()
+            return entry
 
     def get_turn(self, turn_id: str) -> dict[str, Any] | None:
-        for t in reversed(self.turns):
-            if t.get("id") == turn_id:
-                return t
-        return None
+        return next((t for t in reversed(self.turns) if t.get("id") == turn_id), None)
 
     def latest_turn(self) -> dict[str, Any] | None:
         return self.turns[-1] if self.turns else None
 
-    def record_tool_call(self, turn_id: str, *, tool_id: str = "", name: str, arguments: Any,
-                         output: str = "", ok: bool = True, duration_ms: int = 0) -> dict[str, Any]:
-        turn = self.get_turn(turn_id) or self.latest_turn()
-        if turn is None:
-            turn = self.begin_turn("")
-        cid = tool_id or ("c" + uuid.uuid4().hex[:8])
-        out_str = str(output or "")
-        if len(out_str) > MAX_TOOL_OUTPUT_CHARS:
-            out_str = out_str[:MAX_TOOL_OUTPUT_CHARS] + "\n…（输出已截断）"
-        for existing in turn["tools"]:
-            if existing.get("id") == cid:
-                existing["output"] = out_str
-                existing["ok"] = bool(ok)
-                if duration_ms:
-                    existing["duration_ms"] = int(duration_ms)
-                self.save()
-                return existing
-        rec = {
-            "id": cid,
-            "name": name,
-            "input": arguments,
-            "output": out_str,
-            "ok": bool(ok),
-            "duration_ms": int(duration_ms),
-            "timestamp": time.time(),
-        }
-        turn["tools"].append(rec)
-        self.save()
-        return rec
-
-    def record_file_diff(self, turn_id: str, path: str, before: str | None, after: str | None) -> dict[str, Any]:
-        turn = self.get_turn(turn_id) or self.latest_turn()
-        if turn is None:
-            turn = self.begin_turn("")
-        action = "create" if before is None else ("delete" if after is None else "edit")
-        diff_text = make_unified_diff(path, before, after)
-        rec = {
-            "id": "d" + uuid.uuid4().hex[:8],
-            "path": os.path.abspath(path),
-            "action": action,
-            "before": before,
-            "after": after,
-            "diff": diff_text,
-            "timestamp": time.time(),
-        }
-        turn["diffs"].append(rec)
-        self.save()
-        return rec
+    def record_tool_call(self, turn_id: str, *, tool_id: str = "", name: str, arguments: Any, output: str = "", ok: bool = True,
+                         duration_ms: int = 0, at: int = 0) -> dict[str, Any] | None:
+        """A tool call, or (same tool_id) its result. None when the turn is gone (rewound meanwhile). at: how much of the
+        answer had been written when it was called, so the page can show it in its place."""
+        with self.lock:
+            turn = self.get_turn(turn_id)
+            if turn is None:
+                return None
+            out = hide_keys(str(output or ""))
+            if len(out) > MAX_TOOL_OUTPUT_CHARS:
+                out = out[:MAX_TOOL_OUTPUT_CHARS] + "\n…（输出已截断）"
+            rec = next((r for r in turn["tools"] if tool_id and r.get("id") == tool_id), None)
+            if rec is None:
+                rec = {"id": tool_id or "c" + uuid.uuid4().hex[:8], "name": name, "input": _tidy(arguments), "duration_ms": 0, "at": int(at),
+                       "timestamp": time.time()}
+                turn["tools"].append(rec)
+            rec.update(output=out, ok=bool(ok), duration_ms=int(duration_ms) or rec["duration_ms"])
+            self.save(soon=True)
+            return rec
 
     def finish_turn(self, turn_id: str, assistant_text: str, status: str = "ok") -> None:
-        turn = self.get_turn(turn_id) or self.latest_turn()
-        if turn is None:
-            return
-        turn["assistant"] = assistant_text
-        turn["status"] = status
-        self.save()
+        with self.lock:
+            turn = self.get_turn(turn_id)
+            if turn is not None:
+                turn["assistant"], turn["status"] = assistant_text, status
+                self.save()
 
     def truncate_before(self, turn_id: str) -> list[dict[str, Any]]:
-        """Drop `turn_id` and every turn after it; return the dropped turns."""
-        idx = next((i for i, t in enumerate(self.turns) if t.get("id") == turn_id), None)
-        if idx is None:
-            return []
-        dropped = self.turns[idx:]
-        del self.turns[idx:]
-        self.save()
-        return dropped
+        """Drop `turn_id` and every turn after it; the dropped turns."""
+        with self.lock:
+            idx = next((i for i, t in enumerate(self.turns) if t.get("id") == turn_id), None)
+            if idx is None:
+                return []
+            dropped = self.turns[idx:]
+            del self.turns[idx:]
+            self._drop_unused_files()
+            self.save()
+            return dropped
 
-    def rollback_turn(self, turn_id: str | None = None, *, dry_run: bool = False) -> dict[str, Any]:
-        """Restore files modified in `turn_id` (or the latest turn with diffs) to their `before` snapshots."""
-        turn = self.get_turn(turn_id) if turn_id else next((t for t in reversed(self.turns) if t.get("diffs")), None)
-        if turn is None or not turn.get("diffs"):
-            return {"ok": False, "restored": [], "deleted": [], "skipped": [], "message": "这一轮没有可回滚的文件改动。"}
-        restored: list[str] = []
-        deleted: list[str] = []
-        skipped: list[str] = []
-        # Apply in reverse chronological order so multiple edits to the same file restore to the earliest `before`
-        for d in reversed(turn["diffs"]):
-            p = Path(d["path"])
-            before = d.get("before")
-            action = d.get("action")
-            if dry_run:
-                if action == "create":
-                    deleted.append(str(p))
-                elif before is not None:
-                    restored.append(str(p))
-                else:
-                    skipped.append(str(p))
-                continue
-            try:
-                if action == "create":
-                    if p.exists():
-                        p.unlink()
-                    deleted.append(str(p))
-                elif before is not None:
-                    p.parent.mkdir(parents=True, exist_ok=True)
-                    p.write_text(before, encoding="utf-8")
-                    restored.append(str(p))
-                else:
-                    skipped.append(str(p))
-            except OSError as e:
-                log.warning("rollback failed for %s: %s", p, e)
-                skipped.append(str(p))
-        parts = []
-        if restored:
-            parts.append(f"恢复 {len(restored)} 个文件")
-        if deleted:
-            parts.append(f"删除新建的 {len(deleted)} 个文件")
-        if skipped:
-            parts.append(f"跳过 {len(skipped)} 个文件")
-        return {
-            "ok": bool(restored or deleted),
-            "turn_id": turn["id"],
-            "restored": restored,
-            "deleted": deleted,
-            "skipped": skipped,
-            "message": "，".join(parts) + "。" if parts else "没有改动需要回滚。",
-        }
+    # ---------- file changes ----------
 
-    def list_diffs(self, limit: int = 10) -> list[dict[str, Any]]:
-        out: list[dict[str, Any]] = []
-        for t in reversed(self.turns):
-            for d in reversed(t.get("diffs") or []):
-                out.append({
-                    "turn_id": t["id"],
-                    "diff_id": d["id"],
-                    "path": d["path"],
-                    "action": d["action"],
-                    "diff": d["diff"],
-                    "timestamp": d.get("timestamp", t.get("timestamp", 0)),
-                })
-                if len(out) >= limit:
-                    return out
-        return out
-
-    def export_chat_messages(self, max_turns: int = 20, max_chars: int = 24000) -> list[dict[str, str]]:
-        """Return OpenAI-style [{role, content}] messages for NativeSession resume or cross-model handoff."""
-        msgs: list[dict[str, str]] = []
-        total = 0
-        for t in reversed(self.turns[-max_turns:]):
-            if t.get("status") == "running":
-                continue
-            u = str(t.get("user") or "").strip()
-            a = str(t.get("assistant") or "").strip()
-            if not u and not a:
-                continue
-            chunk = len(u) + len(a)
-            if total + chunk > max_chars and msgs:
-                break
-            if a:
-                msgs.append({"role": "assistant", "content": a})
-            if u:
-                msgs.append({"role": "user", "content": u})
-            total += chunk
-        msgs.reverse()
-        return msgs
-
-    def export_handoff_context(self, max_turns: int = 8, max_chars: int = 8000) -> str:
-        """Compact readable summary injected when switching providers (e.g. DeepSeek -> Codex -> Claude)."""
-        msgs = self.export_chat_messages(max_turns=max_turns, max_chars=max_chars)
-        if not msgs:
+    def _keep(self, raw: bytes | None) -> str:
+        """The bytes under their hash; "" when there is nothing to keep."""
+        if raw is None or len(raw) > MAX_SNAPSHOT_BYTES:
             return ""
-        lines = ["以下是这条线路切换模型前的最近对话摘要（请无缝接着往下做，不要重复已完成的步骤）："]
-        for m in msgs:
-            who = "用户" if m["role"] == "user" else "助手"
-            body = " ".join(m["content"].split())
-            if len(body) > 600:
-                body = body[:600] + "…"
-            lines.append(f"- {who}：{body}")
-        diffs = self.list_diffs(limit=5)
-        if diffs:
-            lines.append("最近改动的文件：" + "、".join(f"{Path(d['path']).name}({d['action']})" for d in diffs))
-        return "\n".join(lines)
+        sha = hashlib.sha256(raw).hexdigest()
+        f = self.files_dir / sha
+        if not f.exists():
+            self.files_dir.mkdir(parents=True, exist_ok=True)
+            tmp = f.with_name(sha + ".tmp")
+            tmp.write_bytes(raw)
+            tmp.replace(f)
+        return sha
 
-    def clear(self) -> None:
-        self.data["turns"] = []
-        self.save()
-
-    def delete_file(self) -> None:
+    def _kept(self, sha: str) -> bytes | None:
         try:
-            self.path.unlink(missing_ok=True)
+            return (self.files_dir / sha).read_bytes() if sha else None
+        except OSError:
+            return None
+
+    def _drop_unused_files(self) -> None:
+        used = {d.get(k) for t in self.turns for d in t.get("diffs") or [] for k in ("before_file", "after_file")}
+        try:
+            for f in self.files_dir.iterdir():
+                if f.name not in used:
+                    f.unlink(missing_ok=True)
         except OSError:
             pass
 
+    def record_file_diff(self, turn_id: str, path: str, before: str | bytes | None, after: str | bytes | None,
+                         *, existed: bool | None = None) -> dict[str, Any]:
+        """A file written, changed or deleted by this turn. before / after: its content, None = not there. existed:
+        the file was there although `before` could not be kept (too large)."""
+        b, a = _as_bytes(before), _as_bytes(after)
+        existed = b is not None if existed is None else existed
+        with self.lock:
+            turn = self.get_turn(turn_id) or self.latest_turn() or self.begin_turn("")
+            old, new = _as_text(b), _as_text(a)
+            readable = (old is not None or not existed) and (new is not None or a is None)
+            rec = {"id": "d" + uuid.uuid4().hex[:8], "path": os.path.abspath(path),
+                   "action": "delete" if a is None else "edit" if existed else "create",
+                   "before_file": self._keep(b), "after_file": self._keep(a),
+                   "after_hash": hashlib.sha256(a).hexdigest() if a is not None else "",
+                   "diff": hide_keys(make_unified_diff(path, old if existed else None, new if a is not None else None)) if readable
+                   else "（不是文本，或者太大，不显示改动）", "timestamp": time.time()}
+            turn["diffs"].append(rec)
+            self.save()
+            return rec
+
+    def rollback(self, turn_ids: list[str], *, dry_run: bool = False) -> dict[str, Any]:
+        """Put every file these turns changed back to what it was before the first of them. Left alone (skipped): a
+        file changed by anyone since, and one whose old content was not kept."""
+        with self.lock:
+            wanted = set(turn_ids)
+            first: dict[str, dict] = {}
+            last: dict[str, dict] = {}
+            for t in self.turns:
+                if t["id"] in wanted:
+                    for d in t.get("diffs") or []:
+                        key = os.path.normcase(d["path"])
+                        first.setdefault(key, d)
+                        last[key] = d
+            restored, deleted, changed, skipped = [], [], [], []
+            for key, d in first.items():
+                p, target = Path(d["path"]), None
+                now = snapshot(p)[1] if p.exists() else None
+                now_hash = hashlib.sha256(now).hexdigest() if now is not None else ""
+                created = d["action"] == "create"
+                if not created:
+                    target = self._kept(d.get("before_file", ""))
+                    if target is None and isinstance(d.get("before"), str):
+                        target = d["before"].encode("utf-8")  # a record from the first version of this file
+                    if target is None:
+                        skipped.append(str(p))
+                        continue
+                was = last[key].get("after_hash")
+                if was is None and isinstance(last[key].get("after"), str):
+                    was = hashlib.sha256(last[key]["after"].encode("utf-8")).hexdigest()
+                if created and not p.exists() or target is not None and now == target:
+                    continue  # already as it was
+                if now_hash != (was or ""):
+                    changed.append(str(p))
+                    continue
+                if not dry_run:
+                    try:
+                        if created:
+                            p.unlink()
+                        else:
+                            p.parent.mkdir(parents=True, exist_ok=True)
+                            p.write_bytes(target)
+                    except OSError as e:
+                        log.warning("rollback failed for %s: %s", p, e)
+                        skipped.append(str(p))
+                        continue
+                (deleted if created else restored).append(str(p))
+        parts = [f"恢复 {len(restored)} 个文件"] if restored else []
+        if deleted:
+            parts.append(f"删除新建的 {len(deleted)} 个文件")
+        if changed:
+            parts.append(f"{'、'.join(Path(x).name for x in changed[:3])}{'等' if len(changed) > 3 else ''}后来又被改过，不动")
+        if skipped:
+            parts.append(f"{len(skipped)} 个文件没有留底，恢复不了")
+        return {"ok": bool(restored or deleted), "restored": restored, "deleted": deleted, "changed": changed, "skipped": skipped,
+                "message": "，".join(parts) + "。" if parts else "没有要恢复的文件改动。"}
+
+    def rollback_turn(self, turn_id: str | None = None, *, dry_run: bool = False) -> dict[str, Any]:
+        """The same for one turn; without an id, the latest one whose changes are not put back yet."""
+        with self.lock:
+            if turn_id:
+                turn = self.get_turn(turn_id)
+            else:
+                turn = next((t for t in reversed(self.turns) if t.get("diffs") and not t.get("rolled_back")), None)
+            if turn is None or not turn.get("diffs"):
+                return {"ok": False, "restored": [], "deleted": [], "changed": [], "skipped": [], "message": "没有可以回滚的文件改动。"}
+            r = self.rollback([turn["id"]], dry_run=dry_run)
+            if r["ok"] and not dry_run:
+                turn["rolled_back"] = True
+                self.save()
+            return {**r, "turn_id": turn["id"]}
+
+    def list_diffs(self, limit: int = 10) -> list[dict[str, Any]]:
+        with self.lock:
+            out = [{"turn_id": t["id"], "diff_id": d["id"], "path": d["path"], "action": d["action"], "diff": d["diff"],
+                    "rolled_back": bool(t.get("rolled_back")), "timestamp": d.get("timestamp", t.get("timestamp", 0))}
+                   for t in reversed(self.turns) for d in reversed(t.get("diffs") or [])]
+        return out[:limit]
+
+    # ---------- for the engine that goes on with it ----------
+
+    def start_over(self) -> None:
+        """The engine begins a new conversation; what was said stays here to read, but is not handed on any more."""
+        with self.lock:
+            self.data["context_from"] = time.time()
+            self.save()
+
+    def export_chat_messages(self, max_turns: int = 20, max_chars: int = 24000, skip: str = "") -> list[dict[str, str]]:
+        """The latest turns as [{role, content}], oldest first: what a native engine starts from."""
+        with self.lock:
+            since = float(self.data.get("context_from") or 0)
+            turns = [t for t in self.turns[-max_turns:] if float(t.get("timestamp") or 0) >= since and t.get("status") != "running" and t["id"] != skip]
+        out: list[list[dict[str, str]]] = []
+        total = 0
+        for t in reversed(turns):
+            u, a = str(t.get("user") or "").strip(), str(t.get("assistant") or "").strip()
+            if not u and not a:
+                continue
+            files = "、".join(dict.fromkeys(d["path"] for d in t.get("diffs") or []))
+            if t.get("status") in ("interrupted", "error") or not a:
+                a = (a + "\n" if a else "") + ("（这一句没有答完：被打断了）" if t.get("status") != "error" else "（这一句没有答成）")
+            if files:
+                a += f"\n（这一轮改了文件：{files}）"
+            total += len(u) + len(a)
+            if total > max_chars and out:
+                break
+            out.append([m for m in ({"role": "user", "content": u}, {"role": "assistant", "content": a}) if m["content"]])
+        return [m for pair in reversed(out) for m in pair]
+
+    def export_handoff_context(self, max_turns: int = 8, max_chars: int = 8000, skip: str = "") -> str:
+        """The latest turns in words, for an engine that cannot be given them as messages (Claude Code, Codex)."""
+        msgs = self.export_chat_messages(max_turns=max_turns, max_chars=max_chars, skip=skip)
+        if not msgs:
+            return ""
+        lines = ["（下面是这个对话之前说过的，你这里没有记录。接着往下做，做完的不要重做：）"]
+        for m in msgs:
+            body = " ".join(m["content"].split())
+            lines.append(f"- {'用户' if m['role'] == 'user' else '助手'}：{body[:600]}{'…' if len(body) > 600 else ''}")
+        return "\n".join(lines)
+
+    def clear(self) -> None:
+        with self.lock:
+            self.data["turns"] = []
+            self._drop_unused_files()
+            self.save()
+
+    def delete_file(self) -> None:
+        with self.lock:
+            self._deleted = True  # a turn still ending must not bring the file back
+            self.data["turns"] = []
+            self._drop_unused_files()
+            try:
+                self.path.unlink(missing_ok=True)
+                self.files_dir.rmdir()
+            except OSError:
+                pass
+
+
+_listed: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}  # path -> ((mtime, size), its row): read once per change
+
 
 def list_all_sessions() -> list[dict[str, Any]]:
-    """Return metadata for every persisted session JSON under ~/.voice-claude/sessions/."""
-    d = sessions_dir()
+    """What the sidebar needs of every saved conversation, newest first."""
     items: list[dict[str, Any]] = []
-    for fp in d.glob("*.json"):
+    for fp in sessions_dir().glob("*.json"):
         try:
-            raw = json.loads(fp.read_text("utf-8"))
-            if not isinstance(raw, dict):
+            st = fp.stat()
+            seen, row = _listed.get(str(fp), (None, None))
+            if row is not None and seen == (st.st_mtime_ns, st.st_size):
+                items.append(dict(row))
                 continue
+            raw = json.loads(fp.read_text("utf-8"))
+            turns = raw["turns"] if isinstance(raw.get("turns"), list) else []
             lid = str(raw.get("line_id") or fp.stem)
-            turns = raw.get("turns") if isinstance(raw.get("turns"), list) else []
-            title = str(raw.get("title") or "")
-            if not title and turns:
-                first_u = str(turns[0].get("user") or "").strip()
-                title = (" ".join(first_u.split())[:28]) if first_u else lid
-            items.append({
-                "line_id": lid,
-                "title": title or lid,
-                "cwd": str(raw.get("cwd") or ""),
-                "provider": str(raw.get("provider") or ""),
-                "created_at": float(raw.get("created_at") or raw.get("updated_at") or fp.stat().st_mtime),
-                "updated_at": float(raw.get("updated_at") or fp.stat().st_mtime),
-                "turn_count": len(turns),
-            })
+            title = str(raw.get("title") or "") or " ".join(str(turns[0].get("user") or "").split())[:28] if turns else str(raw.get("title") or "")
+            mtime = st.st_mtime
+            items.append({"line_id": lid, "title": title or UNTITLED, "cwd": str(raw.get("cwd") or ""),
+                          "provider": str(raw.get("provider") or ""), "created_at": float(raw.get("created_at") or raw.get("updated_at") or mtime),
+                          "updated_at": float(raw.get("updated_at") or mtime), "turn_count": len(turns)})
+            _listed[str(fp)] = ((st.st_mtime_ns, st.st_size), dict(items[-1]))
         except Exception:
             continue
-    items.sort(key=lambda x: x.get("updated_at", 0), reverse=True)
-    return items
+    return sorted(items, key=lambda x: x["updated_at"], reverse=True)
