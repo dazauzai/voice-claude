@@ -48,7 +48,7 @@ class RulesManagerTests(unittest.TestCase):
         # starts a real claude, and voiceclaude.testing would refuse it anyway
         self.sb = Switchboard(cfg, jobs=self.jobs, emit=lambda k, d: self.events.append((k, d)),
                               forward=lambda p, d: {"ok": True}, session_factory=FakeSession,
-                              scan_projects=lambda: list(self.projects), ask_timeout=0.5,
+                              scan_projects=lambda: list(self.projects), ask_timeout=0.5, patience=0.5,
                               detect_access=lambda cmd: self.state["st"])
         self.sb.start()
 

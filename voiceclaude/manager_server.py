@@ -9,6 +9,7 @@ from mcp.server.mcpserver import MCPServer
 
 PORT = os.environ.get("VOICECLAUDE_PORT", "")
 LINE = os.environ.get("VOICECLAUDE_LINE", "manager")
+WAIT = 86_400  # seconds a tool waits for the service: some of them ask the user first, who may be away
 server = MCPServer("manager", instructions="总机的工具：查项目清单、转接到项目、新建项目、报告后台情况、记别名。")
 
 
@@ -19,7 +20,7 @@ def call(endpoint: str, /, **data) -> str:  # positional-only: a tool argument m
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}/{endpoint}", data=body, method="POST",
                                  headers={"Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=120) as r:
+        with urllib.request.urlopen(req, timeout=WAIT) as r:
             d = json.load(r)
     except urllib.error.HTTPError as e:
         try:

@@ -323,7 +323,7 @@ class Speaker:
         self.on_problem = on_problem or (lambda line: None)
         self.on_play = on_play  # called with the sentence the moment it starts to be heard
         self._kokoro_until_idle = False  # the online engine failed this turn: Kokoro reads the rest, one voice per turn
-        self._held: tuple[int, str] | None = None  # a sentence taken from the queue that did not fit its batch: next
+        self._held: tuple | None = None  # a sentence taken from the queue that did not fit its batch: next
         self._sleep = time.sleep
         self._problem_told = False  # one line per failure streak, not one per sentence
         self.player = player
@@ -336,14 +336,15 @@ class Speaker:
         self._moved_at = 0.0  # a sentence was asked for from silence, synthesised, or finished
         threading.Thread(target=self._run, daemon=True, name="tts").start()
 
-    def say(self, text: str):
+    def say(self, text: str, unless: Callable[[], bool] | None = None):
+        """unless: once it says so, the text is not wanted any more: it is not read out, or no further."""
         if self.quiet:
             return
         with self.lock:
             if self.pending == 0:
                 self._moved_at = awake_clock()
             self.pending += 1
-            self.q.put((self.gen, text))
+            self.q.put((self.gen, text, unless))
 
     def stop(self):
         """Drop everything not yet spoken and cut off the current sentence."""
@@ -440,30 +441,30 @@ class Speaker:
             return text, n
         while True:
             try:
-                g, more = self.q.get_nowait()
+                g, more, unless = self.q.get_nowait()
             except queue.Empty:
                 break
             if g != gen:
                 self._done()  # stale (a stop came): dropped like the others
                 continue
-            if len(text) + len(more) > BATCH_CHARS:
-                self._held = (g, more)  # read next, before the queue (putting it back would put it last)
+            if unless is not None or len(text) + len(more) > BATCH_CHARS:
+                self._held = (g, more, unless)  # read next, before the queue (putting it back would put it last)
                 break
             text, n = text + more, n + 1
         return text, n
 
-    def _next(self) -> tuple[int, str]:
+    def _next(self) -> tuple:
         with self.lock:
             held, self._held = self._held, None
         return held if held is not None else self.q.get()
 
     def _run(self):
         while True:
-            gen, text = self._next()
-            if gen != self.gen:
+            gen, text, unless = self._next()
+            if gen != self.gen or unless and unless():
                 self._done()
                 continue
-            text, n = self._batch(gen, text)
+            text, n = self._batch(gen, text) if unless is None else (text, 1)
             try:
                 samples = self._synth(text)
             except Exception:
@@ -475,4 +476,4 @@ class Speaker:
                 continue
             with self.lock:  # chosen and queued under the lock: replace_player() sees it in one player or the other
                 self._moved_at = awake_clock()
-                self.player.play(samples, gen, lambda n=n: self._done(n), (lambda: self.on_play(text)) if self.on_play else None)
+                self.player.play(samples, gen, lambda n=n: self._done(n), (lambda: self.on_play(text)) if self.on_play else None, unless)

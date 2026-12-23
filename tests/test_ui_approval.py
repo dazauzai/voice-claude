@@ -1,7 +1,6 @@
 """Answering a request without speaking: during a yes/no request the send key and the 静音 button mean 可以 (the
-talk key and the left button mean 不行); otherwise they still mute. The window is built hidden; no daemon,
-microphone or model is used."""
-import threading
+talk key and the left button mean 不行); otherwise they still mute. The card has buttons of its own. The window is built
+hidden; no daemon, microphone or model is used."""
 import time
 import tkinter as tk
 import unittest
@@ -25,8 +24,8 @@ class ApprovalKeyTests(unittest.TestCase):
         a = self.app
         a.ready = True
         a.client = mock.Mock(connected=True, active="p-1")
-        a.speaker, a.player, a.answer_endpointer = mock.Mock(), mock.Mock(), mock.Mock()
-        a.endpointer = mock.Mock(active=False)
+        a.speaker, a.player = mock.Mock(quiet=False), mock.Mock()
+        a.endpointer, a.answer_endpointer = mock.Mock(active=False), mock.Mock(active=False)
 
     def tearDown(self):
         for p in self.patches:
@@ -44,83 +43,91 @@ class ApprovalKeyTests(unittest.TestCase):
                 break
             if item[0] == "note":
                 self.app._handle_note(item[1])
+            elif item[0] == "line":
+                self.app._handle_line(item[1], item[2])
+            elif item[0] == "status":
+                self.app._status_raw = item[1]
             elif item[0] == "call":
                 item[1]()
         self.app._tick_ui()
         self.app.root.update()
 
-    def ask(self, kind="approve"):
-        """Start a request the way the daemon's 'ask' does; returns the thread and where its answer lands."""
-        out = {}
-        t = threading.Thread(target=lambda: out.update(answer=self.app._ask("打开记事本，可以吗？", "", kind)), daemon=True)
-        t.start()
-        for _ in range(100):
-            self.pump()
-            if self.app.card is not None:
-                break
+    def ask(self, kind="approve", request="r1", line="p-1", question="打开记事本，可以吗？", **more):
+        """A request as the service sends it."""
+        self.app._on_daemon("ask", {"request": request, "line": line, "question": question, "kind": kind, **more})
+        self.pump()
         self.assertIsNotNone(self.app.card)
-        return t, out
+
+    def answer(self) -> tuple:
+        """What the service got: (request, yes, words), and 都允许 / the options where there are any."""
+        self.until(lambda: self.app.client.answer.called)
+        call = self.app.client.answer.call_args
+        self.app.client.answer.reset_mock()
+        self.pump()
+        return call.args + tuple(v for v in call.kwargs.values() if v)
+
+    def press(self, words):
+        """A button of the card."""
+        next(b for b in self.app.card.buttons if b.cget("text") == words).invoke()
 
     def footnote(self):
         return self.app.answered[-1].footnote if self.app.answered else None
 
     def test_send_key_approves(self):
-        t, out = self.ask()
+        self.ask()
         self.assertEqual(self.app.btn_mute.cget("text"), "可以")
         self.app._toggle_mute()  # what the send key's single tap calls
-        t.join(15)
-        self.assertEqual(out["answer"], (True, ""))
-        self.pump()
+        self.assertEqual(self.answer(), ("r1", True, ""))
         self.assertIsNone(self.app.card)
         self.assertEqual(self.footnote(), "你按了右 Alt，算可以")
         self.assertFalse(self.app.muted)
         self.assertEqual(self.app.btn_mute.cget("text"), "静音")
 
     def test_button_approves_then_mutes_again(self):
-        t, out = self.ask()
+        self.ask()
         self.app.btn_mute.invoke()
-        t.join(15)
-        self.assertEqual(out["answer"], (True, ""))
-        self.pump()
+        self.assertEqual(self.answer(), ("r1", True, ""))
         self.assertEqual(self.footnote(), "你点了「可以」")
         self.app.btn_mute.invoke()
         self.assertTrue(self.app.muted)
 
     def test_a_click_on_yes_gives_the_focus_back_before_answering(self):
         back, order = [], []
-        with mock.patch.object(appmod, "foreground_outside", lambda root: 4242),                 mock.patch.object(appmod, "bring_back", lambda h: (back.append(h), order.append("back"))):
-            t, out = self.ask()
-            real = self.app._resolve_approval
-            with mock.patch.object(self.app, "_resolve_approval", lambda *a, **k: (order.append("answer"), real(*a, **k))):
-                self.app.btn_mute.invoke()
-            t.join(15)
-        self.assertEqual(back, [4242])
-        self.assertEqual(order, ["back", "answer"])
+        self.app.client.answer.side_effect = lambda *a, **k: order.append("answer") or {"ok": True}
+        with mock.patch.object(appmod, "foreground_outside", lambda root: 4242), \
+                mock.patch.object(appmod, "bring_back", lambda h: (back.append(h), order.append("back"))):
+            self.ask()
+            self.app.btn_mute.invoke()
+            self.answer()
+            self.ask(request="r2")
+            self.press("可以")  # the card's own button does the same
+            self.answer()
+        self.assertEqual(back, [4242, 4242])
+        self.assertEqual(order, ["back", "answer"] * 2)
 
     def test_the_send_key_does_not_move_the_focus(self):
         back = []
-        with mock.patch.object(appmod, "foreground_outside", lambda root: 4242),                 mock.patch.object(appmod, "bring_back", back.append):
-            t, out = self.ask()
+        with mock.patch.object(appmod, "foreground_outside", lambda root: 4242), \
+                mock.patch.object(appmod, "bring_back", back.append):
+            self.ask()
             self.app._toggle_mute()
-            t.join(15)
+            self.answer()
         self.assertEqual(back, [])
 
     def test_a_request_the_service_no_longer_waits_for(self):
         """What asked was stopped or closed: its card goes, and the next request is asked, not refused by itself."""
         a = self.app
-        threading.Thread(target=a._handle_ask, args=({"request": "r1", "line": "p-1", "question": "删掉它？"},), daemon=True).start()
-        self.until(lambda: a.approval is not None)
-        threading.Thread(target=a._handle_ask, args=({"request": "r2", "line": "p-1", "question": "再问一次？"},), daemon=True).start()
+        self.ask(question="删掉它？")
+        self.ask(request="r2", question="再问一次？")
+        self.assertEqual(a.approval.question, "删掉它？")
         a._on_daemon("ask_closed", {"request": "r1"})
-        self.until(lambda: a.approval is not None and a.approval["question"] == "再问一次？")
+        self.pump()
+        self.assertEqual((a.approval.question, a.card_info["ask"].id), ("再问一次？", "r2"))
+        self.assertEqual(self.footnote(), "不用回答了")
         self.assertFalse(a.client.answer.called)
-        a._resolve_approval(True)
-        self.until(lambda: a.client.answer.called)
-        a.client.answer.assert_called_once_with("r2", True, "")
-        a._on_daemon("ask_closed", {"request": "r3"})  # closed before it came up: never shown
-        a._handle_ask({"request": "r3", "line": "p-1", "question": "晚了"})
-        self.assertIsNone(a.approval)
-        a.client.answer.assert_called_once()
+        a._toggle_mute()
+        self.assertEqual(self.answer(), ("r2", True, ""))
+        self.assertEqual((a.asks, a.approval, a.card), ({}, None, None))
 
     def until(self, what):
         for _ in range(1500):
@@ -131,21 +138,68 @@ class ApprovalKeyTests(unittest.TestCase):
         self.fail("it did not happen")
 
     def test_talk_key_still_says_no(self):
-        t, out = self.ask()
+        self.ask()
         self.app._on_tap()
-        t.join(15)
-        self.assertEqual(out["answer"], (False, ""))
-        self.pump()
+        self.assertEqual(self.answer(), ("r1", False, ""))
         self.assertEqual(self.footnote(), "你按了右 Ctrl，算不行")
 
     def test_a_free_text_question_keeps_the_mute_key(self):
-        t, out = self.ask(kind="question")
+        self.ask(kind="question")
         self.assertNotEqual(self.app.btn_mute.cget("text"), "可以")
         self.app._toggle_mute()
         self.assertTrue(self.app.muted)
-        self.assertFalse(out)  # still waiting for your words
-        self.app._resolve_approval(False)
-        t.join(15)
+        self.assertFalse(self.app.client.answer.called)  # still waiting for your words
+        self.press("跳过")
+        self.assertEqual(self.answer(), ("r1", False, ""))
+        self.assertEqual(self.footnote(), "你跳过了")
+
+    def test_the_card_waits_without_a_countdown_unless_the_question_runs_out(self):
+        self.ask(seconds=60)
+        self.assertRegex(self.app.card.count.cget("text"), r"^(60|5\d) 秒后算不行$")
+        self.app._on_daemon("ask_closed", {"request": "r1"})
+        self.pump()
+        self.assertEqual(self.footnote(), "没有回答，算不行")
+        self.ask(request="r2")
+        self.assertEqual(self.app.card.count.cget("text"), "")
+
+    def test_the_third_answer_covers_what_comes_next(self):
+        self.ask(always="「work」里的都允许")
+        self.press("「work」里的都允许")
+        self.assertEqual(self.answer(), ("r1", True, "", True))
+        self.assertEqual(self.footnote(), "你点了：「work」里的都允许")
+
+    def test_options_have_numbers_to_click(self):
+        a = self.app
+        self.ask(kind="choose", question="用哪种？", options=["红：热烈", "蓝", "绿"])
+        self.assertIn("1. 红：热烈\n2. 蓝\n3. 绿", a.card.text.get("1.0", "end"))
+        self.press("2")
+        self.assertEqual(self.answer(), ("r1", True, "", [1]))
+        self.assertEqual(self.footnote(), "你选了：蓝")
+        self.ask(kind="choose", request="r2", question="要哪些？", options=["红", "蓝", "绿"], many=True)
+        self.press("确定")  # nothing is chosen yet
+        self.press("3")
+        self.press("1")
+        self.press("2")
+        self.press("2")
+        self.press("确定")
+        self.assertEqual(self.answer(), ("r2", True, "", [0, 2]))
+
+    def test_one_of_another_conversation_keeps_its_card_and_gives_the_window_back(self):
+        a = self.app
+        self.ask(line="p-2", line_name="Atlas")
+        self.assertIn("Atlas 在等你", a.status_var.get())
+        self.assertEqual(a.card.title.cget("text"), "后台的 Atlas 申请 · 打开程序")
+        a._tick_asks(time.monotonic() + a.ASK_SECONDS + 1)
+        self.pump()
+        self.assertEqual((a.state, a.approval, a.card is not None), (appmod.IDLE, None, True))
+        self.assertEqual((a.btn_tap.cget("text"), a.btn_mute.cget("text")), ("说一段", "静音"))
+        a.client.say.return_value = {"ok": True}
+        self.assertTrue(a._submit_typed("另一件事"))  # typed now, it is a message for the conversation in front
+        self.until(lambda: a.client.say.called)
+        self.assertIsNotNone(a.card)
+        self.press("不行")
+        self.assertEqual(self.answer(), ("r1", False, ""))
+        self.assertEqual((self.footnote(), a.card), ("你点了「不行」", None))
 
 
 if __name__ == "__main__":

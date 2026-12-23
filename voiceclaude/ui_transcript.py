@@ -1,7 +1,7 @@
 """The transcript side of the window (docs/architecture.md, "The window"): inserting lines, notes and cards,
-scrolling and following, the rewind menu on your own sentences, the docked request card's life after it opened,
-and the font change. Mixed into App; separate because it is pure presentation of the _status / _line / _note items
-and never touches the voice state machine."""
+scrolling and following, the rewind menu on your own sentences, the card of the question that waits for you, and the
+font change. Mixed into App; separate because it is pure presentation: of the voice state machine it only calls
+_settle, for a click on the card."""
 from __future__ import annotations
 
 import json
@@ -12,9 +12,9 @@ import tkinter as tk
 from pathlib import Path
 
 from . import overlay as overlaymod, text as textmod
-from .app_quit import APPROVING
-from .ui_theme import JOB_WORDS, heard_suffix, is_ascii, key_name, parse_job_note, truncate_to_width, wrap_mode
-from .ui_widgets import AnsweredCard
+from .ui_theme import JOB_WORDS, ask_title, heard_suffix, is_ascii, key_name, parse_job_note, truncate_to_width, wrap_mode
+from .ui_widgets import AnsweredCard, DockedCard, style_button
+from .voice_asks import Ask, Given
 
 log = logging.getLogger("voiceclaude.app")  # the window's logger: tests watch voiceclaude.app's log
 
@@ -360,9 +360,6 @@ class TranscriptMixin:
     def _handle_line(self, who: str, s: str):
         self._recent_add(who, s)
         if who == "你":
-            if self.card is not None:
-                self._card_heard(s)
-                return
             if s.startswith("（排队）"):
                 self._insert_labelled("queued", "你 · 排队", s[len("（排队）"):])
             else:
@@ -403,24 +400,7 @@ class TranscriptMixin:
         self._recent_add("", s)
         if s == "不认识的短语 open_access":
             return  # the daemon does not know the phrase; the window opened the access page from the 你 line
-        if s.startswith("（申请）") or s.startswith("（问你）"):
-            kind = "question" if s.startswith("（问你）") else "approve"
-            q, _, detail = s[4:].partition("\n　　")
-            self._open_card(kind, q.strip(), detail.strip())
-        elif s.startswith("（你说：可以）"):
-            self._resolve_answer(True)
-        elif s.startswith(("（输入：可以）", "（输入：不行）")):
-            self._resolve_card("你输入：" + s[len("（输入：可以）"):], "ok" if s.startswith("（输入：可以）") else "no")
-        elif s.startswith("（按键：可以）"):
-            self._resolve_card(f"你按了{key_name(self.cfg.send_key)}，算可以", "ok")
-        elif s.startswith("（点了：可以）"):
-            self._resolve_card("你点了「可以」", "ok")
-        elif s.startswith("（你说：不行）"):
-            self._resolve_answer(False)
-        elif s.startswith("（两次没听清"):
-            heard = self.card_info.get("heard", "")
-            self._resolve_card("没听清，这步先不做" + (f"（听到：{heard}）" if heard else ""), "no")
-        elif s.startswith("（撤销了排队"):
+        if s.startswith("（撤销了排队"):
             self.textbox.configure(state="normal")
             self._retag_queued(True)
             self.textbox.configure(state="disabled")
@@ -462,61 +442,102 @@ class TranscriptMixin:
         lines, active, name = self._lines_snapshot
         self._update_lines(lines, active, name)
 
-    # ----- the docked request card -----
-    def _card_heard(self, text: str):
-        self.card_info["heard"] = text
-        if self.card_info.get("kind") == "approve" and textmod.yes_or_no(text) is None:
-            self.card_info["override"] = f"没听清「{text}」— 可以，还是不行？"
+    # ----- the questions that wait for you (voice_asks.py): one of them docked, the answered ones in the transcript -----
+    def _asked(self, a: Ask) -> None:
+        self.ui_q.put(("call", lambda: self._recent_add("", f"（{'申请' if a.kind == 'approve' else '问你'}）{a.question}")))
+
+    def _ask_heard(self, a: Ask, text: str) -> None:
+        self.ui_q.put(("call", lambda: self._card_says(a, f"没听清「{text}」— 可以，还是不行？")))
+
+    def _ask_over(self, a: Ask, given: Given | None) -> None:
+        self.ui_q.put(("call", lambda: self._ask_done(a, given)))
+
+    def _card_says(self, a: Ask, text: str) -> None:
+        if self.card_info.get("ask") is a:
+            self.card_info["override"] = text
             self._hint_shown = ()
 
-    def _resolve_answer(self, yes: bool):
-        if self.card is None:
-            return
-        heard = self.card_info.get("heard", "")
-        if yes:
-            self._resolve_card("你说：可以" + heard_suffix(heard, "可以"), "ok")
-        elif heard:
-            self._resolve_card("你说：不行" + heard_suffix(heard, "不行"), "no")
-        elif self.daemon_gone:
-            self._resolve_card("后台服务断开了，算不行", "no")
-        else:
-            self._resolve_card(f"你按了{key_name(self.cfg.hotkey)}，算不行", "no")
+    def _ask_done(self, a: Ask, given: Given | None) -> None:
+        if given is None and not a.heard:
+            return  # taken back before you knew of it
+        words, severity = self._given_words(a, given)
+        self._insert_card(AnsweredCard(self.textbox, self.theme, "question" if a.kind != "approve" else severity,
+                                       ask_title(a.question, a.kind, "" if a.front else a.line_name), a.question, a.detail, words))
 
-    def _resolve_card(self, footnote: str, severity: str):
-        card, info = self.card, self.card_info
-        if card is None:
+    def _given_words(self, a: Ask, given: Given | None) -> tuple[str, str]:
+        """(the answered card's last line, its colour)"""
+        if given is None:
+            return ("后台服务断开了，算不行" if self.daemon_gone else "没有回答，算不行" if a.seconds else "不用回答了"), "no"
+        if given.via == "stop":
+            return "停下了，算不行", "no"
+        if a.kind != "approve":
+            how = {"typed": "你输入", "voice": "你说"}.get(given.via, "你答")
+            picked = "、".join(a.options[i] for i in given.picked)
+            return (f"你选了：{picked}" if picked else f"{how}：{given.text}") if given.yes else "你跳过了", "question"
+        word, severity = ("可以", "ok") if given.yes else ("不行", "no")
+        if given.via == "typed":
+            return f"你输入：{given.said}", severity
+        if given.via == "key":
+            return f"你按了{key_name(self.cfg.send_key if given.yes else self.cfg.hotkey)}，算{word}", severity
+        if given.via == "button":
+            return f"你点了：{a.always}" if given.always else f"你点了「{word}」", severity
+        return f"你说：{word}" + heard_suffix(given.said, word), severity
+
+    def _card_buttons(self, a: Ask) -> list[tuple]:
+        def give(yes: bool, **how):
+            with self.lock:
+                if a.id in self.asks:
+                    self._focus_back()  # the click moved the focus here; typing must go back into the window you heard
+                    self._settle(a, yes, via="button", **how)
+        if a.kind == "approve":
+            always = [(a.always, lambda: give(True, always=True), "secondary")] if a.always else []
+            return [("可以", lambda: give(True), "primary"), *always, ("不行", lambda: give(False), "secondary")]
+        picked: list[int] = []
+
+        def toggle(i: int):
+            (picked.remove if i in picked else picked.append)(i)
+            style_button(self.card.buttons[i], self.theme, "primary" if i in picked else "secondary")
+        numbers = [(str(i + 1), (lambda i=i: toggle(i)) if a.many else (lambda i=i: give(True, picked=[i])), "secondary") for i in range(len(a.options))]
+        done = [("确定", lambda: give(True, picked=sorted(picked)) if picked else None, "primary")] if a.many else []
+        return [*numbers, *done, ("跳过", lambda: give(False), "secondary")]
+
+    def _dock(self, a: Ask | None) -> None:
+        """This question's card on the dock, instead of the one that is there."""
+        if self.card is not None:
+            self.card.destroy()
+            self.dock.pack_forget()
+        self.card, self.card_info, self._hint_shown = None, {}, ()
+        if a is None:
             return
-        self.card = None
-        self.card_info = {}
-        card.destroy()
-        self.dock.pack_forget()
-        if info.get("kind") == "question":
-            severity = "question"
-        self._insert_card(AnsweredCard(self.textbox, self.theme, severity, info.get("title", ""), info.get("body", ""),
-                                       info.get("detail", ""), footnote))
-        self._hint_shown = ()
+        self._remember_front()
+        detail = "\n".join(f"{i + 1}. {o}" for i, o in enumerate(a.options)) or a.detail
+        self.card = DockedCard(self.dock, self.theme, a.kind, ask_title(a.question, a.kind, "" if a.front else a.line_name), a.question, detail,
+                               self._card_buttons(a), a.seconds)
+        self.card_info = {"ask": a, "front": a.front, "override": "", "started": time.monotonic(), "box_text": self.typebox.value().strip(),
+                          "composing": self.typebox.composing()}
+        self.card.pack(fill="x")
+        self.dock.pack(side="bottom", fill="x", padx=self._col_extra, pady=(self.theme.px(8), 0), before=self.card_frame)
+        self.card.fit_height(int(self.root.winfo_height() * 0.45))
+        self.card.set_remaining(a.seconds)
+        if self.page != "transcript" and a.listening:
+            self._show_page("transcript")
 
     def _tick_card(self):
+        with self.lock:  # the one that has the voice; else what the conversation in front waits with; else the oldest
+            waiting = list(self.asks.values())
+            a = self.approval or next((x for x in waiting if self._in_front(x)), None) or next(iter(waiting), None)
+        if a is not self.card_info.get("ask") or a is not None and a.front != self.card_info["front"]:
+            self._dock(a)
         if self.card is None:
             return
         self.typebox.poll()
-        remaining = self.ASK_SECONDS - (time.monotonic() - self.card_info["started"])
-        self.card.set_remaining(max(0.0, remaining))
+        self.card.set_foot(self._hint_shown[0] if self._hint_shown and (a is self.approval or self.card_info["override"]) else "")
+        self.card.set_remaining(max(0.0, a.expires - time.time()))
         if not self.card_info.get("fitted") and self.card.text.winfo_width() > 1:
             self.card_info["fitted"] = True
             self.card.fit_height(int(self.root.winfo_height() * 0.45))
             if self.follow:
                 self.textbox.see("end")
-        if self.state != APPROVING:
-            self._card_gone_ticks += 1
-            if self._card_gone_ticks >= 3:  # the resolution note, if any, has had its turn in the queue
-                heard = self.card_info.get("heard", "")
-                if self.card_info.get("kind") == "question" and heard:
-                    self._resolve_card(f"{'你输入' if self.card_info.get('typed') else '你说'}：{heard}", "question")
-                else:
-                    self._resolve_card("没有回答，算不行", "no")
-        else:
-            self._card_gone_ticks = 0
 
     # ----- fonts -----
     def _apply_font(self):

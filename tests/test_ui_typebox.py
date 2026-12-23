@@ -1,10 +1,10 @@
 """The text box under the transcript: typed text goes where spoken text goes (a new turn, the queue, fixed phrases,
 answers to a request card), Enter sends, Shift+Enter is a new line. The window is built hidden; no daemon,
 microphone or model is used."""
-import threading
 import time
 import tkinter as tk
 import unittest
+import uuid
 from types import SimpleNamespace
 from unittest import mock
 
@@ -27,8 +27,8 @@ class TypeBoxTests(unittest.TestCase):
         a.ready = True
         a.client = mock.Mock(connected=True, active="p-1")
         a.client.phrase.return_value = {"ok": True, "spoken": ""}
-        a.speaker, a.player, a.answer_endpointer = mock.Mock(), mock.Mock(), mock.Mock()
-        a.endpointer = mock.Mock(active=False)
+        a.speaker, a.player = mock.Mock(quiet=False), mock.Mock()
+        a.endpointer, a.answer_endpointer = mock.Mock(active=False), mock.Mock(active=False)
         a.ANSWER_GRACE = 0.0  # the tests type at machine speed; test_an_answer_begun_at_once_is_not_one sets it back
 
     def tearDown(self):
@@ -101,42 +101,49 @@ class TypeBoxTests(unittest.TestCase):
         self.assertTrue(self.wait_for(lambda: mock.call("恢复 1 个文件。") in a.speaker.say.call_args_list))
         self.assertFalse(a.client.say.called)
 
-    def ask(self, kind="approve"):
+    def ask(self, kind="approve", **more):
+        """A request as the service sends it; its answer lands in what this returns."""
         out = {}
-        t = threading.Thread(target=lambda: out.update(answer=self.app._ask("打开记事本，可以吗？", "", kind)), daemon=True)
-        t.start()
-        for _ in range(100):
-            self.pump()
-            if self.app.card is not None:
-                break
+        self.app.client.answer.side_effect = lambda request, yes, text="", **how: out.update(answer=(yes, text)) or {"ok": True}
+        self.app._on_daemon("ask", {"request": uuid.uuid4().hex, "line": "p-1", "question": "打开记事本，可以吗？", "kind": kind, **more})
+        self.pump()
         self.assertIsNotNone(self.app.card)
         time.sleep(0.05)  # what is typed next comes strictly after the card, even on a 15.6 ms Windows clock
-        return t, out
+        return out
 
     def test_a_typed_yes_or_no_answers_the_request(self):
-        t, out = self.ask()
+        out = self.ask()
         self.type_and_enter("可以")
-        t.join(15)
+        self.assertTrue(self.wait_for(lambda: out))
         self.assertEqual(out["answer"], (True, ""))
         self.pump()
         self.assertEqual(self.app.answered[-1].footnote, "你输入：可以")
-        t, out = self.ask()
+        out = self.ask()
         self.type_and_enter("嗯，不行")
-        t.join(15)
+        self.assertTrue(self.wait_for(lambda: out))
         self.assertEqual(out["answer"], (False, ""))
         self.pump()
         self.assertEqual(self.app.answered[-1].footnote, "你输入：嗯，不行")
 
+    def test_a_typed_no_takes_its_words_along_and_a_typed_always_covers_more(self):
+        out = self.ask()
+        self.type_and_enter("不行，改成打开画图")
+        self.assertTrue(self.wait_for(lambda: out))
+        self.assertEqual(out["answer"], (False, "不行，改成打开画图"))
+        out = self.ask(always="打开程序都允许")
+        self.type_and_enter("以后都允许")
+        self.assertTrue(self.wait_for(lambda: out))
+        self.assertEqual((out["answer"], self.app.client.answer.call_args.kwargs["always"]), ((True, ""), True))
+
     def test_an_unclear_typed_answer_asks_again_and_stays_in_the_box(self):
-        t, out = self.ask()
+        out = self.ask()
         self.type_and_enter("顺便把 README 也更新一下")
         self.assertFalse(out)  # still waiting
         self.assertIn("可以」或「不行", self.app.card_info["override"])
         self.assertEqual(self.app.typebox.value(), "顺便把 README 也更新一下")  # not lost
         self.pump()
         self.assertNotIn("顺便把 README", self.transcript())
-        self.app._resolve_approval(False)
-        t.join(15)
+        self.app._on_tap()
 
     def edit_box(self, text):
         """Change the box's text the way typing does, and let <<Modified>> arrive."""
@@ -152,44 +159,42 @@ class TypeBoxTests(unittest.TestCase):
         box = self.app.typebox
         self.edit_box("好的")
         time.sleep(0.05)
-        t, out = self.ask()
+        out = self.ask()
         box._enter(SimpleNamespace(state=0))
         self.assertFalse(out)
         self.assertEqual(box.value(), "好的")
         self.assertIn("先回答申请", self.app.card_info["override"])
         self.edit_box("可以")  # cleared and typed after the card came up: now it is the answer
         box._enter(SimpleNamespace(state=0))
-        t.join(15)
+        self.assertTrue(self.wait_for(lambda: out))
         self.assertEqual(out["answer"], (True, ""))
 
     def test_a_message_begun_before_the_card_and_finished_after_is_not_an_answer(self):
         box = self.app.typebox
         self.edit_box("等它跑完再")
         time.sleep(0.05)
-        t, out = self.ask()
+        out = self.ask()
         box.text.insert("end", "提交")
         self.pump()
         box._enter(SimpleNamespace(state=0))
         self.assertFalse(out)  # not taken as 不行
         self.assertEqual(box.value(), "等它跑完再提交")
-        self.app._resolve_approval(False)
-        t.join(15)
+        self.app._on_tap()
 
     def test_an_answer_begun_at_once_is_not_one(self):
         self.app.ANSWER_GRACE = 60.0  # a busy machine takes seconds to put the card up
-        t, out = self.ask()
+        out = self.ask()
         self.type_and_enter("可以")  # too soon after the card: it was on its way for something else
         self.assertFalse(out)
         self.assertEqual(self.app.typebox.value(), "可以")
-        self.app._resolve_approval(False)
-        t.join(15)
+        self.app._on_tap()
 
     def test_text_still_in_the_input_method_must_be_cleared_first(self):
         box = self.app.typebox
         self.assertIs(box.composing(), False)  # nothing is being composed in a hidden test window
         self.edit_box("")  # you are in the box; the input method has not put anything in yet
         with mock.patch.object(box, "composing", return_value=True):
-            t, out = self.ask()
+            out = self.ask()
         box.text.insert("1.0", "可以")  # ... now it commits what was being composed when the card came up
         self.pump()
         box._enter(SimpleNamespace(state=0))
@@ -197,14 +202,14 @@ class TypeBoxTests(unittest.TestCase):
         self.edit_box("")
         self.edit_box("可以")  # cleared, then typed: an answer
         box._enter(SimpleNamespace(state=0))
-        t.join(15)
+        self.assertTrue(self.wait_for(lambda: out))
         self.assertEqual(out["answer"], (True, ""))
 
     def test_the_grace_counts_from_when_the_input_method_began(self):
         self.app.ANSWER_GRACE = 60.0  # a busy machine takes seconds to put the card up
         box = self.app.typebox
         self.edit_box("")
-        t, out = self.ask()
+        out = self.ask()
         t0 = self.app.card_info["started"]
         with mock.patch("time.monotonic", return_value=t0 + 0.1), mock.patch.object(box, "composing", return_value=True):
             box.poll()  # what the card's tick does: composing began right after the card came up
@@ -213,8 +218,7 @@ class TypeBoxTests(unittest.TestCase):
             self.pump()
         box._enter(SimpleNamespace(state=0))
         self.assertFalse(out)  # begun within the grace: refused
-        self.app._resolve_approval(False)
-        t.join(15)
+        self.app._on_tap()
 
     def test_a_composition_given_up_does_not_count_later(self):
         box = self.app.typebox
@@ -243,13 +247,13 @@ class TypeBoxTests(unittest.TestCase):
         box = self.app.typebox
         self.edit_box("")
         with mock.patch.object(box, "composing", return_value=True):
-            t, out = self.ask()  # composing when the card came up
+            out = self.ask()  # composing when the card came up
             box.poll()
         with mock.patch.object(box, "composing", return_value=False):
             box.poll()  # Esc: nothing reached the box
         self.edit_box("可以")
         box._enter(SimpleNamespace(state=0))
-        t.join(15)
+        self.assertTrue(self.wait_for(lambda: out))
         self.assertEqual(out["answer"], (True, ""))
 
     def test_a_quit_the_service_turns_down_lets_the_window_go_on(self):
@@ -271,23 +275,22 @@ class TypeBoxTests(unittest.TestCase):
         self.assertIn("撤销了排队的 1 句", self.transcript())
 
     def test_a_reply_meant_for_the_line_does_not_answer_the_card(self):
-        t, out = self.ask()
+        out = self.ask()
         self.type_and_enter("好的")  # e.g. composed for Claude's question just as a background card came up
         self.assertFalse(out)
         self.assertEqual(self.app.typebox.value(), "好的")
-        self.app._resolve_approval(False)
-        t.join(15)
+        self.app._on_tap()
 
     def test_writing_over_old_text_after_the_card_answers_it(self):
         box = self.app.typebox
         self.edit_box("好的")
         time.sleep(0.05)
-        t, out = self.ask()
+        out = self.ask()
         box.text.delete("1.0", "end")
         box.text.insert("1.0", "可以")  # select all, type over: never empty in between
         self.pump()
         box._enter(SimpleNamespace(state=0))
-        t.join(15)
+        self.assertTrue(self.wait_for(lambda: out))
         self.assertEqual(out["answer"], (True, ""))
 
     def test_what_waited_for_a_rewind_goes_out_after_a_card(self):
@@ -295,11 +298,10 @@ class TypeBoxTests(unittest.TestCase):
         a._rewinding = True
         self.type_and_enter("改成用迭代")
         self.assertEqual(a.queued, ["改成用迭代"])
-        t, out = self.ask()
+        out = self.ask()
         a._rewound_here({"ok": True, "message": "", "text": "三"}, "三")  # the rewind ends while the card is up
         self.assertFalse(a.client.say.called)
-        a._resolve_approval(True)
-        t.join(15)
+        a._toggle_mute()
         self.assertTrue(self.wait_for(lambda: a.client.say.called))
         a.client.say.assert_called_with("p-1", "改成用迭代", mock.ANY)
 
@@ -331,13 +333,11 @@ class TypeBoxTests(unittest.TestCase):
         self.assertEqual(a.typebox.value(), "")  # the old sentence does not come back over what you said meanwhile
 
     def test_a_typed_answer_to_a_question_is_the_whole_sentence(self):
-        t, out = self.ask(kind="question")
+        out = self.ask(kind="question")
         self.type_and_enter("叫它 测试二")
-        t.join(15)
+        self.assertTrue(self.wait_for(lambda: out))
         self.assertEqual(out["answer"], (True, "叫它 测试二"))
-        for _ in range(5):
-            self.pump()
-            self.app._tick_card()
+        self.pump()
         self.assertEqual(self.app.answered[-1].footnote, "你输入：叫它 测试二")
 
     def test_a_refused_send_ends_the_turn(self):

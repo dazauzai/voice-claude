@@ -20,13 +20,12 @@ from .app_quit import (APPROVING, BUSY, IDLE, LISTENING, RECORDING, QuitMixin, a
 from .app_requests import RequestsMixin
 from .config import Config
 from .ui_settings_page import CONFIG_CAPTION, SettingsPageMixin  # noqa: F401
-from .ui_theme import (BAND_COLORS, COLORS, STATES, Theme, ask_title, band_for, classify_status, fit_hint, hint_for,
+from .ui_theme import (BAND_COLORS, COLORS, STATES, Theme, band_for, classify_status, fit_hint, hint_for,
                        key_name, status_display)
 from .ui_transcript import TranscriptMixin
 from .ui_widgets import BackToLatest, DockedCard, LineChip, LinePanel, StateOrb, TypeBox, flat_button, place_button, style_button
 from .voice_loop import VoiceLoop, missing_note  # noqa: F401
 
-ICON = config.ROOT / "voiceclaude" / "assets" / "voice-claude.ico"  # Cadence, the mascot (docs/mascot)
 log = logging.getLogger(__name__)
 
 
@@ -74,9 +73,9 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         """The taskbar and title bar show the mascot. After the window is built: setting the icon realises the window,
         and a bar measured before its size was set would shrink its buttons."""
         try:
-            self.root.iconbitmap(str(ICON))
+            self.root.iconbitmap(str(config.ICON))
         except tk.TclError:
-            log.warning("window icon not set: %s", ICON)
+            log.warning("window icon not set: %s", config.ICON)
 
     def _close_window(self):
         """The window's × quits like 退出 voice-claude: the service and its lines stop too (asking first when a line
@@ -88,6 +87,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         self._closing = True
         try:
             self._close_drop_target()
+            self.notifier.close()
             self._close_sound()
             self.client.close()  # the daemon and its lines keep running
             try:
@@ -109,31 +109,22 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
             if not self.ready or self._gone() or self.state == RECORDING:
                 return False
             log.info("you (typed): %s", text)
-            if self.state == APPROVING and self.approval is not None:
-                question = self.approval["kind"] == "question"
-                info, box = self.card_info, self.typebox
-                started, before = info.get("started", 0.0), info.get("box_text", "")
-                if before or info.get("composing"):  # something was on its way into the box: clear or write over it
+            info, box = self.card_info, self.typebox
+            asked = info.get("ask")
+            if asked is not None and asked.id in self.asks:
+                started, before = info["started"], info["box_text"]
+                if before or info["composing"]:  # something was on its way into the box: clear or write over it
                     fresh = box.emptied_at > started or bool(before and before not in text)
                 else:
                     fresh = box.began_at >= started + self.ANSWER_GRACE
-                fresh = fresh and self.card is not None and box.typed_at > started
-                if not fresh:  # a message begun before the card came up (or put there by the window): not an answer
-                    if self.card is not None:
-                        info["override"] = "先回答上面的问题" if question else "先回答申请：可以，还是不行？"
-                        self._hint_shown = ()
-                    return False
-                if question:
-                    self.card_info.update(heard=text, typed=True)
-                    self._resolve_approval(True, text)
+                if fresh and box.typed_at > started and self._type_answer(asked, text):
                     return True
-                answer = textmod.typed_answer(text)
-                if answer is None:  # stays in the box: most likely a message, sent once the card is answered
-                    self.card_info["override"] = "输入「可以」或「不行」回答申请"
-                    self._hint_shown = ()
+                # A message, or one begun before the card came up (or put there by the window). The conversation in
+                # front takes it once its question is answered: until then it stays in the box.
+                if asked.front:
+                    self._card_says(asked, "先回答上面的问题" if asked.kind != "approve" else "输入「可以」或「不行」回答申请" if fresh
+                                    else "先回答申请：可以，还是不行？")
                     return False
-                self._resolve_approval(answer, via="typed", typed=text)
-                return True
             out = self._route(text)
             if out and self.endpointer is not None:
                 self.endpointer.reset()  # a sound picked up while you typed must not hold back the turn's requests
@@ -143,9 +134,9 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
 
     # ---------- window ----------
     # Everything below is the window side (docs/architecture.md, "The window"). It only reads the voice state machine's
-    # attributes (state, conversation, queued, muted, player.ducked, cut, approval) and parses the text of
-    # _status / _line / _note items: request cards, footnotes, queued re-tagging and the job list are all derived
-    # from those prefixes, so the voice flow above does not depend on how the window looks.
+    # attributes (state, conversation, queued, muted, player.ducked, cut, asks, approval) and parses the text of
+    # _status / _line / _note items: queued re-tagging and the job list are derived from those prefixes, so the voice
+    # flow above does not depend on how the window looks.
 
     ANSWER_GRACE = 1.0  # a typed answer begun sooner than this after the card came up was begun for something else
 
@@ -177,7 +168,6 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         self.show_hints = bool(getattr(self.cfg, "show_hints", True))
         self.card: DockedCard | None = None
         self.card_info: dict = {}
-        self._card_gone_ticks = 0
         self.answered: list[AnsweredCard] = []
         self.page = "transcript"
         self.panel: LinePanel | None = None
@@ -274,7 +264,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
             self.hint_row.pack(side="bottom", fill="x", padx=px(12), pady=(0, px(8)))
         self.bar = tk.Frame(self.root, bg=bg)
         self.bar.pack(side="bottom", fill="x", padx=px(12), pady=(px(8), px(8) if self.show_hints else px(12)))
-        self.btn_tap = flat_button(self.bar, t, "说一段", self._on_tap, kind="disabled")
+        self.btn_tap = flat_button(self.bar, t, "说一段", lambda: self._on_tap("button"), kind="disabled")
         place_button(self.btn_tap, t, side="left")
         self.btn_conv = flat_button(self.bar, t, "● 开始对话", self._on_double, kind="disabled")
         place_button(self.btn_conv, t, side="left", padx=(px(8), 0))
@@ -487,6 +477,9 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         if lid and lid != self.client.active:
             threading.Thread(target=self._safe, args=(self.client.switch, lid), daemon=True).start()
 
+    def _show_line(self, line: str) -> None:
+        self.ui_q.put(("call", lambda: self._pick_line(line)))
+
     def _to_manager(self):
         self._close_panel()
         threading.Thread(target=self._phrase, args=("back_to_manager",), daemon=True).start()
@@ -592,24 +585,9 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
             font = self.theme.font("ctrl_bold" if strong else "cap")
             self.hint_var.set(fit_hint(text, font.measure, avail))
 
-    # ----- the docked request card opens here (foreground_outside is replaced on this module by tests); the rest of its
-    # life is in ui_transcript -----
-    def _open_card(self, kind: str, question: str, detail: str):
-        if self.card is not None:
-            self._resolve_card("没有回答，算不行", "no")
+    def _remember_front(self) -> None:
+        """A question's card is about to open: which window you are in now (foreground_outside is replaced here by tests)."""
         self._fg_before_card = foreground_outside(self.root)
-        title, line, body = ask_title(question, kind)
-        self.card = DockedCard(self.dock, self.theme, kind, title, body, detail, self.hint_var, self.ASK_SECONDS)
-        self.card_info = {"kind": kind, "title": title, "line": line, "body": body, "detail": detail, "heard": "",
-                          "override": "", "started": time.monotonic(), "box_text": self.typebox.value().strip(),
-                          "composing": self.typebox.composing()}
-        self._card_gone_ticks = 0
-        self.card.pack(fill="x")
-        self.dock.pack(side="bottom", fill="x", padx=self._col_extra, pady=(self.theme.px(8), 0), before=self.card_frame)
-        self.card.fit_height(int(self.root.winfo_height() * 0.45))
-        self.card.set_remaining(self.ASK_SECONDS)
-        if self.page != "transcript":
-            self._show_page("transcript")
 
     # ----- the queue the voice side fills -----
     def _drain_ui(self):
@@ -661,12 +639,15 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         """Everything that is derived from the current state: band colour, orb, buttons, hint, countdown."""
         now = time.monotonic()
         self._tick_wake(now)
+        self._tick_asks(now)
+        self._tick_notify()
         self._end_stuck_turn()
         if self._aside and self.state != BUSY and not (self.state == APPROVING and self.turn_open):
             self._come_back()  # the desktop work is over (a card asked mid-work: the approved step comes next)
         if self.from_standby and self._maybe_back_to_standby(now):
             return  # the window is gone
-        state, conv, muted = self.state, self.conversation, self.muted
+        state, conv, muted, asked = self.state, self.conversation, self.muted, self.approval
+        yes_no = asked is not None and asked.kind == "approve"
         raw = self._status_raw
         key = classify_status(raw)
         text = raw
@@ -674,8 +655,8 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
             key, text = "estopped", "已紧急停止"
         elif state == BUSY and conv and self.player is not None and getattr(self.player, "ducked", False):
             key, text = ("you_stopped", "停了，在听你说") if self.cut else ("you_talking", "你在说…")
-        elif key == "waiting" and self.card_info.get("line"):
-            text = f"{self.card_info['line']} 在等你"
+        elif key == "waiting" and asked is not None and not asked.front:
+            text = f"{asked.line_name} 在等你"
         text = status_display(text, muted)
         mic_open = conv and self.cfg.barge_in and state == BUSY
         band = band_for(key, mic_open, muted)
@@ -703,13 +684,13 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         # buttons
         enabled = self.ready and not self.daemon_gone
         conv_text = "■ 结束对话" if conv else "● 开始对话"
-        tap = {IDLE: "说一段", RECORDING: "发送", LISTENING: "发送", BUSY: "打断", APPROVING: "不行"}[state]
+        tap = {IDLE: "说一段", RECORDING: "发送", LISTENING: "发送", BUSY: "打断", APPROVING: "不行" if yes_no else "说一段"}[state]
         if state == BUSY and self.queued:
             tap = f"撤销排队 · {len(self.queued)}"
-        tap_kind = "disabled" if not enabled else "danger" if state == APPROVING else "primary"
+        tap_kind = "disabled" if not enabled else "danger" if yes_no else "primary"
         mute_text = "静" if self._bar_mode == 2 else ("取消静音" if muted else "静音")
         mute_kind = "disabled" if not enabled else "mute" if muted else "secondary"
-        if state == APPROVING and self.card is not None and self.card_info.get("kind") == "approve":
+        if yes_no:
             mute_text, mute_kind = "可以", ("disabled" if not enabled else "primary")
         for b, txt, kind in ((self.btn_tap, tap, tap_kind), (self.btn_conv, conv_text, "disabled" if not enabled else "secondary"),
                              (self.btn_mute, mute_text, mute_kind)):
@@ -722,8 +703,10 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
             situation = "disconnected" if key in ("failed", "disconnected") else "starting"
         elif self.daemon_gone:
             situation = "closed" if "已关闭" in self.daemon_gone else "disconnected"
-        elif state == APPROVING or self.card is not None:
-            situation = "ask_muted" if muted else "question" if self.card_info.get("kind") == "question" else "ask"
+        elif yes_no:
+            situation = "ask_waits" if not asked.listening else "ask_muted" if muted else "ask"
+        elif asked is not None:
+            situation = "muted" if muted else "question_waits" if not (asked.listening or conv) else "choose" if asked.options else "question"
         elif muted:
             situation = "muted"
         elif state == RECORDING:

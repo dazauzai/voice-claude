@@ -114,8 +114,13 @@ class DaemonClient:
     def stop_all(self) -> dict:
         return self._call("stop_all")
 
-    def answer(self, request: str, yes: bool, text: str = "") -> dict:
-        return self._call("answer", request=request, yes=bool(yes), text=text)
+    def answer(self, request: str, yes: bool, text: str = "", always: bool = False, picked: list[int] | None = None) -> dict:
+        """always: 都允许, for the rest of the conversation. picked: which of the options, counted from 0."""
+        return self._call("answer", request=request, yes=bool(yes), text=text, always=bool(always), picked=picked or [])
+
+    def forget_allowed(self, what: str = "", line: str = "") -> dict:
+        """Take back what was allowed for the rest of a conversation; "" = all of it, and the one in front."""
+        return self._call("forget_allowed", line=line, what=what)
 
     def phrase(self, key: str) -> dict:
         return self._call("phrase", key=key)

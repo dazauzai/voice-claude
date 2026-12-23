@@ -98,7 +98,7 @@ class SwitchboardTests(unittest.TestCase):
                               forward=lambda p, d: (self.forwarded.append((p, d)), {"ok": True, "message": "前台做了"})[1],
                               session_factory=FakeSession, scan_projects=lambda: list(self.projects),
                               detect_access=lambda cmd: __import__("voiceclaude.access", fromlist=["x"]).AccessStatus(True, "subscription", "测试"),
-                              now=lambda: self.clock[0], ask_timeout=0.3)
+                              now=lambda: self.clock[0], ask_timeout=0.3, patience=0.3)
         self.sb.start()
 
     def tearDown(self):
@@ -127,7 +127,7 @@ class SwitchboardTests(unittest.TestCase):
         from voiceclaude import access
         sb = Switchboard(self.cfg, jobs=self.jobs, emit=lambda k, d: self.events.append((k, d)),
                          forward=lambda p, d: {"ok": True}, session_factory=SlowSession,
-                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3,
+                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3, patience=0.3,
                          detect_access=lambda cmd: access.AccessStatus(True, "subscription", "测试"))  # never the real machine's
         self.events.clear()
         sb.start()
@@ -309,7 +309,7 @@ class SwitchboardTests(unittest.TestCase):
 
         def gate(*names):
             return self.sb.gate(line.id, "native_write", "改？", "", {"changes": [{"kind": "update", "path": str(copy / n)} for n in names]})
-        with mock.patch.object(self.sb, "ask_frontend", return_value=False) as ask:
+        with mock.patch.object(self.sb, "ask_frontend", return_value=switchboard.Answer(False)) as ask:
             self.assertEqual(gate("voiceclaude/text.py", "tests/test_text.py"), (True, ""))
             ask.assert_not_called()
             for names in (("../state.json",), ("voiceclaude/text.py", "../../config.toml"), (".git",), ()):
@@ -986,20 +986,20 @@ class SwitchboardTests(unittest.TestCase):
         self.assertFalse(self.jobs.running())  # the cancelled request ran nothing
 
     def test_a_request_queued_behind_the_brake_is_never_asked(self):
-        """Another line's request waiting its turn when the brake is pulled: refused, never spoken afterwards."""
+        """A line's second request waiting its turn when the brake is pulled: refused, never spoken afterwards."""
         self.sb.switch_to_project("Atlas")
         line = self.sb.active()
         results = []
         first = threading.Thread(target=lambda: results.append(self.sb.ask_frontend(line.id, "background_job", "第一个？")), daemon=True)
         first.start()
         self.assertTrue(self._wait(lambda: any(k == "ask" for k, d in self.events)))
-        second = threading.Thread(target=lambda: results.append(self.sb.ask_frontend(MANAGER, "switch_provider", "第二个？")), daemon=True)
+        second = threading.Thread(target=lambda: results.append(self.sb.ask_frontend(line.id, "switch_provider", "第二个？")), daemon=True)
         second.start()
         threading.Event().wait(0.05)  # the second one is now waiting for the first to finish
         self.sb.stop_all()
         first.join(15)
         second.join(15)
-        self.assertEqual(results, [False, False])
+        self.assertEqual([a.yes for a in results], [False, False])
         self.assertEqual([d["question"] for k, d in self.events if k == "ask"], ["第一个？"])
         self.assertEqual(self.sb.control_request(line.id, "brake", {})["brake"], 1)  # what run_steps checks between steps
 
@@ -1229,7 +1229,7 @@ class SwitchboardTests(unittest.TestCase):
         state = {"st": access.AccessStatus(False, "none", "没装 Claude Code，也没有 API key。")}
         sb = Switchboard(self.cfg, jobs=self.jobs, emit=lambda k, d: self.events.append((k, d)),
                          forward=lambda p, d: {"ok": True}, session_factory=FakeSession,
-                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3,
+                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3, patience=0.3,
                          detect_access=lambda cmd: state["st"])
         self.events.clear()
         sb.start()
@@ -1408,7 +1408,7 @@ class SwitchboardTests(unittest.TestCase):
             return FakeSession(line, resume)
         sb = Switchboard(self.cfg, jobs=self.jobs, emit=lambda k, d: self.events.append((k, d)),
                          forward=lambda p, d: {"ok": True}, session_factory=factory,
-                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3,
+                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3, patience=0.3,
                          detect_access=lambda cmd: access.AccessStatus(True, "subscription", "测试"))
         sb.start()
         self.assertIsInstance(sb.lines[MANAGER].session, RulesSession)
@@ -1420,7 +1420,7 @@ class SwitchboardTests(unittest.TestCase):
         state = {"st": access.AccessStatus(False, "none", "有 API key，但找不到 Claude Code 程序。")}
         sb = Switchboard(self.cfg, jobs=self.jobs, emit=lambda k, d: self.events.append((k, d)),
                          forward=lambda p, d: {"ok": True}, session_factory=FakeSession,
-                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3,
+                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3, patience=0.3,
                          detect_access=lambda cmd: state["st"])
         sb.start()
         with mock.patch.object(access, "set_provider_key", lambda pid, key, path=None: (True, "存好了。")):
@@ -1455,7 +1455,7 @@ class SwitchboardTests(unittest.TestCase):
         from voiceclaude.managers import RulesSession
         sb = Switchboard(self.cfg, jobs=self.jobs, emit=lambda k, d: self.events.append((k, d)),
                          forward=lambda p, d: {"ok": True}, session_factory=FakeSession,
-                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3,
+                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3, patience=0.3,
                          detect_access=lambda cmd: access.AccessStatus(False, "none", "没装 Claude Code，也没有 API key。"))
         self._deepseek_ok(sb)
         sb.start()
@@ -1475,7 +1475,7 @@ class SwitchboardTests(unittest.TestCase):
         from voiceclaude import access
         sb = Switchboard(self.cfg, jobs=self.jobs, emit=lambda k, d: self.events.append((k, d)),
                          forward=lambda p, d: {"ok": True}, session_factory=FakeSession,
-                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3,
+                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3, patience=0.3,
                          detect_access=lambda cmd: access.AccessStatus(False, "none", "没装 Claude Code，也没有 API key。"))
         self._deepseek_ok(sb)
         sb.reach = lambda pid, cfg=None: (False, "连不上 api.deepseek.com（TimeoutError）。")
@@ -2176,7 +2176,7 @@ class SwitchboardTests(unittest.TestCase):
         self.assertIn("## 人设", self.sb._line_prompt(line))
         self.assertFalse(self.sb.control_request(line.id, "persona_switch", {"name": "没有"})["ok"])
         asked = []
-        mock.patch.object(self.sb, "ask_frontend", lambda line_id, action, q, detail="", **k: (asked.append((action, q)), True)[1]).start()
+        mock.patch.object(self.sb, "ask_frontend", lambda line_id, action, q, detail="", **k: (asked.append((action, q)), switchboard.Answer(True))[1]).start()
         r = self.sb.control_request(line.id, "persona_delete", {"name": "睦"})
         self.assertTrue(r["ok"], r)
         self.assertEqual(asked, [("persona_delete", "要删掉人设「睦」吗？")])
@@ -2190,7 +2190,7 @@ class SwitchboardTests(unittest.TestCase):
         line = self.sb.active()
         self.assertEqual(self.sb.control_request(line.id, "check_update", {})["message"], "前台做了")
         self.assertEqual(self.forwarded[-1], ("check_update", {}))
-        asked, answer = [], [True]
+        asked, answer = [], [switchboard.Answer(True)]
         mock.patch.object(self.sb, "ask_frontend",
                           lambda line_id, action, q, detail="", **k: (asked.append((action, q)), answer[0])[1]).start()
         self.forwarded.clear()
@@ -2200,7 +2200,7 @@ class SwitchboardTests(unittest.TestCase):
         asked.clear()
         self.sb.control_request(line.id, "update", {"mode": "Download"})
         self.assertEqual(asked, [("update", "要下载 voice-claude 的新版吗？只下载程序文件（几 MB），现在什么都不换。")])
-        answer[0] = False
+        answer[0] = switchboard.Answer(False)
         r = self.sb.control_request(line.id, "update", {"mode": "apply"})
         self.assertFalse(r["ok"])
         self.assertIn("没有同意", r["message"])
@@ -2212,7 +2212,7 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual(asked, [])  # nothing to ask about
         z = self.tmp / "voice-claude-0.4.0.zip"
         z.write_bytes(b"PK")
-        answer[0] = True
+        answer[0] = switchboard.Answer(True)
         self.sb.control_request(line.id, "update", {"mode": "from_zip", "path": str(z)})
         self.assertEqual(asked[-1][0], "update")
         self.assertIn("压缩包", asked[-1][1])
@@ -2227,7 +2227,7 @@ class SwitchboardTests(unittest.TestCase):
         line = self.sb.active()
         self.cfg.transparent = True
         asked = []
-        mock.patch.object(self.sb, "ask_frontend", lambda line_id, action, q, detail="", **k: (asked.append(q), True)[1]).start()
+        mock.patch.object(self.sb, "ask_frontend", lambda line_id, action, q, detail="", **k: (asked.append(q), switchboard.Answer(True))[1]).start()
         self.sb.control_request(line.id, "update", {"mode": "download"})  # only stages: goes through
         self.assertEqual(asked, [])
         for mode in ("apply", "now"):
@@ -2264,7 +2264,7 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual(kinds[-3:], ["focus", "pan", "zoom"])
         self.sb.boards.polling[key] = 0
         asked = []
-        mock.patch.object(self.sb, "ask_frontend", lambda line_id, action, q, detail="", **k: (asked.append((action, q)), True)[1]).start()
+        mock.patch.object(self.sb, "ask_frontend", lambda line_id, action, q, detail="", **k: (asked.append((action, q)), switchboard.Answer(True))[1]).start()
         r = self.sb.control_request(line.id, "board_page_delete", {"page": "草图"})
         self.assertTrue(r["ok"], r)
         self.assertEqual(asked[-1][0], "board_page_delete")

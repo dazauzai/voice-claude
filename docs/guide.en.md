@@ -32,7 +32,7 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 
 Shortcuts: Ctrl+N, Ctrl+K, Ctrl+, and Esc (closes the settings; stops when you are not typing).
 
-The settings have ten pages: AI service, appearance, microphone and pauses, reading aloud, wake word and standby, personas, permissions, search, usage, updates and files. Changes take effect at once and are remembered.
+The settings have ten pages: AI service, appearance and notifications, microphone and pauses, reading aloud, wake word and standby, personas, permissions, search, usage, updates and files. Changes take effect at once and are remembered.
 
 ![Settings](ui/workbench-settings.png)
 
@@ -50,7 +50,7 @@ One key (**right Ctrl** by default), and a second one (**right Alt**) for mute a
 | Hold 0.8 s | Emergency stop for every conversation and tool |
 | Right Alt | Mute / unmute |
 | Right Alt twice | Stop this turn and send what is queued |
-| On a request | Right Alt = yes, right Ctrl = no; or say 可以 / 不行 |
+| On a request | Right Alt = yes, right Ctrl = no; or say 可以 / 不行. More than a minute after it was asked, a key reads it out again |
 | Just start talking (headphones, continuous) | It stops speaking; its work goes on and your words are queued |
 
 A pause under 2 seconds does not cut you off. For pauses of any length say "切到说完了模式": then only a closing "说完了" (or "好了", "发吧") sends. Code blocks are shown, not read out. With loudspeakers set `[audio] barge_in = false`.
@@ -103,7 +103,15 @@ Reading files, listing folders, the web, ordinary commands and new files it simp
 
 ![A request](ui/workbench-request.png)
 
-Say 可以 or 不行, press right Alt or right Ctrl, use the buttons, or type the answer. Anything with a negation is a no; an unclear answer is asked for once more; no answer within 60 seconds is a no. The gate is in the code: a tool has to have your yes before it acts.
+Say 可以 or 不行, press right Alt or right Ctrl, use the buttons, or type the answer. Anything with a negation is a no, and what you say after it goes to the model ("不行，改成发给张三": no, send it to Zhang San instead). The gate is in the code: a tool has to have your yes before it acts.
+
+It waits until you answer, and the card stays. It listens for a minute after asking (an unclear answer is asked for once more); after that the buttons and a plain 可以 or 不行 still answer it, and right Alt reads the question out again. Only what you have just asked for yourself (going back, stopping a job, transparent mode, shutting down the service) waits a minute and then counts as no. A conversation in the background asks in the same way; its card says which one it is.
+
+**都允许 (allow all of these)**: some cards have a third button, such as 「周报」里的都允许 (every change in this folder) or 这条命令都允许 (this command). It then stops asking about that kind in this conversation; saying "可以，以后都不用问" does the same. Deleting, changing system settings and sending things out never have it. "以后还是问我", or 收回 on the 权限 page, takes it back.
+
+**Questions with options**: when it cannot decide something that changes what it does next, it asks and offers a few options. Click one, say its number ("第二个") or its name, or answer in your own words. 跳过 skips it.
+
+**Notifications**: while you cannot see the window, Windows tells you, and the taskbar button lights up, when a question waits for you, when an answer that took more than 15 seconds is done or has failed, when a background job has ended, and when another Claude session has replied to you. A click takes you to that conversation. "关掉通知", or the switch on the page 外观和通知, turns it off.
 
 What a script file does, or what another program deletes for it, cannot be seen from the command. Keep a backup of what you let it work on.
 

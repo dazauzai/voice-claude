@@ -530,7 +530,7 @@ class NativeSession:
     def _step(self, turn: _Turn, call_id: str, name: str, shown: dict) -> None:
         self._emit(turn, "tool", {"id": call_id, "name": name, "input": shown})
         if not turn.quiet:
-            self.store.record_tool_call(turn.id, tool_id=call_id, name=name, arguments=shown, at=len(turn.text))
+            self.store.record_tool_call(turn.id, tool_id=call_id, name=name, arguments=shown, at=len(turn.text), running=True)
 
     def _step_done(self, turn: _Turn, call_id: str, name: str, shown: dict, ok: bool, out: str, ms: int) -> None:
         if not turn.quiet:

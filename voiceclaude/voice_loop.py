@@ -1,11 +1,12 @@
 """The voice side of a window, without the window: hotkeys, microphone, recogniser, reading aloud, the queue, the
-requests you answer, and the service's events (docs/protocol.md). The classic window (app.py) and the workbench
-(workbench.py) are both this class with a face of their own.
+questions you answer (voice_asks.py), and the service's events (docs/protocol.md). The classic window (app.py) and the
+workbench (workbench.py) are both this class with a face of their own.
 
 What it wants to show goes through `self.ui_q` as ("status" | "line" | "append" | "note" | "level" | "devices" |
 "lines" | "font" | "call", …); the window takes it from there on its own thread. A window also provides:
 _show_transparent, _open_board, _open_access, _insert_labelled, _step_aside, _record_tool_event, _record_tool_result,
-_insert_diff_notice, _mark_turn, _rewound_here, _settings_undo_update, _usage_changed, _focus_back, quit."""
+_insert_diff_notice, _mark_turn, _rewound_here, _settings_undo_update, _usage_changed, _focus_back, quit, and what
+voice_asks.py needs."""
 from __future__ import annotations
 
 import logging
@@ -26,6 +27,8 @@ from .config import Config, missing_models
 from .hotkey import HotkeyListener
 from .tts import Speaker
 from .ui_theme import is_desktop_tool, key_name, tool_word
+from .notify import NotifyMixin
+from .voice_asks import AsksMixin
 
 log = logging.getLogger("voiceclaude.app")  # the window's logger
 
@@ -84,7 +87,7 @@ class Silence:
     say = stop = duck = reset = observe = finish = start = replace_player = close = _nothing
 
 
-class VoiceLoop:
+class VoiceLoop(AsksMixin, NotifyMixin):
     def __init__(self, cfg: Config, woken: bool = False, from_standby: bool = False):
         self.cfg = cfg
         self.woken = woken  # started by the wake word: listen as soon as it is ready
@@ -111,14 +114,12 @@ class VoiceLoop:
         self.ready = False
         self.daemon_gone = ""
         self.font_size = cfg.font_size
-        self.approval: dict | None = None  # the question being asked right now
-        self._asking: dict = {}  # the service's request it came from
-        self._one_ask = threading.Lock()  # the next request may arrive before the last one is off the screen
-        self._withdrawn: set[str] = set()  # requests the service stopped waiting for
+        self._init_asks()  # the questions that wait for you
+        self._init_notify()
         self.lines: dict[str, dict] = {}
         self.audio_q: queue.Queue = queue.Queue()
         self.ui_q: queue.Queue = queue.Queue()
-        self.client = DaemonClient(self._on_daemon)
+        self.client = DaemonClient(self._on_event)
         self.recognizer: Recognizer | None = None
         self.speaker: Speaker | None = None
         self.player: audio.Player | None = None
@@ -289,7 +290,7 @@ class VoiceLoop:
 
     # ---------- hotkeys and buttons ----------
 
-    def _on_tap(self):
+    def _on_tap(self, via: str = "key"):
         with self.lock:
             if not self.ready or self._gone():
                 return
@@ -309,7 +310,7 @@ class VoiceLoop:
                     audio.tone("think")
                     self._start_utterance(utt)
             elif self.state == APPROVING:
-                self._resolve_approval(False)
+                self._press(False, via)
             elif self.state == BUSY:
                 if self.queued:
                     self._cancel_queue()  # first tap: only drop what is waiting; the line keeps working
@@ -333,12 +334,13 @@ class VoiceLoop:
                 return
             if self.state == RECORDING and time.monotonic() - self.record_started < 0.8:
                 self.record_buf = []  # the first tap of this double-tap started a recording: undo it
-            elif self.state in (BUSY, APPROVING):
+            elif self.state == BUSY:
                 self._stop_turn("打断")
                 threading.Thread(target=self._safe, args=(self.client.interrupt, self.client.active), daemon=True).start()
             self.conversation = True
             self._note("—— 连续对话开始 ——")
-            self._listen()
+            if self.state != APPROVING:  # a question goes on, and hears what you say from now on
+                self._listen()
 
     def _on_send_now(self):
         """Send key double-tapped: stop this turn and send what is queued right away."""
@@ -374,20 +376,22 @@ class VoiceLoop:
         with self.lock:
             if not self.ready:
                 return
-            if self.state == APPROVING and self.approval is not None and self.approval.get("kind") == "approve":
-                if via == "button":  # the click moved the focus here; typing must go back into the window you heard
-                    self._focus_back()
-                self._resolve_approval(True, via=via)
-                return
-            self.muted = not self.muted
-            if self.muted:
-                self._note(f"—— 麦克风已静音（再按一下{key_name(self.cfg.send_key) if self.cfg.send_key else '静音按钮'}或点按钮恢复）——")
-                audio.tone("stop")
-            else:
-                self.endpointer.reset()
-                self.answer_endpointer.reset()
-                self._note("—— 麦克风恢复 ——")
-                audio.tone("listen")
+            if via == "button" and self.approval is not None and self.approval.kind == "approve":
+                self._focus_back()  # the click moved the focus here; typing must go back into the window you heard
+            if not self._press(True, via):
+                self._flip_mute()
+
+    def _flip_mute(self):
+        """Lock held."""
+        self.muted = not self.muted
+        if self.muted:
+            self._note(f"—— 麦克风已静音（再按一下{key_name(self.cfg.send_key) if self.cfg.send_key else '静音按钮'}或点按钮恢复）——")
+            audio.tone("stop")
+        else:
+            self.endpointer.reset()
+            self.answer_endpointer.reset()
+            self._note("—— 麦克风恢复 ——")
+            audio.tone("listen")
 
     def _on_hold(self):
         """Emergency stop: speech, the current turn and running tools on every line. Detached jobs survive."""
@@ -447,7 +451,7 @@ class VoiceLoop:
         self.turn_open, self._turn_id = False, ""
         self.queued.clear()
         self.held.clear()
-        self._resolve_approval(False)
+        self._refuse_asks()
         self.speaker.stop()
         self.player.duck(False)
         self.cut = False
@@ -474,7 +478,7 @@ class VoiceLoop:
         comes: the window stays busy for good (and never goes back to standby), and on speakers a card cannot be
         answered by voice."""
         with self.lock:
-            # a card waits only 60 s for its answer: its question must be heard well before that
+            # a question is listened to once it has been heard: it must not take a minute until it is
             if (self.speaker is None or self.speaker.idle()
                     or not self.speaker.stuck(after=10.0 if self.state == APPROVING else 60.0)):
                 return
@@ -495,8 +499,8 @@ class VoiceLoop:
                 self.player = audio.Player(self.player.name.strip())
                 audio.OUTPUT_DEVICE = self.player.device
                 self.speaker.replace_player(self.player)
-                if self.state == APPROVING and self.approval:  # the card's question, dropped above, again
-                    self.speaker.say(self.approval.get("question", ""))
+                if self.approval is not None and self.approval.listening:  # its question, dropped above, again
+                    self._read_out(self.approval)
             else:
                 self._stuck_player, self._stuck_progress = self.player, self.player.progress_at
                 self._note("（扬声器没有响应 · 重启 voice-claude）")
@@ -537,12 +541,15 @@ class VoiceLoop:
                         self._start_utterance(utt)
                     continue
                 if state == APPROVING:
-                    if not self.cfg.barge_in and not self.speaker.idle():
-                        self.answer_endpointer.reset()  # on speakers: don't take our own question for the answer
+                    a = self.approval
+                    if a is None or not (a.listening or conv):
                         continue
-                    utt = self.answer_endpointer.feed(chunk)
+                    if not self.cfg.barge_in and not self.speaker.idle():
+                        self._ear(a).reset()  # on speakers: don't take our own question for the answer
+                        continue
+                    utt = self._ear(a).feed(chunk)
                     if utt is not None:
-                        threading.Thread(target=self._answer, args=(utt,), daemon=True).start()
+                        threading.Thread(target=self._answer, args=(a, utt), daemon=True).start()
                     continue
                 if state == BUSY and conv and self.cfg.barge_in:
                     # Level ①: your voice only lowers, then stops, Claude's voice. The line keeps working and
@@ -696,15 +703,24 @@ class VoiceLoop:
             if not self.turn_open:
                 self._after_turn()
             return None
-        if key in ("read_aloud_on", "read_aloud_off"):  # a window setting, said back while it is still read out
+        if key in ("read_aloud_on", "read_aloud_off", "notify_on", "notify_off"):  # a window setting, said back while it is still read out
             self._line("你", text)
-            self._say_back(self._set_read_aloud(key == "read_aloud_on"))
+            self._say_back((self._set_read_aloud if key.startswith("read") else self._set_notify)(key.endswith("_on")))
             if not self.turn_open:
                 self._after_turn()
             return None
         if key in ("new_chat", "rollback_files"):
             self._line("你", text)
             threading.Thread(target=self._new_chat if key == "new_chat" else self._rollback_files, daemon=True).start()
+            if not self.turn_open:
+                self._after_turn()
+            return None
+        if key == "ask_again":
+            self._line("你", text)
+            for a in self.asks.values():
+                a.heard = False
+            if not self.asks:
+                self._say_back("没有要你回答的。")
             if not self.turn_open:
                 self._after_turn()
             return None
@@ -737,7 +753,9 @@ class VoiceLoop:
         return self._begin_turn(parts)
 
     def _after_turn(self):
-        """Lock held: nothing in flight, go back to listening / idle."""
+        """Lock held: nothing in flight, go back to listening / idle. (While a question has the voice, _let_go does.)"""
+        if self.approval is not None:
+            return
         if self.conversation:
             self._listen(keep_audio=True)
         else:
@@ -750,6 +768,7 @@ class VoiceLoop:
         with the new reply, not behind the old one. drop_reading False: the caller has just said something (an error, a
         rewind's result) that must be heard first."""
         out = outgoing(self.client.active, parts or [])
+        self._hush()  # a question of another conversation: its card waits
         self.splitter = textmod.SentenceSplitter()
         self.reply = ""
         self.turn_open, self._turn_id = True, out.turn
@@ -897,147 +916,23 @@ class VoiceLoop:
             self.ui_q.put(("call", lambda: self._rewound_here(r, text, here)))
         threading.Thread(target=go, daemon=True, name="rewind").start()
 
-    # ---------- requests from the service ----------
-
-    ASK_SECONDS = 60  # _ask waits this long; the card counts it down
-
-    def _handle_ask(self, data: dict):
-        """A line (or the switchboard) wants a yes/no or an answer. Runs on its own thread."""
-        with self._one_ask:
-            for _ in range(200):  # let you finish the sentence you are saying (up to 10 s)
-                with self.lock:
-                    talking = self.state == RECORDING or (self.endpointer and self.endpointer.active)
-                if not talking or data["request"] in self._withdrawn:
-                    break
-                time.sleep(0.05)
-            if data["request"] in self._withdrawn:
-                return
-            self._asking = data
-            question = data.get("question", "")
-            if data.get("background") or (data.get("line") and data.get("line") != self.client.active):
-                question = f"后台的{data.get('line_name', '')}申请：{question}"
-            yes, text = self._ask(question, data.get("detail", ""), data.get("kind", "approve"))
-            self._asking = {}
-            if data["request"] in self._withdrawn:
-                return
-        try:
-            self.client.answer(data["request"], yes, text)
-        except Exception as e:
-            log.warning("answer failed: %s", e)
-
-    def _withdraw_ask(self, request: str) -> None:
-        """The service no longer waits for this answer: its card goes away as if its time had run out."""
-        with self.lock:
-            self._withdrawn.add(request)
-            if self.approval is not None and self._asking.get("request") == request:
-                log.info("request %s withdrawn", request)
-                self.approval["event"].set()
-
-    def _ask(self, question: str, detail: str, kind: str) -> tuple[bool, str]:
-        """Speak the question, listen for 可以 / 不行 (or a whole sentence when kind == "question"), up to 60 s."""
-        self._wait_for_your_sentence()
-        with self.lock:
-            if self.state in (RECORDING,) or self.approval is not None or not self.ready:
-                return False, ""
-            self.approval = {"event": threading.Event(), "answer": None, "text": "", "unclear": 0,
-                             "kind": kind, "prev": self.state, "question": question}
-            event = self.approval["event"]
-            self.state = APPROVING
-            self.answer_endpointer.reset()
-            self.player.duck(False)
-            self._status("等你回答")
-            self._asked(question, detail, kind)
-            self.speaker.say(question)
-        event.wait(self.ASK_SECONDS)
-        with self.lock:
-            a = self.approval or {}
-            answer, text, prev = a.get("answer"), a.get("text", ""), a.get("prev", IDLE)
-            self.approval = None
-            self.endpointer.reset()  # the answer must not count as the start of a barge-in
-            if self.state == APPROVING:
-                if prev == BUSY and self.turn_open:
-                    self.state = BUSY
-                    self._status("思考中…")
-                elif self.conversation:
-                    self._listen()
-                else:
-                    self.state = IDLE
-                    self._status("空闲")
-        log.info("ask %r -> %s %r", question, answer, text)
-        self._ask_over(answer, text)
-        self._check_turn_finished()
-        self._send_queued()
-        return answer is True, text
-
-    def _asked(self, question: str, detail: str, kind: str) -> None:
-        """Lock held: the request is being asked now; the window shows it."""
-        self._note(("（申请）" if kind == "approve" else "（问你）") + question + (f"\n　　{detail}" if detail else ""))
-
-    def _ask_over(self, answer: bool | None, text: str) -> None:
-        """Any window: the request was answered (True / False), or ran out (None)."""
-
-    def _wait_for_your_sentence(self, limit: float = 30.0):
-        """If you are mid-sentence (talking over a busy line, or still speaking in listening mode), let the
-        sentence end and get queued before a question takes the microphone — otherwise the half you had
-        already said would be thrown away and the rest taken for the answer."""
-        t0 = time.monotonic()
-        while time.monotonic() - t0 < limit:
-            with self.lock:
-                mid_sentence = self.state in (BUSY, LISTENING) and self.endpointer.active
-                if not mid_sentence and not self.transcribing:
-                    return
-            time.sleep(0.05)
-
-    def _resolve_approval(self, answer: bool, text: str = "", via: str = "", typed: str = ""):
-        """via: "" = by voice (or 不行 by the talk key); "key" / "button" = 可以 by the send key / the button;
-        "typed" = an answer typed into the text box (shown on the card, not passed on)."""
-        if self.approval:
-            self.approval["answer"] = answer
-            self.approval["text"] = text
-            self.approval["event"].set()
-            if self.approval["kind"] == "approve":
-                if via == "typed":
-                    self._note(("（输入：可以）" if answer else "（输入：不行）") + typed)
-                elif answer and via:
-                    self._note("（按键：可以）" if via == "key" else "（点了：可以）")
-                else:
-                    self._note("（你说：可以）" if answer else "（你说：不行）")
-
-    def _answer(self, samples: np.ndarray):
-        """Your spoken reply to a question from the daemon."""
-        try:
-            text = self.recognizer.transcribe(samples)
-        except Exception:
-            log.exception("asr failed")
-            return
-        log.info("you (answer): %s", text)
-        with self.lock:
-            if self.state != APPROVING or not self.approval:
-                return
-            if textmod.is_filler(text):
-                return
-            self._line("你", text)
-            if self.approval["kind"] == "question":
-                self._resolve_approval(True, text)
-                return
-            answer = textmod.yes_or_no(text)
-            if answer is None:
-                self.approval["unclear"] += 1
-                if self.approval["unclear"] >= 2:
-                    self._note("（两次没听清，算不行）")
-                    self.speaker.say("没听清，这步先不做。")
-                    self._resolve_approval(False)
-                    return
-                self.speaker.say("可以，还是不行？")
-                self.answer_endpointer.reset()
-                return
-            self._resolve_approval(answer)
-
     # ---------- events from the service (reader thread: keep it quick) ----------
+
+    def _on_event(self, kind: str, data: dict) -> None:
+        """Everything the service sends arrives here."""
+        try:
+            self._tell(kind, data)
+        except Exception:
+            log.exception("notification")
+        self._on_daemon(kind, data)
+
+    def _heard_aloud(self) -> bool:
+        """Whether questions and answers are read out: the voice is loaded, and 朗读 is on."""
+        return self.speaker is not None and not isinstance(self.speaker, Silence) and not self.speaker.quiet
 
     def _on_daemon(self, kind: str, data: dict):
         if kind == "ask":
-            threading.Thread(target=self._handle_ask, args=(data,), daemon=True).start()
+            self._on_ask(data)
             return
         if kind == "ask_closed":
             self._withdraw_ask(str(data.get("request") or ""))
@@ -1058,6 +953,10 @@ class VoiceLoop:
             if data.get("want") == "look":
                 self._note("（它想看白板：打开了）")
                 self.ui_q.put(("call", lambda: self._open_board(str(data.get("line") or ""))))
+            return
+        if kind == "allowed":
+            if data.get("line") == self.client.active:
+                self._note(f"（以后不问：{data.get('name')}）")
             return
         if kind == "line":
             self._on_line(data)
@@ -1103,7 +1002,7 @@ class VoiceLoop:
                 self.turn_open, self._turn_id = False, ""
                 self.splitter = None
                 waiting = self._still_waiting()
-                self._resolve_approval(False)
+                self._forget_asks()
                 self.conversation = False
                 self.state = IDLE
             if self._quit_requested or data.get("restart"):  # 退出, or a new version is about to start (self_dev)
@@ -1153,8 +1052,8 @@ class VoiceLoop:
                 self.turn_open, self._turn_id = False, ""
                 status = data.get("status", "ok")
                 log.info("claude (%s): %s", status, self.reply.replace("\n", " ")[:2000])
-                # words waiting: the rest of this reply is shown, not read, and the next turn opens now. (Not over a card:
-                # _ask sends them when it is answered; nor over a recording: they go out with what it says.)
+                # words waiting: the rest of this reply is shown, not read, and the next turn opens now. (Not over a
+                # question: _let_go sends them after it; nor over a recording: they go out with what it says.)
                 queued_go = bool(self.queued) and self.state not in (APPROVING, RECORDING)
                 if queued_go:
                     self.speaker.stop()
@@ -1189,6 +1088,9 @@ class VoiceLoop:
                     if self.queued:  # said for the old line: it must not go to this one
                         self._note(f"（撤销了排队的 {len(self.queued)} 句：换了线）")
                         self.queued.clear()
+                if getattr(self, "turn_line", None) != data["line"]:
+                    for a in self.asks.values():  # you have come to the conversation it belongs to
+                        a.heard = a.heard and (a.line != data["line"] or a is self.approval)
                 self.turn_line = data["line"]
             self._check_turn_finished()
         self._refresh_lines()

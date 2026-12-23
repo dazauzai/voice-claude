@@ -88,7 +88,7 @@ class Case(unittest.TestCase):
         sb = Switchboard(cfg, jobs=j, emit=lambda k, d: self.events.append((k, d)), forward=lambda p, d: {"ok": True},
                          session_factory=self.factory, scan_projects=lambda: [Project(key=projects.norm_key(str(self.work)), name="Work",
                                                                                      display_name="Work", cwd=str(self.work), session_id="")],
-                         detect_access=lambda cmd: access.AccessStatus(True, "deepseek_key", "测试", provider="deepseek"), ask_timeout=5)
+                         detect_access=lambda cmd: access.AccessStatus(True, "deepseek_key", "测试", provider="deepseek"), ask_timeout=5, patience=5)
         sb.start()
         return sb
 

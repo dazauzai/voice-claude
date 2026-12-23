@@ -32,6 +32,12 @@ class SettingsPageMixin(SettingsOps):
         if hasattr(self, "engine_var"):
             self.engine_var.set(self.ENGINE_NAMES[self.cfg.tts_engine])
 
+    def _set_notify(self, on: bool) -> str:
+        said = super()._set_notify(on)
+        if hasattr(self, "notify_var"):
+            self.notify_var.set(self.cfg.notify)
+        return said
+
     def _set_read_aloud(self, on: bool) -> str:
         said = super()._set_read_aloud(on)
         if hasattr(self, "aloud_var"):
@@ -343,6 +349,8 @@ class SettingsPageMixin(SettingsOps):
         CheckRow(body, t, "始终置顶", self.topmost_var, self._set_topmost, bg).pack(fill="x", padx=ring, pady=(px(2), 0))
         CheckRow(body, t, "操作桌面时缩到角落", self.aside_var, self._set_aside, bg).pack(fill="x", padx=ring, pady=(px(2), 0))
         CheckRow(body, t, "显示快捷键提示", self.hints_var, self._set_hints, bg).pack(fill="x", padx=ring)
+        self.notify_var = tk.BooleanVar(value=self.cfg.notify)
+        CheckRow(body, t, "看不到窗口时弹通知", self.notify_var, self._set_notify, bg).pack(fill="x", padx=ring)
 
         g = group("高级")
         r = row(g, f"版本 {__version__}")

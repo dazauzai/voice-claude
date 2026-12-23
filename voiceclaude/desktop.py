@@ -38,7 +38,7 @@ log = logging.getLogger("desktop")
 
 PORT = os.environ.get("VOICECLAUDE_PORT", "")
 LINE = os.environ.get("VOICECLAUDE_LINE", "")  # which line this server belongs to (the daemon routes by it)
-ASK_TIMEOUT = 90  # the app itself gives up after 60 s; this is only a safety net
+ASK_TIMEOUT = 86_400  # seconds: a question waits until the user answers it
 MAX_WIDTH = 1280  # screenshots are shrunk to this width; click coordinates are given in that shrunken image
 SPOKEN_MAX = 60  # typed text longer than this is only partly read out
 DEFAULT_APPS = {

@@ -184,7 +184,7 @@ class DaemonTests(unittest.TestCase):
         cfg = config.Config()
         self.server, self.sb, self.jobs, self.control = daemon.build(cfg, session_factory=FakeSession,
                                                                       detect_access=lambda cmd: access.AccessStatus(True, "subscription", "测试"),
-                                                                      scan_projects=lambda: list(projects), ask_timeout=0.5)
+                                                                      scan_projects=lambda: list(projects), ask_timeout=0.5, patience=0.5)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
         self.sb.start()
         mock.patch.object(daemon, "read_info", lambda: {"port": self.server.port, "token": self.server.token, "pid": 1}).start()
@@ -310,6 +310,25 @@ class DaemonTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.server.frontend is None))
         no = self.sb.control_request(line, "ask", {"action": "open_app", "question": "再开一个，可以吗？"})
         self.assertFalse(no["ok"])  # nobody there to answer -> refused after the (short test) timeout
+
+    def test_a_question_waits_for_the_next_window(self):
+        self.sb.patience = 20
+        c1 = self.client()
+        out = []
+        threading.Thread(target=lambda: out.append(self.sb.control_request("manager", "ask_user", {"question": "叫什么？", "options": ["甲", "乙"]})),
+                         daemon=True).start()
+        self.assertTrue(wait_for(lambda: any(k == "ask" for k, _ in self.events)))
+        first = dict(self.events[[k for k, _ in self.events].index("ask")][1])
+        c1.close()
+        self.events.clear()
+        c2 = self.client()
+        self.assertTrue(wait_for(lambda: any(k == "ask" for k, _ in self.events)))
+        again = next(d for k, d in self.events if k == "ask")
+        self.assertEqual((again["request"], again["options"], again["again"]), (first["request"], ["甲", "乙"], True))
+        c2.answer(again["request"], True, "", picked=[1])
+        self.assertTrue(wait_for(lambda: out))
+        self.assertIn("「乙」", out[0]["message"])
+        c2.close()
 
     def test_reconnect_keeps_lines(self):
         c1 = self.client()

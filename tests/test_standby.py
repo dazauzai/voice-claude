@@ -584,17 +584,16 @@ class WindowSideTests(unittest.TestCase):
         self.assertEqual(len(self.new_players), 5)
 
     def test_a_card_whose_question_is_stuck_is_asked_again_in_time(self):
-        # the card waits 60 s; a 60 s stuck test would only fire after it has gone, unheard
         a = self.make()
-        a.state = appmod.APPROVING
-        a.approval = {"event": mock.Mock(), "answer": None, "text": "", "unclear": 0, "kind": "approve",
-                      "prev": appmod.IDLE, "question": "要运行 pytest 吗？"}
+        a.answer_endpointer = mock.Mock(active=False)
+        a._on_daemon("ask", {"request": "r1", "line": "p-1", "question": "要运行 pytest 吗？"})
+        a.speaker.say.reset_mock()
         a.speaker.idle.return_value = False
         a.speaker.stuck.side_effect = lambda after=60.0: after <= 10  # nothing has moved for 10 s
         with self.assertLogs(appmod.log, "WARNING"):
             a._end_stuck_turn()
         a.speaker.replace_player.assert_called_once()
-        a.speaker.say.assert_called_with("要运行 pytest 吗？")  # through the new player, while the card is up
+        self.assertEqual(a.speaker.say.call_args.args, ("要运行 pytest 吗？",))  # through the new player, while the card is up
         self.assertEqual(a.state, appmod.APPROVING)
 
     def test_ten_quiet_seconds_are_not_stuck_outside_a_card(self):

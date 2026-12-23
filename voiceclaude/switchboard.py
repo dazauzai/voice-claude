@@ -13,9 +13,9 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any, Callable, NamedTuple
 
-from . import access as accessmod, attachments, board, engine_native, files, gateway, managers, native_tools, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, usage, web_search
+from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, native_tools, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, Config, normalize_permission_value, save as config_save
@@ -65,20 +65,32 @@ def normalize_model(text: str) -> str | None:
     named = re.fullmatch(r"(?:claude-?)?(opus|sonnet|fable)[-.\d]*", t)
     return named[1] if named else MODEL_ALIASES.get(t)
 FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_microphone", "set_speaker",
-                  "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine", "set_read_aloud", "set_theme",
+                  "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
-           "rewind_last", "usage_status"}
+           "forget_allowed", "rewind_last", "usage_status"}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
+ALLOWED_BEFORE = "用户在这个对话里说过这类都允许：直接执行。"
+
+
+class Answer(NamedTuple):
+    """What came back from the user. As a condition: they said yes."""
+    yes: bool | None = None  # None: nobody answered
+    text: str = ""  # an answer in words; with a no, what to do instead
+    always: bool = False  # and the next ones of this kind too (allowed.py)
+    picked: tuple[int, ...] = ()  # of the options, counted from 0
+
+    def __bool__(self) -> bool:
+        return self.yes is True
 
 
 class Switchboard:
     def __init__(self, cfg: Config, *, jobs: Jobs, emit: Callable[[str, dict], None],
                  forward: Callable[[str, dict], dict], session_factory: Callable[[Line, str], Any] | None = None,
                  scan_projects: Callable[[], list[Project]] = projects.scan, now: Callable[[], float] = time.monotonic,
-                 ask_timeout: float = 60.0, control_port: int = 0,
+                 ask_timeout: float = 60.0, patience: float | None = None, control_port: int = 0,
                  detect_access: Callable[[str], accessmod.AccessStatus] = accessmod.detect,
                  detect_provider: Callable[..., accessmod.AccessStatus] = accessmod.detect_provider,
                  reach: Callable[..., tuple[bool, str]] | None = None):
@@ -89,7 +101,8 @@ class Switchboard:
         self.session_factory = session_factory or self._claude_session
         self.scan_projects = scan_projects
         self.now = now
-        self.ask_timeout = ask_timeout
+        self.ask_timeout = ask_timeout  # a question about something the user has just asked for: no answer is a no
+        self.patience = patience  # a question in the middle of a line's work: None = it waits until it is answered
         self.control_port = control_port
         self.detect_access = detect_access  # Claude (subscription / key); tests patch it
         self.detect_provider = detect_provider  # the other providers
@@ -110,8 +123,8 @@ class Switchboard:
         self.lines: dict[str, Line] = {}
         self.active_id: str = ""
         self.index: list[Project] = []
-        self.pending: dict[str, dict] = {}  # ask requests waiting for the user's answer
-        self.ask_lock = threading.Lock()  # one spoken question at a time
+        self.pending: dict[str, dict] = {}  # questions waiting for the user's answer
+        self.ask_locks: dict[str, threading.Lock] = {}  # one question of a line at a time ("" = the service's own)
         self.skills_told = False  # SKILLS_TOO_OLD said (once per daemon)
         self.brake_gen = 0  # counts emergency stops: a request queued before one is never asked after it
         self.rewound_backup: dict[str, tuple[list[dict], int]] = {}  # line -> (turns its latest rewind dropped, files restored)
@@ -136,7 +149,6 @@ class Switchboard:
         self.restart_hook: Callable[[], None] | None = None  # the same, with the window closing as well (self_dev)
         self.turn_started: dict[str, float] = {}  # line id -> when the current turn was sent (latency log)
         self.line_started: dict[str, float] = {}  # line id -> when its claude process was launched
-        self._last_ask_timed_out = False
 
     # ---------- startup ----------
 
@@ -791,6 +803,8 @@ class Switchboard:
         self._emit_line(line)
 
     def _emit_line(self, line: Line) -> None:
+        if line.state in (DEAD, CLOSED):  # whoever asked is gone: a yes would reach nobody
+            self._cancel_pending(line.id)
         self.emit("line", {"line": line.id, "name": line.name, "kind": line.kind, "state": line.state, "busy": line.in_turn,
                            "turn": self._turn_now(line) if line.in_turn and not line.quiet else "",
                            "active": line.id == self.active_id, "unread": len(line.unread()), "provider": line.provider,
@@ -1185,7 +1199,7 @@ class Switchboard:
             return {"ok": False, "message": f"有几个都像：{names}。你指哪个？", "candidates": [p.display_name for p in cands]}
         p = cands[0]
         label = p.display_name if p.display_name.endswith("项目") else f"{p.display_name}项目"
-        if confirm and not self.ask_frontend(MANAGER, "switch_to", f"要接到{label}吗？"):
+        if confirm and not self.ask_frontend(MANAGER, "switch_to", f"要接到{label}吗？", wait=True):
             return {"ok": False, "message": f"用户没有同意接到{label}。"}
         if not self.access.ok:
             return {"ok": False, "message": self._not_connected()}
@@ -1307,10 +1321,10 @@ class Switchboard:
                                                       + ("（之后又被改过）" if f in edited else "")
                                                       + ("（不只是这几轮改的）" if f in outside else "") for f in changed]
                                                      + self._docs_listed(docs)))
-                docs_yes = answer is True
+                docs_yes = bool(answer)
                 if line.in_turn:  # it started answering while the question was up
                     return self._rewind_no("正在回答，先打断再撤回。")
-                if answer is True:
+                if answer:
                     res = line.session.rewind_files(first["prompt"])
                     if res["ok"]:
                         done = {self._norm_path(line, f) for f in (res["files"] if res["files"] is not None else changed)}
@@ -1332,8 +1346,8 @@ class Switchboard:
             note = "文件没法改回去（这一句的记录不全）。"
         if docs["ok"]:
             if docs_yes is None:
-                docs_yes = self.ask_frontend(line.id, "rewind_files", self._files_question(docs["restored"] + docs["deleted"], [], docs["deleted"]),
-                                             "\n".join(self._docs_listed(docs))) is True
+                docs_yes = bool(self.ask_frontend(line.id, "rewind_files", self._files_question(docs["restored"] + docs["deleted"], [], docs["deleted"]),
+                                                  "\n".join(self._docs_listed(docs))))
                 if line.in_turn:
                     return self._rewind_no("正在回答，先打断再撤回。", restored)
             back = line.store.rollback(ids) if docs_yes else {"restored": [], "deleted": []}
@@ -1400,7 +1414,7 @@ class Switchboard:
                                                  + [f + "（之后又被改过，不动）" for f in dry["changed"]]))
             if line.in_turn:
                 return self._rewind_no("正在回答，先打断再撤回。")
-            if answer is True:
+            if answer:
                 res = line.session.rewind_files(ids)
                 restored = len(res["files"])
                 note = (f"{self._names(res['files'])}已改回去。" if restored else "文件没有改回去。") + later
@@ -1436,7 +1450,7 @@ class Switchboard:
             ok, why = may(question, detail, {"kind": "file_change", "changes": [
                 {"path": p, "kind": k} for k, files in (("update", plan["restored"]), ("delete", plan["deleted"])) for p in files]})
         else:
-            ok, why = self.ask_frontend(line_id, "rewind_files", question, detail) is True, "文件没有改。"
+            ok, why = bool(self.ask_frontend(line_id, "rewind_files", question, detail)), "文件没有改。"
         if not ok:
             return {"ok": False, "message": why}
         res = line.store.rollback_turn(plan["turn_id"], dry_run=False)
@@ -1517,7 +1531,7 @@ class Switchboard:
         what = "、".join((j.note or j.command[:30]) for j in running[:3])
         q = f"还有 {len(running)} 个后台任务在跑（{what}），要一起停吗？"
         answer = self.ask_frontend(self.active_id or MANAGER, "stop_jobs", q, service=True)
-        if answer is True or (answer is False and kill_on_timeout and self._last_ask_timed_out):
+        if answer or answer.yes is None and kill_on_timeout:
             stopped = self.jobs.cancel_all()
             if stopped:
                 self.emit("notice", {"text": f"已停掉 {len(stopped)} 个后台任务。"})
@@ -1542,8 +1556,7 @@ class Switchboard:
             def go():
                 if working:
                     who = "、".join(l.name for l in working[:2]) + (f"等 {len(working)} 条线" if len(working) > 2 else "")
-                    if self.ask_frontend(self.active_id or MANAGER, "shutdown", f"{who}还在做事，要关掉后台服务吗？",
-                                         service=True) is not True:
+                    if not self.ask_frontend(self.active_id or MANAGER, "shutdown", f"{who}还在做事，要关掉后台服务吗？", service=True):
                         self.emit("notice", {"text": "没有关掉后台服务。"})  # no answer: nothing is cut off mid-turn
                         return
                 if self.jobs.running():
@@ -1585,6 +1598,8 @@ class Switchboard:
                 return {"ok": True, "spoken": "通透模式已经开着。"}
             threading.Thread(target=self._ask_transparent, daemon=True, name="transparent").start()
             return {"ok": True, "spoken": ""}  # the confirmation itself arrives as an 'ask'
+        if key == "forget_allowed":
+            return {"ok": True, "spoken": self.forget_allowed(self.active_id)["message"]}
         if key == "transparent_off":
             self._set_transparent(False)
             return {"ok": True, "spoken": "通透模式已关闭。"}
@@ -1594,7 +1609,7 @@ class Switchboard:
 
     def _ask_transparent(self) -> bool:
         """Turning it on is always confirmed out loud, with the exact wording, whatever the table says."""
-        if self.ask_frontend(self.active_id or MANAGER, "transparent", TRANSPARENT_QUESTION, service=True) is True:
+        if self.ask_frontend(self.active_id or MANAGER, "transparent", TRANSPARENT_QUESTION, service=True):
             self._set_transparent(True)
             self.emit("notice", {"text": "通透模式已开启：删除、修改或覆盖已有文件仍会问，其他直接做。"})
             return True
@@ -1663,10 +1678,27 @@ class Switchboard:
                 return True, TRANSPARENT_PASSED
             log.info("gate %s/%s: transparent mode, still asking (%s)", line_id, action, kind)
             question = f"{why}：{question}"
-        ok = self.ask_frontend(line_id, action, question, detail)
-        if ok is True:
-            return True, ""
-        return False, "用户没有同意，没有执行。不要再试，也不要换个办法做同一件事，说一句没有做就好。"
+        line = self.lines.get(line_id)
+        may = allowed.offer(action, facts, line.cwd) if line and line.kind != MANAGER and not reach else None
+        if may and allowed.covers(line.store.allowed(), action, facts):
+            log.info("gate %s/%s: allowed before in this conversation", line_id, action)
+            return True, ALLOWED_BEFORE
+        answer = self.ask_frontend(line_id, action, question, detail, wait=True, always=may["button"] if may else "")
+        if not answer:
+            return False, self._refused(answer)
+        if action in DESKTOP_ACTIONS and line_id != self.active_id:  # the user has gone to another conversation meanwhile
+            return False, "用户同意了，但这条线已经不在前台，不能动桌面；等用户接回来再做。"
+        if answer.always and may:
+            line.store.allow(may)
+            self.emit("allowed", {"line": line_id, "name": may["name"]})
+        return True, ""
+
+    @staticmethod
+    def _refused(answer: "Answer") -> str:
+        """What the model hears after a no, with what the user said to do instead."""
+        if answer.text:
+            return f"用户没有同意，没有执行。用户说：「{answer.text}」。照这句话接着做；原来那一步不要再试，除非用户要你做。"
+        return "用户没有同意，没有执行。不要再试，也不要换个办法做同一件事，说一句没有做就好。"
 
     @staticmethod
     def _reaches_claude(action: str, question: str, detail: str, facts: dict | None) -> tuple[str, str] | None:
@@ -1714,8 +1746,33 @@ class Switchboard:
             question = f"{risk.batch_reason(risky)}：{question}"  # the reason once; the steps are in the detail
         elif table.get("batch", "ask") != "allow":
             return {"ok": False, "per_step": True, "message": "用户要求一步一步问。"}
-        ok = self.ask_frontend(line_id, "batch", question, detail) is True
-        return {"ok": ok, "message": "用户同意了。" if ok else "用户没有同意，没有执行。不要再试，也不要换个办法做同一件事，说一句没有做就好。"}
+        line, steps = self.lines.get(line_id), list(zip(actions, facts or [{}] * len(actions)))
+        kinds = [] if risky else [a for a in (allowed.offer(a, f, "") for a, f in dict(steps).items()) if a]
+        may = kinds if line and len(kinds) == len(set(actions)) else []  # every step of it is of a kind that can be allowed
+        if may and all(allowed.covers(line.store.allowed(), a, f) for a, f in steps):
+            return {"ok": True, "message": ALLOWED_BEFORE}
+        answer = self.ask_frontend(line_id, "batch", question, detail, wait=True, always="这几类都允许" if len(may) > 1 else may[0]["button"] if may else "")
+        if answer and any(a in DESKTOP_ACTIONS for a in actions) and line_id != self.active_id:
+            return {"ok": False, "message": "用户同意了，但这条线已经不在前台，不能动桌面；等用户接回来再做。"}
+        if answer.always:
+            for m in may:
+                line.store.allow(m)
+        return {"ok": bool(answer), "message": "用户同意了。" if answer else self._refused(answer)}
+
+    def ask_user(self, line_id: str, question: str, options: list[str], many: bool = False) -> dict:
+        """The line's own question: the user picks one of the options (several with many) or answers in words."""
+        question = question.strip()
+        options = list(dict.fromkeys(" ".join(str(o).split())[:200] for o in options or [] if str(o).strip()))[:8]
+        if not question:
+            return {"ok": False, "message": "没有写要问什么。"}
+        if len(options) == 1:
+            return {"ok": False, "message": "只有一个选项不用问；要用户同意才能做的步骤，直接做，程序会问。"}
+        answer = self.ask_frontend(line_id, "ask_user", question, kind="choose" if options else "question", wait=True, options=options, many=many)
+        picked = [options[i] for i in answer.picked if 0 <= i < len(options)]
+        if answer and (picked or answer.text):
+            said = f"用户选了：{'、'.join(f'「{p}」' for p in picked)}。" if picked else ""
+            return {"ok": True, "message": said + (f"用户说：「{answer.text}」" if answer.text else "")}
+        return {"ok": True, "message": "用户没有回答这个问题。按你自己的判断做下去，说一句你是怎么定的；不要再问同一件事。"}
 
     # ---------- messages to the user's other Claude Code sessions ----------
 
@@ -1845,60 +1902,71 @@ class Switchboard:
         threading.Thread(target=watch, daemon=True, name=f"relay-{line_id}").start()
 
     def ask_frontend(self, line_id: str, action: str, question: str, detail: str = "", kind: str = "approve",
-                     service: bool = False) -> bool | str:
-        """Have the front end ask the user out loud. One question at a time. True/False for approvals; the user's
-        words for kind='question'; False/'' after the timeout (also when no front end is connected). service: a
-        question of the service's own (shutdown, 通透模式, stopping jobs), shown on `line_id`'s card but leaving that
-        line's state and mailbox alone."""
-        line = None if service else self.lines.get(line_id)
-        gen = self.brake_gen
-        with self.ask_lock:
-            if self.stopping or self.brake_gen != gen:  # the brake was pulled while this request waited its turn
-                return False if kind == "approve" else ""
-            request = uuid.uuid4().hex[:8]
-            slot = {"event": threading.Event(), "answer": None, "text": "", "line": line_id}
+                     service: bool = False, wait: bool = False, always: str = "", options: list[str] | None = None,
+                     many: bool = False) -> Answer:
+        """Put a question to the user: shown in the window, and read out. One question of a line at a time.
+        kind: approve (yes or no), choose (one of the options, several with many, or words), question (words).
+        wait: a step of the line's own work, which cannot go on without an answer: it waits as long as that takes, for a
+        window to be opened too. Otherwise it is about something the user has just asked for, and a minute of silence is
+        a no. service: a question of the service's own (shutdown, 通透模式, stopping jobs), shown on `line_id`'s card but
+        leaving that line's state and mailbox alone. always: the words of a third answer, 都允许; "" = not offered."""
+        line, limit = None if service else self.lines.get(line_id), self.patience if wait else self.ask_timeout
+        request, slot = uuid.uuid4().hex[:8], {"event": threading.Event(), "answer": None, "line": line_id, "card": None}
+        with self.lock:
+            self.pending[request] = slot  # from here on a stop reaches it, also while it waits for its turn
+            turn = self.ask_locks.setdefault("" if service else line_id, threading.Lock())
+        with turn:
+            shown = self.lines.get(line_id)
             with self.lock:
-                self.pending[request] = slot
+                if self.stopping or slot["event"].is_set():
+                    self.pending.pop(request, None)
+                    return Answer(False)
+                slot["card"] = {"request": request, "line": line_id, "line_name": shown.name if shown else "", "action": action,
+                                "question": question, "detail": detail, "kind": kind, "always": always, "options": options or [],
+                                "many": many, "seconds": limit or 0}
                 was_working = bool(line) and line.state == WORKING
                 if was_working:
                     line.state = WAITING
-            shown = self.lines.get(line_id)
-            self.emit("ask", {"request": request, "line": line_id, "line_name": shown.name if shown else "",
-                              "action": action, "question": question, "detail": detail, "kind": kind,
-                              "background": line_id != self.active_id})
-            slot["event"].wait(self.ask_timeout)
+            if was_working:
+                self._emit_line(line)
+            self.emit("ask", {**slot["card"], "background": line_id != self.active_id})
+            slot["event"].wait(limit)
             if not slot.get("answered"):  # time ran out, or what asked is gone (stopped, closed, deleted)
                 self.emit("ask_closed", {"request": request})
             with self.lock:
                 self.pending.pop(request, None)
                 if was_working and line.state == WAITING and getattr(line.session, "turn_active", True):
                     line.state = WORKING  # only what this question changed, and only while its turn still runs
-            answer, text = slot["answer"], slot["text"]
-            self._last_ask_timed_out = answer is None
+            answer: Answer = Answer() if slot["answer"] is None else slot["answer"]
         if line:
             self._emit_line(line)
-        if answer is None:
-            log.info("ask %s/%s: no answer within %.0f s", line_id, action, self.ask_timeout)
+        if answer.yes is None:
+            log.info("ask %s/%s: no answer within %.0f s", line_id, action, limit or 0)
             if line and line.kind != MANAGER:
                 line.post("needs_you", f"申请没人回答：{question}")
-            return False if kind == "approve" else ""
-        log.info("ask %s/%s -> %s", line_id, action, answer if kind == "approve" else text[:60])
-        return answer if kind == "approve" else text
+        else:
+            log.info("ask %s/%s -> %s%s", line_id, action, answer.yes, " (always)" if answer.always else "")
+        return answer
 
-    def answer(self, request: str, yes: bool, text: str = "") -> dict:
+    def open_questions(self) -> list[dict]:
+        """What still waits for an answer, for a window that has just connected."""
+        with self.lock:
+            return [{**s["card"], "background": s["line"] != self.active_id} for s in self.pending.values() if s["card"] and not s["event"].is_set()]
+
+    def answer(self, request: str, yes: bool, text: str = "", always: bool = False, picked: list[int] | None = None) -> dict:
         with self.lock:
             slot = self.pending.get(request)
-            if slot is None:
+            if slot is None or slot["event"].is_set():
                 return {"ok": False, "message": "这个申请已经过期了"}
-            slot.update(answer=bool(yes), text=text, answered=True)
+            slot.update(answer=Answer(bool(yes), text.strip(), bool(always and yes), tuple(picked or ())), answered=True)
             slot["event"].set()
         return {"ok": True, "message": ""}
 
     def _cancel_pending(self, line_id: str | None) -> None:
         with self.lock:
             for slot in self.pending.values():
-                if line_id is None or slot["line"] == line_id:
-                    slot["answer"] = False
+                if (line_id is None or slot["line"] == line_id) and not slot["event"].is_set():
+                    slot["answer"] = Answer(False)
                     slot["event"].set()
 
     # ---------- control requests from the tool servers ----------
@@ -1924,6 +1992,11 @@ class Switchboard:
                                           facts if isinstance(facts, list) else None), "brake": gen}
             ok, why = self.gate(line_id, action, q, detail, facts if isinstance(facts, dict) else None)
             return {"ok": ok, "message": why or "用户同意了。", "brake": gen}
+        if path == "ask_user":
+            return self.ask_user(line_id, str(data.get("question") or ""), data.get("options") if isinstance(data.get("options"), list) else [],
+                                 bool(data.get("many")))
+        if path == "forget_allowed":
+            return self.forget_allowed(line_id)
         if path == "desktop_check":
             ok, why = self.desktop_check(line_id, [str(k) for k in data.get("kinds") or []])
             return {"ok": ok, "message": why}
@@ -1957,7 +2030,8 @@ class Switchboard:
         if path == "get_permissions":
             on = "开着（除了删除、修改或覆盖已有文件，“每次问”的也直接做）" if getattr(self.cfg, "transparent", False) else "关着"
             return {"ok": True, "message": "；".join(f"{PERMISSION_LABELS[k]}：{PERMISSION_VALUES[v]}"
-                                                    for k, v in self.cfg.permissions.items() if k in PERMISSION_LABELS) + f"。通透模式{on}。"}
+                                                    for k, v in self.cfg.permissions.items() if k in PERMISSION_LABELS) + f"。通透模式{on}。"
+                    + (f"这个对话里用户说过都允许的：{'、'.join(a['name'] for a in line.store.allowed())}。" if (line := self.lines.get(line_id)) and line.store.allowed() else "")}
         if path == "set_permission":
             return self._set_permission(line_id, str(data.get("name", "")).strip().lower(), data.get("value", ""))
         if path == "run_in_background":
@@ -2245,6 +2319,12 @@ class Switchboard:
         config_save("search", "provider", pid)
         return {"ok": True, "message": f"搜索换成{web_search.PROVIDER_NAMES[pid]}了"}
 
+    def forget_allowed(self, line_id: str, what: str = "") -> dict:
+        """收回「都允许」 of one conversation: all of them, or the one the settings page names."""
+        line = self.lines.get(line_id)
+        gone = line.store.disallow(what) if line else 0
+        return {"ok": True, "message": "收回了，下次会再问。" if gone else "这个对话里没有允许过的。"}
+
     def _set_permission(self, line_id: str, name: str, value_text: Any, chosen: bool = False) -> dict:
         """chosen: picked by the user on the window's settings page, so there is nothing to ask."""
         value = normalize_permission_value(value_text)
@@ -2256,7 +2336,7 @@ class Switchboard:
         if self.cfg.permissions.get(name) == value:
             return {"ok": True, "message": f"“{label}”现在就是{word}"}
         # Changing a permission is always confirmed out loud, whatever the table says.
-        if not chosen and self.ask_frontend(line_id, "set_permission", f"要把“{label}”的权限改成{word}，可以吗？") is not True:
+        if not chosen and not self.ask_frontend(line_id, "set_permission", f"要把“{label}”的权限改成{word}，可以吗？", wait=True):
             return {"ok": False, "message": f"用户没有同意把“{label}”改成{word}"}
         self.cfg.permissions[name] = value
         config_save("permissions", name, value)
@@ -2276,7 +2356,8 @@ class Switchboard:
         line = self.lines.get(line_id)
         cwd = line.cwd if line else os.path.expanduser(self.cfg.working_directory)
         warn = "这个命令不会自己结束，要停得说停。" if looks_endless(command) else ""
-        ok, why = self.gate(line_id, "background_job", f"我想在后台运行：{command[:80]}，输出记到日志。{warn}可以吗？", command)
+        ok, why = self.gate(line_id, "background_job", f"我想在后台运行：{command[:80]}，输出记到日志。{warn}可以吗？", command,
+                            {"kind": "shell", "command": command, "cwd": cwd})
         if not ok:
             return {"ok": False, "message": why}
         job = self.jobs.start(command, cwd, line_id, note)
@@ -2388,7 +2469,8 @@ class Switchboard:
             if line.kind == MANAGER:
                 self._manager_log("总机", line.reply)
             self.emit("done", {"line": line_id, "turn": self._turn_now(line), "status": data.get("status"),
-                               "last": data.get("last", ""), **({"why": data["why"]} if data.get("why") else {})})
+                               "last": data.get("last", ""), "kind": data.get("kind") or "",
+                               **({"why": data["why"]} if data.get("why") else {})})
             if line_id == self.active_id:
                 line.mark_read()  # the user was listening
             elif data.get("kind") in ("needs_you", "error"):
@@ -2628,7 +2710,7 @@ class Switchboard:
                 p.session_id, p.session_engine = "", ""
 
     def on_job_change(self, job: Job) -> None:
-        self.emit("job", {"job": job.id, "state": job.state, "note": job.note, "tail": self.jobs.tail(job.id, 3)})
+        self.emit("job", {"job": job.id, "line": job.line, "state": job.state, "note": job.note, "tail": self.jobs.tail(job.id, 3)})
         line = self.lines.get(job.line)
         if job.state == "failed":
             if line:

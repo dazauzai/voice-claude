@@ -19,6 +19,7 @@ log = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
 MODELS = ROOT / "models"
+ICON = ROOT / "voiceclaude" / "assets" / "voice-claude.ico"  # Cadence, the mascot (docs/mascot)
 
 
 def user_config_path() -> Path:
@@ -119,6 +120,7 @@ class Config:
     theme: str = "auto"  # [ui] theme of the workbench: "auto" (as Windows), "light", "dark"
     read_aloud: bool = True  # [tts] read_aloud: answers are read out, not only shown
     font_size: int = 11
+    notify: bool = True  # [ui] a Windows notification when something waits for you or is done while you look at something else
     show_hints: bool = True  # [ui] the one-line shortcut hint under the buttons ("隐藏" in the window turns it off)
     aside_for_desktop: bool = True  # [ui] the window shrinks to a corner while a line works on the desktop
     standby_on_quit: str = "ask"  # [ui] quitting the window: ask whether to keep the wake-word standby, or keep / stop it unasked
@@ -146,6 +148,7 @@ def load(path: Path | None = None) -> Config:
     hk, au, cl, tts, ui, dm, mg = (data.get(k, {}) for k in ("hotkey", "audio", "claude", "tts", "ui", "daemon", "manager"))
     c.font_size = int(ui.get("font_size", c.font_size))
     c.theme = str(ui.get("theme", c.theme)).strip().lower()
+    c.notify = bool(ui.get("notify", c.notify))
     c.show_hints = bool(ui.get("show_hints", c.show_hints))
     c.aside_for_desktop = bool(ui.get("aside_for_desktop", c.aside_for_desktop))
     c.standby_on_quit = str(ui.get("standby_on_quit", c.standby_on_quit)).strip().lower()

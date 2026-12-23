@@ -76,6 +76,7 @@ select.field { padding-right: .4rem; }
 .chat .ops .icon-btn:hover { background: var(--card); }
 .dot { width: .5rem; height: .5rem; border-radius: 50%; flex: none; background: var(--accent); }
 .dot.work { animation: pulse 1.3s infinite; }
+.dot.asks-you { background: var(--amber-line); }
 .count { font-size: .75rem; background: var(--accent); color: var(--on-accent); border-radius: 9px; padding: 0 .4rem; line-height: 1.4; flex: none; }
 .none { padding: 1.2rem .7rem; color: var(--text-3); font-size: .9rem; text-align: center; }
 .jobs { border-top: 1px solid var(--line); padding: .6rem 1rem; font-size: .86rem; color: var(--text-2); }
@@ -142,7 +143,7 @@ select.field { padding-right: .4rem; }
 .step-head svg { color: var(--text-3); }
 .step-name { font-weight: 600; white-space: nowrap; }
 .step-arg { flex: 1; min-width: 0; color: var(--text-2); font: .85rem var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.step-state { font-size: .8rem; color: var(--text-3); white-space: nowrap; }
+.step-state { font-size: .8rem; color: var(--text-3); white-space: nowrap; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
 .step-state.bad-word { color: var(--red); }
 .step-state.run { color: var(--accent); }
 .step-body { display: none; padding: .6rem .85rem .75rem; background: var(--code); border-top: 1px solid var(--line); max-height: 24rem; overflow: auto; }
@@ -167,13 +168,27 @@ select.field { padding-right: .4rem; }
 /* below the conversation */
 .below { padding: 0 1.4rem 1.1rem; flex: none; position: relative; }
 .below > :not(.to-end) { max-width: 54rem; margin-left: auto; margin-right: auto; }
-.ask { border: 1.5px solid var(--amber-line); background: var(--amber-bg); border-radius: 13px; padding: .8rem 1rem; margin-bottom: .7rem; position: relative; overflow: hidden;
-  z-index: 55; } /* over the settings too: it waits a minute for its answer */
+.asks { display: flex; flex-direction: column; gap: .5rem; margin-bottom: .7rem; max-height: 55vh; overflow-y: auto; }
+.asks.limited { position: relative; z-index: 55; } /* over the settings too: a question of theirs runs out in a minute */
+.ask { flex: none; border: 1.5px solid var(--amber-line); background: var(--amber-bg); border-radius: 13px; padding: .8rem 1rem; position: relative; overflow: hidden; }
 .ask b { display: block; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+.ask .top { display: flex; gap: .7rem; font-size: .87rem; margin-bottom: .2rem; }
+.ask .from { color: var(--amber); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ask .from:hover { text-decoration: underline; }
+.ask .hears { color: var(--green); flex: none; }
+.ask .heard { color: var(--text-2); font-size: .9rem; margin-top: .3rem; overflow-wrap: anywhere; }
 .ask pre { font: .88rem/1.5 var(--mono); color: var(--text-2); max-height: 11rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .4rem; }
+.ask .diff { margin-top: .4rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); overflow: hidden; }
+.ask .diff pre { margin: 0; padding: .3rem .6rem; max-height: 14rem; }
 .ask .row { display: flex; gap: .5rem; margin-top: .7rem; align-items: center; }
 .ask .row .field { flex: 1; }
-.ask kbd { font: .8rem var(--sans); opacity: .75; }
+.option { display: flex; gap: .7rem; width: 100%; text-align: left; margin-top: .45rem; padding: .5rem .8rem; border: 1px solid var(--line-2); border-radius: 10px; background: var(--card); }
+.option:hover { border-color: var(--accent); }
+.option[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
+.option i { font-style: normal; color: var(--text-3); flex: none; min-width: 1.2em; text-align: center; font-variant-numeric: tabular-nums; }
+.option[aria-pressed] i { align-self: flex-start; min-width: 1.6em; border: 1px solid var(--line-2); border-radius: 6px; } /* several can be picked */
+.option[aria-pressed="true"] i { background: var(--accent); border-color: var(--accent); color: #fff; }
+.option small { display: block; color: var(--text-2); font-size: .9rem; white-space: normal; overflow-wrap: anywhere; }
 .ask .bar { position: absolute; left: 0; bottom: 0; height: 3px; background: var(--amber-line); }
 .queue { display: flex; flex-direction: column; gap: .3rem; margin-bottom: .6rem; }
 .queued { display: flex; align-items: center; gap: .5rem; font-size: .92rem; color: var(--text-2); background: var(--user); border-radius: 9px; padding: .15rem .3rem .15rem .8rem; }

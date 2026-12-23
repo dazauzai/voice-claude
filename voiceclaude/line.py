@@ -381,7 +381,7 @@ class Line:
             if self.engine != "native" and self.store_turn:
                 try:
                     self.store.record_tool_call(self.store_turn, tool_id=tool_id, name=str(data.get("name", "")),
-                                                arguments=inp, at=len(self.reply))
+                                                arguments=inp, at=len(self.reply), running=bool(tool_id))
                 except Exception:
                     pass
             ev = {"name": data.get("name", ""), "detail": str(detail)[:120], "input": inp}

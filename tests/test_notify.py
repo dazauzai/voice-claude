@@ -1,0 +1,152 @@
+"""Windows notifications (notify.py): what is worth one, when it is shown, what a click does. The notification itself is
+Windows' and is not made here."""
+import unittest
+from unittest import mock
+
+from voiceclaude import notify
+from voiceclaude.config import Config
+
+
+class Shown:
+    """In the place of notify.Notifier."""
+
+    def __init__(self, icon=None, on_click=None):
+        self.on_click, self.log = on_click, []
+
+    def show(self, title, text, sound=True):
+        self.log.append((title, text, sound))
+
+    def clear(self):
+        self.log.append("clear")
+
+    def close(self):
+        pass
+
+
+class Window(notify.NotifyMixin):
+    def __init__(self):
+        self.cfg, self.client = Config(), mock.Mock(active="a")
+        self.lines = {"a": {"name": "周报"}, "b": {"name": "改图"}}
+        self.aloud, self.opened = False, []
+        self._init_notify()
+
+    def _heard_aloud(self):
+        return self.aloud
+
+    def _show_line(self, line):
+        self.opened.append(line)
+
+
+class NotifyTests(unittest.TestCase):
+    def setUp(self):
+        self.seen, self.now = False, 1000.0
+        self.lit, self.front = [], []
+        for name, what in (("Notifier", Shown), ("in_sight", lambda: self.seen), ("main_window", lambda: 7), ("flash", self.lit.append),
+                           ("bring_forward", self.front.append)):
+            p = mock.patch.object(notify, name, what)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(notify.time, "monotonic", lambda: self.now)
+        p.start()
+        self.addCleanup(p.stop)
+        self.w = Window()
+
+    @property
+    def shown(self):
+        return self.w.notifier.log
+
+    def turn(self, seconds, line="a", **done):
+        self.w._tell("line", {"line": line, "busy": True})
+        self.now += seconds
+        self.w._tell("done", {"line": line, "turn": "t1", "status": "ok", "last": "写好了。", "kind": "", **done})
+        self.w._tell("line", {"line": line, "busy": False})
+
+    def test_an_answer_that_took_a_while(self):
+        self.turn(5)
+        self.assertEqual(self.shown, [])
+        self.turn(20, last="**写好了**，在 `报告.md`。")
+        self.assertEqual((self.shown, self.lit), ([("做完了 · 周报", "写好了，在 报告.md。", True)], [7]))
+        self.turn(60, line="b", kind="needs_you", last="要不要也改封面？")
+        self.assertEqual(self.shown[-1][:2], ("问你 · 改图", "要不要也改封面？"))
+        self.w._tell("line", {"line": "a", "busy": True})  # still the same turn: it began when it began
+        self.now += 10
+        self.turn(10)
+        self.assertEqual((len(self.shown), self.shown[-1][0]), (3, "做完了 · 周报"))
+
+    def test_what_you_stopped_is_no_news_and_what_failed_always_is(self):
+        self.turn(60, status="interrupted")
+        self.assertEqual(self.shown, [])
+        self.turn(2, status="error", why="DeepSeek 余额不足", last="DeepSeek 余额不足")
+        self.assertEqual(self.shown, [("出错了 · 周报", "DeepSeek 余额不足", True)])
+
+    def test_a_turn_begun_before_this_window_counts_as_long(self):
+        self.w._tell("done", {"line": "a", "status": "ok", "last": "好了。"})
+        self.assertEqual(self.shown[0][0], "做完了 · 周报")
+
+    def test_a_question(self):
+        self.w._tell("ask", {"request": "r1", "line": "b", "line_name": "改图", "kind": "choose", "question": "用哪种？", "options": ["红：热烈", "蓝"]})
+        self.assertEqual(self.shown, [("等你回答 · 改图", "用哪种？第一，红；第二，蓝。", True)])
+        self.w._tell("ask", {"request": "r2", "line": "", "question": "关掉后台服务吗？"})
+        self.assertEqual(self.shown[-1][:2], ("等你回答", "关掉后台服务吗？"))
+
+    def test_background_jobs_and_other_sessions(self):
+        for state in ("running", "cancelled"):
+            self.w._tell("job", {"job": "3", "line": "a", "state": state, "note": "下载模型"})
+        self.w._tell("relay_reply", {"to": "论文", "text": "  "})
+        self.assertEqual(self.shown, [])
+        self.w._tell("job", {"job": "3", "line": "a", "state": "done", "note": "下载模型"})
+        self.w._tell("job", {"job": "4", "line": "", "state": "failed", "note": "转码"})
+        self.w._tell("relay_reply", {"to": "论文", "text": "第三段改好了。"})
+        self.assertEqual([s[:2] for s in self.shown], [("后台任务做完了 · 周报", "下载模型"), ("后台任务失败了", "转码"), ("论文回复了", "第三段改好了。")])
+
+    def test_no_sound_of_its_own_when_it_is_read_out(self):
+        self.w.aloud = True
+        self.turn(20)
+        self.w._tell("ask", {"request": "r1", "line": "b", "question": "可以吗？"})
+        self.turn(20, line="b")  # the answer of a conversation that is not in front is not read out
+        self.assertEqual([s[2] for s in self.shown], [False, False, True])
+
+    def test_only_while_you_do_not_see_the_window(self):
+        self.seen = True
+        self.turn(20)
+        self.assertEqual(self.shown, [])
+        self.seen = False
+        self.w.cfg.notify = False
+        self.turn(20)
+        self.assertEqual((self.shown, self.lit), ([], []))
+
+    def test_it_goes_when_you_have_looked(self):
+        self.w._tick_notify()
+        self.turn(20)
+        self.w._tick_notify()
+        self.assertEqual(len(self.shown), 1)
+        self.seen = True
+        for _ in range(3):
+            self.w._tick_notify()
+        self.assertEqual(self.shown[1:], ["clear"])
+
+    def test_a_click_opens_the_conversation_it_is_about(self):
+        self.turn(20, line="b")
+        self.w.notifier.on_click()
+        self.assertEqual((self.front, self.w.opened), ([7], ["b"]))
+        self.turn(20)  # already the one in front
+        self.w.notifier.on_click()
+        self.assertEqual((self.front, self.w.opened), ([7, 7], ["b"]))
+        self.w._tick_notify()
+        self.assertNotIn("clear", self.shown)  # the notifier took it away itself
+
+
+class FitTests(unittest.TestCase):
+    def test_no_half_emoji_and_no_line_breaks(self):
+        self.assertEqual(notify._fit("第一行\n  第二行", 63), "第一行 第二行")
+        self.assertEqual(notify._fit("字" * 63, 63), "字" * 63)
+        self.assertEqual(notify._fit("字" * 64, 63), "字" * 62 + "…")
+        for n in range(1, 8):
+            got = notify._fit("a" * n + "😀" * 40, 20)
+            self.assertLessEqual(len(got.encode("utf-16-le")) // 2, 20)
+            self.assertEqual(got, "a" * n + "😀" * ((19 - n) // 2) + "…")
+        self.assertEqual(notify._fit("", 10), "")
+
+
+if __name__ == "__main__":
+    unittest.main()

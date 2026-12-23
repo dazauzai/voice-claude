@@ -139,6 +139,12 @@ class SettingsOps:
                 self.speaker.stop()
         return "朗读打开了。" if on else "朗读关掉了，只显示文字。"
 
+    def _set_notify(self, on: bool) -> str:
+        """Windows notifications while you look at something else (notify.py)."""
+        self.cfg.notify = bool(on)
+        self._persist("ui", "notify", bool(on))
+        return "通知打开了。" if on else "通知关掉了。"
+
     def _set_end_by(self, mode: str) -> str:
         """停顿模式 (pause) or 说完了模式 (phrase); remembered. The words said back."""
         mode = "phrase" if mode == "phrase" else "pause"

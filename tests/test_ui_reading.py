@@ -14,7 +14,7 @@ class FakeSpeaker:
     def __init__(self):
         self.said, self.stops = [], 0
 
-    def say(self, text):
+    def say(self, text, unless=None):
         self.said.append(text)
 
     def stop(self):
@@ -152,15 +152,13 @@ class ReadingTests(unittest.TestCase):
         with a.lock:
             a._begin_turn()
         a.queued.append("然后呢")
-        a.state = appmod.APPROVING  # another line's question is up and being spoken
-        a.approval = {"event": mock.Mock(), "answer": None, "text": "", "unclear": 0, "kind": "approve",
-                      "prev": appmod.BUSY, "question": "要删文件吗？"}
-        a.speaker.say("要删文件吗？")
+        a._on_daemon("ask", {"request": "r1", "line": "p-2", "line_name": "Atlas", "question": "要删文件吗？"})
         a._on_daemon("done", {"line": "p-1", "status": "ok"})
-        self.assertEqual(a.speaker.said, ["要删文件吗？"])
-        self.assertEqual(a.state, appmod.APPROVING)
-        self.assertEqual(a.queued, ["然后呢"])  # goes out when the card is answered (_ask's _send_queued)
-        self.assertFalse(a.turn_open)
+        self.assertEqual(a.speaker.said, ["后台的Atlas申请：要删文件吗？"])
+        self.assertEqual((a.state, a.queued, a.turn_open), (appmod.APPROVING, ["然后呢"], False))
+        a.speaker.stop()  # it has been read out
+        a._toggle_mute()
+        self.assertEqual((a.state, a.queued, a.turn_open), (appmod.BUSY, [], True))  # what waited goes out after the answer
 
 
 if __name__ == "__main__":

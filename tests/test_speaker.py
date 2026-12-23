@@ -84,6 +84,39 @@ class StuckTests(unittest.TestCase):
         s.say("还在吗？")
         self.assertFalse(s.stuck())
 
+    def test_what_is_no_longer_wanted_is_not_read_out(self):
+        s, answered = self.speaker, []
+        s.say("要删掉它吗？", unless=lambda: bool(answered))
+        s.say("好了。")
+        answered.append(True)
+        self.release.set()
+        end = time.time() + 5
+        while not self.player.play.called and time.time() < end:
+            time.sleep(0.01)
+        self.player.play.assert_called_once()
+        self.assertEqual(s.pending, 1)  # 好了。
+
+
+class PlayerTests(unittest.TestCase):
+    def test_a_sentence_ends_where_it_is_no_longer_wanted(self):
+        written, done, answered = [], threading.Event(), []
+
+        class Card:
+            def write(self, chunk):
+                written.append(len(chunk))
+                if len(written) == 2:
+                    answered.append(True)
+
+            start = close = lambda self: None
+
+        with mock.patch.object(audio, "find_device", lambda *a, **k: None), mock.patch.object(audio, "device_name", lambda *a, **k: "测试"), \
+                mock.patch.object(audio.sd, "OutputStream", lambda **k: Card()):
+            p = audio.Player()
+            self.addCleanup(p.close)
+            p.play(np.ones(24000, np.float32), 0, done.set, unless=lambda: bool(answered))
+            self.assertTrue(done.wait(5))
+        self.assertEqual(written, [2400, 2400])
+
 
 @unittest.skipUnless(os.name == "nt", "QueryUnbiasedInterruptTime")
 class AwakeClockTests(unittest.TestCase):

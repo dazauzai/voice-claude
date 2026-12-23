@@ -36,7 +36,7 @@ log = logging.getLogger("ok_use_mcp")
 
 PORT = os.environ.get("VOICECLAUDE_PORT", "")
 LINE = os.environ.get("VOICECLAUDE_LINE", "")
-ASK_TIMEOUT = 90
+ASK_TIMEOUT = 86_400  # seconds: a question waits until the user answers it
 FOREGROUND_GRANT = 120.0  # seconds one yes to "take the mouse and keyboard" lasts: a task is many such steps
 
 # Never the `ok-use setup` command: it rewrites the user's own Claude Code and Codex settings.

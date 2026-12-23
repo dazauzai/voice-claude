@@ -99,7 +99,7 @@ The question is read out and shown on a card:
 > 要修改 报告.md，可以吗？
 > (I want to change 报告.md. OK?)
 
-Say 可以 (yes) or 不行 (no), use the buttons, or press right Alt for yes and right Ctrl for no. A negation anywhere counts as no, and so does no answer within 60 seconds. The gate is in the code, not in a prompt. Every item can be set to allow or deny on the 权限 (permissions) page or by voice.
+Say 可以 (yes) or 不行 (no), use the buttons, or press right Alt for yes and right Ctrl for no. A negation anywhere counts as no; without an answer it waits, and a Windows notification tells you when you are looking at something else. The gate is in the code, not in a prompt. 都允许 on a card stops the questions of that kind in this conversation. Every item can be set to allow or deny on the 权限 (permissions) page or by voice.
 
 With a Claude or ChatGPT subscription, commands and files are checked by Claude Code's auto mode and Codex's sandbox instead of the first two items above.
 

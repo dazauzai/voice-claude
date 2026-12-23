@@ -47,7 +47,7 @@ _TOOL_OWN = (
     (("session_diffs", "rollback_"), "正在看改动…"), (("self_dev",), "正在改 voice-claude…"),
     (("check_update", "update"), "正在看更新…"), (("clipboard",), "正在看剪贴板…"),
     (("switch_line", "switch_to", "new_chat", "new_project", "list_projects"), "正在换对话…"),
-    (("get_", "list_", "tts_ready", "provider_ready"), "正在看设置…"),
+    (("ask_user",), "在问你…"), (("get_", "list_", "tts_ready", "provider_ready"), "正在看设置…"),
 )
 
 _DESKTOP_WORDS = ("desktop", "computer", "screenshot", "click", "type", "hotkey", "scroll", "open_app")
@@ -174,8 +174,8 @@ class Hint:
 
 
 def hint_for(situation: str, key: str, send_key: str, hold: float) -> Hint:
-    """situation: starting / idle / recording / listening / busy_conv / busy_queue / busy_single / ask / question /
-    ask_muted / muted / disconnected / closed."""
+    """situation: starting / idle / recording / listening / busy_conv / busy_queue / busy_single / ask / choose / question /
+    ask_waits / question_waits / ask_muted / muted / disconnected / closed."""
     send = send_key or "静音按钮"
     hold_s = f"{hold:.1f}".rstrip("0").rstrip(".")
     table = {
@@ -187,7 +187,10 @@ def hint_for(situation: str, key: str, send_key: str, hold: float) -> Hint:
         "busy_queue": Hint(f"{key} 撤销排队 · {send} 双按 马上发 · 按住 {hold_s} 秒 紧急停止"),
         "busy_single": Hint(f"{key} 打断 · 按住 {hold_s} 秒 紧急停止"),
         "ask": Hint(f"说「可以」或「不行」· {send_key + ' 可以 · ' if send_key else ''}{key} 不行", "ask"),
+        "choose": Hint("说第几个，或者直接说", "ask"),
         "question": Hint("直接说就行，整句话它都会听", "ask"),
+        "ask_waits": Hint(f"{key} 再问一遍", "ask"),
+        "question_waits": Hint(f"{key} 说回答", "ask"),
         "ask_muted": Hint(f"已静音，说话它听不到 · {send_key + ' 可以 · ' if send_key else ''}{key} 不行", "ask"),
         "muted": Hint(f"{send} 单按 恢复麦克风"),
         "disconnected": Hint("请关掉程序再打开"),
@@ -241,10 +244,7 @@ def wrap_mode(s: str, measure, col_px: int) -> str:
     return "char" if widest > limit else "word"
 
 
-# ---------- request-card titles, parsed from the spoken question (the card is built from the note the voice side
-# writes, which carries the question but not the daemon's action name, so the category is read off the words) ----------
-_BG_PREFIX = re.compile(r"^后台的(.*?)申请：")
-
+# ---------- the titles of question cards: what kind of step it is, read off the words of the question ----------
 _CATEGORY_RULES = (
     ("在后台运行", "后台运行命令"),
     ("后台任务", "停后台任务"),
@@ -261,14 +261,6 @@ _CATEGORY_RULES = (
 )
 
 
-def split_background(question: str) -> tuple[str, str]:
-    """'后台的Atlas申请：我想…' -> ('Atlas', '我想…'); other questions -> ('', question)."""
-    m = _BG_PREFIX.match(question or "")
-    if m:
-        return m.group(1).strip(), question[m.end():].strip()
-    return "", question or ""
-
-
 def ask_category(question: str) -> str:
     q = question or ""
     for needle, word in _CATEGORY_RULES:
@@ -277,15 +269,13 @@ def ask_category(question: str) -> str:
     return ""
 
 
-def ask_title(question: str, kind: str = "approve") -> tuple[str, str, str]:
-    """-> (title, line name of a background line or '', question without the background prefix)."""
-    line, body = split_background(question)
-    if kind == "question":
-        return "问你 · 总机", line, body
-    cat = ask_category(body)
-    if line:
-        return f"后台的 {line} 申请" + (f" · {cat}" if cat else ""), line, body
-    return "申请" + (f" · {cat}" if cat else ""), line, body
+def ask_title(question: str, kind: str = "approve", line: str = "") -> str:
+    """line: the name of the conversation that asks, when it is not the one in front."""
+    who = f"后台的 {line} " if line else ""
+    if kind != "approve":
+        return who + "问你"
+    cat = ask_category(question)
+    return f"{who}申请" + (f" · {cat}" if cat else "")
 
 
 def heard_suffix(heard: str, said: str) -> str:

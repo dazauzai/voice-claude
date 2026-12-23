@@ -243,9 +243,11 @@ class Player:
         self.running = True
         self.thread.start()
 
-    def play(self, samples: np.ndarray, gen: int, done: Callable[[], None], start: Callable[[], None] | None = None):
-        """`start` is called the moment the sound card takes the first chunk: what is heard now, not what is queued."""
-        self.q.put((gen, samples, done, start))
+    def play(self, samples: np.ndarray, gen: int, done: Callable[[], None], start: Callable[[], None] | None = None,
+             unless: Callable[[], bool] | None = None):
+        """`start` is called the moment the sound card takes the first chunk: what is heard now, not what is queued.
+        `unless`: once it says so, this is not played, or no further."""
+        self.q.put((gen, samples, done, start, unless))
 
     def stop(self, new_gen: int):
         with self.lock:
@@ -256,7 +258,7 @@ class Player:
                     dropped.append(self.q.get_nowait())
                 except queue.Empty:
                     break
-        for _, _, done, _ in dropped:
+        for _, _, done, *_ in dropped:
             done()
 
     def duck(self, on: bool):
@@ -271,7 +273,7 @@ class Player:
 
     def close(self):
         self.running = False
-        self.q.put((-1, np.zeros(1, np.float32), lambda: None, None))
+        self.q.put((-1, np.zeros(1, np.float32), lambda: None, None, None))
 
     def abandon(self):
         """Give up on this player: the sound card stopped taking audio (a write that never returns). Everything
@@ -297,7 +299,7 @@ class Player:
     def _run(self):
         stream = self._open()
         while self.running:
-            gen, samples, done, start = self.q.get()
+            gen, samples, done, start, unless = self.q.get()
             with self.lock:
                 self._in_flight = done
             try:
@@ -307,11 +309,11 @@ class Player:
                 self._reopen = False
                 if stream is None:
                     stream = self._open()  # e.g. the headset was off at startup or got unplugged
-                if stream is not None and gen >= self.current_gen:
+                if stream is not None and gen >= self.current_gen and not (unless and unless()):
                     if start is not None:
                         start()
                     for i in range(0, len(samples), 2400):
-                        if gen < self.current_gen:
+                        if gen < self.current_gen or unless and unless():
                             break
                         chunk = samples[i:i + 2400]
                         stream.write(chunk * DUCK_GAIN if self.ducked else chunk)

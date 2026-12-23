@@ -62,8 +62,8 @@ class HintTests(unittest.TestCase):
         self.assertEqual(t.hint_for("closed", "右 Ctrl", "", 0.8).text, "要再用，关掉这个窗口再打开")
         self.assertEqual(t.hint_for("ask", "右 Ctrl", "", 0.8).text, "说「可以」或「不行」· 右 Ctrl 不行")
         self.assertEqual(t.hint_for("idle", "右 Ctrl", "", 0.8).text, "右 Ctrl 单按 说一段 · 双按 开始对话 · 静音按钮 静音")
-        for sit in ("starting", "idle", "recording", "listening", "busy_conv", "busy_queue", "busy_single", "ask", "question",
-                    "ask_muted", "muted", "disconnected", "closed"):
+        for sit in ("starting", "idle", "recording", "listening", "busy_conv", "busy_queue", "busy_single", "ask", "choose", "question",
+                    "ask_waits", "question_waits", "ask_muted", "muted", "disconnected", "closed"):
             text = t.hint_for(sit, "右 Ctrl", "右 Alt", 0.8).text
             self.assertNotIn("\n", text)  # one line; fit_hint drops segments from the end when it does not fit
             self.assertNotIn("=", text)
@@ -102,24 +102,24 @@ class TextTests(unittest.TestCase):
 
 class AskTitleTests(unittest.TestCase):
     def test_categories(self):
-        self.assertEqual(t.ask_title("我想在后台运行：python make_figures.py，输出记到日志。可以吗？"), ("申请 · 后台运行命令", "", "我想在后台运行：python make_figures.py，输出记到日志。可以吗？"))
-        self.assertEqual(t.ask_title("要把模型切换成 sonnet。可以吗？")[0], "申请 · 切换模型")
-        self.assertEqual(t.ask_title("要把“点击”的权限改成不用问，可以吗？")[0], "申请 · 改权限")
-        self.assertEqual(t.ask_title("要接到 Atlas 项目吗？")[0], "申请 · 转接")
-        self.assertEqual(t.ask_title("还有 2 个后台任务在跑（过滤），要一起停吗？")[0], "申请 · 停后台任务")
-        self.assertEqual(t.ask_title("我想看一下屏幕，可以吗？")[0], "申请 · 看屏幕")
-        self.assertEqual(t.ask_title("我想点一下“保存”，可以吗？")[0], "申请 · 点击")
-        self.assertEqual(t.ask_title("我想输入文字 hello，可以吗？")[0], "申请 · 输入文字")
-        self.assertEqual(t.ask_title("我想按快捷键 Ctrl+S，可以吗？")[0], "申请 · 按快捷键")
-        self.assertEqual(t.ask_title("我想在记事本往下滚，可以吗？")[0], "申请 · 滚动")
-        self.assertEqual(t.ask_title("我想打开记事本，可以吗？")[0], "申请 · 打开程序")
-        self.assertEqual(t.ask_title("我想打开记事本，然后输入 hi，可以吗？")[0], "申请 · 一次批准一串步骤")
-        self.assertEqual(t.ask_title("某个全新的问题？")[0], "申请")
+        self.assertEqual(t.ask_title("我想在后台运行：python make_figures.py，输出记到日志。可以吗？"), "申请 · 后台运行命令")
+        self.assertEqual(t.ask_title("要把模型切换成 sonnet。可以吗？"), "申请 · 切换模型")
+        self.assertEqual(t.ask_title("要把“点击”的权限改成不用问，可以吗？"), "申请 · 改权限")
+        self.assertEqual(t.ask_title("要接到 Atlas 项目吗？"), "申请 · 转接")
+        self.assertEqual(t.ask_title("还有 2 个后台任务在跑（过滤），要一起停吗？"), "申请 · 停后台任务")
+        self.assertEqual(t.ask_title("我想看一下屏幕，可以吗？"), "申请 · 看屏幕")
+        self.assertEqual(t.ask_title("我想点一下“保存”，可以吗？"), "申请 · 点击")
+        self.assertEqual(t.ask_title("我想输入文字 hello，可以吗？"), "申请 · 输入文字")
+        self.assertEqual(t.ask_title("我想按快捷键 Ctrl+S，可以吗？"), "申请 · 按快捷键")
+        self.assertEqual(t.ask_title("我想在记事本往下滚，可以吗？"), "申请 · 滚动")
+        self.assertEqual(t.ask_title("我想打开记事本，可以吗？"), "申请 · 打开程序")
+        self.assertEqual(t.ask_title("我想打开记事本，然后输入 hi，可以吗？"), "申请 · 一次批准一串步骤")
+        self.assertEqual(t.ask_title("某个全新的问题？"), "申请")
 
     def test_background_and_question(self):
-        title, line, body = t.ask_title("后台的Atlas申请：我想输入文字 hello，可以吗？")
-        self.assertEqual((title, line, body), ("后台的 Atlas 申请 · 输入文字", "Atlas", "我想输入文字 hello，可以吗？"))
-        self.assertEqual(t.ask_title("接到哪个项目？", kind="question"), ("问你 · 总机", "", "接到哪个项目？"))
+        self.assertEqual(t.ask_title("我想输入文字 hello，可以吗？", line="Atlas"), "后台的 Atlas 申请 · 输入文字")
+        self.assertEqual(t.ask_title("接到哪个项目？", kind="question"), "问你")
+        self.assertEqual(t.ask_title("用哪种颜色？", kind="choose", line="Atlas"), "后台的 Atlas 问你")
 
     def test_heard(self):
         self.assertEqual(t.heard_suffix("可以。", "可以"), "")

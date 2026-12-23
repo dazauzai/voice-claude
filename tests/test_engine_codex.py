@@ -294,6 +294,7 @@ class CodexSessionTests(unittest.TestCase):
         joined = " ".join(args)
         self.assertIn('mcp_servers.voiceclaude.command="C:/py/python.exe"', joined)
         self.assertIn('mcp_servers.voiceclaude.args=["-X", "utf8", "C:/x/mcp_server.py"]', joined)
+        self.assertIn("mcp_servers.voiceclaude.tool_timeout_sec=86400", joined)  # a tool of ours may wait for you all day
         self.assertIn('VOICECLAUDE_PORT = "4242"', joined)
         self.assertIn('VOICECLAUDE_LINE = "l1"', joined)
         with mock.patch.dict("os.environ", {"OPENAI_API_KEY": "sk-stray", "CODEX_API_KEY": "x"}):

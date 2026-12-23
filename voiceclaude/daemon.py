@@ -439,6 +439,8 @@ class DaemonServer:
             greeting = self.sb.greeting()
             if greeting:
                 fe.send({"event": "notice", "text": greeting, "greeting": True})
+            for card in self.sb.open_questions():
+                fe.send({"event": "ask", **card, "again": True})
         try:
             for line in rfile:
                 line = line.strip()
@@ -493,7 +495,10 @@ class DaemonServer:
         if name == "stop_all":
             return sb.stop_all()
         if name == "answer":
-            return sb.answer(str(cmd.get("request", "")), bool(cmd.get("yes")), str(cmd.get("text", "")))
+            return sb.answer(str(cmd.get("request", "")), bool(cmd.get("yes")), str(cmd.get("text", "")), bool(cmd.get("always")),
+                             [int(i) for i in cmd.get("picked") or []])
+        if name == "forget_allowed":
+            return sb.forget_allowed(str(cmd.get("line", "") or sb.active_id or ""), str(cmd.get("what", "") or ""))
         if name == "status":
             return {"ok": True, "message": "", **sb.status()}
         if name == "access_status":
@@ -523,7 +528,9 @@ class DaemonServer:
         if name == "answer_style":
             return sb.set_answer_style(bool(cmd.get("markdown")))
         if name == "service_settings":  # what the settings page shows of the service's own settings
+            line = sb.active()
             return {"ok": True, "message": "", "permissions": dict(sb.cfg.permissions), "transparent": bool(sb.cfg.transparent),
+                    "allowed": line.store.allowed() if line else [], "allowed_in": line.name if line else "",
                     "search": str((sb.cfg.search or {}).get("provider") or "auto")}
         if name == "login_provider":
             return sb.login_provider(str(cmd.get("provider", "")), str(cmd.get("mode", "browser") or "browser"))
@@ -607,7 +614,7 @@ def write_info(server: DaemonServer, control_port: int) -> None:
 
 
 def build(cfg: config.Config, *, port: int = 0, session_factory=None, scan_projects=None, ask_timeout: float = 60.0,
-          detect_access=None):
+          patience: float | None = None, detect_access=None):
     """Wire control endpoint, jobs, switchboard and server together (used by main() and by tests)."""
     server = DaemonServer(port=port)
     jobs = Jobs(paths.JOBS_DIR, paths.JOBS_FILE, lambda j: None, poll_seconds=2.0)
@@ -624,7 +631,7 @@ def build(cfg: config.Config, *, port: int = 0, session_factory=None, scan_proje
 
     control = ControlServer(control_handler, web=board_handler)
     kwargs = {"jobs": jobs, "emit": server.emit, "forward": server.forward, "control_port": control.port,
-              "ask_timeout": ask_timeout}
+              "ask_timeout": ask_timeout, "patience": patience}
     if session_factory:
         kwargs["session_factory"] = session_factory
     if scan_projects:

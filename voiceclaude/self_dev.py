@@ -41,12 +41,14 @@ BOOT_SECONDS = 60  # a cold start loads the speech models before it reports
 PROTECTED_PATHS = frozenset({
     "scripts/watchdog.py",
     "voiceclaude/risk.py",
+    "voiceclaude/allowed.py",
     "voiceclaude/ok_use_mcp.py",
     "voiceclaude/access.py",
     "voiceclaude/self_dev.py",
     "voiceclaude/native_files.py",
     "tests/test_self_dev.py",
     "tests/test_risk.py",
+    "tests/test_asking.py",
     "tests/data/commands.txt",
     "tests/test_ok_use.py",
     "tests/test_native_files.py",
@@ -59,6 +61,7 @@ SENSITIVE_PATHS = frozenset({
     "voiceclaude/switchboard.py", "voiceclaude/config.py", "voiceclaude/engine_native.py", "voiceclaude/engine_codex.py",
     "voiceclaude/claude.py", "voiceclaude/desktop.py", "voiceclaude/daemon.py", "voiceclaude/testing.py",
     "voiceclaude/paths.py", "voiceclaude/__main__.py", "voiceclaude/native_tools.py", "voiceclaude/native_calls.py",
+    "voiceclaude/voice_asks.py", "voiceclaude/mcp_server.py",
 })
 
 # run by every verify, each group in a process of its own (no sound card, no window)
@@ -68,9 +71,9 @@ VERIFY_TEST_GROUPS = (
      "tests.test_text", "tests.test_phrase_tools"),
     ("tests.test_engine_native", "tests.test_native_api", "tests.test_native_context", "tests.test_native_calls", "tests.test_session_store", "tests.test_conversations", "tests.test_web_search", "tests.test_access",
      "tests.test_usage", "tests.test_documents", "tests.test_pdf"),
-    ("tests.test_switchboard", "tests.test_line", "tests.test_daemon", "tests.test_daemon_forward"),
+    ("tests.test_switchboard", "tests.test_asking", "tests.test_line", "tests.test_daemon", "tests.test_daemon_forward"),
     ("tests.test_claude_args", "tests.test_engine_codex", "tests.test_prompts", "tests.test_tool_servers",
-     "tests.test_desktop", "tests.test_workbench"),
+     "tests.test_desktop", "tests.test_voice_asks", "tests.test_workbench"),
 )
 VERIFY_TEST_MODULES = tuple(m for g in VERIFY_TEST_GROUPS for m in g)
 # the service, both windows, the entry point and the tool servers; everything else is loaded by these

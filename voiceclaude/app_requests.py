@@ -26,6 +26,7 @@ REQUEST_PATHS = {
     "clipboard": "_req_clipboard",
     "set_tts_engine": "_req_set_tts_engine",
     "set_read_aloud": "_req_set_read_aloud",
+    "set_notify": "_req_set_notify",
     "set_theme": "_req_set_theme",
     "set_end_by": "_req_set_end_by",
     "list_voices": "_req_list_voices",
@@ -73,7 +74,7 @@ class RequestsMixin:
                                        f"声音 {self._online_voice() or voices.name_of(self.speaker.voice)}；语速 {self.speaker.speed}；"
                                        f"停顿阈值 {self.cfg.silence_seconds:g} 秒；断句："
                                        + ("说完了再发（说完了模式）" if self.cfg.end_by == "phrase" else "停顿就发（停顿模式）")
-                                       + f"；人设 {personas.current()[0] or '无'}"}
+                                       + f"；通知{'开' if self.cfg.notify else '关'}；人设 {personas.current()[0] or '无'}"}
 
     def _req_apply_persona(self, args: dict) -> dict:
         """persona_switch's voice half: the engine (tried first, as set_tts_engine does), its voice and the speed."""
@@ -189,6 +190,9 @@ class RequestsMixin:
 
     def _req_set_read_aloud(self, args: dict) -> dict:
         return {"ok": True, "message": self._set_read_aloud(bool(args.get("on", True)))}
+
+    def _req_set_notify(self, args: dict) -> dict:
+        return {"ok": True, "message": self._set_notify(bool(args.get("on", True)))}
 
     def _req_set_theme(self, args: dict) -> dict:
         return {"ok": False, "message": "这个小窗口只有一种颜色，工作台才能换"}

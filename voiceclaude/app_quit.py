@@ -164,7 +164,7 @@ class QuitMixin:
         for lid, l in lines.items():
             if l.get("state") in ("working", "waiting"):
                 names.append("总机" if (l.get("kind") == "manager" or lid == "manager") else str(l.get("name") or lid))
-        if (self.turn_open or self.card is not None) and active:
+        if (self.turn_open or any(self._in_front(a) for a in self.asks.values())) and active:
             current = lines.get(active, {})
             name = "总机" if (current.get("kind") == "manager" or active == "manager") else str(current.get("name") or active)
             if name not in names:
@@ -198,13 +198,13 @@ class QuitMixin:
             self.quit()
 
     def _idle_now(self) -> bool:
-        """Nothing that going back to standby would interrupt or lose: no turn, card, queue, rewind, draft; no line
+        """Nothing that going back to standby would interrupt or lose: no turn, question, queue, rewind, draft; no line
         working and nothing unread on any line; no running job; no reply from another session on its way; not muted
         (going back would open the microphone again); not on a settings page."""
         lines = self._lines_snapshot[0]
         return (self.ready and not self._quit_requested and not self.muted and self.state == IDLE and not self.conversation
                 and (self.speaker is None or self.speaker.idle() or self.speaker.stuck())  # still reading out
-                and not self.turn_open and self.card is None and not self.queued and not self._rewinding
+                and not self.turn_open and not self.asks and not self.queued and not self._rewinding
                 and not self._reading_settings() and not self._draft() and not self._relays_waiting
                 and not any(l.get("state") == "working" or int(l.get("unread") or 0) for l in lines.values())
                 and not any(j.get("state") == "running" for j in self.jobs.values()))
@@ -226,7 +226,7 @@ class QuitMixin:
         """True when the window has just been closed."""
         gone = bool(self.daemon_gone)
         if gone:  # what the service last said (lines working, jobs, unread) will never change now
-            idle = not self.muted and not self._reading_settings() and not self._draft() and self.card is None
+            idle = not self.muted and not self._reading_settings() and not self._draft()
         else:
             idle = self._idle_now()
         if not idle:

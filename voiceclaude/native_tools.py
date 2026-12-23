@@ -366,6 +366,8 @@ class Toolbox:
                 why = self._approve(job, p, f"要在 {p.parent} 里新建 {p.name}，可以吗？", content[:1500], "update")
                 if why:
                     return False, why
+                if p.exists():
+                    return False, f"问用户的这段时间里 {p} 已经有了，没有写。先读一遍再决定。"
             after = documents.made(p, content) if doc else native_files.new_file_bytes(p, content)
             self._changed(job, p, None, after, p.exists())
             return True, f"新建了 {p}（{doc or f'{len(content)} 字'}）。"
@@ -382,7 +384,9 @@ class Toolbox:
         why = self._approve(job, p, f"要把 {p.name} 整个重写，可以吗？", self._diff(p, before, after), "update")
         if why:
             return False, why
-        diff = self._changed(job, p, session_store.snapshot(p)[1], after, True)
+        if session_store.snapshot(p) != (True, before):  # they said yes to the difference from what it was
+            return False, f"问用户的这段时间里 {p.name} 变了，没有写。重新读一遍再改。"
+        diff = self._changed(job, p, before, after, True)
         return True, f"重写了 {p}（{doc or f'{len(content)} 字'}）。\n{diff[:4000]}"
 
     # ---------- commands, the web ----------

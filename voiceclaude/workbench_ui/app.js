@@ -43,7 +43,7 @@ function el(spec, props = {}, ...kids) {
 const iconBtn = (icon, title, onclick) => el('button.icon-btn', { title, 'aria-label': title, onclick }, svg(icon));
 
 // ---------- the controller ----------
-const S = { loaded: false, ready: false, active: '', chats: [], providers: { providers: [] }, voice: {}, keys: {}, ask: null, attachments: [], jobs: [],
+const S = { loaded: false, ready: false, active: '', chats: [], providers: { providers: [] }, voice: {}, keys: {}, asks: [], attachments: [], jobs: [],
   turns: [], historySeq: 0, theme: 'auto', page: null, answering: '', query: '', folded: false };
 let early = []; // events that came while the state was being loaded
 
@@ -256,7 +256,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
   [/^usage_/, '看用量', 'tool'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],
   [/^(switch_model|switch_provider)$/, '换模型', 'tool'], [/^(switch_line|switch_to|new_chat|new_project|list_projects)$/, '换对话', 'tool'],
-  [/^open_settings$/, '打开设置', 'tool'], [/^(get_|list_|tts_ready|provider_ready)/, '看设置', 'tool'], [/./, '改设置', 'tool'],
+  [/^ask_user$/, '问你', 'tool'], [/^open_settings$/, '打开设置', 'tool'], [/^(get_|list_|tts_ready|provider_ready)/, '看设置', 'tool'], [/./, '改设置', 'tool'],
 ];
 function toolWords(name) {
   const short = name.replace(/^mcp__.+?__/, '');
@@ -276,6 +276,18 @@ function toolArg(input) {
     || Object.values(input).find((x) => typeof x === 'string');
   return Array.isArray(v) ? v.join(' ') : String(v ?? '');
 }
+function took(ms) {
+  const s = Math.round(ms / 1000), m = Math.round(s / 60);
+  return ms < 1000 ? '' : s < 60 ? (ms / 1000).toFixed(1) + ' 秒' : s < 3600 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
+}
+/** Your answer to its question, out of what the model was told (switchboard.ask_user). */
+function answerOf(told = '') {
+  const [, picks = '', words = ''] = told.match(/^(?:用户选了：(.*?)。)?(?:用户说：「([^]*)」)?$/) || [];
+  return [...[...picks.matchAll(/「(.*?)」/g)].map((m) => m[1].split(/[：:]/)[0]), words].filter(Boolean).join('、') || '没有回答';
+}
+/** The lines of a change, coloured; without the names of the file above them. */
+const diffLines = (diff) => el('div.diff', {}, el('pre', {}, diff.replace(/\n$/, '').split('\n').filter((l) => !/^(--- |\+\+\+ )/.test(l)).map((l) =>
+  el('span' + (l[0] === '+' ? '.add' : l[0] === '-' ? '.del' : l.startsWith('@@') ? '.hunk' : ''), {}, l || ' '))));
 const inputText = (input) => (input && typeof input === 'object'
   ? Object.entries(input).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v, null, 2)}`).join('\n') : String(input ?? ''));
 
@@ -313,15 +325,14 @@ class Step {
     s.className = 'step-state' + (r.ok === false ? ' bad-word' : !this.over ? ' run' : '');
     const n = r.diff ? r.diff.split('\n').filter((l) => /^[+-](?!\+\+ |-- )/.test(l)) : [];
     const plus = n.filter((l) => l[0] === '+').length;
-    s.textContent = r.ok === false ? '没做成' : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : r.duration_ms >= 1000 ? (r.duration_ms / 1000).toFixed(1) + ' 秒' : '';
+    s.textContent = r.ok === false ? '没做成' : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : /__ask_user$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
     if (this.el.classList.contains('open')) this.fill();
   }
   fill() {
     const r = this.rec, kids = [];
     if (r.diff) {
       if (r.path) kids.push(el('h5', {}, r.path));
-      kids.push(el('div.diff', {}, el('pre', {}, r.diff.replace(/\n$/, '').split('\n').filter((l) => !/^(--- |\+\+\+ )/.test(l)).map((l) =>
-        el('span' + (l[0] === '+' ? '.add' : l[0] === '-' ? '.del' : l.startsWith('@@') ? '.hunk' : ''), {}, l || ' ')))));
+      kids.push(diffLines(r.diff));
       if (r.ok === false && r.output) kids.push(el('h5', {}, '结果'), el('pre', {}, r.output));
     } else {
       const inp = inputText(r.input);
@@ -365,7 +376,7 @@ class Turn {
       const to = Math.min(c.at || 0, text.length);
       if (to > at) { t.write(at, text.slice(at, to).join('')); at = to; }
       const r = { ...c };
-      if (rec.status === 'running' && !('output' in c)) delete r.ok;
+      if (c.running) delete r.ok; // no result yet, or stopped before there was one
       else r.ok = c.ok !== false;
       t.step(r);
       changes((d) => d.call && d.call === c.id);
@@ -542,6 +553,7 @@ function showHistory(h) {
   const line = h ? h.line : '', were = [...feed.children];
   // what the window itself said since the last answer stays: it is in no history
   const said = line && line === S.shown ? were.slice(were.findLastIndex((e) => e.matches('.turn, .hello')) + 1) : [];
+  if (line !== S.shown) S.answering = ''; // what is in the box was not begun for a question of this conversation
   S.shown = line;
   S.turns = [];
   waiting.clear();
@@ -560,6 +572,7 @@ function showHistory(h) {
   drawHello();
   drawTop();
   drawChats();
+  drawAsks();
   toEnd();
   $('toEnd').hidden = true;
 }
@@ -655,7 +668,7 @@ function drawChats() {
     if (d !== day) kids.push(el('div.day', {}, (day = d)));
     kids.push(c.line === renaming ? renameRow(c) : el('div.chat' + (c.line === S.active ? '.now' : ''), { onclick: () => openChat(c.line), title: `${c.title}\n${c.cwd}` },
       el('button.chat-main', { 'aria-current': c.line === S.active ? 'true' : undefined },
-        el('span.chat-name', {}, c.state === 'working' && el('i.dot.work', { title: '在做' }), el('b', {}, c.title), c.unread > 0 && el('span.count', { title: '没看的' }, String(c.unread))),
+        el('span.chat-name', {}, c.state === 'working' && el('i.dot.work', { title: '在做' }), c.state === 'waiting' && el('i.dot.asks-you', { title: '等你回答' }), el('b', {}, c.title), c.unread > 0 && el('span.count', { title: '没看的' }, String(c.unread))),
         el('div.chat-sub', {}, [vendorName(c.provider), timeOf(c.updated_at)].filter(Boolean).join(' · '))),
       el('div.ops', { onclick: (e) => e.stopPropagation() }, iconBtn('pen', '改名', () => { renaming = c.line; box.replaceChildren(); drawChats(); box.querySelector('input').select(); }),
         iconBtn('trash', '删除', () => removeChat(c)))));
@@ -753,7 +766,8 @@ const byVendor = () => { const order = ['deepseek', 'kimi', 'claude', 'openai'];
 // ---------- the text box ----------
 const box = $('box');
 function fitBox() { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, innerHeight * 0.4) + 'px'; }
-function setBox(text) { box.value = box.value.trim() ? `${text}\n${box.value}` : text; fitBox(); drawSend(); box.focus(); }
+let hadText = false; // before the last change of the box
+function setBox(text) { box.value = box.value.trim() ? `${text}\n${box.value}` : text; hadText = !!box.value; fitBox(); drawSend(); box.focus(); }
 function drawSend() {
   const b = $('send'), empty = !box.value.trim() && !S.attachments.length, stop = empty && S.voice.busy;
   b.className = 'send' + (stop ? ' stop' : '');
@@ -768,7 +782,7 @@ async function send(text) {
   if (sending || (mine && !box.value.trim() && !S.attachments.length)) return;
   sending = true;
   const said = mine ? box.value : text, answering = mine ? S.answering : '';
-  if (mine) { box.value = ''; S.answering = ''; fitBox(); drawSend(); } // what you type meanwhile is the next message
+  if (mine) { box.value = ''; S.answering = ''; hadText = false; fitBox(); drawSend(); } // what you type meanwhile is the next message
   const r = await act('send', { text: said, line: S.active, answering });
   sending = false;
   if (r.ok) toEnd();
@@ -776,7 +790,8 @@ async function send(text) {
 }
 box.addEventListener('input', () => {
   if (!box.value) S.answering = '';
-  else if (!S.answering && box.value.length < 3 && S.ask) S.answering = S.ask.id; // begun while the request was on screen
+  else if (!hadText) S.answering = (frontAsk() || {}).id || ''; // begun while the question was on the page
+  hadText = !!box.value;
   fitBox();
   drawSend();
 });
@@ -832,33 +847,73 @@ function drawVoice() {
     iconBtn('x', '不发了', () => act('queue/drop', { text: t })))));
   gone(v.gone ? `后台服务断开了：${v.gone}` : '');
   drawSend();
+  drawAsks();
+}
+
+// ---------- what waits for your answer ----------
+const ANSWERS = { rewind_files: ['不改', '改回去'], stop_jobs: ['不停', '停掉'], shutdown: ['不关', '关掉'], switch_to: ['不接', '接过去'] };
+const askCards = new Map(); // a question's id -> its card
+const isHere = (a) => !a.line || a.line === S.active;
+const frontAsk = () => S.asks.find((a) => isHere(a) && a.id === S.voice.hears) || S.asks.find(isHere);
+/** The card of a question: {el, from, hears, heard, bar}. What you write into it stays while others come and go. */
+function askCard(a) {
+  const give = (d) => act('answer', { id: a.id, ...d }), detail = (a.detail || '').trim();
+  const field = (words, send) => el('input.field', { placeholder: words, 'aria-label': words, onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) send(); } });
+  const btn = (word, onclick, cls = '') => el('button.btn' + cls, { onclick }, word);
+  const c = { from: el('button.from', { onclick: () => openChat(a.line) }), hears: el('span.hears', {}, '在听'), heard: el('div.heard', { hidden: true }), bar: el('i.bar') };
+  const kids = [];
+  if (a.kind === 'approve') {
+    const words = ANSWERS[a.action] || ['不允许', '允许'];
+    const send = () => give({ yes: false, text: other.value }), other = field('换成怎么做', send);
+    const first = el('div.row', {}, !ANSWERS[a.action] && btn('换个做法', () => { first.hidden = true; second.hidden = false; other.focus(); }, '.quiet'), el('span.grow'),
+      btn(words[0], () => give({ yes: false })), a.always && btn(a.always, () => give({ yes: true, always: true })), btn(words[1], () => give({ yes: true }), '.primary'));
+    const second = el('div.row', { hidden: true }, other, btn('返回', () => { first.hidden = false; second.hidden = true; }), btn('发送', send, '.primary'));
+    kids.push(first, second);
+  } else {
+    const picked = new Set(), send = () => give({ yes: true, text: own.value, picked: [...picked] });
+    const own = field(a.options.length ? '别的回答' : '回答', send);
+    kids.push(...a.options.map((o, i) => {
+      const [, name, more] = o.match(/^([^：:]{1,60})[：:]\s*(.+)$/s) || [o, o, ''];
+      const b = el('button.option', { onclick: () => {
+        if (!a.many) { give({ yes: true, picked: [i] }); return; }
+        if (!picked.delete(i)) picked.add(i);
+        b.setAttribute('aria-pressed', String(picked.has(i)));
+      } }, el('i', {}, String(i + 1)), el('span', {}, el('b', {}, name), more && el('small', {}, more)));
+      if (a.many) b.setAttribute('aria-pressed', 'false');
+      return b;
+    }), el('div.row', {}, own, btn('跳过', () => give({ yes: false })), btn('回答', send, '.primary')));
+  }
+  const [, above, change] = detail.match(/^([^]*?)\n?(--- .*\n\+\+\+ [^]*)$/) || [0, detail, ''];
+  c.el = el('section.ask', {}, el('div.top', {}, c.from, c.hears), el('b', {}, a.question), above && !a.question.includes(above) && el('pre', {}, above),
+    change && diffLines(change), ...kids, c.heard, a.seconds > 0 && c.bar);
+  return c;
 }
 let askTimer = 0;
-const ANSWERS = { rewind_files: ['不改', '改回去'], stop_jobs: ['不停', '停掉'], shutdown: ['不关', '关掉'], switch_to: ['不接', '接过去'] };
-function drawAsk() {
-  const box2 = $('ask'), a = S.ask;
-  clearInterval(askTimer);
-  if (!a) {
-    const here = box2.contains(document.activeElement);  // it goes away with the button or the field: type on in the box
-    box2.hidden = true;
-    box2.replaceChildren();
-    if (here) box.focus();
-    return;
+function drawAsks() {
+  const box2 = $('asks'), typing = box2.contains(document.activeElement) && document.activeElement;
+  const list = [...S.asks].sort((a, b) => isHere(b) - isHere(a)); // the ones of the conversation in front first
+  for (const id of askCards.keys()) if (!list.some((a) => a.id === id)) askCards.delete(id);
+  const cards = list.map((a) => {
+    if (!askCards.has(a.id)) askCards.set(a.id, askCard(a));
+    const c = askCards.get(a.id), chat = !isHere(a) && S.chats.find((x) => x.line === a.line);
+    c.from.hidden = isHere(a);
+    c.from.textContent = chat ? chat.title : '别的对话';
+    c.hears.hidden = S.voice.hears !== a.id;
+    c.el.firstElementChild.hidden = c.from.hidden && c.hears.hidden;
+    return c.el;
+  });
+  if (cards.length !== box2.children.length || cards.some((e, i) => box2.children[i] !== e)) {
+    box2.replaceChildren(...cards);
+    if (typing) (typing.isConnected ? typing : box).focus(); // it went away with its card: type on in the box
   }
-  box2.hidden = false;
-  const chat = a.line && a.line !== S.active && S.chats.find((c) => c.line === a.line);
-  const answer = (yes, text) => act('answer', { id: a.id, yes, text });
-  const bar = el('i.bar');
-  const field = a.kind === 'question' && el('input.field', { placeholder: '回答', 'aria-label': '回答', onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) answer(true, field.value); } });
-  const words = field ? ['不回答', '回答'] : ANSWERS[a.action] || ['不允许', '允许'], detail = (a.detail || '').trim();
-  const no = el('button.btn', { onclick: () => answer(false) }, words[0]);
-  const yes = el('button.btn.primary', { onclick: () => answer(true, field ? field.value : '') }, words[1]);
-  box2.replaceChildren(chat ? el('small', {}, chat.title) : '', el('b', {}, a.question), detail && !a.question.includes(detail) ? el('pre', {}, detail) : '',
-    el('div.row', {}, field || el('span.grow'), no, yes), bar);
-  const tick = () => { bar.style.width = Math.max(0, Math.min(100, (a.until - Date.now() / 1000) / a.seconds * 100)) + '%'; };
+  box2.hidden = !list.length;
+  const limited = list.filter((a) => a.seconds > 0), a = frontAsk();
+  box2.classList.toggle('limited', limited.length > 0);
+  box.placeholder = !a ? '发消息' : a.kind === 'approve' ? '可以，还是不行？' : '回答';
+  clearInterval(askTimer);
+  const tick = () => limited.forEach((x) => { askCards.get(x.id).bar.style.width = Math.max(0, Math.min(100, (x.until - Date.now() / 1000) / x.seconds * 100)) + '%'; });
   tick();
-  askTimer = setInterval(tick, 500);
-  if (field && !box.value) field.focus();
+  if (limited.length) askTimer = setInterval(tick, 500);
 }
 function drawJobs() {
   const j = $('jobs');
@@ -901,7 +956,7 @@ async function serverQuestion(d) {
 }
 
 // ---------- settings ----------
-const PAGES = { access: 'AI 服务商', look: '外观', listen: '麦克风和断句', aloud: '朗读', wake: '唤醒和值守', persona: '人设', permissions: '权限', search: '搜索', usage: '用量', about: '更新和文件' };
+const PAGES = { access: 'AI 服务商', look: '外观和通知', listen: '麦克风和断句', aloud: '朗读', wake: '唤醒和值守', persona: '人设', permissions: '权限', search: '搜索', usage: '用量', about: '更新和文件' };
 let set = {}; // the last GET /api/settings
 async function openSettings(page) {
   S.page = page && PAGES[page] ? page : S.page || 'access';
@@ -925,7 +980,7 @@ async function drawPage(fresh) {
   const kids = await DRAW[page]();
   if (S.page !== page) return;
   const top = body.scrollTop;
-  body.replaceChildren(...kids);
+  body.replaceChildren(...kids.filter(Boolean));
   body.scrollTop = top;
 }
 let redrawPage = 0;
@@ -980,6 +1035,7 @@ const DRAW = {
   look: () => [
     row('颜色', seg(set.theme, [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']], (v) => { setTheme(v); change('theme', v); })),
     row('字号', stepper(set.font_size, 1, 8, 24, (v) => change('font_size', v))),
+    row('看不到窗口时弹通知', toggle(set.notify, 'notify', '看不到窗口时弹通知')),
   ],
   async listen() {
     const s = set.sound, off = s.loading ? '正在加载语音模型' : s.ready ? '' : `语音没有加载${s.problem ? '：' + s.problem : ''}`;
@@ -1019,6 +1075,7 @@ const DRAW = {
   },
   persona: () => [!set.personas.length ? row('人设', null, '还没有') : row('人设', pick(set.persona, set.personas.map((n) => ({ id: n, name: n })), (v) => change('persona', v), '人设'))],
   permissions: () => [row('通透模式', toggle(set.transparent, 'transparent', '通透模式'), '只问删除、修改或覆盖已有文件'),
+    ...set.allowed.map((a) => row(a.name, el('button.btn', { onclick: () => change('forget_allowed', a.what) }, '收回'), '这个对话里都允许')),
     ...set.permissions.map((p) => row(p.name, seg(p.value, [['ask', '询问'], ['allow', '允许'], ['deny', '禁止']], (v) => change('permission', { id: p.id, value: v }))))],
   search: () => [row('搜索引擎', pick(set.search, set.searches, (v) => change('search', v), '搜索引擎')),
     keyRow('博查', set.keys.search, (key) => change('search_key', key), () => change('search_key', ''))],
@@ -1031,7 +1088,7 @@ const DRAW = {
     const check = el('button.btn', { onclick: async () => { check.disabled = true; check.textContent = '检查中…'; const r = await api('action', { name: 'check_update' }); check.disabled = false; check.textContent = '检查更新'; said.textContent = r.message || '没有查到'; go.hidden = !r.newer; } }, '检查更新');
     return [row(said, [go, check]), set.backup && row('上一个版本', el('button.btn', { onclick: () => action('undo_update') }, '退回')),
       row('白板', el('button.btn', { onclick: () => action('board', { line: S.active }) }, '打开')), row('记录', el('button.btn', { onclick: () => action('records') }, '打开')),
-      row('配置文件', el('button.btn', { onclick: () => action('config') }, '打开')), row('voice-claude', el('button.btn', { onclick: () => action('quit') }, '退出'))].filter(Boolean);
+      row('配置文件', el('button.btn', { onclick: () => action('config') }, '打开')), row('voice-claude', el('button.btn', { onclick: () => action('quit') }, '退出'))];
   },
 };
 
@@ -1079,12 +1136,14 @@ function onEvent(name, d) {
       if (d.seq <= S.historySeq) break;
       S.chats = d.chats;
       drawChats();
+      drawAsks();
       if (d.active && d.active !== S.active && !S.opening) { S.active = d.active; reloadHistory(); }
       drawTop();
       break;
     case 'providers': S.providers = d; drawTop(); drawHello(); if (S.page === 'access') pageAccess(); break;
-    case 'ask': S.ask = d; S.answering = ''; drawAsk(); break;
-    case 'ask_over': $('saved').textContent = ''; if (S.ask && S.ask.id === d.id) { S.ask = null; S.answering = ''; drawAsk(); } break;
+    case 'ask': S.asks = [...S.asks.filter((a) => a.id !== d.id), d]; drawAsks(); break;
+    case 'ask_heard': { const c = askCards.get(d.id); if (c) { c.heard.textContent = `没听清「${d.text}」`; c.heard.hidden = false; } break; }
+    case 'ask_over': $('saved').textContent = ''; S.asks = S.asks.filter((a) => a.id !== d.id); if (S.answering === d.id) S.answering = ''; drawAsks(); break;
     case 'dialog': serverQuestion(d); break;
     case 'dialog_over':
       if (question && question.id === d.id) question.end(null);
@@ -1116,12 +1175,12 @@ async function load() {
   const r = await api('state');
   if (r.ok === false) { gone(r.message || '连不上 voice-claude'); setTimeout(reloadAll, 1500); return; }
   gone('');
-  Object.assign(S, { ready: r.ready, problem: r.problem, chats: r.chats, providers: r.providers.providers ? r.providers : { providers: [] }, voice: r.voice, keys: r.keys, ask: r.ask,
+  Object.assign(S, { ready: r.ready, problem: r.problem, chats: r.chats, providers: r.providers.providers ? r.providers : { providers: [] }, voice: r.voice, keys: r.keys, asks: r.asks,
     attachments: r.attachments, jobs: r.jobs, active: r.active || '', loaded: true });
   setTheme(r.theme);
   setSize(r.font_size);
   showHistory(r.history);
-  drawVoice(); drawAsk(); drawFiles(); drawJobs();
+  drawVoice(); drawFiles(); drawJobs();
   r.dialogs.forEach(serverQuestion);
   const late = early;
   early = [];
@@ -1131,7 +1190,7 @@ let events = null, lost = 0;
 function connect() {
   events = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
   events.addEventListener('hello', () => { clearTimeout(lost); lost = 0; reloadAll(); });
-  for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'draft', 'font', 'theme', 'saved', 'show_page',
+  for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_heard', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'draft', 'font', 'theme', 'saved', 'show_page',
     'usage_changed', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
   events.onerror = () => { if (!lost) lost = setTimeout(() => gone('连不上 voice-claude'), 2500); };
 }

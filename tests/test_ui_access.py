@@ -497,7 +497,7 @@ class ContractTests(TkPage):
         self.sb = switchboard.Switchboard(cfg, jobs=self.jobs, emit=lambda k, d: None, forward=lambda p, d: {"ok": True},
                                           session_factory=FakeSession, scan_projects=lambda: list(projects),
                                           detect_access=lambda cmd: access.AccessStatus(True, "subscription", "登录接入。", account="me@x.y pro"),
-                                          now=lambda: 1000.0, ask_timeout=0.3)
+                                          now=lambda: 1000.0, ask_timeout=0.3, patience=0.3)
         self.sb.detect_provider = detect_provider
         self.sb.start()
 

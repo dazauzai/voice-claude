@@ -208,6 +208,7 @@ class ClaudeSession:
         # definitions and costs an extra model round trip (2-3 s) before the first tool use of a turn; loading them
         # upfront is faster (official docs: under ~10-20 tools, load everything). The user's own setting wins.
         env.setdefault("ENABLE_TOOL_SEARCH", "false")
+        env.setdefault("CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT", "0")  # our tools may be waiting for the user (default: 30 min)
         env["CLAUDE_CODE_ENABLE_SDK_FILE_CHECKPOINTING"] = "true"  # so a rewind can put edited files back
         # Access method / provider: key, endpoint and model slots go in through the environment; a subscription
         # must not be shadowed by a stray key.
@@ -242,8 +243,8 @@ class ClaudeSession:
 
     # ---------- the gate for Claude Code's own outward tools ----------
 
-    HOOK_TIMEOUT = 600  # seconds Claude Code waits for a hook answer: well above the spoken question's own timeout
-    GATE_DEADLINE = HOOK_TIMEOUT - 30  # we answer "no" by then ourselves (questions queue one at a time)
+    HOOK_TIMEOUT = 86_400  # seconds Claude Code waits for a hook's answer: the question waits for the user
+    GATE_DEADLINE = HOOK_TIMEOUT - 30  # we answer "no" by then ourselves
     INIT_TIMEOUT = 60.0
 
     def _initialize(self) -> None:
@@ -284,7 +285,7 @@ class ClaudeSession:
 
     def _answer_control(self, d: dict) -> None:
         """A control request from Claude Code. hook_callback for a gated tool: the spoken gate decides; anything
-        else is refused. Runs on its own thread (the question can take a minute)."""
+        else is refused. Runs on its own thread (the question waits for the user)."""
         rid = d.get("request_id")
         req = d.get("request") if isinstance(d.get("request"), dict) else {}
         if req.get("subtype") != "hook_callback":

@@ -205,6 +205,28 @@ class SessionStore:
                 self.data["session"] = rec
                 self._write()
 
+    # ---------- 都允许: what the user has said yes to for the rest of this conversation (allowed.py) ----------
+
+    def allowed(self) -> list[dict]:
+        got = self.data.get("allowed")
+        return [dict(a) for a in got if isinstance(a, dict) and a.get("kind") and a.get("what")] if isinstance(got, list) else []
+
+    def allow(self, what: dict) -> None:
+        with self.lock:
+            same = {"kind": what["kind"], "what": what["what"]}
+            self.data["allowed"] = [a for a in self.allowed() if {k: a[k] for k in same} != same] + [{**same, "name": what["name"], "at": time.time()}]
+            self._write()
+
+    def disallow(self, what: str = "") -> int:
+        """Take one of them back, or all of them; how many there were."""
+        with self.lock:
+            had = self.allowed()
+            left = [a for a in had if what and a["what"] != what]
+            if len(left) < len(had):
+                self.data["allowed"] = left
+                self._write()
+            return len(had) - len(left)
+
     def save(self, soon: bool = False) -> None:
         """soon: may wait for the next save (the next tool call, the end of the turn)."""
         with self.lock:
@@ -298,9 +320,9 @@ class SessionStore:
         return self.turns[-1] if self.turns else None
 
     def record_tool_call(self, turn_id: str, *, tool_id: str = "", name: str, arguments: Any, output: str = "", ok: bool = True,
-                         duration_ms: int = 0, at: int = 0) -> dict[str, Any] | None:
-        """A tool call, or (same tool_id) its result. None when the turn is gone (rewound meanwhile). at: how much of the
-        answer had been written when it was called, so the page can show it in its place."""
+                         duration_ms: int = 0, at: int = 0, running: bool = False) -> dict[str, Any] | None:
+        """A tool call (running=True), or (same tool_id) its result. None when the turn is gone (rewound meanwhile). at: how
+        much of the answer had been written when it was called, so the page can show it in its place."""
         with self.lock:
             turn = self.get_turn(turn_id)
             if turn is None:
@@ -311,7 +333,9 @@ class SessionStore:
                 rec = {"id": tool_id or "c" + uuid.uuid4().hex[:8], "name": name, "input": _tidy(arguments), "duration_ms": 0, "at": int(at),
                        "timestamp": time.time()}
                 turn["tools"].append(rec)
-            rec.update(output=out, ok=bool(ok), duration_ms=int(duration_ms) or rec["duration_ms"])
+            rec.update(output=out, ok=bool(ok), duration_ms=int(duration_ms) or rec["duration_ms"], running=running)
+            if not running:
+                del rec["running"]
             self.save(soon=True)
             return rec
 

@@ -11,8 +11,7 @@ from mcp.server.mcpserver import MCPServer
 
 PORT = os.environ.get("VOICECLAUDE_PORT", "")
 LINE = os.environ.get("VOICECLAUDE_LINE", "")
-# how long a tool waits for the service: an update is asked out loud first (up to a minute), then downloads and copies
-TIMEOUTS = {"update": 330, "self_dev_verify": 330, "self_dev_apply": 180}
+WAIT = 86_400  # seconds a tool waits for the service: many of them ask the user first, who may be away
 server = MCPServer("voiceclaude", instructions="语音助手 voice-claude 自身的设置（字号、麦克风、扬声器、模型、权限）和后台任务。")
 
 
@@ -24,7 +23,7 @@ def call(endpoint: str, /, **data) -> str:
     req = urllib.request.Request(f"http://127.0.0.1:{PORT}/{endpoint}", data=json.dumps({**data, "line": LINE}).encode("utf-8"),
                                  headers={"Content-Type": "application/json"}, method="POST")
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUTS.get(endpoint, 120)) as r:
+        with urllib.request.urlopen(req, timeout=WAIT) as r:
             return json.load(r).get("message", "好了。")
     except urllib.error.HTTPError as e:
         try:
@@ -116,6 +115,20 @@ def open_board() -> str:
 if LINE not in ("manager", "scratch"):  # only project lines keep records and have a whiteboard
     for _tool in (record, board_show, board_look, board_clear, open_board):
         server.tool()(_tool)
+
+
+@server.tool()
+def ask_user(question: str, options: list[str] = [], many: bool = False) -> str:
+    """问用户一个问题，停在这里等他回答（他不在电脑前就一直等）。只问答案会改变你接下来做什么、你自己又定不了的事；能自己定的就定，说一句怎么定的。
+    options：2 到 4 个选项（最多 8 个），你推荐的放第一个，写成"名字：一句说明"，念的时候只念名字；不给就由他自己说。many=True 可以选几个。
+    他也可以不选，说一句别的。一次问一件事。要他同意才能做的步骤不用这个：直接做，程序会问。"""
+    return call("ask_user", question=question, options=options, many=many)
+
+
+@server.tool()
+def forget_allowed() -> str:
+    """收回用户在这个对话里点过的「都允许」：这些步骤以后又每次问他。他说"以后还是问我""别自动允许了"时调用，不用确认。"""
+    return call("forget_allowed")
 
 
 @server.tool()
@@ -252,6 +265,12 @@ def set_wake_word(keyword: str) -> str:
     """换唤醒词（存进设置，守卫在听就重启它）。keyword 必须是英文词组，比如 "hi chat"：模型认中英文，但英文唤醒才稳，
     中文词常常叫不醒。用户要中文唤醒词时，告诉他这一点，请他选一个英文的。不用确认。"""
     return call("set_wake_word", keyword=keyword)
+
+
+@server.tool()
+def set_notify(on: bool) -> str:
+    """打开或关掉 Windows 通知：用户在看别的窗口时，有问题等他回答、久一点的活做完了、后台任务结束了，弹一条。用户说"打开通知""别弹通知了"时调用，不用确认。"""
+    return call("set_notify", on=bool(on))
 
 
 @server.tool()

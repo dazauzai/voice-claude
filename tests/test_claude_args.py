@@ -64,6 +64,7 @@ class ArgsTests(unittest.TestCase):
         with mock.patch.dict("os.environ", {}, clear=False):
             os_env = s.build_env()
         self.assertEqual(os_env["ENABLE_TOOL_SEARCH"], "false")
+        self.assertEqual(os_env["CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT"], "0")  # a tool of ours may wait for you all day
         self.assertEqual(os_env["X"], "1")
         self.assertNotIn("VOICECLAUDE_PORT", os_env)  # the port is for our MCP servers (mcp-config.json), not the model's shell
         self.assertNotIn("VOICECLAUDE_LINE", os_env)

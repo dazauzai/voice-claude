@@ -324,14 +324,18 @@ class FallbackTests(unittest.TestCase):
     def test_short_sentences_go_as_one_request(self):
         self.speaker.online = types.SimpleNamespace(name="MiniMax", synth=lambda text, speed: np.zeros(3, np.float32))
         for s in ("二。", "三。", "四" * 120, "五。"):
-            self.speaker.q.put((0, s))
+            self.speaker.q.put((0, s, None))
         self.speaker.pending = 5
         self.assertEqual(self.speaker._batch(0, "一。"), ("一。二。三。", 3))
-        self.assertEqual(self.speaker._next(), (0, "四" * 120), "the one that did not fit comes next, in order")
+        self.assertEqual(self.speaker._next(), (0, "四" * 120, None), "the one that did not fit comes next, in order")
         self.assertEqual(self.speaker._batch(0, "四" * 120), ("四" * 120, 1), "the long one goes alone")
-        self.assertEqual(self.speaker._next(), (0, "五。"))
+        self.assertEqual(self.speaker._next(), (0, "五。", None))
+        answered = lambda: False  # noqa: E731
+        self.speaker.q.put((0, "要删掉它吗？", answered))
+        self.assertEqual(self.speaker._batch(0, "六。"), ("六。", 1), "what can be taken back is read on its own")
+        self.assertEqual(self.speaker._next(), (0, "要删掉它吗？", answered))
         self.speaker.online = None
-        self.speaker.q.put((0, "七。"))
+        self.speaker.q.put((0, "七。", None))
         self.assertEqual(self.speaker._batch(0, "六。"), ("六。", 1), "Kokoro: one at a time")
 
     def test_an_engines_own_note_is_said_once(self):

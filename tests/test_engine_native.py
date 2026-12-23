@@ -167,6 +167,21 @@ class FileTests(Case):
         self.assertEqual(len(self.asked), 1)
         self.assertFalse((self.tmp.parent / "x.txt").exists())
 
+    def test_a_file_somebody_wrote_while_the_question_was_up_is_left_alone(self):
+        f, there = self.tmp / "a.txt", self.tmp.parent / "x.txt"
+        f.write_text("old", "utf-8")
+        for p, path in ((f, "a.txt"), (there, str(there))):
+            def gate(*a, p=p):
+                p.write_text("别人写的", "utf-8")
+                return True, ""
+            self.s._gate = gate
+            with mock.patch.object(en.native_files, "outside", return_value=True):
+                self.turn("写", tools(call("write_file", path=path, content="我写的")), says("没有写"))
+            self.assertFalse(self.result()["ok"])
+            self.assertIn("问用户的这段时间里", self.result()["output"])
+            self.assertEqual(p.read_text("utf-8"), "别人写的")
+        self.assertEqual(self.of("diff"), [])
+
     def test_an_edit_that_does_not_fit_asks_nothing(self):
         (self.tmp / "a.txt").write_text("a a", "utf-8")
         self.turn("改", tools(call("edit_file", path="a.txt", old_text="a", new_text="b")), says("不行"))

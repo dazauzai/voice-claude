@@ -76,5 +76,23 @@ console.log(JSON.stringify([n, slow]));""" % json.dumps(units)
         self.assertEqual(sorted(listens - sent - workbench.LINE_EVENTS), [])
 
 
+@unittest.skipUnless(NODE, "no Node here")
+class StepTests(unittest.TestCase):
+    """What the line of a tool says at its end."""
+
+    def test_how_long_it_took_and_what_you_answered(self):
+        start = SCRIPT.index("function took(ms)")
+        code = SCRIPT[start:SCRIPT.index("const inputText", start)]
+        times = [0, 999, 1000, 12345, 59400, 59600, 119600, 3599400, 3600000, 3 * 3600000 + 59.6 * 60000]
+        told = ["用户选了：「照片做底：好看，要你挑一张」。", "用户选了：「本周做完的」、「风险」。用户说：「风险放最后」", "用户说：「给张三，10:30 前。\n要正式一点」",
+                "用户选了：「先改名。再删」。", "用户没有回答这个问题。按你自己的判断做下去，说一句你是怎么定的；不要再问同一件事。", ""]
+        r = subprocess.run([NODE, "-"], input=f"{code}\nconsole.log(JSON.stringify([{json.dumps(times)}.map(took), {json.dumps(told)}.map(answerOf)]));",
+                           capture_output=True, text=True, encoding="utf-8", timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr[-2000:])
+        got_times, got_told = json.loads(r.stdout)
+        self.assertEqual(got_times, ["", "", "1.0 秒", "12.3 秒", "59.4 秒", "1 分 0 秒", "2 分 0 秒", "59 分 59 秒", "1 小时 0 分", "4 小时 0 分"])
+        self.assertEqual(got_told, ["照片做底", "本周做完的、风险、风险放最后", "给张三，10:30 前。\n要正式一点", "先改名。再删", "没有回答", "没有回答"])
+
+
 if __name__ == "__main__":
     unittest.main()

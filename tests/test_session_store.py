@@ -175,8 +175,10 @@ class ConversationTests(StoreCase):
 
     def test_it_is_all_there_after_a_restart(self):
         t = self.store.begin_turn("你好\n第二行", provider="deepseek", turn_id="t-abc")
-        self.store.record_tool_call(t["id"], tool_id="c1", name="read_file", arguments={"path": "a"})
+        rec = self.store.record_tool_call(t["id"], tool_id="c1", name="read_file", arguments={"path": "a"}, running=True)
+        self.assertTrue(rec["running"])  # the page shows it as such when it is loaded anew
         self.store.record_tool_call(t["id"], tool_id="c1", name="read_file", arguments={"path": "a"}, output="内容", duration_ms=5)
+        self.assertNotIn("running", rec)
         self.store.finish_turn(t["id"], "好")
         s = self.again()
         self.assertEqual(s.meta()["title"], "你好")

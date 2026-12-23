@@ -581,13 +581,14 @@ def _is_manager(line: dict) -> bool:
 
 # ---------- the docked request card ----------
 class DockedCard(tk.Frame):
-    """The request / question that is waiting for you: between the transcript card and the action bar."""
+    """The question that is waiting for you: between the transcript card and the action bar. buttons: (words, command,
+    style) from the left. seconds: how long it waits, 0 = until you answer."""
 
-    def __init__(self, parent, theme: Theme, kind: str, title: str, body: str, detail: str, footnote_var: tk.StringVar,
-                 total_seconds: int = 60):
+    def __init__(self, parent, theme: Theme, kind: str, title: str, body: str, detail: str,
+                 buttons: list[tuple[str, Callable[[], None], str]] = (), seconds: float = 0):
         self.theme = theme
         self.kind = kind
-        soft = kind == "question"
+        soft = kind != "approve"
         self.fill = COLORS["ask_soft_bg"] if soft else COLORS["ask_bg"]
         super().__init__(parent, bg=COLORS["ask_border"], bd=0)
         px = theme.px
@@ -617,10 +618,13 @@ class DockedCard(tk.Frame):
         if detail:
             self.text.insert("end", "\n" + detail, "detail")
         self.text.configure(state="disabled")
-        self.foot = tk.Label(col, textvariable=footnote_var, font=theme.font("ctrl_bold"), fg=COLORS["state_ask"], bg=self.fill,
-                             anchor="w", justify="left")
-        self.foot.pack(fill="x", padx=px(12), pady=(px(6), px(10)))
-        self.total = total_seconds
+        self.foot = tk.Label(col, text="", font=theme.font("ctrl_bold"), fg=COLORS["state_ask"], bg=self.fill, anchor="w", justify="left")
+        self.row = tk.Frame(col, bg=self.fill)
+        self.row.pack(fill="x", padx=px(12), pady=(px(8), px(10)))
+        self.buttons = [flat_button(self.row, theme, words, command, kind=style, padx=8 if len(words) < 3 else 12) for words, command, style in buttons]
+        for i, b in enumerate(self.buttons):
+            place_button(b, theme, side="left", padx=(px(6) if i else 0, 0))
+        self.total = seconds
         self.started = time.monotonic()
         self.heard = ""
         self.max_px = 10 ** 6
@@ -628,7 +632,20 @@ class DockedCard(tk.Frame):
         self.bind("<Configure>", self._fit)
         self.text.bind("<Configure>", self._fit_text)
 
+    def set_foot(self, text: str) -> None:
+        """How your keys and your voice answer it, while it has them."""
+        if text == self.foot.cget("text"):
+            return
+        self.foot.configure(text=text)
+        if text:
+            self.foot.pack(fill="x", padx=self.theme.px(12), pady=(self.theme.px(6), 0), before=self.row)
+        else:
+            self.foot.pack_forget()
+        self.fit_height(self.max_px)
+
     def set_remaining(self, seconds: float) -> None:
+        if not self.total:
+            return
         s = max(0, int(math.ceil(seconds)))
         self.count.configure(text=f"{s} 秒后算不行", fg=COLORS["state_error"] if s <= 5 else COLORS["state_ask"])
         w = self.drain.winfo_width()
@@ -644,7 +661,7 @@ class DockedCard(tk.Frame):
         except (TypeError, tk.TclError):
             need_px = 2 * line_h
         lines = max(1, math.ceil(need_px / line_h))
-        chrome = self.theme.px(3 + 8 + 2 + 6 + 10) + self.count.winfo_reqheight() + self.foot.winfo_reqheight()
+        chrome = self.theme.px(3 + 8 + 2 + 6 + 8 + 10) + self.count.winfo_reqheight() + self.foot.winfo_reqheight() + self.row.winfo_reqheight()
         room = max(1, (max_px - chrome) // line_h)
         self.text.configure(height=max(1, min(lines, room)))
 

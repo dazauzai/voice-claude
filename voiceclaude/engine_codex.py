@@ -35,6 +35,7 @@ log = logging.getLogger(__name__)
 OUR_SERVERS = ("voiceclaude", "desktop", "manager")
 DISABLED_FEATURES = ("computer_use", "browser_use", "apps")
 HANDSHAKE_TIMEOUT = 60.0
+TOOL_TIMEOUT = 86_400  # seconds Codex waits for one of our tools, which may be waiting for the user (its own default: 60)
 READY_TIMEOUT = 90.0  # send() waits this long for the thread to exist (MCP servers start inside thread/start)
 TURN_STATUS = {"completed": "ok", "interrupted": "interrupted", "failed": "error"}
 
@@ -167,7 +168,8 @@ class CodexSession:
             env = {**spec.get("env", {}), "VOICECLAUDE_PORT": str(self.port), "VOICECLAUDE_LINE": self.line_id}
             args += ["-c", f"mcp_servers.{name}.command={json.dumps(Path(spec['command']).as_posix())}",
                      "-c", f"mcp_servers.{name}.args={json.dumps([Path(a).as_posix() if os.sep in a else a for a in spec.get('args', [])])}",
-                     "-c", f"mcp_servers.{name}.env={{{', '.join(f'{k} = {json.dumps(str(v))}' for k, v in env.items())}}}"]
+                     "-c", f"mcp_servers.{name}.env={{{', '.join(f'{k} = {json.dumps(str(v))}' for k, v in env.items())}}}",
+                     "-c", f"mcp_servers.{name}.tool_timeout_sec={TOOL_TIMEOUT}"]
         return args
 
     def build_env(self) -> dict[str, str]:

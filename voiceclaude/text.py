@@ -191,8 +191,63 @@ _TYPED_NO = {"不行", "不可以", "拒绝", "不同意", "不允许", "no"}
 
 
 def typed_answer(text: str) -> bool | None:
+    """True, False ("不行", or "不行，改成发给张三"), None = not an answer."""
     t = _PUNCT.sub("", text).lower().strip(_ZH_FILLER)
-    return True if t in _TYPED_YES else False if t in _TYPED_NO else None
+    if t in _TYPED_YES or always(text):
+        return True
+    first = next((c for c in _CLAUSE.split(text.lower()) if c), "")
+    return False if t in _TYPED_NO or first in _TYPED_NO else None
+
+
+# 以后都允许, said or typed to a card: a yes that also covers the next steps of the kind the card names (allowed.py)
+_ALWAYS = re.compile(r"(?:都(?:允许|同意|批准)|(?:以后|后面|今后|接下来|这类|这种|这样|这些)(?:的|就)?(?:都|全都|全部)(?:可以|行|好|不用问)|"
+                     r"(?:以后|后面|今后|接下来|这类|这种|这样|这些)(?:的|就|都)*(?:不用|不要|别|不必)(?:再)?(?:问|确认)(?:我)?)(?:了|吧)?$")
+
+
+def always(text: str) -> bool:
+    """可以，以后都不用问 / 这类都允许: every other word of it must be a yes."""
+    clauses = [c for c in _CLAUSE.split(text.lower()) if c]
+    said = [c for c in clauses if _ALWAYS.search(c) and not re.match(r"[不别没]", c)]
+    return bool(said) and "?" not in text and "？" not in text and all(c in said or _yes_words(c) is not None for c in clauses)
+
+
+_ONLY_NO = re.compile("|".join(sorted({*_ZH_NO, "不行", "不可以", "不要", "不用", "不同意", "不允许", "不能", "先别", "别做", "先不要", "停下", "等一下", "等下",
+                                       "不对", "谢谢", *_ZH_YES}, key=len, reverse=True)) + rf"|\b(?:{'|'.join(_EN_NO)})\b|[{_ZH_FILLER}先]")
+
+
+def beyond_no(text: str) -> str:
+    """What a refusal says besides no ("不行，改成发给张三"): all of it, for whoever asked. "" when it is only a no."""
+    return text.strip() if len(_ONLY_NO.sub("", _CLAUSE.sub(" ", text.lower())).replace(" ", "")) > 1 else ""
+
+
+_DIGITS = {"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+_NUMBER = r"\d{1,2}|[一二两三四五六七八九]"
+_PICKS = re.compile(rf"^(?:我|就|要|选择|选|用|那|还是|嗯|呃|吧|第|个|号|项|种|条|方案|选项|和|跟|与|加|的|了|可以|好|行|{_NUMBER})+$")
+
+
+def choice(text: str, options: list[str], many: bool = False) -> list[int]:
+    """Which of the options (counted from 0) an answer means: 第二个, 选 2, 一和三, 前两个, 都要, 最后一个, or an option in its own
+    words. [] = none of them for sure: it is an answer in words of its own."""
+    t = _PUNCT.sub("", re.sub(r"(?<=\d)[\s,，、.]+(?=\d)", "和", text)).lower()
+    names = [_PUNCT.sub("", re.split(r"[：:（(]", o, maxsplit=1)[0]).lower() or _PUNCT.sub("", o).lower() for o in options]
+    whole = [i for i, n in enumerate(names) if n == t.strip(_ZH_FILLER) or n == t]
+    if whole:
+        return whole[:1]
+    if many and re.fullmatch(r"(?:我)?(?:都|全|全都|全部)(?:都)?(?:要|选|选上|可以|行)?(?:了|吧)?", t):
+        return list(range(len(options)))
+    if re.fullmatch(r"(?:我)?(?:就|要|选|用)*最后(?:一|那)?(?:个|项|种|条)?(?:吧)?", t):
+        return [len(options) - 1]
+    first = re.fullmatch(rf"(?:我)?(?:就|要|选|用)*前({_NUMBER})(?:个|项|种|条)(?:吧)?", t)
+    if first and many:
+        n = _DIGITS.get(first.group(1)) or int(first.group(1))
+        return list(range(n)) if 0 < n <= len(options) else []
+    if _PICKS.match(t) and (re.search(_NUMBER, t)):
+        found = list(dict.fromkeys(_DIGITS.get(n) or int(n) for n in re.findall(_NUMBER, re.sub(r"[一两](?=个(?!人)|种|条|项)(?<!第[一两])", "", t) or t)))
+        return [n - 1 for n in found] if found and all(0 < n <= len(options) for n in found) and (many or len(found) == 1) else []
+    said = [i for i, n in enumerate(names) if len(n) > 1 and n in t]
+    said = [i for i in said if not any(i != j and names[i] in names[j] for j in said)]  # 红 within 深红
+    short = len(t) <= 2 * max((len(names[i]) for i in said), default=0) + 6 * max(1, len(said))
+    return said if said and short and (many or len(said) == 1) and not re.search(r"[不别]", t) else []
 
 
 # Fixed phrases the front end acts on itself (no Claude call): spoken text -> key.
@@ -210,6 +265,12 @@ _FIXED = [
     ("read_aloud_off", ("关掉朗读", "关闭朗读", "关朗读", "把朗读关掉", "把朗读关了", "朗读关掉", "不要朗读", "不用朗读", "别朗读了", "不用念出来",
                         "不要念出来")),
     ("read_aloud_on", ("打开朗读", "开启朗读", "开朗读", "把朗读打开", "朗读打开", "恢复朗读")),
+    ("notify_off", ("关掉通知", "关闭通知", "关通知", "把通知关掉", "把通知关了", "通知关掉", "别弹通知", "别弹通知了", "不要弹通知", "不要弹通知了")),
+    ("notify_on", ("打开通知", "开启通知", "开通知", "把通知打开", "通知打开", "恢复通知")),
+    ("ask_again", ("再问一遍", "再问一次", "再问我一遍", "刚才问什么", "刚才问我什么", "刚才问了什么", "什么在等我", "什么在等我回答", "有什么要我回答",
+                   "有什么要我回答的", "有没有要我回答的")),
+    ("forget_allowed", ("以后还是问我", "以后还是要问我", "以后都问我", "以后都要问我", "以后每次都问我", "以后先问我", "还是每次都问我", "每次都问我",
+                        "取消都允许", "收回都允许", "关掉都允许", "别自动允许了", "不要自动允许了", "别自动同意了", "不要自动同意了")),
     ("rewind_last", ("撤回上一句", "撤回上一句话", "撤回一句", "退回上一句", "回到上一句")),
     ("usage_status", ("用量怎么样", "用量怎么样了", "用量", "查一下用量", "看一下用量", "token用了多少", "用了多少token",
                       "还剩多少额度", "额度还剩多少", "额度怎么样", "额度怎么样了", "还剩多少token")),
@@ -263,7 +324,7 @@ _LEAD_FILLER = "嗯呃啊哦额吧呀啦嘛请那哎唉诶欸噢唔"  # not 了 
 # effect is to stop or take back something; before any other phrase they could mean "not yet".
 _STOP_WORDS = ("等等", "等一下", "等下", "等会儿", "等会", "等", "停", "停下", "停一下", "不行", "不行了", "不是", "不用了", "不要",
                "不", "别")
-_STOPPING = {"transparent_off", "cancel_queue", "rewind_last"}
+_STOPPING = {"transparent_off", "cancel_queue", "rewind_last", "forget_allowed"}
 
 
 def _is_stop(clause: str) -> bool:

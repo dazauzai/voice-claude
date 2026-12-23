@@ -24,18 +24,18 @@ from .app_quit import APPROVING, BUSY, LISTENING, RECORDING, STANDBY_QUIT_WORDS,
 from .app_requests import RequestsMixin
 from .settings_ops import SettingsOps
 from .ui_theme import classify_status, key_name, status_display
+from .voice_asks import Ask, Given
 from .voice_loop import NEW_CHAT, Sending, Silence, VoiceLoop, outgoing
 from .workbench_server import EventBus, make_http_server
 
 log = logging.getLogger("voiceclaude.workbench")
 
-ICON = config.ROOT / "voiceclaude" / "assets" / "voice-claude.ico"
 MANAGER = "manager"  # its line id
 LINE_EVENTS = {"text", "writing", "tool", "tool_result", "diff", "done"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
 HALF_SAID = "（没说完）"
 # what the voice side also writes as notes for the classic window; the page shows each of these in its own way
-SHOWN_OTHERWISE = ("· ", "——", "附件：", "（申请）", "（问你）", "（你说：", "（按键：", "（点了：", "（输入：", "出错：", "（撤销了排队")
+SHOWN_OTHERWISE = ("· ", "——", "附件：", "出错：", "（撤销了排队")
 
 
 class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, AttachmentsMixin):
@@ -46,7 +46,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                  client_factory=None, enable_voice: bool = True):
         super().__init__(cfg, woken=woken, from_standby=from_standby)
         if client_factory is not None:
-            self.client = client_factory(self._on_daemon)
+            self.client = client_factory(self._on_event)
         self.client.markdown = not cfg.read_aloud
         self.speaker = self.player = self.mic = self.endpointer = self.answer_endpointer = Silence(cfg)
         self.enable_voice = enable_voice and not testing.under_test_runner()
@@ -55,7 +55,6 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self.bus = EventBus()
         self.window: Any = None  # the pywebview window
         self.problem = ""  # why the service could not be reached
-        self.card: dict | None = None  # the request being asked (the shared quit rules look at it too)
         self.parked: dict[str, list[str]] = {}  # queued in a conversation you left: sent there when its turn ends
         self.outbox: dict[str, list[dict]] = {}  # per conversation: messages on their way, and those that did not go out
         self.dialogs: dict[str, dict] = {}
@@ -149,6 +148,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             return
         self._closing = True
         self.bus.publish("closing")
+        self.notifier.close()
         self._close_sound()
         self.client.close()
         try:
@@ -194,6 +194,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     def _tick(self, now: float) -> None:
         self._tick_wake(now)
+        self._tick_asks(now)
+        self._tick_notify()
         self._end_stuck_turn()
         if self.from_standby and self._maybe_back_to_standby(now):
             return
@@ -250,15 +252,24 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             text = text[1:-1]
         self.bus.publish("note", {"line": self.client.active, "text": text})
 
-    def _asked(self, question: str, detail: str, kind: str) -> None:
-        self.card = {"id": uuid.uuid4().hex[:8], "question": question, "detail": detail, "kind": kind, "action": str(self._asking.get("action") or ""),
-                     "line": str(self._asking.get("line") or ""), "seconds": self.ASK_SECONDS, "until": time.time() + self.ASK_SECONDS}
-        self.bus.publish("ask", self.card)
+    @staticmethod
+    def _card(a: Ask) -> dict:
+        return {"id": a.id, "line": a.line, "action": a.action, "kind": a.kind, "question": a.question, "detail": a.detail, "always": a.always,
+                "options": a.options, "many": a.many, "seconds": a.seconds, "until": a.expires}
 
-    def _ask_over(self, answer: bool | None, text: str) -> None:
-        card, self.card = self.card, None
-        if card is not None:
-            self.bus.publish("ask_over", {"id": card["id"], "answer": answer, "text": text})
+    def cards(self) -> list[dict]:
+        """Every question that waits, oldest first."""
+        with self.lock:
+            return [self._card(a) for a in self.asks.values()]
+
+    def _asked(self, a: Ask) -> None:
+        self.bus.publish("ask", self._card(a))
+
+    def _ask_heard(self, a: Ask, text: str) -> None:
+        self.bus.publish("ask_heard", {"id": a.id, "text": text})
+
+    def _ask_over(self, a: Ask, given: Given | None) -> None:
+        self.bus.publish("ask_over", {"id": a.id, "answer": given.yes if given else None})
 
     def _show_transparent(self, on: bool) -> None:
         self.transparent = on
@@ -317,11 +328,13 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         with self.lock:
             state, busy = self.state, self.turn_open
             queued = [self._waits_as(q) for q in self.queued] + [HALF_SAID + t for t in self.held]
+            a = self.approval
+            hears = a.id if a is not None and self.voice_ready and not self.muted and (a.listening or self.conversation) else ""
         raw = self._status_raw
         key, text = classify_status(raw), raw
         if state == BUSY and self.conversation and self.player.ducked:
             key, text = ("you_stopped", "停了，在听你说") if self.cut else ("you_talking", "你在说…")
-        return {"text": status_display(text, self.muted), "key": key, "state": state, "busy": busy, "queue": queued,
+        return {"text": status_display(text, self.muted), "key": key, "state": state, "busy": busy, "queue": queued, "hears": hears,
                 "conversation": self.conversation, "muted": self.muted, "read_aloud": self.cfg.read_aloud,
                 "transparent": self.transparent, "ready": self.voice_ready, "loading": self.voice_loading,
                 "problem": self.voice_problem, "gone": self.daemon_gone}
@@ -441,9 +454,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                     self.reply = ""
                     self.turn_open, self._turn_id = True, turn
                     self._taken = line
-                    if self.approval is not None:
-                        self.approval["prev"] = BUSY  # where it goes on once the request is answered
-                    elif self.state != RECORDING:
+                    if self.state not in (RECORDING, APPROVING):
                         self.state = BUSY
                         self._status("思考中…")
             else:
@@ -535,7 +546,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         return waiting
 
     def send(self, d: dict) -> dict:
-        """The text box. answering: the id of the request on screen when you began to type, if it was one."""
+        """The text box. answering: the question of this conversation that was on the page when you began to type."""
         text, line = str(d.get("text") or "").strip(), str(d.get("line") or "")
         if not text and not self.attachments:
             return {"ok": False, "message": ""}
@@ -553,17 +564,10 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             if self.state == RECORDING:
                 return {"ok": False, "message": "正在录音"}
             log.info("you (typed): %s", text)
-            if self.approval is not None:
-                if self.card is not None and str(d.get("answering") or "") == self.card["id"]:
-                    if self.approval["kind"] == "question":
-                        self._resolve_approval(True, text)
-                        return {"ok": True}
-                    answer = textmod.typed_answer(text)
-                    if answer is not None:
-                        self._resolve_approval(answer, via="typed", typed=text)
-                        return {"ok": True}
-                self.queued.append(self._with_files(text))  # a message, begun before the request came up: it goes after the answer
-                return {"ok": True}
+            asked = self.asks.get(str(d.get("answering") or ""))
+            if asked is not None and (asked.kind != "approve" or not self.attachments):
+                if self._type_answer(asked, self._with_files(text) if asked.kind != "approve" else text):
+                    return {"ok": True}
             out = self._route(text)
             self.endpointer.reset()  # a sound picked up while you typed must not hold back the turn's requests
         if out:
@@ -599,13 +603,17 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         return {"ok": True}
 
     def answer(self, d: dict) -> dict:
+        """The buttons and the field of a question's card. picked: options, counted from 0."""
+        yes, text = bool(d.get("yes")), str(d.get("text") or "").strip()
         with self.lock:
-            if self.approval is None or self.card is None or str(d.get("id") or "") != self.card["id"]:
+            a = self.asks.get(str(d.get("id") or ""))
+            if a is None:
                 return {"ok": False, "message": "这个申请已经过去了"}
-            text = str(d.get("text") or "").strip()
-            if self.approval["kind"] == "question" and d.get("yes") and not text:
-                return {"ok": False, "message": "写一句回答"}
-            self._resolve_approval(bool(d.get("yes")), text, via="button" if d.get("yes") else "")
+            picked = [i for i in d.get("picked") or [] if isinstance(i, int) and 0 <= i < len(a.options)]
+            if a.kind != "approve" and yes and not text and not picked:
+                return {"ok": False, "message": "选一个，或者写一句" if a.options else "写一句回答"}
+            self._idle_since = time.monotonic()
+            self._settle(a, yes, text, always=bool(d.get("always")), picked=picked, via="button", said=text)
         return {"ok": True}
 
     def rewind(self, d: dict) -> dict:
@@ -636,9 +644,14 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         return {"ok": False, "message": f"语音没有加载：{self.voice_problem or '重启后再试'}"}
 
     def tap(self, d: dict) -> dict:
+        """说话. A question that has the voice is read out again and listened to: its yes and no have buttons of their own."""
         no = self._need_voice()
         if no is None:
-            self._on_tap()
+            with self.lock:
+                if self.approval is not None and self.approval.kind == "approve":
+                    self._ask_again(self.approval)
+                else:
+                    self._on_tap()
         return no or {"ok": True}
 
     def talk(self, d: dict) -> dict:
@@ -651,8 +664,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         no = self._need_voice()
         if no is None:
             with self.lock:
-                if self.approval is None:  # the button is only a mute button here: a request has buttons of its own
-                    self._toggle_mute(via="button")
+                self._flip_mute()  # only a mute button here: a question has buttons of its own
         return no or {"ok": True}
 
     # ---------- conversations ----------
@@ -662,6 +674,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         if r.get("ok"):
             self._caught_up()
         return r
+
+    def _show_line(self, line: str) -> None:
+        threading.Thread(target=self._bring_front, args=(line,), daemon=True, name="wb-show").start()
 
     def _caught_up(self) -> None:
         """The events up to now are handled: a sentence sent next must not meet an older 'another line is in front'."""
@@ -699,7 +714,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         out: dict[str, Any] = {"ok": True, "ready": self.ready, "problem": self.problem, "version": __version__,
                                "theme": self.cfg.theme, "font_size": self.font_size, "voice": self.voice(),
                                "keys": {"talk": key_name(self.cfg.hotkey), "send": key_name(self.cfg.send_key) if self.cfg.send_key else ""},
-                               "ask": self.card, "dialogs": [w["shown"] for w in list(self.dialogs.values())],
+                               "asks": self.cards(), "dialogs": [w["shown"] for w in list(self.dialogs.values())],
                                "attachments": self._files(), "jobs": self._running_jobs(),
                                "active": "", "chats": [], "history": None, "providers": {"default": self.cfg.provider, "providers": []}}
         if self.ready and not self.daemon_gone:
@@ -840,7 +855,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         service = self.client.service_settings() if self.ready and not self.daemon_gone else {}
         keyword, _ = self.wake_settings()
         fish, (minimax, group), search = access.fish_key(), access.minimax_key(), access.search_api_key()
-        return {"ok": True, "version": __version__, "theme": self.cfg.theme, "font_size": self.font_size,
+        return {"ok": True, "version": __version__, "theme": self.cfg.theme, "font_size": self.font_size, "notify": self.cfg.notify,
                 "sound": {"ready": self.voice_ready, "loading": self.voice_loading, "problem": self.voice_problem,
                           "microphone": self._devices[0], "speaker": self._devices[1]},
                 "read_aloud": self.cfg.read_aloud, "engine": engine, "engines": [{"id": k, "name": n} for k, n in self.ENGINE_NAMES.items()],
@@ -854,6 +869,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 "permissions": [{"id": k, "name": label, "value": (service.get("permissions") or {}).get(k, "ask")}
                                 for k, label in config.PERMISSION_LABELS.items()],
                 "transparent": bool(service.get("transparent", self.transparent)),
+                "allowed": [{"what": a["what"], "name": a["name"]} for a in service.get("allowed") or []],
                 "wake": {"keyword": keyword, "problem": self._wake_problem(), "running": standby.standby_running(),
                          "autostart": standby.autostart_enabled(), "on_quit": self.cfg.standby_on_quit,
                          "quit_words": [{"id": k, "name": w} for k, w in STANDBY_QUIT_WORDS.items()]},
@@ -898,6 +914,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     def _change_read_aloud(self, value) -> str:
         return self._set_read_aloud(bool(value))
+
+    def _change_notify(self, value) -> str:
+        return self._set_notify(bool(value))
 
     def _change_engine(self, value) -> dict:
         return self._req_set_tts_engine({"engine": value})
@@ -946,6 +965,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def _change_permission(self, value) -> dict:
         v = value if isinstance(value, dict) else {}
         return self.client.set_permission(str(v.get("id") or ""), str(v.get("value") or ""))
+
+    def _change_forget_allowed(self, value) -> dict:
+        return self.client.forget_allowed(str(value or ""))
 
     def _change_transparent(self, value) -> dict:
         """Turning it on is asked like the spoken 打开通透模式."""
@@ -1078,7 +1100,7 @@ class WorkbenchApp:
         win.events.closing += lambda: ctrl.request_close()  # False keeps it open
         win.events.loaded += lambda: self._accept_drops(win)
         try:
-            webwindow.start(webview, win, gui="edgechromium", icon=str(ICON))
+            webwindow.start(webview, win, gui="edgechromium", icon=str(config.ICON))
         finally:
             ctrl.quit()
             srv.shutdown()

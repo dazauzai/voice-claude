@@ -154,7 +154,7 @@ class SettingsTests(SettingsWindow):
         opened.assert_called_once_with("p-2", "日常")
 
     def test_the_window_has_the_mascot_icon(self):
-        self.assertTrue(appmod.ICON.is_file(), appmod.ICON)
+        self.assertTrue(config.ICON.is_file(), config.ICON)
         with self.assertNoLogs(appmod.log, "WARNING"):  # Tk took the .ico (on Windows it reports nothing back)
             self.app._set_icon()
 

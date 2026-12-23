@@ -195,8 +195,9 @@ class McpClient:
             self._tools = tools
         return self._tools
 
-    def call_tool(self, name: str, arguments: dict[str, Any] | None = None, *, timeout: float = 360.0,
+    def call_tool(self, name: str, arguments: dict[str, Any] | None = None, *, timeout: float = 86_400.0,
                   stop: threading.Event | None = None) -> dict[str, Any]:
+        """timeout: a tool may ask the user before it does anything; stop ends the wait sooner."""
         if not self.start():
             return {"content": [{"type": "text", "text": f"{self.name} 没有启动起来，这个工具现在用不了。"}], "isError": True}
         return self._rpc("tools/call", {"name": name, "arguments": arguments or {}}, timeout=timeout, stop=stop)

@@ -62,6 +62,8 @@ def main():
             logging.exception("startup failed")
             tell(f"启动失败：{e}\n{paths.repair_hint()}。")
             sys.exit(1)
+    from . import notify
+    notify.name_the_app()
     try:
         cfg = config.load()
     except Exception as e:  # a hand-edited config: tomllib errors carry the line and column

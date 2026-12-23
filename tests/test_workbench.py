@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from voiceclaude import access, config, daemon, native_api, paths, session_store, testing, webwindow, workbench, workbench_server
+from voiceclaude import access, config, daemon, native_api, notify, paths, session_store, testing, webwindow, workbench, workbench_server
 from voiceclaude.switchboard import MANAGER
 
 KEY = "sk-test-0123456789abcdef0123456789abcd"
@@ -230,7 +230,7 @@ class Case(unittest.TestCase):
         self.cfg.provider, self.cfg.working_directory = "deepseek", str(self.work)
         self.sessions = {}
         self.server, self.sb, _, _ = daemon.build(
-            self.cfg, session_factory=self.make_session, scan_projects=lambda: [], ask_timeout=20,
+            self.cfg, session_factory=self.make_session, scan_projects=lambda: [], ask_timeout=20, patience=20,
             detect_access=lambda cmd: access.AccessStatus(True, "deepseek_key", "测试", provider="deepseek", model="deepseek-flash"))
         self.sb.SHUTDOWN_RECORD_WAIT = 0.2  # the scripted model never writes its record
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -282,12 +282,17 @@ class Case(unittest.TestCase):
         self.assertTrue(until(lambda: (self.page.of("voice") or [{}])[-1].get("busy") == self.ctrl.voice()["busy"]))
         return self.ctrl.voice()
 
+    @property
+    def card(self) -> dict | None:
+        """The question that has waited longest."""
+        return next(iter(self.ctrl.cards()), None)
+
     def asks(self, question="打开记事本？", action="open_app", line="", **kw):
         """A line's request; (its answer, once there is one)."""
         out = []
         t = threading.Thread(target=lambda: out.append(self.sb.gate(line or self.ctrl.client.active, action, question, "细节", **kw)), daemon=True)
         t.start()
-        self.assertTrue(until(lambda: self.ctrl.card and self.ctrl.card["question"].endswith(question)), "the request did not come up")
+        self.assertTrue(until(lambda: any(c["question"] == question for c in self.ctrl.cards())), "the request did not come up")
         return out
 
 
@@ -297,7 +302,7 @@ class TalkTests(Case):
         self.assertTrue(st["ready"])
         self.assertNotEqual(st["active"], "manager")
         self.assertEqual([c["line"] for c in st["chats"] if c["active"]], [st["active"]])
-        self.assertEqual((st["history"]["turns"], st["ask"], st["dialogs"], st["attachments"]), ([], None, [], []))
+        self.assertEqual((st["history"]["turns"], st["asks"], st["dialogs"], st["attachments"]), ([], [], [], []))
         self.assertEqual((st["voice"]["busy"], st["voice"]["ready"], st["theme"]), (False, False, "auto"))
         self.assertIn("deepseek", [p["id"] for p in st["providers"]["providers"]])
         self.assertNotIn(KEY, json.dumps(st))
@@ -493,23 +498,23 @@ class RequestTests(Case):
         got = self.asks()
         card = self.page.of("ask")[0]
         self.assertEqual((card["question"], card["detail"], card["kind"], card["line"]), ("打开记事本？", "细节", "approve", self.first))
-        self.assertEqual(self.page("state")["ask"]["id"], card["id"])  # a page opened now shows it too
+        self.assertEqual([c["id"] for c in self.page("state")["asks"]], [card["id"]])  # a page opened now shows it too
         self.assertFalse(self.page("answer", {"id": "other", "yes": True})["ok"])
         self.assertTrue(self.page("answer", {"id": card["id"], "yes": True})["ok"])
         self.assertTrue(until(lambda: got))
         self.assertTrue(got[0][0])
         self.assertTrue(until(lambda: self.page.of("ask_over")))
-        self.assertEqual((self.page.of("ask_over")[0]["id"], self.page("state")["ask"]), (card["id"], None))
+        self.assertEqual((self.page.of("ask_over")[0]["id"], self.page("state")["asks"]), (card["id"], []))
         self.assertFalse(self.page("answer", {"id": card["id"], "yes": True})["ok"])
         got = self.asks("再打开一个？")
-        self.page("answer", {"id": self.ctrl.card["id"], "yes": False})
+        self.page("answer", {"id": self.card["id"], "yes": False})
         self.assertTrue(until(lambda: got))
         self.assertFalse(got[0][0])
 
     def test_answered_in_the_text_box(self):
         self.say("打开记事本")
         got = self.asks()
-        self.assertTrue(self.page("send", {"text": "可以", "line": self.first, "answering": self.ctrl.card["id"]})["ok"])
+        self.assertTrue(self.page("send", {"text": "可以", "line": self.first, "answering": self.card["id"]})["ok"])
         self.assertTrue(until(lambda: got))
         self.assertTrue(got[0][0])
 
@@ -517,11 +522,11 @@ class RequestTests(Case):
         m = self.say("打开记事本")
         got = self.asks()
         self.page("send", {"text": "可以", "line": self.first, "answering": ""})  # begun before the request came up
-        self.page("send", {"text": "顺便看看天气", "line": self.first, "answering": self.ctrl.card["id"]})  # no yes or no
+        self.page("send", {"text": "顺便看看天气", "line": self.first, "answering": self.card["id"]})  # no yes or no
         time.sleep(0.2)
         self.assertEqual(got, [])
         self.assertEqual(self.ctrl.voice()["queue"], ["可以", "顺便看看天气"])
-        self.page("answer", {"id": self.ctrl.card["id"], "yes": False})
+        self.page("answer", {"id": self.card["id"], "yes": False})
         self.assertTrue(until(lambda: got))
         self.assertEqual(m.sent, ["打开记事本"])  # still in the turn
 
@@ -529,11 +534,96 @@ class RequestTests(Case):
         self.say("起个名字")
         out = []
         threading.Thread(target=lambda: out.append(self.sb.ask_frontend(self.first, "", "叫什么？", kind="question")), daemon=True).start()
-        self.assertTrue(until(lambda: self.ctrl.card))
-        self.assertFalse(self.page("answer", {"id": self.ctrl.card["id"], "yes": True, "text": " "})["ok"])
-        self.assertTrue(self.page("answer", {"id": self.ctrl.card["id"], "yes": True, "text": "待办.md"})["ok"])
+        self.assertTrue(until(lambda: self.card))
+        self.assertFalse(self.page("answer", {"id": self.card["id"], "yes": True, "text": " "})["ok"])
+        self.assertTrue(self.page("answer", {"id": self.card["id"], "yes": True, "text": "待办.md"})["ok"])
         self.assertTrue(until(lambda: out))
-        self.assertEqual(out, ["待办.md"])
+        self.assertEqual((out[0].yes, out[0].text), (True, "待办.md"))
+
+    def test_options_and_several_of_them(self):
+        self.say("画一张图")
+        out = []
+
+        def ask(**kw):
+            n = len(out) + 1
+            threading.Thread(target=lambda: out.append(self.sb.control_request(self.first, "ask_user", kw)), daemon=True).start()
+            self.assertTrue(until(lambda: self.card or len(out) == n))
+            return self.card
+        card = ask(question="用哪种颜色？", options=["红：热烈", "蓝", "绿"])
+        self.assertEqual((card["kind"], card["options"], card["many"]), ("choose", ["红：热烈", "蓝", "绿"], False))
+        self.assertFalse(self.page("answer", {"id": card["id"], "yes": True})["ok"])  # nothing chosen
+        self.assertTrue(self.page("answer", {"id": card["id"], "yes": True, "picked": [1]})["ok"])
+        self.assertTrue(until(lambda: out))
+        self.assertIn("「蓝」", out[0]["message"])
+        card = ask(question="要哪些？", options=["红", "蓝", "绿"], many=True)
+        self.page("answer", {"id": card["id"], "yes": True, "picked": [0, 2, 7, "x"], "text": "红的大一点"})
+        self.assertTrue(until(lambda: len(out) == 2))
+        self.assertEqual(out[1]["message"], "用户选了：「红」、「绿」。用户说：「红的大一点」")
+        card = ask(question="哪天？", options=["周一", "周二"])
+        self.assertTrue(self.page("send", {"text": "第二个", "line": self.first, "answering": card["id"]})["ok"])  # in the text box
+        self.assertTrue(until(lambda: len(out) == 3))
+        self.assertIn("「周二」", out[2]["message"])
+        card = ask(question="哪天？", options=["周一", "周二"])
+        self.page("answer", {"id": card["id"], "yes": False})
+        self.assertTrue(until(lambda: len(out) == 4))
+        self.assertIn("没有回答", out[3]["message"])
+
+    def test_a_no_with_words_and_everything_like_it_allowed(self):
+        self.say("打开几个程序")
+        got = self.asks(facts={"name": "notepad"})
+        self.assertEqual(self.card["always"], "打开程序都允许")
+        self.page("answer", {"id": self.card["id"], "yes": False, "text": "改成画图"})
+        self.assertTrue(until(lambda: got))
+        self.assertIn("改成画图", got[0][1])
+        got = self.asks(facts={"name": "mspaint"})
+        self.page("answer", {"id": self.card["id"], "yes": True, "always": True})
+        self.assertTrue(until(lambda: got))
+        self.assertTrue(until(lambda: "以后不问：打开程序" in [d["text"] for d in self.page.of("note")]))
+        self.assertTrue(self.sb.gate(self.first, "open_app", "再打开一个？", facts={"name": "calc"})[0])  # not asked any more
+        s = self.page("settings")
+        self.assertEqual([a["name"] for a in s["allowed"]], ["打开程序"])
+        self.assertTrue(self.page("settings", {"name": "forget_allowed", "value": s["allowed"][0]["what"]})["ok"])
+        self.assertEqual(self.page("settings")["allowed"], [])
+        got = self.asks("又问了？", facts={"name": "calc"})
+        self.page("answer", {"id": self.card["id"], "yes": False})
+        self.assertTrue(until(lambda: got))
+
+    def test_a_notification_while_you_look_at_something_else(self):
+        self.say("第一句")
+        self.page("chats/new", {})
+        with mock.patch.object(notify, "in_sight", return_value=False), mock.patch.object(notify, "main_window", return_value=0), \
+                mock.patch.object(self.ctrl.notifier, "show") as show, mock.patch.object(self.ctrl.notifier, "clear") as clear:
+            got = self.asks("删掉它？", action="native_shell", line=self.first)
+            title, text = show.call_args.args
+            self.assertEqual((title.split(" · ")[0], text, show.call_args.kwargs), ("等你回答", "删掉它？", {"sound": True}))
+            self.assertNotEqual(self.ctrl.client.active, self.first)
+            self.ctrl._notice_clicked()
+            self.assertTrue(until(lambda: self.ctrl.client.active == self.first))
+            self.page("answer", {"id": self.card["id"], "yes": False})
+            self.assertTrue(until(lambda: got))
+            clear.assert_not_called()
+            got = self.asks("也删掉？", action="native_shell", line=self.first)
+        with mock.patch.object(self.ctrl.notifier, "clear") as clear:
+            self.assertTrue(until(lambda: clear.called))  # the window is looked at again
+        self.page("answer", {"id": self.card["id"], "yes": False})
+        self.assertTrue(until(lambda: got))
+        self.assertEqual(self.page("settings", {"name": "notify", "value": False})["message"], "通知关掉了。")
+        self.assertFalse(self.page("settings")["notify"])
+
+    def test_the_text_box_answers_one_of_several(self):
+        """Another conversation's question stays where it is while you answer the one in front."""
+        self.say("第一句")
+        first = self.asks("删掉它？")
+        self.page("chats/new", {})
+        there = self.ctrl.client.active
+        self.say("第二句")
+        second = self.asks("也删掉？", line=there)
+        self.assertEqual([c["line"] for c in self.ctrl.cards()], [self.first, there])
+        self.assertTrue(self.page("send", {"text": "可以", "line": there, "answering": self.ctrl.cards()[1]["id"]})["ok"])
+        self.assertTrue(until(lambda: second))
+        self.assertEqual((second[0][0], first, len(self.ctrl.cards())), (True, [], 1))
+        self.page("answer", {"id": self.card["id"], "yes": False})
+        self.assertTrue(until(lambda: first))
 
     def test_a_request_nobody_waits_for_any_more_goes_away(self):
         """Its conversation was deleted: the card goes, and the next request is asked, not refused behind your back."""
@@ -544,13 +634,13 @@ class RequestTests(Case):
         self.assertTrue(self.page("chats/delete", {"line": old, "force": True})["ok"])
         self.assertTrue(until(lambda: got))
         self.assertFalse(got[0][0])
-        self.assertTrue(until(lambda: self.page("state")["ask"] is None))
+        self.assertTrue(until(lambda: self.page("state")["asks"] == []))
         self.assertTrue(until(lambda: self.page.of("ask_over")))
         self.voice(busy=False, state="idle")
         self.assertNotIn(self.ctrl.client.active, ("", "manager", old))  # there is always a conversation
         self.say("新的一件事")
         got = self.asks("再问一次？")
-        self.page("answer", {"id": self.ctrl.card["id"], "yes": True})
+        self.page("answer", {"id": self.card["id"], "yes": True})
         self.assertTrue(until(lambda: got))
         self.assertTrue(got[0][0])
 
@@ -559,9 +649,9 @@ class RequestTests(Case):
         first = self.asks("第一件？")
         second = []
         threading.Thread(target=lambda: second.append(self.sb.gate(self.first, "open_app", "第二件？")), daemon=True).start()
-        self.page("answer", {"id": self.ctrl.card["id"], "yes": False})
-        self.assertTrue(until(lambda: self.ctrl.card and self.ctrl.card["question"] == "第二件？"))
-        self.page("answer", {"id": self.ctrl.card["id"], "yes": True})
+        self.page("answer", {"id": self.card["id"], "yes": False})
+        self.assertTrue(until(lambda: self.card and self.card["question"] == "第二件？"))
+        self.page("answer", {"id": self.card["id"], "yes": True})
         self.assertTrue(until(lambda: second))
         self.assertEqual((first[0][0], second[0][0]), (False, True))
 
@@ -614,7 +704,7 @@ class ConversationTests(Case):
         self.page("chats/new", {})
         time.sleep(0.2)
         self.assertEqual(a.sent, ["第一句"])
-        self.assertTrue(self.page("answer", {"id": self.ctrl.card["id"], "yes": True})["ok"])
+        self.assertTrue(self.page("answer", {"id": self.card["id"], "yes": True})["ok"])
         self.assertTrue(until(lambda: out))
         a.done()
         self.assertTrue(until(lambda: len(a.sent) == 2))
@@ -627,7 +717,7 @@ class ConversationTests(Case):
         self.page("chats/select", {"line": self.first})
         self.page("send", {"text": "再加一句", "line": self.first})
         self.voice(busy=True, queue=["再加一句"])
-        self.page("answer", {"id": self.ctrl.card["id"], "yes": True})
+        self.page("answer", {"id": self.card["id"], "yes": True})
         self.assertTrue(until(lambda: out))
         time.sleep(0.2)
         self.assertEqual((a.sent, self.ctrl.state), (["第一句"], "busy"))
@@ -788,7 +878,7 @@ class SettingsTests(Case):
         self.assertEqual(next(p["value"] for p in self.page("settings")["permissions"] if p["id"] == "open_app"), "deny")
         self.assertFalse(self.page("settings", {"name": "permission", "value": {"id": "open_app", "value": "maybe"}})["ok"])
         self.assertFalse(self.page("settings", {"name": "permission", "value": {"id": "fly", "value": "allow"}})["ok"])
-        self.assertIsNone(self.ctrl.card)  # the click is the yes
+        self.assertIsNone(self.card)  # the click is the yes
 
     def test_search(self):
         self.assertFalse(self.page("settings", {"name": "search", "value": "bocha"})["ok"])  # no key yet
@@ -930,7 +1020,7 @@ class WindowTests(Case):
         self.assertEqual(self.ctrl.held, [])
 
     def test_notes_are_not_shown_twice(self):
-        for text in ("（申请）打开？", "· 麦克风：x", "（你说：可以）", "（撤销了排队：x）", "—— 撤回 ——", ""):
+        for text in ("· 麦克风：x", "（撤销了排队：x）", "—— 撤回 ——", ""):
             self.ctrl._note(text)
         self.ctrl._note("（换到 DeepSeek 了）")
         self.assertTrue(until(lambda: self.page.of("note")))
@@ -1027,18 +1117,18 @@ class DeepSeekTests(Case):
         edit = self.call("edit_file", path="待办.md", old_text="- 旧", new_text="- 新")
         self.script = [edit, "没有改。", {**edit}, "改好了。"]
         self.assertTrue(self.page("send", {"text": "把旧改成新", "line": self.first})["ok"])
-        self.assertTrue(until(lambda: self.ctrl.card), "it did not ask")
-        self.assertIn("待办.md", self.ctrl.card["question"])
-        self.assertIn("+- 新", self.ctrl.card["detail"])
+        self.assertTrue(until(lambda: self.card), "it did not ask")
+        self.assertIn("待办.md", self.card["question"])
+        self.assertIn("+- 新", self.card["detail"])
         self.assertEqual(f.read_text("utf-8"), "# 待办\n- 旧\n")
-        self.page("answer", {"id": self.ctrl.card["id"], "yes": False})
+        self.page("answer", {"id": self.card["id"], "yes": False})
         self.assertTrue(until(lambda: self.page.of("done")))
         self.assertEqual((f.read_text("utf-8"), self.page.of("diff")), ("# 待办\n- 旧\n", []))
         self.voice(busy=False)
 
         self.assertTrue(self.page("send", {"text": "改吧", "line": self.first})["ok"])
-        self.assertTrue(until(lambda: self.ctrl.card))
-        self.page("answer", {"id": self.ctrl.card["id"], "yes": True})
+        self.assertTrue(until(lambda: self.card))
+        self.page("answer", {"id": self.card["id"], "yes": True})
         self.assertTrue(until(lambda: len(self.page.of("done")) == 2))
         self.assertEqual(f.read_text("utf-8"), "# 待办\n- 新\n")
         d = self.page.of("diff")[0]
@@ -1052,9 +1142,9 @@ class DeepSeekTests(Case):
         for yes in (False, True):
             out = []
             threading.Thread(target=lambda: out.append(self.page("rollback", {"line": self.first, "turn": turn["id"]})), daemon=True).start()
-            self.assertTrue(until(lambda: self.ctrl.card), "it did not ask")
-            self.assertEqual((self.ctrl.card["question"], self.ctrl.card["detail"]), (f"要把文件改回去吗？恢复 {f.name}。", str(f)))
-            self.page("answer", {"id": self.ctrl.card["id"], "yes": yes})
+            self.assertTrue(until(lambda: self.card), "it did not ask")
+            self.assertEqual((self.card["question"], self.card["detail"]), (f"要把文件改回去吗？恢复 {f.name}。", str(f)))
+            self.page("answer", {"id": self.card["id"], "yes": yes})
             self.assertTrue(until(lambda: out))
             self.assertEqual((out[0]["ok"], out[0]["message"]), (yes, f"恢复了 {f.name}。" if yes else "文件没有改。"))
             self.assertEqual(f.read_text("utf-8"), "# 待办\n- 旧\n" if yes else "# 待办\n- 新\n")
