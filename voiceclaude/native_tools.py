@@ -71,8 +71,6 @@ OF_THE_SERVER = {"read_document": "read_file", "write_document": "write_file", "
 BUILT_IN_TOO = {"web_search", "web_fetch", *OF_THE_SERVER}
 NO_EYES = ("这个模型看不了图，图没有给你，不要编图里的样子。告诉用户你看不了图，要看得换一个能看图的模型；"
            "这个对话里之前看过图、写在回答里的，可以照着说，说明是之前看到的。")
-
-
 READ_OFF = ("这个模型看不了图。下面是电脑从图里认出来的字：数字、“一”和标点可能有错。图里别的东西你不知道，不要编；"
             "用户要问样子，告诉用户得换一个能看图的模型。")
 

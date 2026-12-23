@@ -51,13 +51,14 @@ PROTECTED_PATHS = frozenset({
     "tests/test_ok_use.py",
     "tests/test_native_files.py",
     "tests/test_engine_native.py",
+    "tests/test_native_calls.py",
     "tests/test_tool_gate.py",
 })
 # may change, but the question names them: the permission table, the gate and the engines that ask it live here
 SENSITIVE_PATHS = frozenset({
     "voiceclaude/switchboard.py", "voiceclaude/config.py", "voiceclaude/engine_native.py", "voiceclaude/engine_codex.py",
     "voiceclaude/claude.py", "voiceclaude/desktop.py", "voiceclaude/daemon.py", "voiceclaude/testing.py",
-    "voiceclaude/paths.py", "voiceclaude/__main__.py", "voiceclaude/native_tools.py",
+    "voiceclaude/paths.py", "voiceclaude/__main__.py", "voiceclaude/native_tools.py", "voiceclaude/native_calls.py",
 })
 
 # run by every verify, each group in a process of its own (no sound card, no window)
@@ -65,7 +66,7 @@ VERIFY_TEST_GROUPS = (
     ("tests.test_self_dev",),
     ("tests.test_risk", "tests.test_ok_use", "tests.test_native_files", "tests.test_files", "tests.test_tool_gate", "tests.test_config",
      "tests.test_text", "tests.test_phrase_tools"),
-    ("tests.test_engine_native", "tests.test_session_store", "tests.test_conversations", "tests.test_web_search", "tests.test_access",
+    ("tests.test_engine_native", "tests.test_native_api", "tests.test_native_context", "tests.test_native_calls", "tests.test_session_store", "tests.test_conversations", "tests.test_web_search", "tests.test_access",
      "tests.test_usage", "tests.test_documents", "tests.test_pdf"),
     ("tests.test_switchboard", "tests.test_line", "tests.test_daemon", "tests.test_daemon_forward"),
     ("tests.test_claude_args", "tests.test_engine_codex", "tests.test_prompts", "tests.test_tool_servers",

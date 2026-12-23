@@ -30,6 +30,8 @@
 - 你说过的话，鼠标放上去有「撤回重说」：对话退回那句之前，那句话放回输入框。
 - 没发出去的话（比如断网）留在原处，点「改了再发」连附件一起放回输入框，或者「去掉」。
 - 很长的对话只显示最近 120 轮，最上面点「前面还有 N 轮」看更早的。
+- 用 DeepSeek、Kimi、OpenAI key 时，聊到模型装不下了会自动「整理前文」：前面的换成一份摘要（点开这一行能看），你说过的话照原样带着，最近几步一字不动。窗口里的记录一条不少。
+- 回答到一半断线会自己接着写；服务商忙，会等一会儿再试，最长两分钟。同一步反复做都没有进展时，它会停下来告诉你卡在哪里。
 
 **下面是输入框。** 回车发送，Shift+回车换行；文件直接拖进来，或者 Ctrl+V。下面一排是附件、说话、连续对话、静音和朗读的开关，右边写着它现在在干什么。它正在回答时你发的话会排队，等它做完再发；箭头变成方块时，点一下是停。
 
@@ -347,7 +349,7 @@ API key 不在这个文件里，在 `~/.voice-claude/auth.json`（只有你能�
 - 模型看屏幕时，截图发给那一家。装了 ok-use 时看窗口不先问；不想让它看，把「看屏幕」设成禁止。
 - 搜索词发给 Bing 中国、百度，或你填了 key 的博查。
 - 总机为了听懂"去哪个项目"，提示词里带着项目索引：`~/.claude/projects` 里每个项目的路径、最近使用时间、别名和 `MEMORY.md` 的前几行。
-- 留在本机、可以随时删的（`~/.voice-claude/` 里）：`sessions/` 对话、工具的输出、它改过的文件的旧内容；`records/` 记录；`boards/` 白板；`clips/` 粘贴的截图；`daemon.log`、`manager/log/`、`jobs/`、`gateway.log`、`lines/`；程序文件夹里的 `voice-claude.log`、`desktop.log`。
+- 留在本机、可以随时删的（`~/.voice-claude/` 里）：`sessions/` 对话、工具的输出、看过的图、它改过的文件的旧内容；`records/` 记录；`boards/` 白板；`clips/` 粘贴的截图；`daemon.log`、`manager/log/`、`jobs/`、`gateway.log`、`lines/`；程序文件夹里的 `voice-claude.log`、`desktop.log`。
 - key 不进日志和窗口；对话里出现的像 key 的内容，存下来时会抹掉。
 
 ## 自带技能
@@ -389,7 +391,10 @@ voiceclaude/
   后台服务（独立进程）
     daemon.py / switchboard.py 服务本体 / 线路、总机、权限门、信箱
     line.py                    一条线路 = 一个对话
-    engine_native.py           DeepSeek、Kimi、OpenAI key：自己的引擎（对话、上下文）
+    engine_native.py           DeepSeek、Kimi、OpenAI key：自己的引擎（一轮对话怎么走）
+    native_api.py              问服务商：流式回答、断线重试、接着写
+    native_context.py          给过模型的原文：存盘、太长时换成摘要
+    native_calls.py            读懂写得不规整的工具调用，发现原地打转
     native_tools.py            自己的引擎带的工具（文件、命令、上网）
     documents.py / office*.py  读、做、改 Word、Excel、PPT
     pdf.py / ocr.ps1           读 PDF / 认出扫描件和图片里的字（Windows 自带的）

@@ -3,16 +3,16 @@ risky command runs without the user's yes."""
 from __future__ import annotations
 
 import json
-import queue
 import re
 import tempfile
 import threading
 import time
 import unittest
+from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import access, config, documents, engine_native as en, session_store
+from voiceclaude import access, config, documents, engine_native as en, native_api as api, native_context, session_store
 
 USAGE = {"input": 5, "output": 2, "cache_read": 1, "cache_write": 0}
 
@@ -375,7 +375,7 @@ class TalkTests(Case):
     def test_the_reason_of_a_failed_turn_stays_with_the_conversation(self):
         broke, refused = OSError("disk full"), "DeepSeek 余额不足，充值后再说。"
         for step, said, why in ((lambda say, stop: (say("先看一下。"), broke)[1], "先看一下。", "disk full"), (broke, "", "disk full"),
-                                (en.NativeApiError(402, "Insufficient Balance"), refused, refused)):
+                                (api.ApiError(402, "Insufficient Balance"), refused, refused)):
             done, t = self.turn("看", step), self.store.turns[-1]
             self.assertEqual((done["message"], t["assistant"], t["status"], t["why"]), (why, said, "error", why))
 
@@ -400,29 +400,55 @@ class TalkTests(Case):
         self.assertEqual(self.payloads[1]["messages"][2]["reasoning_content"], "想一想")
 
     def test_a_busy_vendor_is_tried_again(self):
-        self.turn("你好", en.NativeApiError(503, "busy"), en.NativeApiError(429, "slow"), says("好"))
+        self.turn("你好", api.ApiError(503, "busy"), api.ApiError(429, "slow"), says("好"))
         self.assertEqual(self.of("done")[-1]["status"], "ok")
         self.assertEqual([e["final"] for e in self.of("api_error")], [False])
 
     def test_a_refusal_is_said_in_the_windows_words(self):
         for status, word in ((402, "余额"), (401, "key")):
-            done = self.turn("你好", en.NativeApiError(status, "nope"))
+            done = self.turn("你好", api.ApiError(status, "nope"))
             self.assertEqual((done["status"], done["api_status"]), ("error", status))
             self.assertIn(word, self.of("api_error")[-1]["text"])
-        self.turn("你好", en.NativeApiError(429, *en._error_text('{"error": {"message": "please top up", "type": "exceeded_current_quota_error"}}')))
+        self.turn("你好", api.ApiError(429, *api.error_text('{"error": {"message": "please top up", "type": "exceeded_current_quota_error"}}')))
         self.assertIn("余额不足", self.of("api_error")[-1]["text"])
         self.assertEqual(len(self.payloads), 3)  # not tried again
 
-    def test_nothing_is_repeated_once_words_were_said(self):
+    def test_an_answer_goes_on_where_the_connection_went(self):
+        def half(on_delta, stop):
+            on_delta("一共两步，先")
+            return api.ApiError(0, "断了")
+        self.assertEqual(self.turn("怎么办", half, says("一共两步，先关机，再开机。"))["status"], "ok")
+        self.assertEqual((self.store.turns[-1]["assistant"], self.of("api_error")), ("一共两步，先关机，再开机。", []))
+        self.turn("然后呢", says("没了"))
+        self.assertEqual([m["content"].split("\n")[-1] for m in self.payloads[-1]["messages"][1:]], ["怎么办", "一共两步，先关机，再开机。", "然后呢"])
+
+    def test_what_was_said_stays_when_the_connection_does_not_come_back(self):
         def half(on_delta, stop):
             on_delta("说了一半")
-            return en.NativeApiError(0, "断了")
-        self.assertEqual(self.turn("你好", half)["status"], "error")
-        self.assertEqual(len(self.payloads), 1)
-        self.assertEqual(self.store.turns[-1]["assistant"], "说了一半")
+            return api.ApiError(0, "断了")
+        done = self.turn("你好", half, *[api.ApiError(0, "断了")] * 3)
+        self.assertEqual((done["status"], self.store.turns[-1]["assistant"]), ("error", "说了一半"))
+        self.assertIn("连不上 DeepSeek", self.of("api_error")[-1]["text"])
+        self.assertEqual(self.s.messages[-1]["content"], "说了一半")
 
-    def test_an_answer_cut_short_says_so(self):
-        self.assertIn("没有说完", self.turn("你好", says("很长", finish="length"))["message"])
+    def test_a_long_answer_is_brought_to_its_end(self):
+        self.assertEqual(self.turn("写", says("上半，", finish="length"), says("下半。"))["message"], "上半，下半。")
+        self.assertIn("没有说完", self.turn("写", *[says(f"第{i}段。", finish="length") for i in range(9)])["message"])
+        self.assertIn("想得太久", self.turn("想", says("", finish="length"))["message"])
+
+    def test_a_file_too_long_for_one_piece_is_not_half_written(self):
+        cut = tools({"id": "c1", "type": "function", "function": {"name": "write_file", "arguments": '{"path": "a.txt", "content": "写到一'}}, finish="length")
+        self.turn("写", cut, says("好"))
+        self.assertIn("分几次做", self.payloads[1]["messages"][-1]["content"])
+        self.assertFalse((self.tmp / "a.txt").exists())
+
+    def test_calls_that_are_almost_right_run_and_still_ask(self):
+        (self.tmp / "a.txt").write_text("旧", "utf-8")
+        call_ = {"id": "c1", "type": "function", "function": {"name": "Edit_File", "arguments": '```json\n{"file_path": "a.txt", "old_string": "旧", "new_string": "新",}\n```'}}
+        self.turn("改", tools(call_), says("好了"))
+        self.assertEqual(((self.tmp / "a.txt").read_text("utf-8"), [a[0] for a in self.asked]), ("新", ["native_write"]))
+        sent = self.payloads[1]["messages"][2]["tool_calls"][0]["function"]  # and the model sees how it is done
+        self.assertEqual((sent["name"], json.loads(sent["arguments"])), ("edit_file", {"path": "a.txt", "old_text": "旧", "new_text": "新"}))
 
     def test_bad_arguments_and_unknown_tools_are_told_to_the_model(self):
         bad = {"id": "", "type": "function", "function": {"name": "read_file", "arguments": "{oops"}}
@@ -430,7 +456,26 @@ class TalkTests(Case):
         self.assertEqual([d["ok"] for d in self.of("tool_result")], [False, False])
         msgs = self.payloads[1]["messages"]
         self.assertTrue(msgs[2]["tool_calls"][0]["id"])
-        self.assertEqual(json.loads(msgs[2]["tool_calls"][0]["function"]["arguments"]), {})
+        self.assertEqual(json.loads(msgs[2]["tool_calls"][0]["function"]["arguments"]), {"没有读懂的原文": "{oops"})
+        self.assertIn("重写一遍", msgs[3]["content"])
+
+    def test_a_call_written_into_the_answer(self):
+        text = '看一下。<｜DSML｜tool_calls><｜DSML｜invoke name="list_dir"></｜DSML｜invoke></｜DSML｜tool_calls>'
+        self.turn("看", says(text), says("空的。"))
+        self.assertEqual((self.s._turn.text, [t["name"] for t in self.of("tool")]), ("看一下。\n空的。", ["list_dir"]))
+        self.turn("看", says(text[:-60]), says("空的。"))
+        self.assertEqual((self.payloads[-1]["messages"][-1]["content"], self.s._turn.text), (en.GARBLED, "看一下。\n空的。"))
+
+    def test_going_round_in_circles_ends(self):
+        again = lambda i: tools(call("read_file", f"c{i}", path="没有.txt"))  # noqa: E731
+        done = self.turn("读", *[again(i) for i in range(6)], says("文件不在，给我路径。"))
+        self.assertEqual((done["message"], done["status"]), ("文件不在，给我路径。", "ok"))
+        results = [m["content"] for m in self.payloads[-1]["messages"] if m["role"] == "tool"]
+        self.assertEqual(["不要再重复" in r for r in results], [False, False, True, True, True, True])
+        self.assertEqual(self.payloads[-1]["messages"][-1]["content"], en.STUCK)
+        self.turn("读", *[again(i) for i in range(9)])  # it does not listen: what it calls is not run any more
+        self.assertIn("没有进展", self.s._turn.text)
+        self.assertEqual(len(self.script), 2)
 
     def test_closing_mid_turn_keeps_what_was_said(self):
         go = threading.Event()
@@ -475,7 +520,9 @@ class ConversationTests(Case):
         self.s.close()
         self.s = self.session()
         self.turn("我叫什么", says("小明"))
-        self.assertEqual([m["content"] for m in self.payloads[-1]["messages"][1:]], ["我叫小明", "记住了", "我叫什么"])
+        said = [m["content"] for m in self.payloads[-1]["messages"][1:]]
+        self.assertEqual([x.split("\n")[-1] for x in said], ["我叫小明", "记住了", "我叫什么"])
+        self.assertRegex(said[0], r"^（现在是 \d{4}-\d\d-\d\d 星期. \d\d:\d\d）\n")
 
     def test_a_restart_on_the_same_vendor_keeps_the_details_another_gets_the_words(self):
         self.turn("看", tools(call("list_dir")), says("好"))
@@ -501,36 +548,160 @@ class ConversationTests(Case):
         self.assertTrue(self.s.rewind_files(["t2", "t3"])["ok"])
         self.s.rewind_to(None, {"turn": "t2"})
         self.assertEqual(f.read_text("utf-8"), "1")
-        self.assertEqual([m["content"] for m in self.s.messages], ["一", "好"])
+        self.assertEqual([m["content"].split("\n")[-1] for m in self.s.messages], ["一", "好"])
+
+
+    def test_the_details_are_there_after_a_restart_of_the_program(self):
+        (self.tmp / "a.txt").write_text("里面写着四十二", "utf-8")
+        self.turn("看 a", tools(call("read_file", path="a.txt"), reasoning="先看文件"), says("看了"))
+        before = self.payloads[-1]["messages"] + [{"role": "assistant", "content": "看了"}]
+        self.s.close()
+        self.s = self.session()
+        self.turn("写着什么", says("四十二"))
+        self.assertEqual(self.payloads[-1]["messages"][:-1], before)  # exactly as it was: the vendor's cache goes on too
+
+    def test_an_emergency_stop_keeps_the_details(self):
+        self.turn("看", tools(call("list_dir")), says("好"))
+        self.s.kill()
+        self.s.restart()
+        self.assertEqual([m["role"] for m in self.s.messages], ["user", "assistant", "tool", "assistant"])
+
+    def test_what_was_said_to_another_engine_meanwhile(self):
+        self.turn("看", tools(call("list_dir")), says("好"), turn_id="t1")
+        self.s.close()
+        self.store.begin_turn("问了别人", provider="claude", turn_id="t2")
+        self.store.finish_turn("t2", "别人答了")
+        self.s = self.session()
+        self.assertEqual([m["content"].split("\n")[-1] for m in self.s.messages][-3:], ["好", "问了别人", "别人答了"])
+        self.s.close()
+        self.s = self.session()  # known now: not told twice
+        self.assertEqual(len(self.s.messages), 6)
+
+    def test_what_was_taken_back_on_another_engine(self):
+        self.turn("一", says("好"), turn_id="t1")
+        self.turn("记一条", says("记了"), quiet=True)
+        self.turn("二", says("好"), turn_id="t2")
+        self.s.close()
+        self.store.truncate_before("t2")
+        self.s = self.session()
+        self.assertEqual(self.s.context.turns[:2], ["t1", "t1"])
+        self.assertNotIn("t2", self.s.context.turns)
+        self.assertEqual(len(self.s.messages), 4)  # the quiet turn is not the user's to take back
+
+    def test_a_conversation_that_is_over(self):
+        self.turn("一", says("好"))
+        self.assertTrue(self.store.context_file.exists())
+        self.store.clear()
+        self.assertFalse(self.store.context_file.exists())
+        self.turn("二", says("好"))
+        self.s.close()
+        self.assertTrue(self.store.delete_file())
+        self.assertEqual(list(self.store.path.parent.glob("n1*")), [])
+
+    def test_the_time_is_told_once_in_a_while(self):
+        self.turn("一", says("好"))
+        self.turn("二", says("好"))
+        self.s._told -= timedelta(minutes=11)
+        self.turn("三", says("好"))
+        self.assertEqual(["现在是" in m["content"] for m in self.s.messages if m["role"] == "user"], [True, False, True])
+        self.assertNotIn("现在是", self.payloads[-1]["messages"][0]["content"])  # the vendor's cache begins with this one
+        self.assertEqual([t["user"] for t in self.store.turns], ["一", "二", "三"])
+
+
+class RefusedTests(Case):
+    """DeepSeek and Kimi do not take some contents; one such page must not be the end of the conversation."""
+    NO = api.ApiError(400, "Content Exists Risk", "invalid_request_error")
+
+    def test_a_page_that_is_not_taken_gives_way(self):
+        (self.tmp / "a.txt").write_text("不收的内容", "utf-8")
+        done = self.turn("读 a", tools(call("read_file", path="a.txt")), self.NO, says("这里看不了。"))
+        self.assertEqual((done["status"], done["message"]), ("ok", "这里看不了。"))
+        self.assertIn("不收这段内容", self.payloads[-1]["messages"][-1]["content"])
+        self.assertNotIn("不收的内容", json.dumps(self.s.messages, ensure_ascii=False))
+
+    def test_a_sentence_that_is_not_taken_leaves(self):
+        self.turn("一", says("好的"))
+        done = self.turn("不收的话", self.NO, self.NO)
+        self.assertEqual((done["status"], done["message"]), ("error", "DeepSeek 不收这段内容（内容审查），换个说法再试。"))
+        self.turn("二", says("好"))
+        self.assertEqual([m["content"].split("\n")[-1] for m in self.payloads[-1]["messages"][1:]], ["一", "好的", "二"])  # the last answer is back
+        self.s.close()
+        self.store.context_file.unlink()
+        self.s = self.session()
+        self.assertNotIn("不收的话", json.dumps(self.s.messages, ensure_ascii=False))
+
+    def test_an_answer_of_its_own_that_it_does_not_take_back(self):
+        self.turn("一", says("自己说的，自己又不收"))
+        self.assertEqual(self.turn("二", self.NO, says("好"))["status"], "ok")
+        self.assertNotIn("自己又不收", json.dumps(self.s.messages, ensure_ascii=False))
+
+    def test_an_answer_that_is_filtered_away(self):
+        (self.tmp / "a.txt").write_text("x", "utf-8")
+        self.turn("读", tools(call("read_file", path="a.txt")), says("", finish="content_filter"), says("换一个。"))
+        self.assertEqual(self.s._turn.text, "换一个。")
+        self.assertIn("不肯回答", self.turn("说", says("", finish="content_filter"), says("", finish="content_filter"))["message"])
+        self.assertIn("换一个。", [m["content"] for m in self.s.messages])  # the answer before it was not to blame
 
 
 class LongTests(Case):
-    def test_old_turns_go_first_and_the_shape_stays_right(self):
-        msgs = []
-        for i in range(30):
-            msgs += [{"role": "user", "content": f"问 {i}"}, {"role": "assistant", "content": "", "tool_calls": [call("run_shell", f"c{i}", command="x")]},
-                     {"role": "tool", "tool_call_id": f"c{i}", "content": "y" * 5000}, {"role": "assistant", "content": f"答 {i}"}]
-        msgs.append({"role": "user", "content": "现在的问题"})
-        self.assertTrue(en.compact(msgs, limit=60_000))
-        self.assertLessEqual(en._size_all(msgs), 60_000)
-        self.assertEqual((msgs[0]["role"], msgs[-1]["content"]), ("user", "现在的问题"))
-        self.assertIn("问 0", [m["content"] for m in msgs])  # cut to what was said, not dropped
-        want = [tc["id"] for m in msgs for tc in m.get("tool_calls") or []]
-        self.assertEqual(want, [m["tool_call_id"] for m in msgs if m["role"] == "tool"])
+    """A conversation that no longer fits: its older part becomes a summary, with what the user said word for word."""
 
-    def test_one_long_turn_keeps_its_latest_results(self):
-        msgs = [{"role": "user", "content": "做"}]
-        for i in range(20):
-            msgs += [{"role": "assistant", "content": "", "tool_calls": [call("run_shell", f"c{i}", command="x")]},
-                     {"role": "tool", "tool_call_id": f"c{i}", "content": "y" * 5000}]
-        self.assertTrue(en.compact(msgs, limit=60_000))
-        self.assertLessEqual(en._size_all(msgs), 40_000)
-        self.assertEqual(len(msgs[-1]["content"]), 5000)
-        self.assertEqual(len(msgs), 41)
+    def setUp(self):
+        super().setUp()
+        for name, value in (("LIMIT", 6000), ("KEEP", 1500)):
+            p = mock.patch.object(native_context, name, value)
+            p.start()
+            self.addCleanup(p.stop)
+        p = mock.patch.object(native_context.Context.seam, "__defaults__", (1500,))
+        p.start()
+        self.addCleanup(p.stop)
+        p = mock.patch.object(native_context.Context.trim, "__defaults__", (6000,))
+        p.start()
+        self.addCleanup(p.stop)
+        (self.tmp / "a.txt").write_text(("字" * 60 + "\n") * 45, "utf-8")
 
-    def test_short_conversations_are_left_as_they_are(self):
-        msgs = [{"role": "user", "content": "x"}]
-        self.assertFalse(en.compact(msgs))
+    def fill(self, n=3):
+        for i in range(n):
+            self.turn(f"第 {i} 件事，不许动 {i} 号文件", tools(call("read_file", f"c{i}", path="a.txt")), says(f"第 {i} 件办好了"))
+
+    def test_the_older_part_becomes_a_summary(self):
+        self.fill()
+        self.turn("下一件", tools(call("read_file", "c9", path="a.txt")), says("一、用户要……路径 D:\\x\\y.xlsx"), says("好了"))
+        ask, after = self.payloads[-2], self.payloads[-1]
+        self.assertEqual((ask["messages"][-1]["content"], bool(ask["tools"])), (en.SUM_UP, True))  # the tools stay: the cache begins with them
+        first = after["messages"][1]
+        self.assertTrue(first["content"].startswith(en.SUMMED))
+        self.assertIn("D:\\x\\y.xlsx", first["content"])
+        self.assertIn("第 0 件事，不许动 0 号文件", first["content"])
+        self.assertLess(self.s.context.size(), 6000)
+        self.assertEqual(self.s._turn.text, "好了")  # the summary is not said aloud
+        step = [t for t in self.store.turns[-1]["tools"] if t["name"] == en.SUM_TOOL]
+        self.assertEqual((len(step), step[0]["ok"]), (1, True))
+        self.assertEqual(sum(self.of("usage")[-1]["tokens"].values()), 3 * sum(USAGE.values()))
+        self.s.close()
+        self.s = self.session()  # it stays summed up
+        self.assertEqual(self.s.messages[0], first)
+
+    def test_without_a_summary_it_goes_on_too(self):
+        self.fill()
+        self.turn("下一件", tools(call("read_file", "c9", path="a.txt")), api.ApiError(400, "no"), says("好了"))
+        self.assertEqual(self.s._turn.text, "好了")
+        self.assertLess(self.s.context.size(), 6000)
+        self.assertFalse([t for t in self.store.turns[-1]["tools"] if t["name"] == en.SUM_TOOL][0]["ok"])
+
+    def test_taking_back_what_the_summary_tells_of(self):
+        self.fill()
+        self.turn("下一件", tools(call("read_file", "c9", path="a.txt")), says("摘要"), says("好了"))
+        self.s.rewind_to(None, {"turn": self.store.turns[1]["id"]})
+        self.assertEqual([m["content"].split("\n")[-1] for m in self.s.messages if m["role"] == "user"], ["第 0 件事，不许动 0 号文件"])
+        self.assertNotIn("摘要", json.dumps(self.s.messages, ensure_ascii=False))
+
+    def test_a_vendor_that_says_it_is_too_long(self):
+        self.fill(1)
+        n = self.s.context.size()
+        self.turn("再来", api.ApiError(400, "maximum context length exceeded"), says("好"))
+        self.assertEqual(self.of("done")[-1]["status"], "ok")
+        self.assertLess(self.s.context.size(), n)
 
 
 class PictureTests(Case):
@@ -549,6 +720,14 @@ class PictureTests(Case):
         (m,) = self.picture()
         self.assertIn("看不了图", m["content"])
         self.assertFalse(self.result()["ok"])  # not "here is the picture": it would go on to describe it
+
+    def test_not_more_of_them_than_a_question_can_carry(self):
+        from PIL import Image
+        for i in range(14):
+            Image.new("RGB", (8, 8), "red").save(self.tmp / f"{i}.png")
+        self.turn("看", *[tools(call("read_file", f"c{i}", path=f"{i}.png")) for i in range(14)], says("看完了"))
+        n = [json.dumps(p).count("data:image") for p in self.payloads]
+        self.assertEqual((max(n), n[-1]), (native_context.PICTURES, native_context.LATEST_PICTURES + 1))
 
     def test_kimi_gets_it_from_the_user(self):
         self.s.restart(provider="kimi")
@@ -582,56 +761,6 @@ class ServerToolTests(Case):
         self.assertNotIn("mcp__voiceclaude__web_search", names)
         self.assertEqual(fake.calls, [("record", {"what": "x"})])
         self.assertEqual(self.result()["output"], "记好了")
-
-
-class WireTests(unittest.TestCase):
-    """The vendor's stream, and what is asked of it."""
-
-    def parse(self, *chunks, stop=None):
-        q, said = queue.Queue(), []
-        for c in chunks:
-            q.put(c if c is None or isinstance(c, Exception) else (c if isinstance(c, bytes) else b"data: " + json.dumps(c).encode() + b"\n"))
-        return en.parse_stream(q, said.append, stop or threading.Event()), said
-
-    def delta(self, finish=None, **d):
-        return {"choices": [{"delta": d, "finish_reason": finish}]}
-
-    def test_words_calls_and_usage_are_put_together(self):
-        r, said = self.parse(b": keep-alive\n", self.delta(reasoning_content="想"), self.delta(content="你"), self.delta(content="好"),
-                             self.delta(tool_calls=[{"index": 0, "id": "c1", "function": {"name": "read_file", "arguments": ""}}]),
-                             self.delta(tool_calls=[{"index": 0, "function": {"arguments": '{"path":'}}]),
-                             self.delta(tool_calls=[{"index": 0, "function": {"arguments": '"a"}'}}, {"index": 1, "id": "c2", "function": {"name": "list_dir", "arguments": "{}"}}]),
-                             {**self.delta("tool_calls"), "usage": {"prompt_tokens": 100, "completion_tokens": 7, "prompt_cache_hit_tokens": 60}},
-                             b"data: [DONE]\n", None)
-        self.assertEqual((r["content"], r["reasoning"], said, r["finish"]), ("你好", "想", ["你", "好"], "tool_calls"))
-        self.assertEqual([(c["id"], c["function"]["arguments"]) for c in r["tool_calls"]], [("c1", '{"path":"a"}'), ("c2", "{}")])
-        self.assertEqual(r["usage"], {"input": 40, "output": 7, "cache_read": 60, "cache_write": 0})
-
-    def test_a_connection_that_drops_is_an_error(self):
-        with self.assertRaises(en.NativeApiError):
-            self.parse(self.delta(content="半句"), None)
-
-    def test_a_stop_does_not_wait_for_the_network(self):
-        stop = threading.Event()
-        threading.Timer(0.2, stop.set).start()
-        t0 = time.time()
-        self.assertEqual(self.parse(self.delta(content="半"), stop=stop)[0]["content"], "半")
-        self.assertLess(time.time() - t0, 2)
-
-    def test_the_address(self):
-        self.assertEqual(en.native_chat_url("deepseek"), "https://api.deepseek.com/v1/chat/completions")
-        cfg = config.Config()
-        cfg.providers = {"kimi": {"base_url": "https://api.moonshot.ai/anthropic"}}
-        self.assertEqual(en.native_chat_url("kimi", cfg), "https://api.moonshot.ai/v1/chat/completions")
-
-    def test_model_ids_effort_and_eyes(self):
-        self.assertEqual(en.chat_model("kimi-k3[1m]"), "kimi-k3")
-        self.assertEqual(en.request_options("deepseek", "deepseek-flash", "low", True), {"reasoning_effort": "low"})
-        self.assertEqual(en.request_options("deepseek", "deepseek-flash", "low", False), {"thinking": {"type": "disabled"}})
-        self.assertEqual(en.request_options("kimi", "kimi-k3[1m]", "xhigh", True), {"reasoning_effort": "high"})
-        self.assertEqual(en.request_options("openai", "gpt-6", "low", True), {})
-        self.assertTrue(en.sees_images("deepseek", "deepseek-flash"))
-        self.assertFalse(en.sees_images("deepseek", "deepseek-v4-pro"))
 
 
 if __name__ == "__main__":

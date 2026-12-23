@@ -244,6 +244,7 @@ const TOOLS = [
   [/^(edit_file|edit_sheet|edit|multiedit|notebookedit|file_change|apply_patch)$/i, '改文件', 'pen'], [/^(write_file|write)$/i, '写文件', 'pen'],
   [/^(search_files|grep|glob)$/i, '找文件', 'look'], [/^(list_dir|ls)$/i, '看文件夹', 'folder'], [/^(web_search|websearch)$/i, '上网搜索', 'globe'],
   [/^(web_fetch|webfetch)$/i, '读网页', 'globe'], [/^(agent|task)$/i, '派出子任务', 'tool'], [/^todo/i, '列待办', 'tool'], [/^skill$/i, '看技能说明', 'file'],
+  [/^summarize$/, '整理前文', 'file'],
   [/ok.?use/i, '操作桌面', 'screen'], [/self_dev/i, '改 voice-claude 自己', 'tool'],
 ];
 const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)

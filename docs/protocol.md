@@ -203,7 +203,7 @@ provider（谁答话）是每条线路的属性，默认值在 `[providers] defa
 - `status()` / 握手：`access` 里有 `provider`（默认那家的 id）、`provider_name`、`model`；`lines[*]` 里有 `provider`、`model`；`line` 事件里有 `provider`。`access.method` 对 Claude 仍是 `subscription` / `api_key` / `none`，对别家是 `deepseek_key` / `kimi_key` / `openai_key`（规律：`<id>_key`；以 `_key` 结尾 = 用 key 接入）。
 - 翻译层（LiteLLM）只在 `[providers.<编号>] via = "litellm"` 时用，默认哪家都不用；设了但没装时那家 `installed=false`，`test_provider` / `switch_provider` 返回 `ok=false` 和 `install_hint`。
 - 没接入时的规则总机也认"切到 / 换成 / 用 DeepSeek|GPT|Claude"，照样先口头问再改默认。
-- 换了引擎，新引擎接不上旧引擎自己的会话，由 `session_store.py` 把前面说过的话和改过的文件交代给它：自己的引擎拿到最近几轮原话，Claude Code 和 Codex 拿到一段说明，太长的只带后面一截。引擎没变但 `--resume` 失败时，后台以新对话重起那条线，并发 `notice`"对话重新开始"。
+- 换了引擎，新引擎接不上旧引擎自己的会话，由 `session_store.py` 把前面说过的话和改过的文件交代给它：自己的引擎拿到前面的原话（和这家聊过的，连工具的结果一起接着来），Claude Code 和 Codex 拿到一段说明，太长的只带后面一截。引擎没变但 `--resume` 失败时，后台以新对话重起那条线，并发 `notice`"对话重新开始"。
 
 ### 7b-1. ChatGPT 订阅 / Codex 引擎
 

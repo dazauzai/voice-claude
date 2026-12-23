@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from voiceclaude import access, config, daemon, engine_native, paths, session_store, testing, webwindow, workbench, workbench_server
+from voiceclaude import access, config, daemon, native_api, paths, session_store, testing, webwindow, workbench, workbench_server
 from voiceclaude.switchboard import MANAGER
 
 KEY = "sk-test-0123456789abcdef0123456789abcd"
@@ -997,7 +997,7 @@ class DeepSeekTests(Case):
 
     def setUp(self):
         self.script, self.payloads = [], []
-        self.patch(mock.patch.object(engine_native, "_stream_openai_compat", self.llm))
+        self.patch(mock.patch.object(native_api, "stream", self.llm))
         super().setUp()
 
     def make_session(self, line, resume):

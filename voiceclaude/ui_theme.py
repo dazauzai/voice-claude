@@ -34,7 +34,7 @@ _TOOL_EXACT = {
     "agent": "正在派活…", "task": "正在派活…",
     # the native engine's own (engine_native.py)
     "run_shell": "正在跑命令…", "read_file": "正在看文件…", "edit_file": "正在改文件…", "write_file": "正在改文件…",
-    "edit_sheet": "正在改文件…",
+    "edit_sheet": "正在改文件…", "summarize": "正在整理前文…",
     "search_files": "正在找文件…", "list_dir": "正在找文件…", "web_fetch": "正在查网页…", "web_search": "正在查网页…",
 }
 

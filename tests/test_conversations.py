@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import access, attachments, board, config, engine_native, jobs, paths, projects, prompts, records, self_dev, session_store, switchboard
+from voiceclaude import access, attachments, board, config, jobs, native_api, paths, projects, prompts, records, self_dev, session_store, switchboard
 from voiceclaude.line import CLOSED, DEAD, IDLE, WORKING
 from voiceclaude.projects import Project
 from voiceclaude.switchboard import MANAGER, Switchboard
@@ -572,7 +572,7 @@ class NativeTests(Case):
 
     def setUp(self):
         self.script, self.payloads = [], []
-        self.patch(mock.patch.object(engine_native, "_stream_openai_compat", self.llm))
+        self.patch(mock.patch.object(native_api, "stream", self.llm))
         self.factory = lambda line, resume: Scripted(line, resume) if line.kind == MANAGER else self.sb._claude_session(line, resume)
         super().setUp()
         self.line = self.sb.create_chat()["line"]
@@ -654,7 +654,7 @@ class NativeTests(Case):
         self.assertFalse(self.sb.control_request(self.line, "rollback_diffs", {"turn_id": t["id"]})["ok"])  # done already
 
     def test_the_model_hears_that_you_put_its_files_back(self):
-        """With your next words, for it alone; after a restart it is in what was said before."""
+        """With your next words, for it alone; also when the program was closed in between."""
         self.answered()
         (self.work / "a.txt").write_text("原来的", "utf-8")
         t = self.turn("改", self.write("a.txt", "新的"), "好了。")
@@ -665,12 +665,14 @@ class NativeTests(Case):
         self.assertEqual((said(), t["user"]), ("（说明：用户刚才撤掉了你对文件的改动：恢复了 a.txt。）\n现在呢", "现在呢"))
         self.turn("还有吗", "没了。")
         self.assertEqual(said(), "还有吗")
-        self.sb._save_lines()
+        t = self.turn("再改", self.write("a.txt", "又是新的"), "好了。")
+        self.assertTrue(self.sb.roll_back_files(self.line, t["id"])["ok"])
         self.sb.shutdown()
         self.sb = self.service()
         self.sb.select_chat(self.line)
         self.turn("再看看", "好。")
-        self.assertIn(f"后来改回去了：{self.work / 'a.txt'}", self.payloads[-1]["messages"][2]["content"])
+        self.assertIn("刚才撤掉了你对文件的改动：恢复了 a.txt", said())
+        self.assertEqual([m["role"] for m in self.payloads[-1]["messages"][1:5]], ["user", "assistant", "tool", "assistant"])  # word for word
 
     def test_one_question_before_a_risky_command(self):
         """The program's own; the model asks only where the user has the program let such commands through."""

@@ -1,11 +1,11 @@
 """The native engine: DeepSeek, Kimi and GPT (API key) answered straight from Python, with no Claude Code and no
 translation layer. Standard library only (HTTP + server-sent events).
 
-A turn is a loop: the model answers or asks for tools, the tools run here (files, commands, web) or on voice-claude's
-own tool servers and ok-use (mcp_client.py, the same ones Claude Code lines use), and the results go back until it
-answers. Changing a file, a risky command and anything ok-use calls high-risk goes through voice-claude's one spoken
-gate (`ask`). Every turn, tool call and file change is kept in the line's SessionStore, which is also what the engine
-starts from after a restart or a switch of models. The tools for files, commands and the web are native_tools.py's.
+A turn is a loop: the model answers or asks for tools, the tools run here (files, commands, web: native_tools.py) or on
+voice-claude's own tool servers and ok-use (mcp_client.py, the same ones Claude Code lines use), and the results go back
+until it answers. Changing a file, a risky command and anything ok-use calls high-risk goes through voice-claude's one
+spoken gate (`ask`). Every turn, tool call and file change is kept for the user in the line's SessionStore; what the model
+was given is native_context.py's, and the engine goes on from there after a restart. Asking the vendor is native_api.py's.
 
 Same surface as ClaudeSession and CodexSession: start / send / interrupt / close / kill / restart / rewind.
 """
@@ -15,239 +15,50 @@ import json
 import logging
 import os
 import platform
-import queue
 import re
-import socket
 import threading
 import time
-import urllib.error
-import urllib.request
 import uuid
-from datetime import date
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, mcp_client, native_files, native_tools, ok_use_mcp, session_store, testing
+from . import access, mcp_client, native_api, native_calls, native_context, native_files, native_tools, ok_use_mcp, session_store, testing
 from .config import Config
 from .native_tools import NO_EYES
 
 log = logging.getLogger(__name__)
 
 MAX_TOOL_ROUNDS = 60
-MAX_CONTEXT_CHARS = 300_000  # all three vendors take 1M tokens or near it; shorter answers faster and costs less
-KEEP_AFTER_COMPACT = 0.6  # trimmed to this share, so the vendor's prompt cache is broken rarely and not on every turn
-IMAGE_CHARS = 4_000  # what a picture counts for in those limits
-RETRY_STATUS = {0, 408, 409, 429, 500, 502, 503, 504, 529}
-RETRY_WAITS = (1.0, 3.0, 8.0)
-
-# Native OpenAI-compatible Chat Completions endpoints (China-friendly direct routes for DeepSeek & Kimi)
-OPENAI_COMPAT_URLS = {
-    "deepseek": "https://api.deepseek.com/v1/chat/completions",
-    "kimi": "https://api.moonshot.cn/v1/chat/completions",
-    "openai": "https://api.openai.com/v1/chat/completions",
-}
-
-
-def native_chat_url(pid: str, cfg: Config | None = None) -> str:
-    """Resolve the OpenAI-compatible `/chat/completions` URL for a provider."""
-    over = dict((getattr(cfg, "providers", None) or {}).get(pid, {})) if cfg is not None else {}
-    if over.get("chat_url"):
-        return str(over["chat_url"]).strip()
-    if over.get("openai_base_url"):
-        return str(over["openai_base_url"]).rstrip("/") + "/chat/completions"
-    if over.get("base_url"):
-        # If user configured an Anthropic-style base_url (e.g. https://api.moonshot.ai/anthropic), convert cleanly
-        b = str(over["base_url"]).rstrip("/")
-        if b.endswith("/anthropic"):
-            return b[:-len("/anthropic")] + "/v1/chat/completions"
-        if b.endswith("/chat/completions"):
-            return b
-        return b + "/chat/completions"
-    return OPENAI_COMPAT_URLS.get(pid, "https://api.deepseek.com/v1/chat/completions")
-
-
-def chat_model(model: str) -> str:
-    """The model id as the vendor's own API takes it: "kimi-k3[1m]" is Claude Code's spelling of kimi-k3."""
-    return re.sub(r"\[[^\]]*\]$", "", model or "").strip()
-
-
-def sees_images(provider: str, model: str, cfg: Config | None = None) -> bool:
-    """Can this model look at pictures? ([providers.<id>] vision = true / false overrides)"""
-    over = (getattr(cfg, "providers", None) or {}).get(provider, {}) if cfg is not None else {}
-    if "vision" in over:
-        return bool(over["vision"])
-    m = chat_model(model).lower()
-    if provider == "deepseek":
-        return m.startswith("deepseek-flash")
-    if provider == "kimi":
-        return m.startswith(("kimi-k3", "kimi-k2.6"))
-    return provider == "openai"
-
-
-def request_options(provider: str, model: str, effort: str, thinking: bool, cfg: Config | None = None) -> dict[str, Any]:
-    """Thinking on / off and how hard, in the vendor's own fields."""
-    m, effort = chat_model(model).lower(), (effort or "").lower()
-    level = {"minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "high", "max": "max"}.get(effort, "")
-    out: dict[str, Any] = {}
-    if provider == "deepseek":
-        if not thinking:
-            out["thinking"] = {"type": "disabled"}
-        elif level:
-            out["reasoning_effort"] = level
-    elif provider == "kimi":
-        if m.startswith("kimi-k3"):  # always thinks; without the field it thinks as hard as it can
-            out["reasoning_effort"] = level or "low"
-        elif m.startswith("kimi-k2.6") and not thinking:
-            out["thinking"] = {"type": "disabled"}
-    over = (getattr(cfg, "providers", None) or {}).get(provider, {}) if cfg is not None else {}
-    if isinstance(over.get("extra_body"), dict):
-        out.update(over["extra_body"])
-    return out
-
-
+RETRY_WAITS = (1.0, 3.0, 8.0, 15.0, 30.0, 60.0)
 RECORD_TOOL = "mcp__voiceclaude__record"
+QUIET = "q"  # how the id of a turn of the service's own begins: it is not in the user's record
+SUM_TOOL = "summarize"  # not a tool of the model's: how the page shows that a long conversation was summed up
+SUM_UP = """（这不是用户说的。对话太长，放不下了：这之前的内容马上会换成你现在写的摘要，之后你只看得到这份摘要和最近几步。\
+不要调用工具，直接写，用中文，写到没看过前面的人也能接着做：
+一、用户要什么：全部要求、中途改的主意、说过不许做的事。
+二、做完了什么：每个文件的完整路径和改动，跑过的命令和要紧的结果。路径、数字、名字、报错照抄，不要概括。
+三、定下来的事：用户同意了什么、拒绝了什么，为什么这样做。
+四、试过不行的办法。
+五、现在做到哪一步，下一步做什么。
+没有的跳过，不知道的不要编。用户的原话会另外附上，不用抄。）"""
+SUMMED = "（对话太长，前面的换成了这份摘要。文件和命令的输出都还在电脑上，要用就再看一遍。）"
+GARBLED = "（你把工具调用写成了文字，没有执行。用工具调用的方式再做一次。）"
+STUCK = "（先停下来，别再用工具了。用一两句话告诉用户：做到哪一步，卡在哪里，要他做什么。）"
 
-
-# ---------- one streamed answer ----------
-
-class NativeApiError(RuntimeError):
-    """status 0: no answer at all (no network, a timeout, a dropped connection)."""
-
-    def __init__(self, status: int, message: str, kind: str = ""):
-        super().__init__(message)
-        self.status = status
-        self.raw = message
-        self.kind = kind
-
-
-def _error_text(raw: str) -> tuple[str, str]:
-    """The vendor's own sentence and its type (or code) out of an error body."""
-    try:
-        d = json.loads(raw)
-    except ValueError:
-        return raw, ""
-    e = d.get("error", d) if isinstance(d, dict) else d
-    return (str(e.get("message") or raw), str(e.get("type") or e.get("code") or "")) if isinstance(e, dict) else (str(e), "")
-
-
-def _read_stream(req: urllib.request.Request, timeout: float, lines: queue.Queue, held: dict) -> None:
-    """In its own thread, so a stop never waits for the network: the answer's lines, then None or the exception."""
-    try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            held["resp"] = resp
-            for raw in resp:
-                lines.put(raw)
-                if held.get("stop"):
-                    return
-        lines.put(None)
-    except urllib.error.HTTPError as e:
-        try:
-            body = e.read().decode("utf-8", errors="replace")[:2000]
-        except Exception:
-            body = ""
-        said, kind = _error_text(body)
-        lines.put(NativeApiError(e.code, said or str(e), kind))
-    except Exception as e:
-        lines.put(NativeApiError(0, str(getattr(e, "reason", "") or e) or type(e).__name__))
-
-
-def _hang_up(held: dict) -> None:
-    held["stop"] = True
-    try:
-        held["resp"].fp.raw._sock.shutdown(socket.SHUT_RDWR)
-    except Exception:
-        pass  # not connected yet, or done: the thread ends by itself
-
-
-def _usage(u: dict) -> dict[str, int]:
-    """Tokens as usage.py counts them: `input` is what was not read from the vendor's cache."""
-    details = u.get("prompt_tokens_details") or {}
-    read = int(details.get("cached_tokens") or u.get("prompt_cache_hit_tokens") or u.get("cached_tokens") or 0)
-    write = int(details.get("cache_write_tokens") or 0)
-    return {"input": max(0, int(u.get("prompt_tokens") or 0) - read - write), "output": int(u.get("completion_tokens") or 0),
-            "cache_read": read, "cache_write": write}
-
-
-def _stream_openai_compat(url: str, api_key: str, payload: dict[str, Any], on_delta: Callable[[str], None],
-                          stop_event: threading.Event, timeout: float = 180.0) -> dict[str, Any]:
-    """One streamed Chat Completions call: {content, reasoning, tool_calls, usage, finish}."""
-    if testing.under_test_runner():
-        raise RuntimeError(testing.REFUSAL)
-    body = json.dumps({**payload, "stream": True, "stream_options": {"include_usage": True}}, ensure_ascii=False).encode("utf-8", "replace")
-    req = urllib.request.Request(url, data=body, method="POST", headers={
-        "Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "Accept": "text/event-stream",
-        "User-Agent": "voice-claude/2"})
-    lines: queue.Queue = queue.Queue()
-    held: dict = {}
-    threading.Thread(target=_read_stream, args=(req, timeout, lines, held), daemon=True, name="native-http").start()
-    return parse_stream(lines, on_delta, stop_event, lambda: _hang_up(held))
-
-
-def parse_stream(lines: queue.Queue, on_delta: Callable[[str], None], stop_event: threading.Event,
-                 hang_up: Callable[[], None] = lambda: None) -> dict[str, Any]:
-    text: list[str] = []
-    reasoning: list[str] = []
-    calls: dict[int, dict[str, Any]] = {}
-    usage: dict[str, int] = {}
-    finish, ended = "", False
-    while not ended:
-        if stop_event.is_set():
-            hang_up()
-            break
-        try:
-            raw = lines.get(timeout=0.1)
-        except queue.Empty:
-            continue
-        if raw is None:
-            break
-        if isinstance(raw, Exception):
-            raise raw
-        line = raw.decode("utf-8", errors="replace").strip()
-        if not line.startswith("data:"):
-            continue  # a blank line, or the ": keep-alive" DeepSeek sends while it is busy
-        data = line[5:].strip()
-        if data == "[DONE]":
-            ended = True
-            continue
-        try:
-            chunk = json.loads(data)
-        except ValueError:
-            continue
-        if isinstance(chunk.get("error"), dict):  # refused in the middle of the stream
-            raise NativeApiError(int(chunk["error"].get("status") or 500), *_error_text(data))
-        if isinstance(chunk.get("usage"), dict):
-            usage = _usage(chunk["usage"])
-        for choice in chunk.get("choices") or []:
-            delta = choice.get("delta") or {}
-            finish = choice.get("finish_reason") or finish
-            if delta.get("reasoning_content"):
-                reasoning.append(delta["reasoning_content"])
-            if delta.get("content"):
-                text.append(delta["content"])
-                on_delta(delta["content"])
-            for tc in delta.get("tool_calls") or []:
-                slot = calls.setdefault(int(tc.get("index") or 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
-                slot["id"] = str(tc.get("id") or "") or slot["id"]
-                fn = tc.get("function") or {}
-                slot["function"]["name"] += str(fn.get("name") or "")
-                slot["function"]["arguments"] += str(fn.get("arguments") or "")
-    if not finish and not ended and not stop_event.is_set():
-        raise NativeApiError(0, "回答到一半连接断了")
-    return {"content": "".join(text), "reasoning": "".join(reasoning), "tool_calls": [calls[k] for k in sorted(calls)],
-            "usage": usage, "finish": finish}
-
-
-# ---------- a line's session ----------
 
 class _Turn(native_tools.Job):
     """One message of the user's (or the service's own, `quiet`) and everything done for it."""
 
-    def __init__(self, turn_id: str, quiet: bool):
+    def __init__(self, turn_id: str, quiet: bool, ctx: native_context.Context):
         super().__init__(turn_id)
         self.quiet = quiet
+        self.ctx = ctx  # its own: a restart gives the session a new one
         self.dead = False  # the session was closed or restarted under it: nothing it still says counts
         self.text = ""
         self.retry_said = False
+        self.repeats = native_calls.Repeats()
+        self.stuck = False
 
 
 class NativeSession:
@@ -274,12 +85,12 @@ class NativeSession:
         self.desktop_check = desktop_check or (lambda kinds: (True, ""))
         self.servers = servers or {}  # name -> how to start it, as for Claude Code (claude.server_spec)
         self.store = store or session_store.SessionStore(line_id)
-        self.llm_call = llm_call or _stream_openai_compat
-        self.toolbox = native_tools.Toolbox(self.cwd, self.ask, self.store, self._emit,
-                                            lambda: sees_images(self.provider, self.model, self.cfg), cfg)
+        self.llm_call = llm_call or native_api.stream
+        self.toolbox = native_tools.Toolbox(self.cwd, self.ask, self.store, self._emit, self._eyes, cfg)
         self.port = 0  # the control endpoint, handed to the tool servers
         self.session_id = resume or f"native-{line_id}"
-        self.messages: list[dict[str, Any]] = []
+        self.context = native_context.Context()
+        self._told: datetime | None = None  # when the model last heard what time it is
         self.clients: dict[str, mcp_client.McpClient] = {}
         self._server_tools: dict[str, list[dict[str, Any]]] = {}
         self._tools_lock = threading.Lock()
@@ -304,11 +115,44 @@ class NativeSession:
     def turn_active(self) -> bool:
         return not self.turn_done.is_set()
 
+    @property
+    def messages(self) -> list[dict[str, Any]]:
+        return self.context.messages
+
+    def _eyes(self) -> bool:
+        return native_api.sees_images(self.provider, self.model, self.cfg)
+
     # ---------- life ----------
+
+    def _load(self) -> native_context.Context:
+        """The conversation as the model knew it, and what was said since on another engine."""
+        ctx = native_context.Context.load(self.store.context_file, self.provider)
+        if ctx is None:
+            return self._from_words()
+        there = {t["id"] for t in self.store.turns}
+        gone = {t for t in (ctx.summed, *ctx.turns) if t and t not in there and not t.startswith(QUIET)}
+        if gone and self.store.earlier_count:
+            gone -= {t["id"] for t in self.store.earlier()}
+        if ctx.summed in gone:
+            return self._from_words()
+        ctx.cut(gone)  # taken back while another engine had the line
+        known = {*ctx.turns, ctx.summed}
+        last = next((t["id"] for t in reversed(self.store.turns) if t["id"] in known), "")
+        for turn, m in self.store.in_words(after=last):
+            ctx.add(turn, m)
+        return ctx
+
+    def _from_words(self) -> native_context.Context:
+        """What was said, out of the record, without the tools' details: another vendor's calls and thinking are its own."""
+        ctx = native_context.Context(self.store.context_file, self.provider, self.store.in_words(max_turns=60, max_chars=80_000))
+        ctx.save()
+        return ctx
 
     def start(self) -> None:
         self._alive = True
-        self.messages = list(self.store.export_chat_messages())
+        self.context = self._load()
+        if not self._eyes():
+            self.context.blind()
         self._start_servers()
         self.on_event("ready", {"session_id": self.session_id, "engine": "native", "provider": self.provider})
 
@@ -319,7 +163,7 @@ class NativeSession:
             raise RuntimeError("正在重新连接，请稍后再说一遍")
         if not self.turn_done.wait(timeout=3):  # (the line has waited for the last one: line.py)
             raise RuntimeError("上一句还没有停下来，请稍后再说一遍")
-        turn = _Turn(turn_id or "t" + uuid.uuid4().hex[:10], quiet)
+        turn = _Turn(turn_id or (QUIET if quiet else "t") + uuid.uuid4().hex[:10], quiet, self.context)
         self.interrupted = False
         self._turn = turn
         self.turn_done.clear()
@@ -338,12 +182,14 @@ class NativeSession:
             return
         turn.dead = True
         turn.stop.set()
+        turn.ctx.close()
         if not turn.quiet:
             self.store.finish_turn(turn.id, turn.text, status="interrupted")
         self.turn_done.set()
 
     def close(self) -> None:
         self._alive = False
+        self.context.blind(keep=2)  # it can look again, and the file stays small
         self._abandon_turn()
         clients, self.clients, self._server_tools = list(self.clients.values()), {}, {}
         for c in clients:
@@ -354,8 +200,7 @@ class NativeSession:
 
     def restart(self, model: str | None = None, provider: str | None = None, fresh: bool = False) -> None:
         """Go on (on another model or vendor) with the same conversation; fresh = with a new one."""
-        same_vendor = not provider or provider == self.provider
-        kept = self.messages if self._alive and same_vendor and not fresh else None
+        kept = self.context if (not provider or provider == self.provider) and not fresh else None
         self._abandon_turn()
         if provider:
             self.provider = provider
@@ -365,10 +210,10 @@ class NativeSession:
         if fresh:
             self.store.start_over()
         self._alive = True
-        # another vendor gets the words only: tool-call ids and thinking are not portable
-        self.messages = _consistent(list(kept)) if kept is not None else list(self.store.export_chat_messages())
-        if not sees_images(self.provider, self.model, self.cfg):
-            _drop_images(self.messages, keep=0)
+        self.context.close()
+        self.context = kept.again() if kept is not None else self._from_words()
+        if not self._eyes():
+            self.context.blind()
         if not self.clients:
             self._start_servers()
         self.on_event("ready", {"session_id": self.session_id, "engine": "native", "provider": self.provider})
@@ -376,9 +221,14 @@ class NativeSession:
     def rewind_to(self, keep: dict | None, drop: dict, single: bool = True) -> None:
         """Back to just before the turn `drop`: it and everything after it leave the conversation."""
         tid = str(drop.get("native_turn") or drop.get("turn") or "")
-        if not self.store.truncate_before(tid):
+        gone = {t["id"] for t in self.store.truncate_before(tid)}
+        if not gone:
             raise RuntimeError("找不到那一句")
-        self.messages = list(self.store.export_chat_messages())
+        if self.context.summed in gone:  # the summary tells of what was taken back
+            self.context.close()
+            self.context = self._from_words()
+        else:
+            self.context.cut(gone)
 
     def rewind_files(self, turns: list[str] | str, dry_run: bool = False) -> dict[str, Any]:
         """Put back what these turns changed: {ok, error, files, changed, skipped}."""
@@ -433,8 +283,9 @@ class NativeSession:
     # ---------- the conversation ----------
 
     def _system(self) -> str:
-        """The line's prompt, and what Claude Code would tell the model by itself: where it is, and the project's rules."""
-        about = [f"工作目录：{self.cwd}", f"系统：{platform.system()} {platform.release()}", f"今天：{date.today().isoformat()}"]
+        """The line's prompt, and what Claude Code would tell the model by itself: where it is, and the project's rules.
+        Nothing that changes by itself: the vendor's cache begins here."""
+        about = [f"工作目录：{self.cwd}", f"系统：{platform.system()} {platform.release()}"]
         out = self.system_prompt + "\n\n" + "\n".join(about)
         for name in ("CLAUDE.md", "AGENTS.md"):
             f = Path(self.cwd) / name
@@ -446,6 +297,14 @@ class NativeSession:
                 continue
         return out
 
+    def _now(self) -> str:
+        """The day and the time, said with the user's words when some time has passed."""
+        t = datetime.now()
+        if self._told and t.date() == self._told.date() and (t - self._told).total_seconds() < 600:
+            return ""
+        self._told = t
+        return f"（现在是 {t:%Y-%m-%d} 星期{'一二三四五六日'[t.weekday()]} {t:%H:%M}）"
+
     def _emit(self, turn: _Turn, kind: str, data: Any) -> None:
         if not turn.dead:
             self.on_event(kind, data)
@@ -455,19 +314,18 @@ class NativeSession:
         self._emit(turn, "text", text)
 
     def _run_turn(self, turn: _Turn, user_text: str, note: str = "") -> None:
-        status, message, refusal, api_status = "ok", "", "", 0
-        tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
-        messages = self.messages  # this turn's own list: a restart gives the session a new one
+        status, message, refusal, api_status, refused = "ok", "", "", 0, False
+        tokens, ctx = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, turn.ctx
         try:
             if not turn.quiet:
                 self.store.begin_turn(user_text, provider=self.provider, model=self.model, turn_id=turn.id)
                 self._emit(turn, "mark", {"native_turn": turn.id})
-            messages.append({"role": "user", "content": f"{note}\n{user_text}" if note else user_text})
-            self._converse(turn, messages, tokens)
+            ctx.add(turn.id, {"role": "user", "content": "\n".join(x for x in (self._now(), note, user_text) if x)})
+            self._converse(turn, ctx, tokens)
             if turn.stop.is_set():
                 status = "interrupted"
-        except NativeApiError as e:
-            status, api_status = "error", e.status
+        except native_api.ApiError as e:
+            status, api_status, refused = "error", e.status, e.refused and ctx.refuse(turn.id)
             message = refusal = self._api_words(e)
             log.warning("[%s] %s refused: %s %s", self.line_id, self.provider, e.status, e.raw[:300])
             self._emit(turn, "api_error", {"status": e.status, "kind": "api_error", "text": message, "final": True})
@@ -475,21 +333,21 @@ class NativeSession:
             log.exception("[%s] native turn failed", self.line_id)
             status, message = "error", str(e) or type(e).__name__
         finally:
-            _consistent(messages)
+            ctx.settle(native_context.STOPPED)
             if any(tokens.values()):
                 self._emit(turn, "usage", {"model": self.model, "tokens": tokens, "all_tokens": tokens, "cost_usd": None,
                                            "cost_basis": "api", "session": self.session_id})
             if not turn.dead:
                 try:
                     if not turn.quiet:
-                        self.store.finish_turn(turn.id, turn.text or refusal, status=status, why=message)
+                        self.store.finish_turn(turn.id, turn.text or refusal, status=status, why=message, refused=refused)
                 except Exception:  # whatever went wrong there, the window is waiting for the end of the turn
                     log.exception("[%s] could not note the end of the turn", self.line_id)
                 self.turn_done.set()
                 done = {"status": status, "message": message or turn.text, "turn_id": turn.id}
                 self.on_event("done", {**done, "api_status": api_status} if api_status else done)
 
-    def _api_words(self, e: NativeApiError) -> str:
+    def _api_words(self, e: native_api.ApiError) -> str:
         v = access.vendor(self.provider, self.cfg)
         if e.status == -1:
             return e.raw
@@ -497,108 +355,197 @@ class NativeSession:
             return f"连不上 {v}：{e.raw[:80]}。"
         return access.api_error_line(self.provider, e.status, e.kind, e.raw, method=f"{self.provider}_key", cfg=self.cfg)
 
-    def _converse(self, turn: _Turn, messages: list[dict], tokens: dict[str, int]) -> None:
-        key = access.provider_key(self.provider)
-        if not key and self.llm_call is _stream_openai_compat:
-            raise NativeApiError(-1, f"{access.vendor(self.provider, self.cfg)} 还没填 API key：设置 → AI 服务商。")
-        tools = self._load_tools()
-        system = {"role": "system", "content": self._system()}
-        empty, noted = 0, False
+    def _asking(self, turn: _Turn, tokens: dict[str, int]) -> tuple[Callable[[list[dict], Callable[[str], None]], dict], dict[str, dict]]:
+        """ask(messages, say) -> the model's answer to them, and the tools it is offered: name -> what they take."""
+        key, url, v = access.provider_key(self.provider), native_api.chat_url(self.provider, self.cfg), access.vendor(self.provider, self.cfg)
+        if not key and self.llm_call is native_api.stream:
+            raise native_api.ApiError(-1, f"{v} 还没填 API key：设置 → AI 服务商。")
+        tools, system = self._load_tools(), {"role": "system", "content": self._system()}
+        offered = {t["function"]["name"]: t["function"]["parameters"] for t in tools}
+
+        def busy(e: native_api.ApiError) -> None:
+            if not turn.retry_said:
+                turn.retry_said = True
+                text = f"连不上 {v}，正在重试。" if not e.status else access.api_error_line(
+                    self.provider, e.status, e.kind, e.raw, method=f"{self.provider}_key", retrying=True, cfg=self.cfg)
+                self._emit(turn, "api_error", {"status": e.status, "kind": "", "final": False, "text": text})
+
+        def ask(messages: list[dict], say: Callable[[str], None]) -> dict:
+            options = native_api.request_options(self.provider, self.model, self.effort, access.provider_for(self.provider, self.cfg).thinking, self.cfg)
+            used: dict[str, int] = {}
+            try:
+                res = native_api.answer(lambda some, on_delta: self.llm_call(url, key, {
+                    "model": native_api.chat_model(self.model), "messages": [system, *some], **options, **({"tools": tools} if tools else {})},
+                    on_delta, turn.stop), messages, offered, say, turn.stop, RETRY_WAITS, busy)
+                used = res["usage"]
+                return res
+            except native_api.ApiError as e:
+                used = e.usage
+                raise
+            finally:
+                for k in tokens:
+                    tokens[k] += int(used.get(k) or 0)
+        return ask, offered
+
+    def _aloud(self, turn: _Turn) -> Callable[[str], None]:
+        """For one answer: its words after the last one's, not glued to them."""
+        begun = False
+
+        def say(chunk: str) -> None:
+            nonlocal begun
+            if not begun and turn.text and not turn.text.endswith("\n"):
+                self._say(turn, "\n")
+            begun = True
+            self._say(turn, chunk)
+        return say
+
+    def _converse(self, turn: _Turn, ctx: native_context.Context, tokens: dict[str, int]) -> None:
+        ask, offered = self._asking(turn, tokens)
+        v = access.vendor(self.provider, self.cfg)
+        not_taken = f"（{v} 不收这段内容，已经拿掉。换个来源，或者告诉用户这里看不了。）"
+        empty, noted, trimmed, last_words = 0, False, False, False
+        put_back: Callable[[], None] | None = None  # what gave way because the vendor did not take it
         for _ in range(MAX_TOOL_ROUNDS):
             if turn.stop.is_set():
                 return
-            compact(messages)
-            res = self._answer(turn, key, system, messages, tools)
-            for k in tokens:
-                tokens[k] += int((res.get("usage") or {}).get(k) or 0)
-            content, calls = str(res.get("content") or ""), res.get("tool_calls") or []
+            if ctx.pictures() > native_context.PICTURES:
+                ctx.blind(keep=native_context.LATEST_PICTURES)
+            if ctx.size() > native_context.LIMIT:
+                self._sum_up(turn, ctx, ask)
+            try:
+                res = ask(ctx.messages, self._aloud(turn))
+            except native_api.ApiError as e:
+                if e.said:
+                    ctx.add(turn.id, {"role": "assistant", "content": e.said, **native_context.thought(e.reasoning)})
+                elif e.too_long and not trimmed and ctx.trim(ctx.size() // 2):
+                    trimmed = True
+                    continue
+                elif e.refused and not put_back and (put_back := ctx.withdraw(not_taken)):
+                    continue
+                elif e.refused and put_back:
+                    put_back()  # it was not that
+                raise
+            content, calls, finish = res["content"], res["tool_calls"], res["finish"]
+            if finish == "content_filter" and not content and not calls:
+                if not put_back and (put_back := ctx.withdraw(not_taken)):
+                    continue
+                if put_back:
+                    put_back()
+            put_back = None
             if turn.stop.is_set():
-                messages.append({"role": "assistant", "content": (content + "\n" if content else "") + "（被用户打断了）"})
+                ctx.add(turn.id, {"role": "assistant", "content": (content + "\n" if content else "") + "（被用户打断了）"})
                 return
+            thought = native_context.thought(res["reasoning"])
+            if last_words and calls:
+                calls = []
+                if not content:
+                    self._say(turn, "\n同一步反复做都没有进展，先停在这里。")
             if not calls:
+                if res["garbled"] and empty < 2:
+                    empty += 1
+                    ctx.add(turn.id, {"role": "assistant", "content": content or "……", **thought})
+                    ctx.add(turn.id, {"role": "user", "content": GARBLED})
+                    continue
                 # nothing more to say after a note for the record, nor in a turn of the service's own
-                settled = bool(content) or turn.quiet or noted and bool(turn.text.strip())
-                if not settled and empty < 1:  # it thought and then said nothing: once more
+                settled = bool(content) or turn.quiet or noted and bool(turn.text.strip()) or last_words
+                if not settled and empty < 1 and finish not in ("length", "content_filter"):  # it thought and then said nothing: once more
                     empty += 1
                     continue
-                note = {"length": "（太长了，后面的没有说完。）", "content_filter": f"（{access.vendor(self.provider, self.cfg)} 不肯回答这个。）"}.get(
-                    str(res.get("finish") or ""), "" if settled else "没有答出内容，换个说法再问一次。")
+                note = {"length": "（太长了，后面的没有说完。）" if content else "想得太久，没有答出内容：拆小一点再问。",
+                        "content_filter": f"（{v} 不肯回答这个。）"}.get(finish, "" if settled else "没有答出内容，换个说法再问一次。")
                 if note:
                     self._say(turn, note)
                 if content + note:
-                    messages.append({"role": "assistant", "content": content + note, **_thought(res)})
+                    ctx.add(turn.id, {"role": "assistant", "content": content + note, **thought})
                 return
             noted = all(tc["function"]["name"] == RECORD_TOOL for tc in calls)
-            for tc in calls:
-                tc["id"] = str(tc.get("id") or "call_" + uuid.uuid4().hex[:12])
-                try:
-                    args = json.loads(tc["function"].get("arguments") or "{}")
-                    tc["args"] = args if isinstance(args, dict) else None
-                except ValueError:
-                    tc["args"] = None
-            messages.append({"role": "assistant", "content": content, **_thought(res), "tool_calls": [
-                {"id": tc["id"], "type": "function", "function": {"name": tc["function"]["name"], "arguments":
-                 json.dumps(tc["args"] or {}, ensure_ascii=False)}} for tc in calls]})
+            todo = [self._read_call(tc, offered, cut_short=finish == "length" and tc is calls[-1]) for tc in calls]
+            ctx.add(turn.id, {"role": "assistant", "content": content, **thought, "tool_calls": [tc for tc, _, _ in todo]})
             pictures: list[str] = []
-            for tc in calls:
+            for tc, args, wrong in todo:
                 if turn.stop.is_set():
-                    break  # _consistent says for the rest that they did not run
-                pictures += self._call(turn, messages, tc["id"], tc["function"]["name"], tc["args"])
+                    break  # settle() says for the rest that they did not run
+                pictures += self._call(turn, ctx, tc["id"], tc["function"]["name"], args, wrong)
             if pictures:  # vendors that take pictures only from the user
-                messages.append({"role": "user", "content": [{"type": "text", "text": "（上面的工具返回的图）"}] + [
+                ctx.add(turn.id, {"role": "user", "content": [{"type": "text", "text": "（上面的工具返回的图）"}] + [
                     {"type": "image_url", "image_url": {"url": u}} for u in pictures]})
+            if turn.stuck and not turn.stop.is_set():
+                ctx.add(turn.id, {"role": "user", "content": STUCK})
+                last_words = True
         self._say(turn, ("\n" if turn.text else "") + f"这件事已经连着做了 {MAX_TOOL_ROUNDS} 步，先停在这里。说“继续”就接着做。")
 
-    def _answer(self, turn: _Turn, key: str, system: dict, messages: list[dict], tools: list[dict]) -> dict[str, Any]:
-        """One answer of the model, tried again when the vendor is busy and nothing was said yet."""
-        url = native_chat_url(self.provider, self.cfg)
-        thinking = access.provider_for(self.provider, self.cfg).thinking
-        shortened, attempt = False, 0
-        while True:
-            payload: dict[str, Any] = {"model": chat_model(self.model), "messages": [system, *messages],
-                                       **request_options(self.provider, self.model, self.effort, thinking, self.cfg)}
-            if tools:
-                payload["tools"] = tools
-            said = False
+    @staticmethod
+    def _read_call(tc: dict, offered: dict[str, dict], cut_short: bool) -> tuple[dict, dict | None, str]:
+        """(the call as it goes into the conversation, its arguments, what is wrong with them)"""
+        raw = tc["function"].get("arguments") or ""
+        name = native_calls.tool_name(tc["function"]["name"], offered)
+        args, wrong = native_calls.arguments(raw, offered.get(name))
+        try:
+            as_it_was = args is not None and json.loads(raw) == args
+        except ValueError:
+            as_it_was = False
+        if not as_it_was:  # vendors refuse a call that is not JSON: of one that cannot be read the model sees what it wrote
+            raw = json.dumps(args if args is not None else {"没有读懂的原文": raw[:600]}, ensure_ascii=False)
+        call = {"id": str(tc.get("id") or "call_" + uuid.uuid4().hex[:12]), "type": "function", "function": {"name": name, "arguments": raw}}
+        return call, args, native_calls.CUT_SHORT if wrong and cut_short else wrong
 
-            def on_delta(chunk: str) -> None:
-                nonlocal said
-                if not said and turn.text and not turn.text.endswith("\n"):
-                    self._say(turn, "\n")  # this round's words after the last one's, not glued to them
-                said = True
-                self._say(turn, chunk)
+    # ---------- a conversation that has grown too long ----------
+
+    def _sum_up(self, turn: _Turn, ctx: native_context.Context, ask: Callable) -> None:
+        """All but its latest part becomes a summary the model writes; without one the oldest is cut."""
+        seam, summary, cid, t0 = ctx.seam(), "", "sum" + uuid.uuid4().hex[:8], time.monotonic()
+        self._step(turn, cid, SUM_TOOL, {})
+        if seam:
             try:
-                res = self.llm_call(url, key, payload, on_delta, turn.stop)
-                if res.get("finish") == "insufficient_system_resource" and not said:
-                    raise NativeApiError(503, "服务器忙")
-                return res
-            except NativeApiError as e:
-                if turn.stop.is_set():
-                    return {}
-                if e.status in (400, 413) and not shortened and re.search(r"context|too (?:long|large)|maximum|token", e.raw, re.I):
-                    shortened = True
-                    if compact(messages, limit=_size_all(messages) // 2):
-                        continue
-                if said or e.status not in RETRY_STATUS or attempt >= len(RETRY_WAITS) or access.out_of_credit(e.status, e.kind, e.raw):
-                    raise
-                if attempt and not turn.retry_said and e.status:
-                    turn.retry_said = True
-                    self._emit(turn, "api_error", {"status": e.status, "kind": "", "final": False, "text": access.api_error_line(
-                        self.provider, e.status, e.kind, e.raw, method=f"{self.provider}_key", retrying=True, cfg=self.cfg)})
-                turn.stop.wait(RETRY_WAITS[attempt])
-                attempt += 1
+                summary = ask([*ctx.messages[:seam], {"role": "user", "content": SUM_UP}], lambda chunk: None)["content"].strip()
+            except native_api.ApiError as e:
+                log.warning("[%s] no summary: %s %s", self.line_id, e.status, e.raw[:200])
+        if turn.stop.is_set():
+            summary = ""
+        elif summary:
+            ctx.replace_before(seam, "\n\n".join(x for x in (SUMMED, summary, self._users_words(ctx, seam)) if x))
+            self._told = None  # the day went with the rest
+        if not turn.stop.is_set():
+            ctx.trim()  # when that was not enough
+        self._step_done(turn, cid, SUM_TOOL, {}, bool(summary), summary or "（没有写成摘要，只留下最近的对话。）", int((time.monotonic() - t0) * 1000))
+
+    def _users_words(self, ctx: native_context.Context, seam: int, room: int = 6000) -> str:
+        """What the user said in the part that goes, word for word: the latest first when there is not room for all."""
+        gone, turns = {t for t, _ in ctx.items[:seam]}, self.store.turns
+        last = next((i for i in range(len(turns) - 1, -1, -1) if turns[i]["id"] in gone), -1)
+        since, out = float(self.store.data.get("context_from") or 0), []
+        for t in reversed(turns[:last + 1]):
+            text = str(t.get("user") or "").strip()
+            if not text or t.get("refused") or float(t.get("timestamp") or 0) < since:
+                continue
+            text = session_store.both_ends(text, 1500 if out else room)
+            room -= len(text)
+            if room < 0 and out:
+                break
+            out.append("- " + text.replace("\n", "\n  "))
+        return "用户说过的话（原文，从早到晚）：\n" + "\n".join(reversed(out)) if out else ""
 
     # ---------- tools ----------
 
-    def _call(self, turn: _Turn, messages: list[dict], call_id: str, name: str, args: dict | None) -> list[str]:
-        """Run one tool call and put its result into the conversation; pictures the caller still has to hand over."""
-        shown = args or {}
+    def _step(self, turn: _Turn, call_id: str, name: str, shown: dict) -> None:
         self._emit(turn, "tool", {"id": call_id, "name": name, "input": shown})
         if not turn.quiet:
             self.store.record_tool_call(turn.id, tool_id=call_id, name=name, arguments=shown, at=len(turn.text))
+
+    def _step_done(self, turn: _Turn, call_id: str, name: str, shown: dict, ok: bool, out: str, ms: int) -> None:
+        if not turn.quiet:
+            self.store.record_tool_call(turn.id, tool_id=call_id, name=name, arguments=shown, output=out, ok=ok, duration_ms=ms)
+        self._emit(turn, "tool_result", {"id": call_id, "name": name, "input": shown, "ok": ok, "duration_ms": ms,
+                                         "output": session_store.both_ends(out, session_store.MAX_TOOL_OUTPUT_CHARS)})
+
+    def _call(self, turn: _Turn, ctx: native_context.Context, call_id: str, name: str, args: dict | None, wrong: str = "") -> list[str]:
+        """Run one tool call and put its result into the conversation; pictures the caller still has to hand over.
+        wrong: why it cannot be run."""
+        shown = args or {}
+        self._step(turn, call_id, name, shown)
         t0, asked, pictures = time.monotonic(), self._asking_s, []
         if args is None:
-            ok, out = False, "参数不是完整的 JSON，没有执行。"
+            ok, out = False, wrong
         else:
             try:
                 ok, out, pictures = self._execute(turn, name, args)
@@ -610,18 +557,17 @@ class NativeSession:
                 log.exception("[%s] tool %s", self.line_id, name)
                 ok, out = False, f"没有做成：{e}"
         out = native_tools.shorten(access.redact(out), native_tools.MAX_RESULT_CHARS)
-        ms = max(0, int((time.monotonic() - t0 - (self._asking_s - asked)) * 1000))
-        if not turn.quiet:
-            self.store.record_tool_call(turn.id, tool_id=call_id, name=name, arguments=shown, output=out, ok=ok, duration_ms=ms)
-        self._emit(turn, "tool_result", {"id": call_id, "name": name, "input": shown, "ok": ok, "duration_ms": ms,
-                                         "output": session_store.both_ends(out, session_store.MAX_TOOL_OUTPUT_CHARS)})
-        if pictures and not sees_images(self.provider, self.model, self.cfg):
+        self._step_done(turn, call_id, name, shown, ok, out, max(0, int((time.monotonic() - t0 - (self._asking_s - asked)) * 1000)))
+        told, stop = turn.repeats.heed(name, args, ok, out, looks=name in native_tools.NAMES)
+        if told:
+            out, turn.stuck = f"{out}\n（{told}）", turn.stuck or stop
+        if pictures and not self._eyes():
             out, pictures = (out + "\n" if out else "") + f"（{NO_EYES}能用控件名字或文字办的就用文字办。）", []
         if pictures and self.provider == "deepseek":  # takes pictures in the tool's own result
-            messages.append({"role": "tool", "tool_call_id": call_id, "content": [{"type": "text", "text": out or "图："}] + [
+            ctx.add(turn.id, {"role": "tool", "tool_call_id": call_id, "content": [{"type": "text", "text": out or "图："}] + [
                 {"type": "image_url", "image_url": {"url": u}} for u in pictures]})
             return []
-        messages.append({"role": "tool", "tool_call_id": call_id, "content": out or "（没有输出）"})
+        ctx.add(turn.id, {"role": "tool", "tool_call_id": call_id, "content": out or "（没有输出）"})
         return pictures
 
     def _execute(self, turn: _Turn, name: str, args: dict[str, Any]) -> tuple[bool, str, list[str]]:
@@ -630,7 +576,7 @@ class NativeSession:
         m = re.fullmatch(r"mcp__(\w+?)__(.+)", name)
         client = self.clients.get(m.group(1)) if m else None
         if client is None:
-            return False, f"没有叫 {name} 的工具。", []
+            return False, native_calls.no_such_tool(name, [t["function"]["name"] for t in self._load_tools()]), []
         res = client.call_tool(m.group(2), args, stop=turn.stop)
         texts, pictures = [], []
         for c in res.get("content") or []:
@@ -639,109 +585,3 @@ class NativeSession:
             elif isinstance(c, dict) and c.get("text"):
                 texts.append(str(c["text"]))
         return not res.get("isError"), "\n".join(texts), pictures
-
-
-# ---------- keeping the conversation in shape ----------
-
-def _thought(res: dict) -> dict[str, str]:
-    """The thinking goes back with its message: DeepSeek and Kimi want it there while tools are in use."""
-    return {"reasoning_content": res["reasoning"]} if res.get("reasoning") else {}
-
-
-def _consistent(messages: list[dict]) -> list[dict]:
-    """Every tool call has a result (a turn that was stopped left some without): the vendors refuse it otherwise."""
-    i = 0
-    while i < len(messages):
-        calls = messages[i].get("tool_calls") or []
-        i += 1
-        if not calls:
-            continue
-        have = set()
-        while i < len(messages) and messages[i].get("role") == "tool":
-            have.add(messages[i].get("tool_call_id"))
-            i += 1
-        for tc in calls:
-            if tc["id"] not in have:
-                messages.insert(i, {"role": "tool", "tool_call_id": tc["id"], "content": "（被用户打断了，没有执行）"})
-                i += 1
-    return messages
-
-
-def _size(m: dict) -> int:
-    c = m.get("content")
-    n = sum(IMAGE_CHARS if part.get("type") == "image_url" else len(str(part.get("text") or "")) for part in c) if isinstance(c, list) \
-        else len(c or "")
-    return n + len(m.get("reasoning_content") or "") + sum(len(tc["function"]["arguments"]) + 40 for tc in m.get("tool_calls") or [])
-
-
-def _size_all(messages: list[dict]) -> int:
-    return sum(_size(m) for m in messages)
-
-
-def _drop_images(messages: list[dict], keep: int) -> None:
-    """Pictures out of the conversation, all but the last `keep`; what was seen in them is in the answers after them."""
-    left = keep
-    for m in reversed(messages):
-        if isinstance(m.get("content"), list):
-            n = sum(1 for part in m["content"] if part.get("type") == "image_url")
-            if n and left <= 0:
-                m["content"] = "".join(str(part.get("text") or "") for part in m["content"]) + "（图已省略；当时看到了图，看到的写在后面的回答里）"
-            left -= n
-
-
-def compact(messages: list[dict], limit: int = MAX_CONTEXT_CHARS) -> bool:
-    """Too long: earlier turns are cut to what was said, then left out, the oldest first; the turn being answered keeps
-    everything but the bulk of its older tool results. Changes the list in place; True when it did."""
-    if _size_all(messages) <= limit:
-        return False
-    target = int(limit * KEEP_AFTER_COMPACT)
-    _drop_images(messages, keep=2)
-    starts = [i for i, m in enumerate(messages) if m.get("role") == "user" and not isinstance(m.get("content"), list)]
-    current = messages[starts[-1]:] if starts else list(messages)
-    turns = [messages[a:b] for a, b in zip(starts, starts[1:])]
-    lead = messages[:starts[0]] if starts else []
-    size = _size_all(messages)
-    for k, t in enumerate(turns):
-        if size <= target:
-            break
-        said = [m for m in t if m.get("role") == "assistant" and m.get("content")]
-        short = [t[0], {"role": "assistant", "content": said[-1]["content"] if said else "（做完了）"}]
-        size -= _size_all(t) - _size_all(short)
-        turns[k] = short
-    while size > target and turns:
-        size -= _size_all(turns.pop(0))
-    if size > target:
-        results = [m for m in current if m.get("role") == "tool" and isinstance(m.get("content"), str)]
-        for m in results[:-4]:
-            if size <= target:
-                break
-            if len(m["content"]) > 600:
-                size -= len(m["content"]) - 500
-                m["content"] = m["content"][:460] + "\n…（早先的结果，已省略；要用就再看一次）"
-    if lead and lead[0].get("role") != "user":
-        lead = []
-    messages[:] = lead + [m for t in turns for m in t] + current
-    return True
-
-
-def quick_probe(pid: str, cfg: Config, timeout: float = 30.0) -> dict[str, Any]:
-    """Does this vendor answer with the saved key? One tiny question."""
-    if testing.under_test_runner():
-        return {"ok": False, "message": testing.REFUSAL, "seconds": 0.0}
-    v, key, p = access.vendor(pid, cfg), access.provider_key(pid), access.provider_for(pid, cfg)
-    if not key:
-        return {"ok": False, "message": f"{v} 还没填 API key。", "seconds": 0.0}
-    t0, stop = time.time(), threading.Event()
-    options = {"thinking": {"type": "disabled"}} if pid == "deepseek" else request_options(pid, p.model, "low", False, cfg)
-    try:
-        res = _stream_openai_compat(native_chat_url(pid, cfg), key, {
-            "model": chat_model(p.model), "messages": [{"role": "user", "content": "只回答一个字：好"}], **options}, lambda s: None, stop, timeout)
-    except NativeApiError as e:
-        words = f"连不上 {v}：{e.raw[:80]}。" if e.status == 0 else access.api_error_line(pid, e.status, e.kind, e.raw, method=f"{pid}_key", cfg=cfg)
-        return {"ok": False, "message": words, "seconds": time.time() - t0}
-    except Exception as e:
-        return {"ok": False, "message": f"连不上 {v}：{e}。", "seconds": time.time() - t0}
-    secs = time.time() - t0
-    if res.get("content") or res.get("reasoning"):
-        return {"ok": True, "message": f"接通了，{v} 用 {secs:.1f} 秒回答。", "seconds": secs}
-    return {"ok": False, "message": f"{v} 什么都没有回。", "seconds": secs}

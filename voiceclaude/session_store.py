@@ -4,6 +4,7 @@ every file change with what the file was before.
 ~/.voice-claude/sessions/<line_id>.json holds the turns; <line_id>.files/ holds file contents by their hash (the bytes,
 so a GBK or CRLF file comes back exactly). That is what the window shows, what a new engine is told when a line
 switches models, and what a rollback puts back. A rollback never touches a file somebody changed since.
+<line_id>.context.jsonl beside it is the native engine's (native_context.py), and goes when the conversation goes.
 """
 from __future__ import annotations
 
@@ -148,6 +149,10 @@ class SessionStore:
     def files_dir(self) -> Path:
         return self.path.with_suffix(".files")
 
+    @property
+    def context_file(self) -> Path:
+        return self.path.with_suffix(".context.jsonl")
+
     def _load(self) -> dict[str, Any]:
         if self.path.exists():
             d = None
@@ -193,7 +198,8 @@ class SessionStore:
                 "updated_at": float(self.data.get("updated_at") or 0), "turn_count": len(self.turns) + self.earlier_count}
 
     def set_session(self, rec: dict | None) -> None:
-        """The engine's own conversation behind this one ({id, engine, fork_at}), to be continued when it is opened again."""
+        """The engine's own conversation behind this one ({id, engine, fork_at, note}), to be continued when it is opened
+        again. note: what the model still has to hear."""
         with self.lock:
             if self.data.get("session") != rec:
                 self.data["session"] = rec
@@ -309,14 +315,17 @@ class SessionStore:
             self.save(soon=True)
             return rec
 
-    def finish_turn(self, turn_id: str, assistant_text: str, status: str = "ok", why: str = "") -> None:
-        """why: the reason it failed, for whoever opens the conversation again."""
+    def finish_turn(self, turn_id: str, assistant_text: str, status: str = "ok", why: str = "", refused: bool = False) -> None:
+        """why: the reason it failed, for whoever opens the conversation again. refused: the vendor does not take these
+        words, so no engine is given them again."""
         with self.lock:
             turn = self.get_turn(turn_id)
             if turn is not None:
                 turn["assistant"], turn["status"] = assistant_text, status
                 if why:
                     turn["why"] = why[:500]
+                if refused:
+                    turn["refused"] = True
                 self.save()
 
     def truncate_before(self, turn_id: str) -> list[dict[str, Any]]:
@@ -486,14 +495,23 @@ class SessionStore:
         """The engine begins a new conversation; what was said stays here to read, but is not handed on any more."""
         with self.lock:
             self.data["context_from"] = time.time()
+            self._remove(self.context_file)
             self.save()
 
-    def export_chat_messages(self, max_turns: int = 20, max_chars: int = 24000, skip: str = "") -> list[dict[str, str]]:
-        """The latest turns as [{role, content}], oldest first: what a native engine starts from."""
+    def handed_on(self) -> list[dict[str, Any]]:
+        """The finished turns an engine may be told of."""
         with self.lock:
             since = float(self.data.get("context_from") or 0)
-            turns = [t for t in self.turns[-max_turns:] if float(t.get("timestamp") or 0) >= since and t.get("status") != "running" and t["id"] != skip]
-        out: list[list[dict[str, str]]] = []
+            return [t for t in self.turns if float(t.get("timestamp") or 0) >= since and t.get("status") != "running" and not t.get("refused")]
+
+    def in_words(self, max_turns: int = 20, max_chars: int = 24000, skip: str = "", after: str = "") -> list[tuple[str, dict[str, str]]]:
+        """The latest turns as (turn, {role, content}), oldest first: what was said, without the tools. after: only the
+        turns that came after this one."""
+        turns = self.handed_on()
+        if after:
+            turns = turns[next((i + 1 for i, t in enumerate(turns) if t["id"] == after), 0):]
+        turns = [t for t in turns[-max_turns:] if t["id"] != skip]
+        out: list[list[tuple[str, dict[str, str]]]] = []
         total = 0
         for t in reversed(turns):
             u, a = str(t.get("user") or "").strip(), str(t.get("assistant") or "").strip()
@@ -509,8 +527,11 @@ class SessionStore:
             total += len(u) + len(a)
             if total > max_chars and out:
                 break
-            out.append([m for m in ({"role": "user", "content": u}, {"role": "assistant", "content": a}) if m["content"]])
-        return [m for pair in reversed(out) for m in pair]
+            out.append([(t["id"], m) for m in ({"role": "user", "content": u}, {"role": "assistant", "content": a}) if m["content"]])
+        return [x for pair in reversed(out) for x in pair]
+
+    def export_chat_messages(self, **how: Any) -> list[dict[str, str]]:
+        return [m for _, m in self.in_words(**how)]
 
     def export_handoff_context(self, max_turns: int = 8, max_chars: int = 8000, skip: str = "") -> str:
         """The latest turns in words, for an engine that cannot be given them as messages (Claude Code, Codex)."""
@@ -526,21 +547,33 @@ class SessionStore:
     def clear(self) -> None:
         with self.lock:
             self.data["turns"], self.data["earlier"] = [], 0
-            self.earlier_file.unlink(missing_ok=True)
+            self._remove(self.earlier_file, self.context_file)
             self._drop_unused_files()
             self.save()
 
-    def delete_file(self) -> None:
+    @staticmethod
+    def _remove(*some: Path) -> bool:
+        ok = True
+        for f in some:
+            try:
+                files.remove(f)
+            except OSError as e:
+                log.warning("could not remove %s (%s)", f.name, e)
+                ok = False
+        return ok
+
+    def delete_file(self) -> bool:
+        """False: something holds on to it, and it would be in the list again."""
         with self.lock:
             self._hands_off = True  # a turn still ending must not bring the file back
             self.data["turns"] = []
             self._drop_unused_files()
+            ok = self._remove(self.path, self.earlier_file, self.context_file)
             try:
-                self.earlier_file.unlink(missing_ok=True)
-                self.path.unlink(missing_ok=True)
                 self.files_dir.rmdir()
             except OSError:
                 pass
+            return ok
 
 
 _listed: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}  # path -> ((mtime, size), its row): read once per change

@@ -583,6 +583,8 @@ class Switchboard:
                                   SCRATCH if lid == SCRATCH else "project",
                                   resume=str(saved.get("id") or ""), resume_engine=str(saved.get("engine") or ""),
                                   resume_fork=saved.get("fork_at"), provider=prov)
+            if saved.get("note") and line.engine == saved.get("engine"):
+                line.pending_note = str(saved["note"])
             line.store.set_meta(title=meta.get("title") or line.name, cwd=target_cwd, provider=prov)
         if line.state == DEAD:
             return {"ok": False, "message": self._start_failure(line)}
@@ -622,16 +624,16 @@ class Switchboard:
             with self.lock:
                 self.lines.pop(lid, None)
             self._forget_session(line)
-            line.store.delete_file()
+            gone = line.store.delete_file()
         else:
-            session_store.SessionStore(lid).delete_file()
+            gone = session_store.SessionStore(lid).delete_file()
         if self.active_id == lid:
             remaining = self.list_chats()["chats"]
             if remaining:
                 self.select_chat(remaining[0]["line"])
             else:
                 self.active_id = MANAGER if MANAGER in self.lines else ""
-        return {"ok": True, "line": lid, "active": self.active_id}
+        return {"ok": True, "line": lid, "active": self.active_id} if gone else {"ok": False, "message": "没有删掉：文件正被占着，再试一次"}
 
     def refresh_index(self) -> list[Project]:
         try:
@@ -2680,7 +2682,8 @@ class Switchboard:
             if l.id.startswith("chat-"):  # several of these can be in one folder: each keeps its own, beside its words
                 if l.session_id:
                     fork = getattr(l.session, "fork_at", None) if getattr(l.session, "session_id", "") == l.session_id else None
-                    l.store.set_session({"id": l.session_id, "engine": l.engine, **({"fork_at": list(fork)} if fork else {})})
+                    l.store.set_session({"id": l.session_id, "engine": l.engine, **({"fork_at": list(fork)} if fork else {}),
+                                         **({"note": l.pending_note} if l.pending_note else {})})
                 continue
             if l.kind == "project" and l.session_id:
                 rec = {"session_id": l.session_id, "engine": l.engine, "provider": l.provider, "name": l.name,

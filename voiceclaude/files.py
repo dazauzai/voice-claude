@@ -31,6 +31,10 @@ def read_text(path: Path, encoding: str = "utf-8") -> str:
     return _patiently(lambda: Path(path).read_text(encoding))
 
 
+def remove(path: Path) -> None:
+    _patiently(lambda: Path(path).unlink(missing_ok=True))
+
+
 def write(path: Path, data: str | bytes) -> None:
     """A temp file in the same folder, then swapped in: a reader never sees half a file. Text gets the system's line ends."""
     path = Path(path)

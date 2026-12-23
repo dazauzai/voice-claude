@@ -25,6 +25,8 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 - Hover something you said for 撤回重说: the conversation goes back to before it, and the sentence returns to the box.
 - A message that did not go out (no network, say) stays where it is: 改了再发 puts it back in the box with its files, 去掉 drops it.
 - A very long conversation shows its latest 120 turns; 前面还有 N 轮 at the top opens the earlier ones.
+- With DeepSeek, Kimi or an OpenAI key, a conversation that no longer fits the model is summed up (整理前文; open the line to read the summary). What you said stays word for word, so do the latest steps, and the window still shows everything.
+- An answer that breaks off with the connection goes on by itself, and a busy vendor is asked again for up to two minutes. When the same step gets nowhere again and again, it stops and tells you where it is stuck.
 
 **The box.** Enter sends, Shift+Enter starts a new line; drop files on the window or paste them with Ctrl+V. Below it are attachments, talk, continuous conversation, mute and the read-aloud switch, and what it is doing now. What you send while it answers waits its turn; when the arrow is a square, it stops.
 
@@ -206,7 +208,7 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 - Screenshots the model takes go to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 to deny if you don't want it.
 - Searches go to Bing China or Baidu, or to Bocha if you entered a key.
 - The manager's prompt includes the project index from `~/.claude/projects`: paths, last use, aliases and the first lines of each `MEMORY.md`.
-- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, old contents of changed files), `records/`, `boards/`, `clips/`, `daemon.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
+- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `records/`, `boards/`, `clips/`, `daemon.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
 
 ## Bundled skills
 

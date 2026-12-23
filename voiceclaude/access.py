@@ -186,6 +186,12 @@ def out_of_credit(status: int, kind: str, raw: str) -> bool:
     return status == 402 or "余额" in raw or any(w in low for w in ("insufficient balance", "billing", "quota", "account balance"))
 
 
+def words_refused(status: int, kind: str, raw: str) -> bool:
+    """The vendor does not take the words themselves: sent again with the conversation they are refused again."""
+    low = f"{kind} {raw}".lower()
+    return status == 400 and any(w in low for w in ("content exists risk", "content_filter", "high risk", "content_policy", "invalid_prompt"))
+
+
 def api_error_line(pid: str, status: int, kind: str = "", raw: str = "", method: str = "", retrying: bool = False,
                    cfg=None) -> str:
     """What the window shows and says when the vendor refuses a request: label, state, action. `kind` is Claude Code's
@@ -195,6 +201,8 @@ def api_error_line(pid: str, status: int, kind: str = "", raw: str = "", method:
     low = f"{kind} {raw}".lower()
     if out_of_credit(status, kind, raw):
         return f"{v} 余额不足，充值后再说。"
+    if words_refused(status, kind, raw):
+        return f"{v} 不收这段内容（内容审查），换个说法再试。"
     if status == 401 or "authentication" in low or "invalid api key" in low or "invalid x-api-key" in low:
         if pid in ("", "claude") and method != "api_key":
             return "Claude 登录失效：设置 → AI 服务商，重新登录。"
@@ -752,6 +760,6 @@ def test_provider(pid: str, command: str = "claude", *, cfg=None, timeout: float
     if not ok:
         return {"ok": False, "message": f"{why} 没有发起请求。", "seconds": time.time() - t0}
     if pid not in ("", "claude") and provider_for(pid, cfg).via == "native" and run is subprocess.run:
-        from . import engine_native
-        return engine_native.quick_probe(pid, cfg if cfg is not None else __import__("voiceclaude.config", fromlist=["x"]).Config(), timeout)
+        from . import native_api
+        return native_api.probe(pid, cfg if cfg is not None else __import__("voiceclaude.config", fromlist=["x"]).Config(), timeout)
     return _probe(st, "haiku" if pid in ("", "claude") else st.model, cfg, timeout, run)
