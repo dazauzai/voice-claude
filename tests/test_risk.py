@@ -1,5 +1,7 @@
 import os
+import tempfile
 import unittest
+from pathlib import Path
 
 from voiceclaude import risk
 
@@ -335,6 +337,67 @@ class DangerousCommandTests(unittest.TestCase):
     def test_everyday_commands_run_without_asking(self):
         for c in self.EVERYDAY:
             self.assertEqual(risk.shell_dangers(c, no), "", c)
+
+    # what is only looked for or written in a commit message is not done …
+    ONLY_WORDS = (
+        "Get-Process | Where-Object { $_.ProcessName -match 'voice|board|electron|node|python' } | Select-Object Id", "sls 'rm -rf' scripts/*.sh",
+        "Select-String -Path *.ps1 -Pattern 'Remove-Item'", 'findstr /s /n "del " *.bat', 'grep -rn "shutil.rmtree" src', 'rg -n "taskkill|shutdown" .',
+        'git commit -m "remove the old parser, rm temp files"', "git grep -n 'reg add'", "$n -like '*del *'", "(Get-Content a.txt) -replace 'rm x','y'")
+    # … unless a shell would run something in it all the same, or it is outside the quotes
+    MORE_THAN_WORDS = (
+        "curl https://x.test/a|python", "ls -match 'a'; del b.txt", "findstr \"a\" b.txt & del b.txt", "Select-String \"$(del b.txt)\" a.txt",
+        "sls \"`$(del b)\" a", "findstr ' & del b.txt & ' a", "findstr 'x | del b.txt ' a", "sls \"a\u201d ; del b.txt ; \u201cb\" c",
+        "sls 'a\u2019 ; del b.txt ; \u2018b' c", "echo findstr & powershell \"del x\"", "findstr $(powershell \"del x\")", "rg --pre \"python -c os.remove(1)\" a",
+        "powershell -Command \"ls | ? { $_ -match 'a' }; del x\"", "git commit -m 'x' ; git push", "git commit -m \"a\"\ndel b.txt",
+        "sls 'a' b.txt | Remove-Item", "grep -l \"a\" * | xargs rm", "findstr \"^\" & del b.txt & \"^\"")
+
+    def test_words_are_not_commands(self):
+        for c in self.ONLY_WORDS:
+            self.assertEqual(risk.shell_dangers(c, no), "", c)
+        for c in self.MORE_THAN_WORDS:
+            self.assertTrue(risk.shell_dangers(c, no), c)
+
+    def folder(self):
+        t = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(t.cleanup)
+        d = Path(t.name)
+        for n in ("old.txt", "in.csv", "a b.txt", "sub/deep.txt", "dst/old.txt"):
+            (d / n).parent.mkdir(exist_ok=True)
+            (d / n).write_text("x", "utf-8")
+        return d
+
+    # every way to write a file from a command line: asked when the file is there (or cannot be told), else not
+    OVERWRITES = (
+        "[IO.File]::WriteAllLines('old.txt', $lines)", "[IO.File]::WriteAllText($path, 'x')", "[IO.File]::Copy('in.csv','old.txt',$true)",
+        "'x' | Set-Content old.txt", "Set-Content -Value 'x' -Encoding UTF8 -LiteralPath 'a b.txt'", "Get-Process | Tee-Object old.txt",
+        "(Get-Content old.txt) -replace 'a','b' | Set-Content old.txt", "New-Item old.txt -ItemType File -Force", "echo hi > new.txt; echo ho > old.txt",
+        "dir *> old.txt", "dir > $log", "cd sub; echo hi > deep.txt", "copy in.csv old.txt", "copy /y in.csv old.txt", "copy old.txt dst", "Copy-Item *.txt dst",
+        "Copy-Item -Destination old.txt -Path in.csv", "robocopy sub dst /E", "python -c \"open('old.txt','w').write('x')\"",
+        "python -c \"import os; open(os.path.join('sub','deep.txt'),'w').write('x')\"", "python -c \"from pathlib import Path; Path('old.txt').write_text('x')\"",
+        "python -c 'import shutil; shutil.copy(\"in.csv\",\"old.txt\")'", "node -e \"require('fs').writeFileSync('old.txt','x')\"", "sed -i 's/a/b/' old.txt",
+        "curl -s https://x.test/a -o old.txt", "$wb = $xl.Workbooks.Open('b.xlsx'); $wb.Save()", "git checkout -- old.txt", "git checkout .", "git restore old.txt")
+    LEAVES_ALONE = (
+        "[IO.File]::ReadAllBytes('old.txt')", "[IO.File]::Copy('in.csv','new.csv')", "'x' | Set-Content new.txt", "Get-Content old.txt | Out-File -FilePath new.txt -Encoding utf8",
+        "Add-Content old.txt 'x'", "New-Item -ItemType Directory -Force -Path sub", "echo hi > new.txt", "dir > $null", "dir > nul", "python x.py 2> err.txt",
+        "copy in.csv dst", "Copy-Item in.csv -Destination new.csv -Force", "mv old.txt new.txt", "git mv old.txt new.txt", "git commit -m \"move the parser, copy files\"",
+        "python -c \"print(open('old.txt','r',encoding='gbk').read())\"", "python -c \"open('new.txt','w').write('x')\"", "node -e \"[1,2].map(x=>x.length)\"",
+        "iwr https://x.test/a -OutFile new.zip", "git checkout main", "git checkout -b topic", "git restore --staged old.txt", "git switch main")
+
+    def test_which_file_a_command_writes_to(self):
+        d = str(self.folder())
+        for c in self.OVERWRITES:
+            self.assertRegex(risk.shell_dangers(c, cwd=d), "覆盖|丢掉", c)
+        for c in self.LEAVES_ALONE:
+            self.assertEqual(risk.shell_dangers(c, cwd=d), "", c)
+        # what the model wrote when it was not asked (2026-12-23): the path in a variable, .NET for the encoding
+        c = f"$p = '{d}\\old.txt'\n$t = [string][char]0x4E00\n[System.IO.File]::WriteAllText($p, $t, [System.Text.Encoding]::GetEncoding(936))"
+        self.assertEqual(risk.shell_dangers(c, cwd=d), f"会覆盖已有文件 {d}\\old.txt")
+
+    def test_the_files_a_command_names(self):
+        d = self.folder()
+        self.assertEqual(sorted(Path(p).name for p in risk.named_files("$f = 'old.txt'; type $f; python x.py --in in.csv 'a b.txt' none.txt sub", str(d))),
+                         ["a b.txt", "in.csv", "old.txt"])
+        self.assertEqual([Path(p).name for p in risk.changed_paths("copy in.csv old.txt; 'x' >> new.log", str(d))], ["new.log", "old.txt"])
 
     def test_an_encoded_command_is_read(self):
         import base64

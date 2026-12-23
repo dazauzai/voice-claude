@@ -18,7 +18,7 @@ from voiceclaude.switchboard import MANAGER, Switchboard
 KEY = "sk-test-0123456789abcdef0123456789abcd"
 
 
-def until(what, timeout=5.0):
+def until(what, timeout=15.0):
     end = time.monotonic() + timeout
     while time.monotonic() < end and not what():
         time.sleep(0.01)

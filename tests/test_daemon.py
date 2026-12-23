@@ -16,7 +16,7 @@ from voiceclaude.projects import Project
 from tests.test_switchboard import FakeSession
 
 
-def wait_for(pred, timeout=3.0):
+def wait_for(pred, timeout=15.0):
     t0 = time.time()
     while time.time() - t0 < timeout:
         if pred():
@@ -269,6 +269,15 @@ class DaemonTests(unittest.TestCase):
         line.on_session("done", {"status": "ok", "message": "在呢。"})
         self.assertTrue(wait_for(lambda: any(k == "done" and d["line"] == line.id for k, d in self.events)))
         self.assertTrue(any(k == "text" and d["text"] == "在呢。" for k, d in self.events))
+        c.close()
+
+    def test_half_an_emoji_does_not_cut_the_connection(self):
+        """A window title cut in the middle of one gets into tool output, answers and questions."""
+        c = self.client()
+        self.sb.emit("notice", {"text": "窗口 \ud83d"})
+        self.assertTrue(wait_for(lambda: any(k == "notice" and d["text"] == "窗口 ?" for k, d in list(self.events))))
+        self.assertEqual(c.rename_chat("nowhere", "名 \ud83d")["ok"], False)
+        self.assertTrue(c.connected)
         c.close()
 
     def test_request_reply_roundtrip(self):

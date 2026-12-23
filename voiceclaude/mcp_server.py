@@ -142,7 +142,8 @@ def board_status(line: str = "") -> str:
 @server.tool()
 def run_in_background(command: str, note: str = "") -> str:
     """把一条要跑很久的命令（下载、编译、跑测试、长脚本）放到后台独立运行：它会先向用户口头申请一次，用户说可以后，
-    命令脱离你的进程运行，输出记到日志文件，你退出、语音程序重启都不影响它。note：一句话说明这是干什么的（会念给用户听）。
+    命令脱离你的进程运行，输出记到日志文件，你退出、语音程序重启都不影响它。命令由 cmd 运行；PowerShell 的写法要包成
+    powershell -NoProfile -Command "……"。note：一句话说明这是干什么的（会念给用户听）。
     返回任务编号；之后用 job_status 看进度。前台跑超过一两分钟的命令请改用这个。"""
     return call("run_in_background", command=command, note=note)
 
@@ -321,16 +322,19 @@ def set_speaker(name: str) -> str:
 
 @server.tool()
 def get_permissions() -> str:
-    """查看各项权限现在是"每次问"、"不用问"还是"禁止"：看屏幕、点击、输入文字、按快捷键、滚动、打开程序、
-    切换模型、一次批准一串步骤、账号里的其他连接器。用户问"现在的权限设置是什么"就调用它。"""
+    """查看每一项权限现在是"每次问"、"不用问"还是"禁止"，以及通透模式开没开。用户问"现在的权限设置是什么""你做某件事会不会问我"
+    就调用它。"""
     return call("get_permissions")
 
 
 @server.tool()
 def set_permission(name: str, value: str) -> str:
-    """修改一项权限。name 用英文键：screenshot（看屏幕）、click（点击）、type（输入文字）、hotkey（按快捷键）、
-    scroll（滚动）、open_app（打开程序）、switch_model（切换模型）、batch（一次批准一串步骤）、
-    other_connectors（账号里的其他连接器）。value：ask（每次问）/ allow（不用问）/ deny（禁止）。
+    """修改一项权限。name 用英文键：native_write（修改已有文件）、native_shell（运行高危系统命令）、background_job（后台运行命令）、
+    screenshot（看屏幕）、click（点击）、type（输入文字）、hotkey（按快捷键）、scroll（滚动）、open_app（打开程序）、batch（一次批准一串步骤）、
+    ok_use_command / ok_use_kill / ok_use_delete / ok_use_foreground（ok-use 运行系统命令 / 结束进程 / 删除或覆盖文件 / 占用鼠标键盘）、
+    codex_shell / codex_edit（Codex 在沙箱外运行命令 / 改文件）、switch_model（切换模型）、switch_provider（切换厂商）、
+    other_connectors（账号里的其他连接器）、send_to_session（发消息给别的 Claude 会话）、self_dev_apply（自我修改并重启）、
+    update（更新 voice-claude）。value：ask（每次问）/ allow（不用问）/ deny（禁止）。
     这个工具会自己向用户口头确认，用户说"可以"才改；你不用先问，直接调用并转述结果。"""
     return call("set_permission", name=name, value=value)
 
@@ -346,7 +350,7 @@ def switch_model(model: str) -> str:
 
 @server.tool()
 def set_transparent(on: bool) -> str:
-    """开或关"通透模式"。开着时，除了删除东西和覆盖已有文件的操作，别的都不再向用户申请（设为禁止的仍禁止；是程序判断，不是你判断）。
+    """开或关"通透模式"。开着时，除了删除东西、修改或覆盖已有文件，别的都不再向用户申请（设为禁止的仍禁止；是程序判断，不是你判断）。
     开启会先向用户口头确认，用户说"可以"才开（这一问就是确认，你不用先问）；关闭立即生效。用户的意思是"别老问我、直接做"或"还是每次问我"时调用，
     不必等他说准"通透模式"，然后转述结果。"""
     return call("set_transparent", on=bool(on))

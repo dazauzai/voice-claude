@@ -111,12 +111,12 @@ const MD = {
         add(from, () => MD.list(body));
         continue;
       }
-      if (l.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1]) && lines[i + 1].includes('-')
-          && MD.cells(l).length === MD.cells(lines[i + 1]).length) {
+      if (l.includes('|') && i + 1 < lines.length && /^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$/.test(lines[i + 1]) && MD.isTable(l, lines[i + 1])) {
         const head = MD.cells(l), align = MD.cells(lines[i + 1]).map((c) => (/^:.*:$/.test(c) ? 'center' : /:$/.test(c) ? 'right' : ''));
         i += 2;
         const rows = [];
         while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(MD.cells(lines[i++]));
+        while (head.length < Math.max(...rows.map((r) => r.length), 0)) head.push('');
         const cell = (tag, c, n) => { const e = el(tag, {}, MD.inline(c || '')); if (align[n]) e.style.textAlign = align[n]; return e; };
         add(from, () => el('div.table', {}, el('table', {}, el('thead', {}, el('tr', {}, head.map((c, n) => cell('th', c, n)))),
           el('tbody', {}, rows.map((r) => el('tr', {}, head.map((_, n) => cell('td', r[n], n))))))));
@@ -132,6 +132,8 @@ const MD = {
   ITEM: /^(\s*)([-*+]|\d{1,9}[.)、])\s+(?=\S)/,
   starts: (l) => /^ {0,3}(#{1,6}\s|>|`{3,}|~{3,})/.test(l) || MD.ITEM.test(l),
   nodes: (text) => MD.blocks(text).map((b) => b.make()),
+  /** The line under a table's head may have a column too many or too few: models miscount. */
+  isTable: (head, under) => { const h = MD.cells(head).length, u = MD.cells(under).length; return h === u || h > 1 && u > 1; },
   cells(l) {
     return l.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).map((c) => c.trim().replace(/\\\|/g, '|'));
   },
@@ -938,7 +940,7 @@ const DRAW = {
       row('开机自动运行守卫', toggle(w.autostart, 'autostart', '开机自动运行守卫'))];
   },
   persona: () => [!set.personas.length ? row('人设', null, '还没有') : row('人设', pick(set.persona, set.personas.map((n) => ({ id: n, name: n })), (v) => change('persona', v), '人设'))],
-  permissions: () => [row('通透模式', toggle(set.transparent, 'transparent', '通透模式'), '只有高风险的操作才问'),
+  permissions: () => [row('通透模式', toggle(set.transparent, 'transparent', '通透模式'), '只问删除、修改或覆盖已有文件'),
     ...set.permissions.map((p) => row(p.name, seg(p.value, [['ask', '询问'], ['allow', '允许'], ['deny', '禁止']], (v) => change('permission', { id: p.id, value: v }))))],
   search: () => [row('搜索引擎', pick(set.search, set.searches, (v) => change('search', v), '搜索引擎')),
     keyRow('博查', set.keys.search, (key) => change('search_key', key), () => change('search_key', ''))],

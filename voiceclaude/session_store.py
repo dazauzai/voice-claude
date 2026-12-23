@@ -19,7 +19,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import paths
+from . import files, paths
 
 log = logging.getLogger(__name__)
 
@@ -112,7 +112,7 @@ class SessionStore:
         self.lock = threading.RLock()
         self._written = 0.0
         self._dirty = False
-        self._deleted = False
+        self._hands_off = False  # deleted, or there but not readable: not written (again)
         self.data: dict[str, Any] = self._load()
 
     @property
@@ -121,35 +121,41 @@ class SessionStore:
 
     def _load(self) -> dict[str, Any]:
         if self.path.exists():
+            d = None
             try:
-                d = json.loads(self.path.read_text("utf-8"))
-                if isinstance(d, dict) and isinstance(d.get("turns"), list):
-                    d["turns"] = [t for t in d["turns"] if isinstance(t, dict) and t.get("id")]
-                    for t in d["turns"]:
-                        if t.get("status") == "running":  # the program went away in the middle of it
-                            t["status"] = "interrupted"
-                    return d
-            except (OSError, ValueError):
-                log.warning("session store unreadable (%s); kept aside, starting fresh", self.path)
+                d = json.loads(files.read_text(self.path))
+            except ValueError:
+                pass
+            except OSError as e:
+                log.warning("cannot read %s (%s); left as it is, what is said now is not saved", self.path, e)
+                self._hands_off = True
+            if isinstance(d, dict) and isinstance(d.get("turns"), list):
+                d["turns"] = [t for t in d["turns"] if isinstance(t, dict) and t.get("id")]
+                for t in d["turns"]:
+                    if t.get("status") == "running":  # the program went away in the middle of it
+                        t["status"] = "interrupted"
+                return d
+            if not self._hands_off:
+                log.warning("session store damaged (%s); kept aside, starting fresh", self.path)
                 try:
                     self.path.replace(self.path.with_suffix(".broken"))
                 except OSError:
-                    pass
+                    self._hands_off = True
         now = time.time()
         return {"line_id": self.line_id, "version": 2, "title": "", "cwd": "", "provider": "", "created_at": now,
                 "updated_at": now, "turns": []}
 
     # ---------- the conversation's own facts ----------
 
-    def set_meta(self, *, title: str | None = None, cwd: str | None = None, provider: str | None = None) -> None:
+    def set_meta(self, *, title: str | None = None, cwd: str | None = None, provider: str | None = None) -> bool:
+        """False: it could not be written down."""
         with self.lock:
             changed = False
             for key, value in (("title", title), ("cwd", cwd), ("provider", provider)):
                 if value is not None and self.data.get(key) != value:
                     self.data[key] = value
                     changed = True
-            if changed:
-                self._write()  # not a new message: its place in the list stays
+            return self._write() if changed else True  # not a new message: its place in the list stays
 
     def meta(self) -> dict[str, Any]:
         return {"line_id": str(self.data.get("line_id") or self.line_id), "title": str(self.data.get("title") or ""),
@@ -173,17 +179,21 @@ class SessionStore:
                 return
             self._write()
 
-    def _write(self) -> None:
-        if self._deleted:
-            return
+    def _write(self) -> bool:
+        """False when the disk does not take it now: the conversation goes on, and the next save writes it all."""
+        if self._hands_off:
+            return False
         if len(self.turns) > MAX_STORED_TURNS:
             self.data["turns"] = self.turns[-MAX_STORED_TURNS:]
             self._drop_unused_files()
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self.data, ensure_ascii=False, indent=1), "utf-8")
-        tmp.replace(self.path)
-        self._written, self._dirty = time.monotonic(), False
+        try:
+            files.write_json(self.path, self.data)
+            self._dirty = False
+        except OSError as e:
+            log.warning("could not save %s (%s); the next save writes it", self.path.name, e)
+            self._dirty = True
+        self._written = time.monotonic()
+        return not self._dirty
 
     def flush(self) -> None:
         with self.lock:
@@ -265,10 +275,11 @@ class SessionStore:
         sha = hashlib.sha256(raw).hexdigest()
         f = self.files_dir / sha
         if not f.exists():
-            self.files_dir.mkdir(parents=True, exist_ok=True)
-            tmp = f.with_name(sha + ".tmp")
-            tmp.write_bytes(raw)
-            tmp.replace(f)
+            try:
+                files.write(f, raw)
+            except OSError as e:  # the change is shown all the same; only putting it back is not possible
+                log.warning("could not keep a copy (%s)", e)
+                return ""
         return sha
 
     def _kept(self, sha: str) -> bytes | None:
@@ -433,7 +444,7 @@ class SessionStore:
 
     def delete_file(self) -> None:
         with self.lock:
-            self._deleted = True  # a turn still ending must not bring the file back
+            self._hands_off = True  # a turn still ending must not bring the file back
             self.data["turns"] = []
             self._drop_unused_files()
             try:
@@ -456,7 +467,7 @@ def list_all_sessions() -> list[dict[str, Any]]:
             if row is not None and seen == (st.st_mtime_ns, st.st_size):
                 items.append(dict(row))
                 continue
-            raw = json.loads(fp.read_text("utf-8"))
+            raw = json.loads(files.read_text(fp))
             turns = raw["turns"] if isinstance(raw.get("turns"), list) else []
             lid = str(raw.get("line_id") or fp.stem)
             title = str(raw.get("title") or "") or " ".join(str(turns[0].get("user") or "").split())[:28] if turns else str(raw.get("title") or "")

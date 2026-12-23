@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access as accessmod, board, engine_native, gateway, managers, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, usage, web_search
+from . import access as accessmod, board, engine_native, files, gateway, managers, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, Config, normalize_permission_value, save as config_save
@@ -70,7 +70,7 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
            "rewind_last", "usage_status"}
-TRANSPARENT_QUESTION = "开启通透模式：除删除和覆盖已有文件外，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
+TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
 
@@ -585,7 +585,8 @@ class Switchboard:
             line.store.set_meta(title=clean)
             self._emit_line(line)
         elif session_store.session_file(lid).exists():
-            session_store.SessionStore(lid).set_meta(title=clean)
+            if not session_store.SessionStore(lid).set_meta(title=clean):
+                return {"ok": False, "message": "名字没有存下来，再试一次"}
         else:
             return {"ok": False, "message": "这个对话不在了"}
         return {"ok": True, "line": lid, "title": clean}
@@ -1476,7 +1477,7 @@ class Switchboard:
         """Turning it on is always confirmed out loud, with the exact wording, whatever the table says."""
         if self.ask_frontend(self.active_id or MANAGER, "transparent", TRANSPARENT_QUESTION, service=True) is True:
             self._set_transparent(True)
-            self.emit("notice", {"text": "通透模式已开启：删除和覆盖已有文件仍会问，其他直接做。"})
+            self.emit("notice", {"text": "通透模式已开启：删除、修改或覆盖已有文件仍会问，其他直接做。"})
             return True
         self.emit("notice", {"text": "没有开启通透模式。"})
         return False
@@ -1532,6 +1533,8 @@ class Switchboard:
         if policy == "allow":
             log.info("gate %s/%s: allowed by the permissions table", line_id, action)
             return True, ""
+        if action == "native_write" and self_dev.in_copy([str(c.get("path") or "") for c in (facts or {}).get("changes") or []]):
+            return True, ""
         if reach:
             question = f"{reach[1]}：{question}"
         elif getattr(self.cfg, "transparent", False) and action not in ALWAYS_ASK:
@@ -1544,7 +1547,7 @@ class Switchboard:
         ok = self.ask_frontend(line_id, action, question, detail)
         if ok is True:
             return True, ""
-        return False, "用户没有同意，没有执行。不要再试同一个动作，口头说一句就好。"
+        return False, "用户没有同意，没有执行。不要再试，也不要换个办法做同一件事，说一句没有做就好。"
 
     @staticmethod
     def _reaches_claude(action: str, question: str, detail: str, facts: dict | None) -> tuple[str, str] | None:
@@ -1593,7 +1596,7 @@ class Switchboard:
         elif table.get("batch", "ask") != "allow":
             return {"ok": False, "per_step": True, "message": "用户要求一步一步问。"}
         ok = self.ask_frontend(line_id, "batch", question, detail) is True
-        return {"ok": ok, "message": "用户同意了。" if ok else "用户没有同意，没有执行。不要再试同一串动作，口头说一句就好。"}
+        return {"ok": ok, "message": "用户同意了。" if ok else "用户没有同意，没有执行。不要再试，也不要换个办法做同一件事，说一句没有做就好。"}
 
     # ---------- messages to the user's other Claude Code sessions ----------
 
@@ -1833,8 +1836,9 @@ class Switchboard:
         if path == "switch_model":
             return self._switch_model(line_id, str(data.get("model", "")))
         if path == "get_permissions":
+            on = "开着（除了删除、修改或覆盖已有文件，“每次问”的也直接做）" if getattr(self.cfg, "transparent", False) else "关着"
             return {"ok": True, "message": "；".join(f"{PERMISSION_LABELS[k]}：{PERMISSION_VALUES[v]}"
-                                                    for k, v in self.cfg.permissions.items() if k in PERMISSION_LABELS)}
+                                                    for k, v in self.cfg.permissions.items() if k in PERMISSION_LABELS) + f"。通透模式{on}。"}
         if path == "set_permission":
             return self._set_permission(line_id, str(data.get("name", "")).strip().lower(), data.get("value", ""))
         if path == "run_in_background":
@@ -2509,20 +2513,8 @@ class Switchboard:
         self._save_lines()
 
     def _write_lines(self, data: dict) -> None:
-        """lines.json written whole or not at all (a temp file in the same folder, then replaced): a reader never sees
-        half a file, and two writers never leave one's tail after the other's end."""
         try:
-            paths.LINES_FILE.parent.mkdir(parents=True, exist_ok=True)
-            tmp = paths.LINES_FILE.with_name(f"{paths.LINES_FILE.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-            tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
-            for attempt in range(5):
-                try:
-                    os.replace(tmp, paths.LINES_FILE)
-                    return
-                except PermissionError:  # another program has it open for a moment (an editor, a virus scanner)
-                    if attempt == 4:
-                        raise
-                    time.sleep(0.05 * (attempt + 1))
+            files.write_json(paths.LINES_FILE, data)
         except OSError:
             log.exception("could not save lines.json")
 

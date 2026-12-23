@@ -23,7 +23,7 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from . import paths, testing
+from . import files, paths, testing
 
 log = logging.getLogger(__name__)
 
@@ -53,7 +53,7 @@ class AccessStatus:
 def load_auth(path: Path | None = None) -> dict:
     path = path or paths.AUTH_FILE
     try:
-        d = json.loads(path.read_text("utf-8"))
+        d = json.loads(files.read_text(path))
         return d if isinstance(d, dict) else {}
     except (OSError, json.JSONDecodeError):
         return {}
@@ -71,10 +71,7 @@ def _restrict_to_me(path: Path) -> None:
 
 def save_auth(data: dict, path: Path | None = None) -> None:
     path = path or paths.AUTH_FILE
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
-    tmp.replace(path)
+    files.write_json(path, data)
     # Every save: the replacement file comes with the folder's inherited permissions. icacls can take seconds, so
     # it runs off the caller's thread (the access page must not hang on "保存"); the folder is the user's own.
     threading.Thread(target=_restrict_to_me, args=(path,), daemon=True, name="auth-acl").start()

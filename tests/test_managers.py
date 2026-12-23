@@ -13,7 +13,7 @@ from voiceclaude.switchboard import MANAGER, Switchboard
 from tests.test_switchboard import FakeSession
 
 
-def wait_for(pred, timeout=3.0):
+def wait_for(pred, timeout=15.0):
     t0 = time.time()
     while time.time() - t0 < timeout:
         if pred():

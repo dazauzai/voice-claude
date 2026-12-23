@@ -14,6 +14,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable
 
+from . import files
+
 log = logging.getLogger(__name__)
 
 # CREATE_NO_WINDOW gives the job its own *hidden* console: it does not inherit ours (so a Ctrl-C in our console
@@ -92,7 +94,7 @@ class Jobs:
         """Recover jobs.json; jobs whose process is gone are closed out (exit code unknown)."""
         self.dir.mkdir(parents=True, exist_ok=True)
         try:
-            data = json.loads(self.file.read_text("utf-8"))
+            data = json.loads(files.read_text(self.file))
         except (OSError, json.JSONDecodeError):
             data = {}
         with self.lock:
@@ -111,10 +113,10 @@ class Jobs:
     def _save(self) -> None:
         with self.lock:
             data = {jid: asdict(j) for jid, j in self.jobs.items()}
-        self.file.parent.mkdir(parents=True, exist_ok=True)
-        tmp = self.file.with_suffix(".tmp")
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
-        tmp.replace(self.file)
+        try:
+            files.write_json(self.file, data)
+        except OSError:  # the job runs all the same
+            log.exception("could not save the job list")
 
     # ---------- starting / stopping ----------
 

@@ -73,7 +73,7 @@ client.close()                           # 只断开连接；后台服务和线�
 规则（程序判断，不靠模型）：开着时，权限表里所有"每次问"的动作（含一串步骤）直接执行；"禁止"的仍禁止；**删除**东西和**覆盖已有文件**仍然问，问题前面说明原因（"删除：…，可以吗？"、"会覆盖已有文件 a.docx：…"）。判断在 `voiceclaude/risk.py`（桌面按键 / 点击目标 / 输入的文字、后台命令和 Codex 的命令、Codex 的改文件），宁可多问。Claude Code 自己的 Bash / Write 在它的 auto 模式里，不经我们的门，通透与否都一样。
 
 - 配置：`[permissions] transparent = false`，照权限表一样保存；`cfg.transparent`。
-- 短语键：`transparent_on`（**总是先口头问**，原话："开启通透模式：除删除和覆盖已有文件外，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"，`phrase` 立即返回 `spoken=""`，问题以 `ask` 事件到达，答可以后发 `notice` 和 `transparent` 事件）、`transparent_off`（立即生效，`spoken="通透模式已关闭。"`）。前台的短语：打开 / 开启通透模式 → `transparent_on`，关闭 / 退出通透模式 → `transparent_off`。
+- 短语键：`transparent_on`（**总是先口头问**，原话："开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"，`phrase` 立即返回 `spoken=""`，问题以 `ask` 事件到达，答可以后发 `notice` 和 `transparent` 事件）、`transparent_off`（立即生效，`spoken="通透模式已关闭。"`）。前台的短语：打开 / 开启通透模式 → `transparent_on`，关闭 / 退出通透模式 → `transparent_off`。
 - 状态：握手回复和 `status()` 里有 `"transparent": bool`；变化时事件 `{"event": "transparent", "on": bool}`。
 - 线路工具 `set_transparent(on)`（voiceclaude 工具服务器）：开 = 同样先口头确认，关 = 立即。
 - 工具服务器在 `/ask` 里传 `facts`（单步 `{kind, keys|text|target|command|changes}`，一串步骤是列表），后台据此判断；没有 facts 时扫描问题和细节文字。

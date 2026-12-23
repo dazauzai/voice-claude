@@ -22,7 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import config, paths, testing
+from . import config, files, paths, testing
 from .control import ControlServer
 from .jobs import Jobs
 from .switchboard import Switchboard
@@ -42,7 +42,7 @@ FORWARD_TIMEOUTS = {"check_update": 40.0, "update": 240.0}
 def read_info() -> dict | None:
     """daemon.json if a daemon with that pid is still running."""
     try:
-        info = json.loads(paths.DAEMON_INFO.read_text("utf-8"))
+        info = json.loads(files.read_text(paths.DAEMON_INFO))
     except (OSError, json.JSONDecodeError):
         return None
     from .jobs import pid_running
@@ -339,7 +339,7 @@ class Frontend:
 
     def __init__(self, sock: socket.socket):
         self.sock = sock
-        self.wfile = sock.makefile("w", encoding="utf-8", newline="\n")
+        self.wfile = sock.makefile("w", encoding="utf-8", errors="replace", newline="\n")
         self.lock = threading.Lock()
         self.alive = True
 
@@ -602,9 +602,8 @@ def wait_finished(server: DaemonServer, timeout: float = 30.0) -> bool:
 def write_info(server: DaemonServer, control_port: int) -> None:
     paths.ensure()
     board_token = server.sb.boards.token if server.sb else ""  # the whiteboard page's key to /board/api
-    paths.DAEMON_INFO.write_text(json.dumps({"port": server.port, "pid": os.getpid(), "token": server.token,
-                                             "control_port": control_port, "board_token": board_token, "protocol": PROTOCOL,
-                                             "started": time.strftime("%Y-%m-%d %H:%M:%S")}), "utf-8")
+    files.write_json(paths.DAEMON_INFO, {"port": server.port, "pid": os.getpid(), "token": server.token, "control_port": control_port,
+                                         "board_token": board_token, "protocol": PROTOCOL, "started": time.strftime("%Y-%m-%d %H:%M:%S")})
 
 
 def build(cfg: config.Config, *, port: int = 0, session_factory=None, scan_projects=None, ask_timeout: float = 60.0,

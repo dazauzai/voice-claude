@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Callable
 from urllib.parse import parse_qs, unquote, urlsplit
 
-from .usage import write_json_atomic
+from . import files
 
 log = logging.getLogger(__name__)
 
@@ -285,7 +285,7 @@ class Boards:
         self.folder.mkdir(parents=True, exist_ok=True)
         data = {"name": b["name"], "order": b["order"], "current": b["current"],
                 "pages": {pid: {k: v for k, v in p.items() if k != "added"} for pid, p in b["pages"].items()}}
-        write_json_atomic(self._file(key), data)
+        files.write_json(self._file(key), data)
 
     # -- pages --
 
@@ -343,7 +343,7 @@ class Boards:
             if p["scene"].get("elements"):
                 backup = self.folder / f"{self._file(key).stem}-{pid}-deleted-{time.strftime('%Y%m%d-%H%M%S', time.localtime(self.now()))}.json"
                 self.folder.mkdir(parents=True, exist_ok=True)
-                write_json_atomic(backup, p["scene"])
+                files.write_json(backup, p["scene"])
             if len(b["order"]) == 1:
                 p["scene"], p["cursor"], p["version"] = empty_scene(), None, p["version"] + 1
                 self._event(key, {"kind": "cleared", "page": pid, "version": p["version"]})
@@ -412,7 +412,7 @@ class Boards:
             if p["scene"]["elements"]:
                 backup = self.folder / f"{self._file(key).stem}-cleared-{time.strftime('%Y%m%d-%H%M%S', time.localtime(self.now()))}.json"
                 self.folder.mkdir(parents=True, exist_ok=True)
-                write_json_atomic(backup, p["scene"])
+                files.write_json(backup, p["scene"])
             p["scene"], p["cursor"] = empty_scene(), None
             p["version"] += 1
             self._save(key)

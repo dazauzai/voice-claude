@@ -10,7 +10,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import paths
+from . import files, paths
 
 log = logging.getLogger(__name__)
 
@@ -144,7 +144,7 @@ def topic_from_memory(memory_md: Path) -> str:
 def load_aliases(aliases_file: Path) -> dict[str, str]:
     """alias -> cwd (user-editable TOML: [aliases] "服务器" = "E:\\Atlas")."""
     try:
-        data = tomllib.loads(aliases_file.read_text("utf-8"))
+        data = tomllib.loads(files.read_text(aliases_file))
     except (OSError, tomllib.TOMLDecodeError):
         return {}
     return {str(k): str(v) for k, v in data.get("aliases", {}).items()}
@@ -155,8 +155,7 @@ def save_aliases(aliases_file: Path, aliases: dict[str, str]) -> None:
         return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
     lines = ["# voice-claude 的项目别名：左边是你叫它的名字，右边是项目目录。总机会自动往这里加；也可以手改。", "", "[aliases]"]
     lines += [f"{lit(k)} = {lit(v)}" for k, v in aliases.items()]
-    aliases_file.parent.mkdir(parents=True, exist_ok=True)
-    aliases_file.write_text("\n".join(lines) + "\n", "utf-8")
+    files.write(aliases_file, "\n".join(lines) + "\n")
 
 
 def remember_alias(aliases_file: Path, alias: str, cwd: str) -> None:
@@ -167,7 +166,7 @@ def remember_alias(aliases_file: Path, alias: str, cwd: str) -> None:
 
 def load_lines(lines_file: Path) -> dict[str, dict]:
     try:
-        return json.loads(lines_file.read_text("utf-8"))
+        return json.loads(files.read_text(lines_file))
     except (OSError, json.JSONDecodeError):
         return {}
 

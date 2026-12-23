@@ -5,6 +5,7 @@ import json
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from voiceclaude import session_store
 
@@ -170,6 +171,36 @@ class ConversationTests(StoreCase):
         self.store.finish_turn(t["id"], "太晚了")
         self.store.save()
         self.assertEqual(list(self.store.path.parent.iterdir()), [])
+
+    def test_a_file_in_use_does_not_stop_the_conversation(self):
+        """Windows does not replace a file somebody reads: the next save writes what this one could not."""
+        t = self.store.begin_turn("一")
+        with mock.patch.object(session_store.files, "WAITS", (0.01,)):
+            with mock.patch.object(session_store.files.os, "replace", side_effect=PermissionError(13, "in use")):
+                self.store.finish_turn(t["id"], "答一")
+                self.assertEqual(self.store.record_file_diff(t["id"], str(self.tmp / "a.txt"), "旧", "新")["before_file"], "")
+                self.assertFalse(self.store.set_meta(title="新名字"))
+            self.assertEqual(self.again().turns[0]["status"], "interrupted")  # as it was at the start of the turn
+        self.store.flush()
+        after = self.again()
+        self.assertEqual((after.turns[0]["assistant"], after.data["title"]), ("答一", "新名字"))
+
+    def test_a_file_that_cannot_be_read_is_never_written_over(self):
+        self.store.finish_turn(self.store.begin_turn("一")["id"], "答一")
+        with mock.patch.object(session_store.files, "read_text", side_effect=PermissionError(13, "in use")):
+            blind = self.again()
+        blind.finish_turn(blind.begin_turn("二")["id"], "答二")
+        self.assertEqual((len(blind.turns), [t["user"] for t in self.again().turns]), (1, ["一"]))
+
+    def test_something_else_in_the_file_is_kept_aside_too(self):
+        self.store.begin_turn("一")
+        self.store.path.write_text('["mine"]', "utf-8")
+        self.assertEqual(self.again().turns, [])
+        self.assertEqual(self.store.path.with_suffix(".broken").read_text("utf-8"), '["mine"]')
+
+    def test_half_an_emoji_is_written_down(self):
+        self.store.begin_turn("窗口 \ud83d")
+        self.assertEqual(self.again().turns[0]["user"], "窗口 ?")
 
     def test_an_unreadable_file_is_kept_aside(self):
         self.store.path.parent.mkdir(exist_ok=True)

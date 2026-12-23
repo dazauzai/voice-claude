@@ -11,7 +11,7 @@ import logging
 import tomllib
 from pathlib import Path
 
-from . import paths
+from . import files, paths
 from .config import TTS_ENGINES
 
 log = logging.getLogger(__name__)
@@ -41,7 +41,7 @@ def _clean(p: dict) -> dict:
 def load() -> dict:
     """{"current": name or "", "personas": {name: {engine, voice, speed, style}}}; empty when there is no file."""
     try:
-        data = tomllib.loads(file().read_text("utf-8"))
+        data = tomllib.loads(files.read_text(file()))
     except (OSError, ValueError):
         return {"current": "", "personas": {}}
     out = {"current": str(data.get("current") or ""), "personas": {}}
@@ -63,8 +63,7 @@ def save(data: dict) -> None:
     for name, p in data.get("personas", {}).items():
         lines += [f"[personas.{_quote(name)}]", f"engine = {_quote(p['engine'])}", f"voice = {_quote(p['voice'])}",
                   f"speed = {p['speed']:g}", f"style = {_quote(p['style'])}", ""]
-    file().parent.mkdir(parents=True, exist_ok=True)
-    file().write_text("\n".join(lines), "utf-8")
+    files.write(file(), "\n".join(lines))
 
 
 def names() -> list[str]:

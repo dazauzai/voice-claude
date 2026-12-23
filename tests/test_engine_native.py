@@ -157,6 +157,37 @@ class ShellTests(Case):
         self.assertEqual([a[0] for a in self.asked], ["native_shell"])
         self.assertTrue((self.tmp / "keep.txt").exists())
 
+    def test_a_file_written_past_the_file_tools_is_asked_about(self):
+        f = self.tmp / "a.txt"
+        f.write_text("old", "utf-8")
+        self.answer = False
+        self.turn("改", tools(call("run_shell", command=f"$p = '{f}'; [System.IO.File]::WriteAllText($p, 'new')")), says("没有改"))
+        self.assertEqual((self.asked[0][0], f.read_text("utf-8")), ("native_shell", "old"))
+        self.assertIn("a.txt", self.asked[0][1])
+
+    def test_what_a_command_did_to_a_file_is_shown_and_taken_back(self):
+        a, b = self.tmp / "a.txt", self.tmp / "b.txt"
+        a.write_bytes("一\r\n".encode("gbk"))
+        b.write_text("keep me", "utf-8")
+        self.turn("改", tools(call("run_shell", command="[IO.File]::WriteAllText((Join-Path $pwd 'a.txt'), 'new'); Remove-Item b.txt")), says("好了"))
+        self.assertEqual((a.read_text("utf-8"), b.exists(), len(self.asked)), ("new", False, 1))
+        self.assertEqual(sorted((Path(d["path"]).name, d["action"]) for d in self.of("diff")), [("a.txt", "edit"), ("b.txt", "delete")])
+        self.assertTrue(self.store.rollback_turn()["ok"])
+        self.assertEqual((a.read_bytes(), b.read_text("utf-8")), ("一\r\n".encode("gbk"), "keep me"))
+        self.turn("看", tools(call("run_shell", command="Get-Content b.txt")), says("看了"))
+        self.assertEqual(len(self.of("diff")), 2)  # nothing changed, nothing shown
+
+    def test_voice_claudes_own_data_is_not_changed_by_a_command(self):
+        f = en.native_files.paths.HOME_DIR / "config.toml"
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_text("x = 1", "utf-8")
+        self.addCleanup(f.unlink)
+        for c in (f"Add-Content '{f}' 'y = 2'", f"'y' > \"{f}\"", f"Remove-Item '{f}'", f"$p = '{f}'; [IO.File]::WriteAllText($p, 'y')"):
+            self.turn("改", tools(call("run_shell", command=c)), says("不行"))
+            self.assertIn("自己的数据", self.result()["output"], c)
+        self.turn("看", tools(call("run_shell", command=f"Get-Content '{f}'")), says("好"))
+        self.assertEqual((f.read_text("utf-8"), self.result()["output"], self.asked), ("x = 1", "x = 1", []))
+
     def test_stop_ends_a_running_command(self):
         self.script = [tools(call("run_shell", command="Start-Sleep 60"), call("read_file", "c2", path="a.txt"))]
         self.s.send("等")
@@ -186,11 +217,26 @@ class TalkTests(Case):
         self.assertEqual((u["tokens"], u["cost_usd"]), (USAGE, None))
         self.assertIn("系统提示", self.payloads[0]["messages"][0]["content"])
 
+    def test_the_end_of_a_turn_always_arrives(self):
+        """The window waits for it: trouble with the disk must not keep it back."""
+        with mock.patch.object(self.store, "finish_turn", side_effect=RuntimeError("no room")):
+            self.assertEqual(self.turn("你好", says("你好。"))["status"], "ok")
+
     def test_a_quiet_turn_is_not_the_users(self):
         self.turn("你好", says("好"))
         self.turn("记一条", tools(call("list_dir")), says("记了"), quiet=True)
         self.assertEqual([t["user"] for t in self.store.turns], ["你好"])
         self.assertEqual(self.store.turns[0]["tools"], [])
+
+    def test_an_answer_that_was_given_needs_no_last_word(self):
+        note = lambda **kw: tools(call(en.RECORD_TOOL, what="x"), **kw)
+        self.turn("问", note(content="答案是四。"), says(""), says("下一句"))
+        self.assertEqual((self.s._turn.text, len(self.script)), ("答案是四。", 1))
+        self.turn("记一条", note(), says(""), says("多余"), quiet=True)
+        self.assertEqual((self.s._turn.text, len(self.script)), ("", 1))
+        self.turn("看看", tools(call("list_dir"), content="我来看看。"), says(""), says("里面有两个文件。"))
+        self.assertEqual(self.s._turn.text, "我来看看。\n里面有两个文件。")
+        self.assertTrue(all(m.get("content") or m.get("tool_calls") for m in self.s.messages))  # Kimi refuses an empty message
 
     def test_thinking_goes_back_with_its_message(self):
         self.turn("看", tools(call("list_dir"), reasoning="想一想"), says("好"))
@@ -343,6 +389,7 @@ class PictureTests(Case):
         self.s.restart("deepseek-v4-pro")
         (m,) = self.picture()
         self.assertIn("看不了图", m["content"])
+        self.assertFalse(self.result()["ok"])  # not "here is the picture": it would go on to describe it
 
     def test_kimi_gets_it_from_the_user(self):
         self.s.restart(provider="kimi")

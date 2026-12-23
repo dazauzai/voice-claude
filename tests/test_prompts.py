@@ -30,6 +30,13 @@ class PromptTests(unittest.TestCase):
         self.assertIn("转到杂项线", m)  # the manager only puts the user through: a skill is done on the scratch line
         self.assertTrue(m.endswith("项目清单：\n- A"))
 
+    def test_on_the_page_tables_stay_in_the_answer(self):
+        page = prompts.for_page(prompts.PROJECT_PROMPT)
+        self.assertIn(prompts.PAGE_RULES, page)
+        self.assertIn(prompts.BOARD_WHEN_PAGE, page)
+        self.assertNotIn(prompts.VOICE_RULES, page)
+        self.assertNotIn(prompts.BOARD_WHEN, page)
+
     def test_manager_custom_prompt_still_gets_intro(self):
         """The user's own manager prompt is about the manager; the intro is about the tool: it is still added."""
         f = Path(tempfile.mkdtemp()) / "manager-prompt.md"

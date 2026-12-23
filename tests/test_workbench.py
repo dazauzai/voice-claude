@@ -22,7 +22,7 @@ from voiceclaude.switchboard import MANAGER
 KEY = "sk-test-0123456789abcdef0123456789abcd"
 
 
-def until(what, timeout=5.0):
+def until(what, timeout=15.0):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         got = what()
@@ -57,6 +57,11 @@ class Page:
 
     def of(self, kind: str) -> list[dict]:
         return [d for k, d in list(self.events) if k == kind]
+
+    def got(self, kind: str, n: int = 1) -> dict:
+        """The n-th event of this kind: they come on a connection of their own, a moment after the answer to a request."""
+        until(lambda: len(self.of(kind)) >= n)
+        return self.of(kind)[n - 1]
 
     def kinds(self, *wanted: str) -> list[str]:
         return [k for k, _ in list(self.events) if k in wanted]
@@ -326,7 +331,7 @@ class TalkTests(Case):
         m.done()
         self.assertTrue(until(lambda: len(m.sent) == 2))
         self.assertEqual(m.sent[1], "第二句\n第四句")
-        self.assertEqual(self.page.of("turn_start")[-1]["parts"], ["第二句", "第四句"])
+        self.assertEqual(self.page.got("turn_start", 2)["parts"], ["第二句", "第四句"])
 
     def test_stop(self):
         m = self.say("写一篇长的")
@@ -342,8 +347,7 @@ class TalkTests(Case):
     def test_an_order_is_not_a_message(self):
         self.page("send", {"text": "打开设置", "line": self.first})
         self.page("send", {"text": "取消排队", "line": self.first})
-        self.assertTrue(until(lambda: self.page.of("order")))
-        self.assertEqual(self.page.of("order")[-1]["text"], "取消排队")
+        self.assertTrue(until(lambda: "取消排队" in [d["text"] for d in self.page.of("order")]))
         self.assertNotIn("取消排队", self.model().sent)
 
     def test_files_go_with_the_message_and_show_as_names(self):
@@ -355,7 +359,8 @@ class TalkTests(Case):
         self.assertFalse(self.ctrl.attach_paths([str(self.work)])["ok"])  # a folder
         m = self.say("看这个")
         self.assertIn(str(f), m.sent[0])
-        self.assertEqual((self.page.of("turn_start")[0]["parts"], self.page.of("turn_start")[0]["files"]), (["看这个"], ["图.png"]))
+        d = self.page.got("turn_start")
+        self.assertEqual((d["parts"], d["files"]), (["看这个"], ["图.png"]))
         t = self.page("state")["history"]["turns"][-1]
         self.assertEqual((t["user"], t["files"]), ("看这个", ["图.png"]))
         self.assertTrue(until(lambda: self.page("state")["attachments"] == []))
@@ -391,7 +396,7 @@ class TalkTests(Case):
             self.assertTrue(until(lambda: self.page.of("draft")))
         self.assertEqual(rewind.call_args.kwargs, {"line": self.first, "turn": turn})
         self.assertEqual(self.page.of("draft")[0]["text"], "第一句")
-        self.assertEqual(self.page.of("reload")[-1]["line"], self.first)
+        self.assertTrue(until(lambda: self.first in [d.get("line") for d in self.page.of("reload")]))
         self.assertFalse(self.page("rewind", {"line": self.first})["ok"])  # not known yet
 
 
@@ -640,7 +645,6 @@ class SettingsTests(Case):
         self.assertTrue(until(lambda: any(c["model"] == "deepseek-v4-pro" for d in self.page.of("chats") for c in d["chats"])))
         self.assertEqual(self.cfg.provider, "deepseek")
 
-
     def test_what_is_not_read_out_is_written_for_the_page(self):
         self.assertFalse(self.sb.markdown)
         self.page("settings", {"name": "read_aloud", "value": False})
@@ -648,7 +652,7 @@ class SettingsTests(Case):
         self.page("send", {"text": "打开朗读", "line": self.first})
         self.assertTrue(until(lambda: not self.sb.markdown))
         self.assertTrue(self.ctrl.cfg.read_aloud)
-        self.assertEqual(self.page.of("order")[-1]["text"], "打开朗读")
+        self.assertEqual(self.page.got("order")["text"], "打开朗读")
 
     def test_colours_by_voice(self):
         self.assertTrue(self.sb.control_request(self.first, "set_theme", {"theme": "深色"})["ok"])

@@ -12,7 +12,7 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from . import paths
+from . import files, paths
 
 log = logging.getLogger(__name__)
 
@@ -130,7 +130,7 @@ class Config:
 
 def load(path: Path | None = None) -> Config:
     path = user_config_path() if path is None else path
-    data = tomllib.loads(path.read_text("utf-8")) if path.exists() else {}
+    data = tomllib.loads(files.read_text(path)) if path.exists() else {}
     c = Config()
     hk, au, cl, tts, ui, dm, mg = (data.get(k, {}) for k in ("hotkey", "audio", "claude", "tts", "ui", "daemon", "manager"))
     c.font_size = int(ui.get("font_size", c.font_size))
@@ -216,7 +216,7 @@ def _literal(value) -> str:
 def save(section: str, key: str, value, path: Path | None = None) -> None:
     """Write one value back into config.toml, keeping everything else (comments included) as it is."""
     path = user_config_path() if path is None else path
-    lines = path.read_text("utf-8").splitlines() if path.exists() else []
+    lines = files.read_text(path).splitlines() if path.exists() else []
     new_line = f"{key} = {_literal(value)}"
     start = next((i for i, l in enumerate(lines) if l.strip() == f"[{section}]"), None)
     if start is None:
@@ -229,7 +229,7 @@ def save(section: str, key: str, value, path: Path | None = None) -> None:
                 break
         else:
             lines.insert(start + 1, new_line)
-    path.write_text("\n".join(lines) + "\n", "utf-8")
+    files.write(path, "\n".join(lines) + "\n")
 
 
 def missing_models() -> list[str]:

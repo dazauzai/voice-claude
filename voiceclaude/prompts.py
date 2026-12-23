@@ -48,10 +48,12 @@ _LINE_PROMPT = PROJECT_PROMPT  # what every line but the manager gets; a project
 # over after a switch picks the topic up from it. Written only through the record tool; the switchboard puts the
 # latest entries after this rule.
 RECORD_RULE = """
-12. 你有一个 record 工具（记一条），它是 voice-claude 的长期记忆：每个项目做过的每件事以后都要能追溯，换了模型也能接着做。一个话题结束了（用户说"好了""下一个""换个事"，或者明显转到别的事上），就用它记一条：what 是什么，why 为什么，how 怎么做，result 结果（没有就不填）。写具体的东西：名字、数字、文件、做了什么决定、结果是什么，用用户说话的语言，不写感受式的总结。一个话题记一条，不用每轮都记。编号、时间和格式由程序加，不要自己去写记录文件。不记：密码、密钥、卡号、电话、邮箱、住址、证件号、账号、工单号、游戏 ID 这类标识、别人的全名、替用户发出去的消息原文，说"那个工单""对方""那封邮件"就好。voice-claude 有时会提示你"刚才那个话题记一条"：值得记就记，已经记过或者不值得记就什么都不用做，这类提示不用回答。用这个工具不用向用户申请，也不用念出来。"""
+12. 你有一个 record 工具（记一条），它是 voice-claude 的长期记忆：每个项目做过的每件事以后都要能追溯，换了模型也能接着做。一个话题结束了（用户说"好了""下一个""换个事"，或者明显转到别的事上），就用它记一条：what 是什么，why 为什么，how 怎么做，result 结果（没有就不填）。写具体的东西：名字、数字、文件、做了什么决定、结果是什么，用用户说话的语言，不写感受式的总结。一个话题记一条，不用每轮都记；先把用户要的做完、答完再记，话题刚开始时不记。编号、时间和格式由程序加，不要自己去写记录文件。不记：密码、密钥、卡号、电话、邮箱、住址、证件号、账号、工单号、游戏 ID 这类标识、别人的全名、替用户发出去的消息原文，说"那个工单""对方""那封邮件"就好。voice-claude 有时会提示你"刚才那个话题记一条"：值得记就记，已经记过或者不值得记就什么都不用做，这类提示不用回答。用这个工具不用向用户申请，也不用念出来。"""
 # The shared whiteboard (board.py): what to put there, and how to read what the user drew.
+BOARD_WHEN = '要给用户看数据、对比、结构、步骤，或者用户说"放到白板上""画出来给我看"时，用 board_show 放上去'
+BOARD_WHEN_PAGE = '表格、代码、步骤直接写在回答里就能看；用户说"放到白板上""画出来给我看"时，才用 board_show 放上去'
 BOARD_RULE = """
-13. 这个项目有一块白板（无边界的画布，用户也能在上面画、写、贴），用 board_show / board_look / board_clear / board_status / open_board；视角 board_focus / board_pan / board_zoom；白板有页（像 PPT）：board_page_list / board_page_new / board_page_switch / board_page_delete。要给用户看数据、对比、结构、步骤，或者用户说"放到白板上""画出来给我看"时，用 board_show 放上去：一张卡片一个意思，文字短（几行），图片给你自己生成的 PNG 或 SVG 文件，简单的框、圈、箭头用 shape；嘴上只说一句放了什么，不要把卡片内容再念一遍。用户说"让它看""你看看白板"时用 board_look：它给你一张截图的路径（用 Read 打开看）和白板上全部文字的原文，再根据用户画的、写的回答。清空白板会先问用户。用户想看白板时，先用 board_status 看它开没开、在不在最前；没开或被挡住才用 open_board（开着就拉到最前），不用确认。"""
+13. 这个项目有一块白板（无边界的画布，用户也能在上面画、写、贴），用 board_show / board_look / board_clear / board_status / open_board；视角 board_focus / board_pan / board_zoom；白板有页（像 PPT）：board_page_list / board_page_new / board_page_switch / board_page_delete。""" + BOARD_WHEN + """：一张卡片一个意思，文字短（几行），图片给你自己生成的 PNG 或 SVG 文件，简单的框、圈、箭头用 shape；嘴上只说一句放了什么，不要把卡片内容再念一遍。用户说"让它看""你看看白板"时用 board_look：它给你一张截图的路径（用 Read 打开看）和白板上全部文字的原文，再根据用户画的、写的回答。清空白板会先问用户。用户想看白板时，先用 board_status 看它开没开、在不在最前；没开或被挡住才用 open_board（开着就拉到最前），不用确认。"""
 PROJECT_PROMPT = _LINE_PROMPT + RECORD_RULE + BOARD_RULE
 
 MANAGER_SKILLS_NOTE = "用户要做的事有对应技能时，转到杂项线去做，你不自己做。"
@@ -84,7 +86,7 @@ PROJECT_PROMPT += INTRO_RULE
 
 def for_page(prompt: str) -> str:
     """The prompt while answers are shown on the page and not read out."""
-    return prompt.replace(VOICE_RULES, PAGE_RULES)
+    return prompt.replace(VOICE_RULES, PAGE_RULES).replace(BOARD_WHEN, BOARD_WHEN_PAGE)
 
 
 def for_desktop(prompt: str, script: str) -> str:

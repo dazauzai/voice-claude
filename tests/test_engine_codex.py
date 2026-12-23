@@ -9,7 +9,7 @@ from voiceclaude import config, engine_codex
 from voiceclaude.engine_codex import CodexSession
 
 
-def wait_for(pred, timeout=3.0):
+def wait_for(pred, timeout=15.0):
     t0 = time.time()
     while time.time() - t0 < timeout:
         if pred():

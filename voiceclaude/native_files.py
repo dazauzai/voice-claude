@@ -20,7 +20,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import access, paths, self_dev
+from . import access, paths, risk, self_dev
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAX_TEXT_BYTES = 20 * 1024 * 1024
@@ -164,7 +164,7 @@ def refuse_write(path: Path | str) -> str:
     p = _norm(path)
     if _inside(p, paths.HOME_DIR):
         if not any(_inside(p, d) for d in (paths.MANAGER_DIR, paths.SCRATCH_DIR, paths.CLIPS_DIR, self_dev.self_dev_dir() / "worktree")):
-            return "这是 voice-claude 自己的数据，用它的工具改（设置、权限、人设、记录都有对应的工具）。"
+            return "这是 voice-claude 自己的数据，用它的工具改（设置、权限、人设、记录都有对应的工具），不要用命令改。"
     if _inside(p, paths.REPO_DIR):
         rel = os.path.relpath(p, _norm(paths.REPO_DIR)).replace("\\", "/")
         if rel in {x.lower() if os.name == "nt" else x for x in self_dev.PROTECTED_PATHS}:
@@ -185,8 +185,27 @@ _SECRET_IN_COMMAND = re.compile(
     r"\.claude[\\/]+sessions[\\/]+[^\s\"']*\.key", re.I)
 
 
-def refuse_command(command: str) -> str:
-    return "这条命令碰到存密钥或登录信息的文件，没有执行。" if _SECRET_IN_COMMAND.search(command or "") else ""
+def refuse_command(command: str, cwd: str = "") -> str:
+    """Why this command is not run, whatever the user's permissions say: it names a file with keys in it, or it changes
+    a file the file tools may not change."""
+    if _SECRET_IN_COMMAND.search(command or ""):
+        return "这条命令碰到存密钥或登录信息的文件，没有执行。"
+    return next((why for why in map(refuse_write, risk.changed_paths(command or "", cwd)) if why), "")
+
+
+def held_now(command: str, cwd: str, room: int) -> list[tuple[Path, bytes]]:
+    """What the files this command names hold before it runs (up to `room` bytes in all), so that what it does to them
+    can be shown and taken back. Not those that are only in the cloud: reading would download them."""
+    out = []
+    for p in map(Path, risk.named_files(command, cwd)[:50]):
+        try:
+            st = p.stat()
+            if st.st_size <= room and not getattr(st, "st_file_attributes", 0) & 0x401000 and not secret_file(p):  # offline, recall
+                out.append((p, p.read_bytes()))
+                room -= st.st_size
+        except OSError:
+            continue
+    return out
 
 
 # ---------- pictures ----------

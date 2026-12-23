@@ -59,7 +59,7 @@ class ControlServer:
                 except Exception as e:  # report the problem to Claude instead of dropping the request
                     log.exception("control request %s failed", self.path)
                     result, status = {"ok": False, "message": f"出错了：{e}"}, 500
-                body = json.dumps(result, ensure_ascii=False).encode("utf-8")
+                body = json.dumps(result, ensure_ascii=False).encode("utf-8", "replace")
                 self.send_response(status)
                 self.send_header("Content-Type", "application/json; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))

@@ -55,7 +55,7 @@ class DaemonClient:
         sock = socket.create_connection(("127.0.0.1", port), timeout=10)
         sock.settimeout(None)
         self.sock = sock
-        self.wfile = sock.makefile("w", encoding="utf-8", newline="\n")
+        self.wfile = sock.makefile("w", encoding="utf-8", errors="replace", newline="\n")
         rfile = sock.makefile("r", encoding="utf-8")
         self._send({"hello": token, "role": "frontend", "pid": os.getpid(), "markdown": self.markdown})
         reply = json.loads(rfile.readline() or "{}")

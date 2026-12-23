@@ -1,0 +1,52 @@
+"""voice-claude's own files (settings, keys, conversations, jobs): written whole or not at all.
+
+Windows refuses to replace a file that anyone has open (our own window reading it, a virus scanner, an editor), and to
+open one that is just being replaced. Both pass in a moment, so both are tried again for about a second.
+"""
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import threading
+import time
+from pathlib import Path
+from typing import Any, Callable, TypeVar
+
+T = TypeVar("T")
+WAITS = (0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.4)  # seconds between the tries
+
+
+def _patiently(do: Callable[[], T]) -> T:
+    for wait in WAITS:
+        try:
+            return do()
+        except PermissionError:
+            time.sleep(wait)
+    return do()
+
+
+def read_text(path: Path, encoding: str = "utf-8") -> str:
+    return _patiently(lambda: Path(path).read_text(encoding))
+
+
+def write(path: Path, data: str | bytes) -> None:
+    """A temp file in the same folder, then swapped in: a reader never sees half a file. Text gets the system's line ends."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")  # two writers never share one
+    try:
+        if isinstance(data, bytes):
+            tmp.write_bytes(data)
+        else:
+            tmp.write_text(data, "utf-8")
+        _patiently(lambda: os.replace(tmp, path))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            tmp.unlink(missing_ok=True)
+        raise
+
+
+def write_json(path: Path, data: Any) -> None:
+    """Half an emoji (a window title cut in the middle of one) is written as "?": there is no UTF-8 for it."""
+    write(path, json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8", "replace"))

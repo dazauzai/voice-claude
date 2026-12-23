@@ -7,19 +7,26 @@ description: 用户说"别每次都问""把截图改成不用问""打开 / 关�
 
 | 权限项 | 键 | 备注 |
 |---|---|---|
+| 修改已有文件 | native_write | DeepSeek / Kimi / GPT 的线；新建文件不问，自我修改的副本里不问 |
+| 运行高危系统命令 | native_shell | 同上；删除、覆盖、结束程序、改系统、安装、往外发东西的命令，普通命令不问 |
+| 后台运行命令 | background_job | |
 | 看屏幕 | screenshot | |
 | 点击 / 输入文字 / 按快捷键 / 滚动 | click / type / hotkey / scroll | |
 | 打开程序 | open_app | |
+| ok-use 运行系统命令 / 结束进程 | ok_use_command / ok_use_kill | |
+| ok-use 删除或覆盖文件 / 占用鼠标键盘 | ok_use_delete / ok_use_foreground | |
+| Codex 在沙箱外运行命令 / 改文件 | codex_shell / codex_edit | |
 | 切换模型 / 换厂商 | switch_model / switch_provider | |
 | 一次批准一串步骤 | batch | 默认 allow；改成 ask 会退回每步都问 |
-| 后台运行命令 | background_job | |
 | 账号里的其他连接器 | other_connectors | 默认 deny；改了要重连引擎 |
 | 发消息给别的会话 | send_to_session | 通透模式下也问；要不问，只能把这一项改成 allow |
+| 自我修改并重启 / 更新 voice-claude | self_dev_apply / update | 通透模式下也问 |
 
 每项取值 ask（每次问）/ allow（不用问）/ deny（禁止，不问）。`get_permissions` 看现状，`set_permission` 改一项，改权限本身会口头确认。
 
 | 用户说 | 你敲 |
 |---|---|
+| "改文件别问了" | `set_permission` native_write, allow |
 | "截图别问了 / 点击不用问" | `set_permission` screenshot / click, allow |
 | "禁止它打开程序" | `set_permission` open_app, deny |
 | "打开通透模式 / 别每次都问" | `set_transparent` true |
@@ -31,7 +38,7 @@ description: 用户说"别每次都问""把截图改成不用问""打开 / 关�
 用户嫌烦时两条路：
 
 - **逐项放开**：哪项烦改哪项为 allow。
-- **通透模式**：所有 ask 的动作直接做，只剩删除和覆盖已有文件会问；deny 的仍禁止。程序按动作本身判断，不是你判断。开要确认一次，关立即生效。
+- **通透模式**：所有 ask 的动作直接做，只剩删除、修改或覆盖已有文件会问；deny 的仍禁止。程序按动作本身判断，不是你判断。开要确认一次，关立即生效。
 
 ## 选择
 
@@ -56,6 +63,7 @@ description: 用户说"别每次都问""把截图改成不用问""打开 / 关�
 | 现象 | 做法 |
 |---|---|
 | 通透模式开着 | 用户听不到申请，你要把在做什么说清 |
+| 通透模式开着，改文件还在问 | 改动已有文件算覆盖；要不问，把 native_write 改成 allow |
 | 用户说"怎么又变烦了" | 先看 batch 是不是被改成 ask |
 | 桌面动作全被拒、权限明明是 allow | 用户在别的项目线或后台模式，和权限无关，等他回来 |
 | 改 other_connectors | 要重连 Claude，对话保留，先说一声 |

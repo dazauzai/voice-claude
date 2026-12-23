@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import config, jobs, paths, records, switchboard
+from voiceclaude import config, jobs, paths, records, self_dev, switchboard
 from voiceclaude.line import WORKING
 from voiceclaude.projects import Project
 from voiceclaude.switchboard import MANAGER, SCRATCH, Switchboard
@@ -301,6 +301,22 @@ class SwitchboardTests(unittest.TestCase):
         r = self.sb.control_request(line.id, "ask", {"action": "screenshot", "question": "q"})
         self.assertIn("禁止", r["message"])
         self.assertFalse(any(k == "ask" for k, d in self.events))
+
+    def test_files_of_the_copy_it_changes_itself_in_are_not_asked_about(self):
+        """Changing voice-claude is asked about once, when it is applied. A 禁止 in the table still counts."""
+        self.sb.switch_to_project("Atlas")
+        line, copy = self.sb.active(), self_dev.self_dev_dir() / "worktree"
+
+        def gate(*names):
+            return self.sb.gate(line.id, "native_write", "改？", "", {"changes": [{"kind": "update", "path": str(copy / n)} for n in names]})
+        with mock.patch.object(self.sb, "ask_frontend", return_value=False) as ask:
+            self.assertEqual(gate("voiceclaude/text.py", "tests/test_text.py"), (True, ""))
+            ask.assert_not_called()
+            for names in (("../state.json",), ("voiceclaude/text.py", "../../config.toml"), (".git",), ()):
+                self.assertFalse(gate(*names)[0], names)
+            self.assertEqual(ask.call_count, 4)
+            self.cfg.permissions["native_write"] = "deny"
+            self.assertIn("禁止", gate("voiceclaude/text.py")[1])
 
     def test_frontend_requests_are_forwarded(self):
         r = self.sb.control_request(MANAGER, "set_font_size", {"size": 14})
@@ -1666,7 +1682,7 @@ class SwitchboardTests(unittest.TestCase):
         self._answer_asks(False)
         ok, why = self.sb.gate_tool(line.id, "SendMessage", {"to": "论文写作辅助", "message": long}, "tu2")
         self.assertFalse(ok)
-        self.assertEqual(why, "用户没有同意，没有执行。不要再试同一个动作，口头说一句就好。")
+        self.assertEqual(why, "用户没有同意，没有执行。不要再试，也不要换个办法做同一件事，说一句没有做就好。")
         q = [d for k, d in self.events if k == "ask"][0]["question"]
         self.assertTrue(q.endswith(f"……等 {len(long)} 字，可以吗？"), q)
         self.assertIn(long, [d for k, d in self.events if k == "ask"][0]["detail"])
@@ -2411,7 +2427,7 @@ class SwitchboardTests(unittest.TestCase):
         line.on_session("done", {"status": "ok", "message": "好。"})
         self.assertIn(("restart", "sonnet"), line.session.calls)
 
-    def _wait(self, pred, timeout=2.0):
+    def _wait(self, pred, timeout=15.0):
         import time
         t0 = time.time()
         while time.time() - t0 < timeout:

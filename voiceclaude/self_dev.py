@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from . import paths, testing
+from .files import read_text, write_json
 
 log = logging.getLogger(__name__)
 
@@ -60,15 +61,19 @@ SENSITIVE_PATHS = frozenset({
 
 # run by every verify, each group in a process of its own (no sound card, no window)
 VERIFY_TEST_GROUPS = (
-    ("tests.test_self_dev", "tests.test_risk", "tests.test_ok_use", "tests.test_native_files", "tests.test_tool_gate",
-     "tests.test_config", "tests.test_text"),
-    ("tests.test_engine_native", "tests.test_session_store", "tests.test_web_search", "tests.test_access", "tests.test_usage"),
+    ("tests.test_self_dev",),
+    ("tests.test_risk", "tests.test_ok_use", "tests.test_native_files", "tests.test_files", "tests.test_tool_gate", "tests.test_config",
+     "tests.test_text", "tests.test_phrase_tools"),
+    ("tests.test_engine_native", "tests.test_session_store", "tests.test_conversations", "tests.test_web_search", "tests.test_access",
+     "tests.test_usage"),
     ("tests.test_switchboard", "tests.test_line", "tests.test_daemon", "tests.test_daemon_forward"),
     ("tests.test_claude_args", "tests.test_engine_codex", "tests.test_prompts", "tests.test_tool_servers",
      "tests.test_desktop", "tests.test_workbench"),
 )
 VERIFY_TEST_MODULES = tuple(m for g in VERIFY_TEST_GROUPS for m in g)
-IMPORTS = "import voiceclaude.daemon, voiceclaude.workbench, voiceclaude.app, voiceclaude.mcp_server"
+# the service, both windows, the entry point and the tool servers; everything else is loaded by these
+IMPORTS = ("import voiceclaude.daemon, voiceclaude.workbench, voiceclaude.app, voiceclaude.__main__, voiceclaude.mcp_server, "
+           "voiceclaude.manager_server, voiceclaude.desktop, voiceclaude.ok_use_mcp")
 TEST_SECONDS = 200
 
 
@@ -76,6 +81,14 @@ def self_dev_dir() -> Path:
     d = paths.HOME_DIR / "self-dev"
     d.mkdir(parents=True, exist_ok=True)
     return d
+
+
+def in_copy(files: list[str]) -> bool:
+    """Are these all in the copy start() made? Changing it changes nothing that runs: applying it is what is asked about."""
+    def real(f) -> str:  # a link in the copy that leads out of it is not in it
+        return os.path.normcase(os.path.realpath(f))
+    root = real(self_dev_dir() / "worktree") + os.sep
+    return bool(files) and all(real(f).startswith(root) and not real(f).startswith(root + ".git") for f in files)
 
 
 def state_file() -> Path:
@@ -97,7 +110,7 @@ def rollback_notice_file() -> Path:
 def write_health_heartbeat(version: str = "", commit: str = "") -> Path:
     """The window calls this once it is up and connected: the watchdog that started it is waiting for exactly this."""
     p = health_file()
-    _save_json(p, {"ok": True, "ts": time.time(), "pid": os.getpid(), "boot": os.environ.get(BOOT_ENV, ""),
+    write_json(p, {"ok": True, "ts": time.time(), "pid": os.getpid(), "boot": os.environ.get(BOOT_ENV, ""),
                    "version": version, "commit": commit})
     return p
 
@@ -108,7 +121,7 @@ def consume_rollback_notice() -> str:
     if not p.exists():
         return ""
     try:
-        d = json.loads(p.read_text("utf-8"))
+        d = json.loads(read_text(p))
         p.unlink(missing_ok=True)
         return str(d.get("message") or "")
     except Exception:
@@ -152,17 +165,10 @@ def _slug(goal: str) -> str:
 def _load_json(path: Path, default: Any) -> Any:
     if path.exists():
         try:
-            return json.loads(path.read_text("utf-8"))
+            return json.loads(read_text(path))
         except (OSError, json.JSONDecodeError):
             pass
     return default
-
-
-def _save_json(path: Path, data: Any) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
-    tmp.replace(path)
 
 
 def _untracked(worktree: Path) -> list[str]:
@@ -232,11 +238,12 @@ def start(goal: str, *, repo: Path | None = None, worktree_root: Path | None = N
     add = _git(repo, ["worktree", "add", "-b", branch, str(wt), safe_commit])
     if add.returncode != 0:
         return {"ok": False, "message": f"建不了工作区：{add.stderr.strip()}"}
-    _save_json(state_file(), {"repo": str(repo), "worktree": str(wt), "branch": branch, "safe_commit": safe_commit,
+    write_json(state_file(), {"repo": str(repo), "worktree": str(wt), "branch": branch, "safe_commit": safe_commit,
                               "goal": goal, "started_at": time.time(), "verified_hash": "", "verified_ok": False})
     return {
         "ok": True, "worktree": str(wt), "branch": branch, "safe_commit": safe_commit,
-        "message": f"工作区建好了：{wt}（分支 {branch}，起点 {safe_commit[:7]}）。只改这里面的文件，改完调用 self_dev_verify。"
+        "message": f"工作区建好了：{wt}（分支 {branch}，起点 {safe_commit[:7]}）。只改这里面的文件；"
+                   "改完直接调用 self_dev_verify，它会检查语法、跑核心测试和你改过的测试，不用自己跑。"
                    + (f"\n上一次没应用的改动存在分支 {kept}。" if kept else ""),
     }
 
@@ -295,7 +302,7 @@ def verify(*, python_exe: str | None = None, run_tests: bool = True) -> dict[str
         return {"ok": False, "message": why}
     base = st["safe_commit"]
     st.update(verified_ok=False, verified_hash="")
-    _save_json(state_file(), st)
+    write_json(state_file(), st)
     files = _changed_files(wt, base)
     if not files:
         return {"ok": False, "message": "工作区里还没有改动。"}
@@ -331,7 +338,7 @@ def verify(*, python_exe: str | None = None, run_tests: bool = True) -> dict[str
         return {"ok": False, "stage": "protected", "protected": protected,
                 "message": f"{summary}。但是改到了受保护的文件：{'、'.join(protected)}。这些不能在这里应用；改动在分支 {st['branch']}，要人来看过再合并。"}
     st.update(verified_ok=True, verified_hash=before)
-    _save_json(state_file(), st)
+    write_json(state_file(), st)
     return {"ok": True, "files": files, "fingerprint": before,
             "message": f"验收通过：{summary}，改了 {len(files)} 个文件。可以调用 self_dev_apply。"}
 
@@ -378,11 +385,11 @@ def apply(*, commit_message: str = "", launch_watchdog: bool = True, python_exe:
     hist = _load_json(history_file(), [])
     hist.append({"ts": time.time(), "goal": st.get("goal", ""), "branch": st.get("branch", ""),
                  "safe_commit": safe_commit, "new_commit": new_commit, "files": r["files"]})
-    _save_json(history_file(), hist[-30:])
+    write_json(history_file(), hist[-30:])
     _git(repo, ["worktree", "remove", "--force", str(wt)])
     if wt.exists():
         shutil.rmtree(wt, ignore_errors=True)
-    _save_json(state_file(), {})
+    write_json(state_file(), {})
     restarting = launch_watchdog and _launch_watchdog(repo, safe_commit, new_commit, python_exe)
     return {"ok": True, "safe_commit": safe_commit, "new_commit": new_commit, "files": r["files"], "restarting": restarting,
             "message": f"改好了（{new_commit[:7]}，之前是 {safe_commit[:7]}）。"
@@ -429,7 +436,7 @@ def rollback(*, repo: Path | None = None, restart: bool = False) -> dict[str, An
     g = _git(repo, ["reset", "--hard", target])
     if g.returncode != 0:
         return {"ok": False, "message": f"没有退成：{g.stderr.strip()}"}
-    _save_json(history_file(), _load_json(history_file(), [])[:-1])
+    write_json(history_file(), _load_json(history_file(), [])[:-1])
     restarting = restart and _launch_watchdog(repo, target, target)
     return {"ok": True, "commit": target, "restarting": restarting,
             "message": f"退回到 {target[:7]} 了（撤掉了「{r['goal']}」），" + ("现在重启。" if restarting else "重启 voice-claude 后生效。")}

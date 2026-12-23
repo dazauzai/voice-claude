@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 import time
 from pathlib import Path
 from typing import Callable
+
+from . import files
 
 log = logging.getLogger(__name__)
 
@@ -25,21 +26,6 @@ def empty() -> dict:
     return {"turns": 0, "input": 0, "output": 0, "cache_read": 0, "cache_write": 0, "web_search": 0, "cost_usd": 0.0}
 
 
-def write_json_atomic(path: Path, data: dict) -> None:
-    """A temp file in the same folder, then swapped in (retried while another program has the file open)."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f"{path.name}.{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
-    for attempt in range(5):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            if attempt == 4:
-                raise
-            time.sleep(0.05 * (attempt + 1))
-
-
 class Ledger:
     def __init__(self, path: Path, now: Callable[[], float] = time.time):
         self.path, self.now = path, now
@@ -49,7 +35,7 @@ class Ledger:
 
     def _load(self) -> dict:
         try:
-            d = json.loads(self.path.read_text("utf-8"))
+            d = json.loads(files.read_text(self.path))
             if isinstance(d, dict):
                 return {"days": dict(d.get("days") or {}), "limits": dict(d.get("limits") or {}),
                         "baselines": dict(d.get("baselines") or {})}
@@ -62,7 +48,7 @@ class Ledger:
 
     def _save(self) -> None:
         try:
-            write_json_atomic(self.path, self.data)
+            files.write_json(self.path, self.data)
         except OSError:
             log.exception("could not save usage.json")
 

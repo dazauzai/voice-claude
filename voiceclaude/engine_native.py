@@ -138,6 +138,9 @@ def _builtin_tool_schemas() -> list[dict[str, Any]]:
     ]
 
 
+RECORD_TOOL = "mcp__voiceclaude__record"
+NO_EYES = ("这个模型看不了图，图没有给你，不要编图里的样子。告诉用户你看不了图，要看得换一个能看图的模型；"
+           "这个对话里之前看过图、写在回答里的，可以照着说，说明是之前看到的。")
 OWN_WEB_TOOLS = {"web_search", "web_fetch"}  # voice-claude's tool server has these too: the built-in ones are used
 
 
@@ -204,7 +207,7 @@ def _stream_openai_compat(url: str, api_key: str, payload: dict[str, Any], on_de
     """One streamed Chat Completions call: {content, reasoning, tool_calls, usage, finish}."""
     if testing.under_test_runner():
         raise RuntimeError(testing.REFUSAL)
-    body = json.dumps({**payload, "stream": True, "stream_options": {"include_usage": True}}, ensure_ascii=False).encode("utf-8")
+    body = json.dumps({**payload, "stream": True, "stream_options": {"include_usage": True}}, ensure_ascii=False).encode("utf-8", "replace")
     req = urllib.request.Request(url, data=body, method="POST", headers={
         "Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "Accept": "text/event-stream",
         "User-Agent": "voice-claude/2"})
@@ -501,8 +504,11 @@ class NativeSession:
                 self._emit(turn, "usage", {"model": self.model, "tokens": tokens, "all_tokens": tokens, "cost_usd": None,
                                            "cost_basis": "api", "session": self.session_id})
             if not turn.dead:
-                if not turn.quiet:
-                    self.store.finish_turn(turn.id, turn.text or message, status=status)
+                try:
+                    if not turn.quiet:
+                        self.store.finish_turn(turn.id, turn.text or message, status=status)
+                except Exception:  # whatever went wrong there, the window is waiting for the end of the turn
+                    log.exception("[%s] could not note the end of the turn", self.line_id)
                 self.turn_done.set()
                 done = {"status": status, "message": message or turn.text, "turn_id": turn.id}
                 self.on_event("done", {**done, "api_status": api_status} if api_status else done)
@@ -521,7 +527,7 @@ class NativeSession:
             raise NativeApiError(-1, f"{access.vendor(self.provider, self.cfg)} 还没填 API key：设置 → AI 服务商。")
         tools = self._load_tools()
         system = {"role": "system", "content": self._system()}
-        empty = 0
+        empty, noted = 0, False
         for _ in range(MAX_TOOL_ROUNDS):
             if turn.stop.is_set():
                 return
@@ -534,15 +540,19 @@ class NativeSession:
                 messages.append({"role": "assistant", "content": (content + "\n" if content else "") + "（被用户打断了）"})
                 return
             if not calls:
-                if not content and empty < 1:  # it thought and then said nothing: once more
+                # nothing more to say after a note for the record, nor in a turn of the service's own
+                settled = bool(content) or turn.quiet or noted and bool(turn.text.strip())
+                if not settled and empty < 1:  # it thought and then said nothing: once more
                     empty += 1
                     continue
                 note = {"length": "（太长了，后面的没有说完。）", "content_filter": f"（{access.vendor(self.provider, self.cfg)} 不肯回答这个。）"}.get(
-                    str(res.get("finish") or ""), "" if content else "没有答出内容，换个说法再问一次。")
+                    str(res.get("finish") or ""), "" if settled else "没有答出内容，换个说法再问一次。")
                 if note:
                     self._say(turn, note)
-                messages.append({"role": "assistant", "content": content + note, **_thought(res)})
+                if content + note:
+                    messages.append({"role": "assistant", "content": content + note, **_thought(res)})
                 return
+            noted = all(tc["function"]["name"] == RECORD_TOOL for tc in calls)
             for tc in calls:
                 tc["id"] = str(tc.get("id") or "call_" + uuid.uuid4().hex[:12])
                 try:
@@ -631,7 +641,7 @@ class NativeSession:
             self.store.record_tool_call(turn.id, tool_id=call_id, name=name, arguments=shown, output=out, ok=ok, duration_ms=ms)
         self._emit(turn, "tool_result", {"id": call_id, "name": name, "input": shown, "output": out[:8000], "ok": ok, "duration_ms": ms})
         if pictures and not sees_images(self.provider, self.model, self.cfg):
-            out, pictures = (out + "\n" if out else "") + "（这个模型看不了图，图没有给你。能用控件名字或文字办的就用文字办，不能就告诉用户换一个能看图的模型。）", []
+            out, pictures = (out + "\n" if out else "") + f"（{NO_EYES}能用控件名字或文字办的就用文字办。）", []
         if pictures and self.provider == "deepseek":  # takes pictures in the tool's own result
             messages.append({"role": "tool", "tool_call_id": call_id, "content": [{"type": "text", "text": out or "图："}] + [
                 {"type": "image_url", "image_url": {"url": u}} for u in pictures]})
@@ -675,6 +685,8 @@ class NativeSession:
         if not p.is_file():
             return False, f"没有这个文件：{p}"
         if p.suffix.lower() in native_files.IMAGE_TYPES:
+            if not sees_images(self.provider, self.model, self.cfg):
+                return False, f"没有打开 {p.name}：{NO_EYES}"
             return True, f"图片 {p}", [native_files.load_image(p)]
         try:
             text = native_files.read_text(p).text
@@ -715,6 +727,9 @@ class NativeSession:
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_bytes(after)
         turn.approved.add(os.path.normcase(str(p)))
+        return self._noted(turn, p, before, after, existed)
+
+    def _noted(self, turn: _Turn, p: Path, before: bytes | None, after: bytes | None, existed: bool) -> str:
         rec = self.store.record_file_diff(turn.id, str(p), before, after, existed=existed)
         self._emit(turn, "diff", {"id": rec["id"], "turn_id": turn.id, "path": str(p), "action": rec["action"],
                                   "diff": rec["diff"]})
@@ -836,18 +851,23 @@ class NativeSession:
         cmd = str(args.get("command") or "").strip()
         if not cmd:
             return False, "要给 command。"
-        why = native_files.refuse_command(cmd)
+        why = native_files.refuse_command(cmd, self.cwd)
         if why:
             return False, why
-        danger = risk.shell_dangers(cmd)
+        danger = risk.shell_dangers(cmd, cwd=self.cwd)
         if danger:
             short = " ".join(cmd.split())
             ok, why = self.ask("native_shell", f"要运行：{short[:80]}{'…' if len(short) > 80 else ''}（{danger}），可以吗？", cmd,
-                               {"kind": "shell", "command": cmd})
+                               {"kind": "shell", "command": cmd, "cwd": self.cwd})
             if not ok:
                 return False, why or "用户没有同意，没有运行。"
         timeout = max(5, min(600, int(args.get("timeout") or 120)))
+        held = native_files.held_now(cmd, self.cwd, 3 * session_store.MAX_SNAPSHOT_BYTES)
         code, out, ended = native_files.run_command(cmd, self.cwd, timeout, turn.stop, str(args.get("shell") or ""))
+        for p, before in held:  # what it did to the files it names is shown and can be taken back, like an edit
+            there, now = session_store.snapshot(p)
+            if now != before and (now is not None or not there):
+                self._noted(turn, p, before, now, True)
         if ended == "stopped":
             return False, "（被用户打断，命令已经停掉）\n" + out
         if ended == "timeout":
@@ -902,12 +922,13 @@ def _size_all(messages: list[dict]) -> int:
 
 
 def _drop_images(messages: list[dict], keep: int) -> None:
+    """Pictures out of the conversation, all but the last `keep`; what was seen in them is in the answers after them."""
     left = keep
     for m in reversed(messages):
         if isinstance(m.get("content"), list):
             n = sum(1 for part in m["content"] if part.get("type") == "image_url")
             if n and left <= 0:
-                m["content"] = "".join(str(part.get("text") or "") for part in m["content"]) + "（图已省略）"
+                m["content"] = "".join(str(part.get("text") or "") for part in m["content"]) + "（图已省略；当时看到了图，看到的写在后面的回答里）"
             left -= n
 
 

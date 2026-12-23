@@ -25,9 +25,11 @@ OVERWRITE_WORDS_EN = re.compile(r"\b(replace|overwrite)\b", re.I)
 SHELL_DELETE = re.compile(
     r"(?<![\w.-])(rm|rmdir|rd|del|erase|remove-item|ri|clear-content|format|diskpart)(?![\w.-])"
     r"|\bgit\s+clean\b|\bgit\s+reset\s+--hard\b|\bgit\s+push\b[^|&;\n]*?\s(-f|--force)(?![\w-])|\bgit\s+branch\s+-D\b"
+    r"|\bgit\s+stash\s+(?:drop|clear)\b"
     r"|\b(drop|truncate)\s+(table|database|schema|index|view)\b|\bdelete\s+from\b", re.I)
-SHELL_OVERWRITE_VERBS = re.compile(r"(?<![\w.-])(set-content|out-file|cp|copy|copy-item|mv|move|move-item|xcopy|robocopy|ren|rename-item)(?![\w.-])", re.I)
-REDIRECT = re.compile(r"(?<![>&\d])>(?!>)\s*(\"[^\"]+\"|'[^']+'|\S+)")
+# uncommitted work replaced by what git has
+GIT_DISCARD = re.compile(r"\bgit\s+(?:-\S+\s+\S+\s+)*(?:checkout\s+(?:[^|&;\n]*\s)?(?:--\s|-f\b|--force\b|\.(?=\s|$))|switch\s+[^|&;\n]*(?:-f\b|"
+                         r"--force\b|--discard-changes\b)|restore\s+(?!(?:--staged|-S)\s+(?![^|&;\n]*(?:--worktree|-W\b))))")
 PATH_TOKEN = re.compile(r"\"([^\"]+)\"|'([^']+)'|(\S+)")
 PATH_LIKE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|/)")
 # A plain Save As dialog: saving there overwrites nothing by itself (Windows asks before replacing a file), so it
@@ -150,32 +152,181 @@ def _clean(token: str) -> str:
     return token.strip().strip("\"'").rstrip(";,)")
 
 
-def shell(command: str, exists: Callable[[str], bool] | None = None) -> tuple[str | None, str]:
-    """A shell / PowerShell command: delete verbs, or writing onto a path that already exists."""
+# words that are only looked for or written down: what a search looks for, a commit's message
+_ONLY_WORDS = re.compile(r"((?:(?<![\w-])-[ci]?(?:not)?(?:match|like|replace|split)|(?<![\w-])-pattern|"
+                         r"(?<![\w.\\/-])(?:select-string|sls|findstr|e?grep|rg|git\s+grep|git\s+commit)(?:\s+[-/][^\s\"'|;&(){}]+)*)\s+)"
+                         r"(\"[^\"\n]*\"|'[^'\n]*')", re.I)
+
+
+def _without_words(command: str) -> str:
+    """The line without them, so that searching for "rm -rf" is not taken for doing it. They stay when a shell could still
+    run something in them: $( ) and backticks, quotes PowerShell takes for the end, and what cmd sees in '…' (no quotes to it)."""
+    def blank(m: re.Match) -> str:
+        words = m.group(2)
+        runs = re.search(r"[\u2018-\u201f]", words) or "--pre" in m.group(1) or (
+            re.search(r"\$\(|`", words) if words[0] == '"' else re.search(r"[&>]|\|.*\s|\s.*\|", words))
+        return m.group(0) if runs else m.group(1) + "''"
+    return _ONLY_WORDS.sub(blank, command)
+
+
+# ---------- which files a command line writes to ----------
+
+_QUOTED = r"\"[^\"\n]*\"|'[^'\n]*'"
+_REDIRECT = re.compile(rf"(?<![>&=\-\d])[1*]?>(>?)(?![>&])\s*({_QUOTED}|[^\s;|&)]+)")
+_OUT_VERB = re.compile(r"(?<![\w.\-\\/:])(set-content|add-content|out-file|tee-object|tee|export-csv|export-clixml|new-item|ni)(?![\w.(-])([^;|\n]*)", re.I)
+_COPY_VERB = re.compile(r"(?<![\w.\-\\/:])(cp|copy|copy-item|cpi|mv|move|move-item|xcopy|robocopy|ren|rename-item)(?![\w.(-])([^;|&\n]*)", re.I)
+_DOWNLOAD_TO = re.compile(rf"\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|;\n]*?\s(?:-o|--output|--output-document|-outf\w*)[\s=]+({_QUOTED}|\S+)", re.I)
+_ARG = rf"(?:[rbuf]{{0,2}}(?:{_QUOTED})|[^,()\"']*(?:\([^()]*\)[^,()\"']*)*)"
+# the calls programs write files with: the file is the first argument, the second one, or not named in the call
+_WRITES_FIRST = re.compile(rf"(?:\bfile\]::(?:writeall\w+|create(?:text)?|openwrite)|\bstreamwriter\]::new|\b(?:writefile|createwritestream)(?:sync)?|"
+                           rf"\.(?:to_(?:csv|excel|json|parquet|pickle|html)|savefig|save(?:as\w*)?))\(\s*({_ARG})", re.I)
+_OPENS_TO_WRITE = re.compile(rf"\bopen\(\s*({_ARG})\s*,\s*(?:mode\s*=\s*)?[\"'][^\"'\n]*[w+][^\"'\n]*[\"']", re.I)
+_WRITES_SECOND = re.compile(rf"(?:\bfile\]::(?:copy|move|replace)|\bos\.(?:replace|rename)|\bshutil\.(?:copy\w*|move)|\b(?:copyfile|fs\.rename)(?:sync)?)"
+                            rf"\(\s*{_ARG}\s*,\s*({_ARG})", re.I)
+_WRITES_SOMEWHERE = re.compile(r"\bpath\(\s*(\"[^\"\n]*\"|'[^'\n]*')\s*\)\.write_(?:text|bytes)\(|()\.write_(?:text|bytes)\(|()\.open\(\s*[\"'][^\"'\n]*[w+]|"
+                               r"()\$\w+\.save\(\s*\)|()\bstreamwriter\s*\(|()(?<![\w.-])(?:sed|perl)(?:\.exe)?\s(?:[^|;\n]*\s)?-\w*i(?![\w-])", re.I)
+_APPENDS = re.compile(rf"(?:\bfile\]::append\w+|\bappendfile(?:sync)?)\(\s*({_ARG})|\bopen\(\s*({_ARG})\s*,\s*(?:mode\s*=\s*)?[\"']a", re.I)
+_SWITCHES = {"-nonewline", "-force", "-append", "-passthru", "-noclobber", "-notypeinformation", "-recurse", "-whatif", "-confirm", "-verbose"}
+_ASSIGNED = re.compile(rf"\$(\w+)\s*=\s*({_QUOTED})\s*(?=[;\n]|$)")
+_CHANGES_FOLDER = re.compile(r"(?:^|[;&|(\n]\s*)(?:cd|chdir|sl|pushd|set-location|push-location)(?![\w.-])", re.I)
+_NOWHERE = {"nul", "$null", "/dev/null", "con", ""}
+
+
+def _filled_in(command: str) -> str:
+    """The command with $p written out where the line itself says what $p is."""
+    known = {m.group(1).lower(): m.group(2)[1:-1] for m in _ASSIGNED.finditer(command)}
+    known = {k: v for k, v in known.items() if "$" not in v}
+
+    def value(m: re.Match) -> str:
+        v = known.get(m.group(1).lower())
+        if v is None or re.match(r"\s*=(?!=)", command[m.end():]):
+            return m.group(0)
+        alone = command[m.start() - 1:m.start()] in ("", " ", "\t", "\n", "(", ",", "=", "{") and command[m.end():m.end() + 1] in ("", " ", "\t", "\n", ")", ",", ";", "|", "}")
+        return f"'{v}'" if alone else v
+    return re.sub(r"\$(\w+)", value, command) if known else command
+
+
+def _parts(args: str) -> tuple[dict[str, str], list[str]]:
+    """({flag: its value}, the arguments that stand alone) of one program or cmdlet."""
+    named, alone, flag = {}, [], ""
+    for a, b, c in PATH_TOKEN.findall(args):
+        tok = a or b or _clean(c)
+        if c and re.match(r"-[a-z][\w-]*:?$|/[a-z?]{1,5}(?::\S*)?$", tok, re.I):
+            flag = tok.lower().rstrip(":")
+            named[flag] = ""
+            if flag in _SWITCHES or flag[0] == "/" or len(flag) <= 3:  # -r, -rf, /y
+                flag = ""
+        elif flag:
+            named[flag], flag = tok, ""
+        elif tok:
+            alone.append(tok)
+    return named, alone
+
+
+def writes_to(command: str, appends: bool = False) -> list[tuple[str, list[str] | None]]:
+    """[(the file it writes to as the command names it, "" when it does not say, what is copied there or None)].
+    appends: also what is only added to."""
+    cmd = _filled_in(command)
+    out: list[tuple[str, list[str] | None]] = []
+
+    def literal(arg: str | None) -> str:
+        m = re.fullmatch(rf"[rbuf]{{0,2}}({_QUOTED})", (arg or "").strip(), re.I)
+        return m.group(1)[1:-1] if m and "{" not in m.group(1) else ""
+    for m in _REDIRECT.finditer(cmd):
+        name = _clean(m.group(2))
+        if (appends or not m.group(1)) and name.lower() not in _NOWHERE:
+            out.append((name, None))
+    for m in _OUT_VERB.finditer(cmd):
+        verb, (named, alone) = m.group(1).lower(), _parts(m.group(2))
+        if verb in ("new-item", "ni") and ("-force" not in named or named.get("-itemtype", "").lower().startswith("d")):
+            continue  # a folder, or a file that must not be there yet
+        if "-noclobber" in named or not appends and (verb == "add-content" or "-append" in named or "-a" in named):
+            continue
+        name = next((v for k, v in named.items() if v and k.startswith(("-lit", "-path", "-file"))), alone[0] if alone else "")
+        out.append((os.path.join(name, named["-name"]) if named.get("-name") else name, None))
+    for m in _COPY_VERB.finditer(cmd):
+        verb, (named, alone) = m.group(1).lower(), _parts(m.group(2))
+        what = [v for k, v in named.items() if v and k.startswith(("-lit", "-path"))]
+        to = next((v for k, v in named.items() if v and k.startswith(("-dest", "-newn"))), "")
+        if not to and len(what) + len(alone) > 1:
+            to = alone.pop(1 if verb == "robocopy" else -1) if alone else ""
+        out.append((to, what + alone))
+    out += [(_clean(m.group(1)), None) for m in _DOWNLOAD_TO.finditer(cmd)]
+    code = cmd.replace('\\"', '"').replace('`"', '"')
+    out += [(literal(m.group(1)), None) for rx in (_WRITES_FIRST, _OPENS_TO_WRITE, _WRITES_SECOND) for m in rx.finditer(code)
+            if m.group(1).strip() or rx is not _WRITES_FIRST]
+    out += [(literal(m.group(1)), None) for m in _WRITES_SOMEWHERE.finditer(code)]
+    if appends:
+        out += [(literal(m.group(1) or m.group(2)), None) for m in _APPENDS.finditer(code)]
+    return out
+
+
+def at(name: str, cwd: str = "") -> str | None:
+    """The path a name in a command means; None when that cannot be known from here."""
+    name = re.sub(r"\$env:(\w+)", lambda m: os.environ.get(m.group(1), m.group(0)), name, flags=re.I)
+    name = os.path.expanduser(os.path.expandvars(re.sub(r"^\$home\b", "~", name, flags=re.I)))
+    if not name or re.search(r"[$%*?`]", name):
+        return None
+    if PATH_LIKE.match(name):
+        return name
+    return os.path.join(cwd, name) if cwd else None
+
+
+def _named(command: str, cwd: str) -> list[str]:
+    cmd = _filled_in(command)
+    words = [w[1:-1] for w in re.findall(r"'[^'\n]+'", cmd) + re.findall(r'"[^"\n]+"', cmd)] + re.findall(r"[^\s\"'(),;|=<>&]+", cmd)
+    return list(dict.fromkeys(os.path.normpath(p) for p in (at(w, cwd) for w in dict.fromkeys(words) if len(w) < 260 and "\0" not in w) if p))
+
+
+def named_files(command: str, cwd: str = "") -> list[str]:
+    """The files that are there and that this command names, whatever it does with them."""
+    return [p for p in _named(command, cwd) if os.path.isfile(p)]
+
+
+def changed_paths(command: str, cwd: str = "") -> list[str]:
+    """What this command writes, adds to or deletes, as far as it says which."""
+    out = [at(name, cwd) for name, _ in writes_to(command, appends=True)]
+    if SHELL_DELETE.search(command):
+        out += [p for p in _named(command, cwd) if os.path.exists(p)]
+    return [os.path.normpath(p) for p in out if p]
+
+
+def _overwrites(command: str, exists: Callable[[str], bool], cwd: str) -> str:
+    """Why writing here is asked about: it replaces a file that is there, or it cannot be told from here. "" = it does not."""
+    folder = "" if _CHANGES_FOLDER.search(command) else cwd
+    unsure = ""
+    for name, copied in writes_to(command):
+        where = at(name, folder)
+        if where is None:
+            plain = PATH_LIKE.match(name) or "." in name or "/" in name or "\\" in name
+            if copied is not None or plain or not name or "$" in name:
+                unsure = unsure or "可能覆盖已有文件" + (f" {name}" if name and "$" not in name else "")
+        elif exists(where):
+            if copied is None or not os.path.isdir(where):
+                return f"会覆盖已有文件 {name}"
+            inside = [None if re.search(r"[*?$]", c) else os.path.join(where, os.path.basename(c.rstrip("\\/"))) for c in copied]  # into a folder
+            hit = next((p for p in inside if p and exists(p)), "")
+            if hit:
+                return f"会覆盖已有文件 {hit}"
+            if None in inside or re.search(r"\b(?:xcopy|robocopy)\b", command, re.I):
+                unsure = unsure or f"可能覆盖已有文件 {name}"
+    return unsure
+
+
+def shell(command: str, exists: Callable[[str], bool] | None = None, cwd: str = "") -> tuple[str | None, str]:
+    """A shell / PowerShell command: delete verbs, or writing onto a file that already exists. cwd: where it runs, for
+    the names in it that are relative; without it those are asked about."""
     exists = exists or os.path.exists  # looked up per call, so a test can patch os.path.exists
     cmd = command or ""
     if starts_claude(cmd):
         return CLAUDE, STARTS_CLAUDE_WHY
+    cmd = _without_words(cmd)
     if SHELL_DELETE.search(cmd):
         return DELETE, "删除"
-    m = REDIRECT.search(cmd)
-    if m:
-        target = _clean(m.group(1))
-        if PATH_LIKE.match(target) or os.sep in target or "/" in target or "." in target:
-            if exists(os.path.expanduser(os.path.expandvars(target))):
-                return OVERWRITE, f"会覆盖已有文件 {target}"
-            if not PATH_LIKE.match(target):
-                return OVERWRITE, f"可能覆盖已有文件 {target}"  # relative: cannot be sure from here
-    if SHELL_OVERWRITE_VERBS.search(cmd):
-        toks = [_clean(t) for t in _tokens(cmd)]
-        paths = [t for t in toks if PATH_LIKE.match(t) and not t.startswith("-")]
-        if paths:
-            target = paths[-1]
-            if exists(os.path.expanduser(os.path.expandvars(target))):
-                return OVERWRITE, f"会覆盖已有文件 {target}"
-            return None, ""
-        return OVERWRITE, "可能覆盖已有文件"  # copy / move with relative names: cannot be sure from here
-    return None, ""
+    if GIT_DISCARD.search(cmd):
+        return OVERWRITE, "会丢掉没提交的改动"
+    why = _overwrites(cmd, exists, cwd)
+    return (OVERWRITE, why) if why else (None, "")
 
 
 # ---------- what a command does beyond deleting and overwriting: asked before a line runs it (engine_native, ok-use) ----------
@@ -211,20 +362,20 @@ _DANGERS: tuple[tuple[str, re.Pattern], ...] = (
 )
 
 
-def shell_dangers(command: str, exists: Callable[[str], bool] | None = None) -> str:
+def shell_dangers(command: str, exists: Callable[[str], bool] | None = None, cwd: str = "") -> str:
     """In a few words, why this command is asked about before it runs ("" = an everyday one): it deletes, overwrites,
     ends programs, changes the system, sends something out, runs downloaded code. Errs toward asking; what a script
     file does cannot be seen from here."""
-    cmd = command or ""
-    kind, why = shell(cmd, exists)
+    kind, why = shell(command or "", exists, cwd)
     if kind:
         return why
+    cmd = _without_words(command or "")
     plain = _unescaped(cmd)
     if SHELL_DELETE.search(plain):
         return "删除"
     for text in (cmd, plain, *(_decoded(cmd) or [])):
-        if text is not cmd and text is not plain and shell(text, exists)[0]:
-            return shell(text, exists)[1]
+        if text is not cmd and text is not plain and shell(text, exists, cwd)[0]:
+            return shell(text, exists, cwd)[1]
         for label, rx in _DANGERS:
             if rx.search(text):
                 return label
@@ -346,7 +497,7 @@ def classify(action: str, question: str = "", detail: str = "", facts: dict | No
         return None, ""
     if kind == "shell" or action in ("background_job", "codex_shell"):
         command = str(facts.get("command") or detail or question)
-        return shell(command, exists)
+        return shell(command, exists, str(facts.get("cwd") or ""))
     if kind == "file_change" or action == "codex_edit":
         for c in facts.get("changes") or []:
             if str(c.get("kind") or "").lower() == "delete":

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,29 +24,31 @@ def _git(repo: Path, *args: str) -> str:
 
 
 class SelfDevTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        """One repository, copied for every test: starting git is slow on Windows, and a check waits for these."""
+        cls.template = Path(tempfile.mkdtemp()) / "repo"
+        for name, text in (("__init__.py", ""), ("feature.py", "VALUE = 1\n"), ("risk.py", "PROTECTED = True\n")):
+            cls.edit(cls.template, f"voiceclaude/{name}", text)
+        (cls.template / "tests").mkdir()
+        _git(cls.template, "init")
+        with open(cls.template / ".git" / "config", "a", encoding="utf-8") as f:
+            f.write("[core]\n\tautocrlf = false\n[user]\n\temail = test@example.com\n\tname = Test\n")
+        _git(cls.template, "add", "-A")
+        _git(cls.template, "commit", "-m", "initial")
+
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         self.repo = self.tmp / "repo"
-        self.repo.mkdir()
-        _git(self.repo, "init")
-        _git(self.repo, "config", "core.autocrlf", "false")
-        _git(self.repo, "config", "user.email", "test@example.com")
-        _git(self.repo, "config", "user.name", "Test")
-        (self.repo / "voiceclaude").mkdir()
-        (self.repo / "tests").mkdir()
-        (self.repo / "voiceclaude" / "__init__.py").write_text("", "utf-8")
-        (self.repo / "voiceclaude" / "feature.py").write_text("VALUE = 1\n", "utf-8")
-        (self.repo / "voiceclaude" / "risk.py").write_text("PROTECTED = True\n", "utf-8")
-        _git(self.repo, "add", "-A")
-        _git(self.repo, "commit", "-m", "initial")
-
+        shutil.copytree(self.template, self.repo)
         self.home = self.tmp / "home"
         mock.patch.object(self_dev.paths, "HOME_DIR", self.home).start()
 
     def tearDown(self):
         mock.patch.stopall()
 
-    def edit(self, wt: Path, name: str, text: str) -> None:
+    @staticmethod
+    def edit(wt: Path, name: str, text: str) -> None:
         p = wt / name
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, "utf-8", newline="\n")
@@ -277,6 +280,34 @@ class SelfDevTests(unittest.TestCase):
             run.assert_not_called()
             watchdog._stop_service(f, time.time() - 60)
             self.assertIn("4242", run.call_args.args[0])
+
+    def test_real_programs_from_the_command_line(self):
+        """main() with real processes: a version that ends at once, then the old one, which reports as the window does."""
+        reports = ("import json, os, sys, time\n"
+                   f"json.dump({{'ok': True, 'ts': time.time(), 'boot': os.environ['VOICECLAUDE_BOOT_ID']}}, open({str(self.tmp / 'health.json')!r}, 'w'))\n"
+                   f"open({str(self.tmp / 'ran.txt')!r}, 'a').write('old ')\n")
+        dies = f"open({str(self.tmp / 'ran.txt')!r}, 'a').write('new ')\nraise SystemExit(3)\n"
+        commits = []
+        for program in (reports, dies):
+            self.edit(self.repo, "voiceclaude/__main__.py", program)
+            _git(self.repo, "add", "-A")
+            _git(self.repo, "commit", "-m", "a version")
+            commits.append(_git(self.repo, "rev-parse", "HEAD"))
+        old, new = commits
+        argv = ["watchdog.py", "--repo", str(self.repo), "--safe-commit", old, "--new-commit", new, "--health-file", str(self.tmp / "health.json"),
+                "--notice-file", str(self.tmp / "notice.json"), "--boot-id", "b7", "--timeout", "15", "--python", sys.executable]
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(watchdog, "_window_open", return_value=False), \
+                mock.patch.object(watchdog, "wait_for_exit"):
+            self.assertEqual(watchdog.main(), 1)
+        self.assertEqual(_git(self.repo, "rev-parse", "HEAD"), old)
+        self.assertIn("退出码 3", json.loads((self.tmp / "notice.json").read_text("utf-8"))["message"])
+        end = time.time() + 15
+        while time.time() < end and not (self.tmp / "health.json").exists():
+            time.sleep(0.1)
+        time.sleep(0.3)
+        self.assertEqual((self.tmp / "ran.txt").read_text(), "new old ")
+        with mock.patch.object(sys, "argv", argv), mock.patch.object(watchdog, "wait_for_exit"):
+            self.assertEqual(watchdog.main(), 0)  # one that reports is left running
 
     def test_it_waits_for_the_old_program(self):
         seen = iter([True, True, False])

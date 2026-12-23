@@ -95,7 +95,7 @@ def make_http_server(ctrl) -> ThreadingHTTPServer:
             self.wfile.write(body)
 
         def _json(self, obj: dict[str, Any], status: int = 200) -> None:
-            self._send(json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8"), "application/json; charset=utf-8", status)
+            self._send(json.dumps(obj, ensure_ascii=False, default=str).encode("utf-8", "replace"), "application/json; charset=utf-8", status)
 
         def _run(self, path: str, data: dict) -> None:
             fn = routes.get(path)
@@ -150,7 +150,7 @@ def make_http_server(ctrl) -> ThreadingHTTPServer:
                             except queue.Empty:
                                 break
                         self.wfile.write("".join(f"event: {n}\ndata: {json.dumps(d, ensure_ascii=False, default=str)}\n\n"
-                                                 for n, d in frames).encode("utf-8"))
+                                                 for n, d in frames).encode("utf-8", "replace"))
                     except queue.Empty:
                         self.wfile.write(b": ping\n\n")
                     self.wfile.flush()
