@@ -58,6 +58,20 @@ def find_ok_use_command() -> list[str] | None:
     exe = shutil.which("ok-use.exe") or shutil.which("ok-use")
     if exe:
         return [exe]
+    # Check Scripts next to current interpreter (e.g., venv or global Python)
+    for cand in (
+        Path(sys.executable).parent / "ok-use.exe",
+        Path(sys.executable).parent / "Scripts" / "ok-use.exe",
+    ):
+        if cand.is_file():
+            return [str(cand)]
+    # Check standard per-user Windows Python installs (%LOCALAPPDATA%\Programs\Python\Python*\Scripts\ok-use.exe)
+    py_root = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Python"
+    if py_root.is_dir():
+        for py_dir in sorted(py_root.glob("Python*"), reverse=True):
+            cand = py_dir / "Scripts" / "ok-use.exe"
+            if cand.is_file():
+                return [str(cand)]
     if importlib.util.find_spec("ok_use") is not None:
         return [sys.executable, "-m", "ok_use", "--local"]
     return None
