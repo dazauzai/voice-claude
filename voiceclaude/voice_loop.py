@@ -808,9 +808,9 @@ class VoiceLoop:
         out = outgoing("", parts)
         with self.lock:
             self._files_back(out.files)
-        self._draft(out.text)
+        self._to_box(out.text)
 
-    def _draft(self, text: str) -> None:
+    def _to_box(self, text: str) -> None:
         self.ui_q.put(("call", lambda: self.typebox.put(text) or self._note(f"（没有发出去：{text}）")))
 
     def _send_text(self, text: str) -> tuple[bool, str]:

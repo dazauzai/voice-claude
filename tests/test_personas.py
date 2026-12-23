@@ -22,18 +22,18 @@ class FileTests(unittest.TestCase):
         self.assertEqual(personas.style_block(), "")
 
     def test_round_trip(self):
-        ok, msg = personas.create("若叶 睦", "fish", "a" * 32, 'she says "嗯…" a lot\nand pauses', 0.9)
+        ok, msg = personas.create("林 小雨", "fish", "a" * 32, 'she says "嗯…" a lot\nand pauses', 0.9)
         self.assertTrue(ok, msg)
         self.assertIn("建好了", msg)
         data = personas.load()
-        self.assertEqual(list(data["personas"]), ["若叶 睦"])
-        p = data["personas"]["若叶 睦"]
+        self.assertEqual(list(data["personas"]), ["林 小雨"])
+        p = data["personas"]["林 小雨"]
         self.assertEqual((p["engine"], p["voice"], p["speed"]), ("fish", "a" * 32, 0.9))
         self.assertEqual(p["style"], 'she says "嗯…" a lot and pauses', "whitespace folded, quotes kept")
-        self.assertIn('[personas."若叶 睦"]', personas.file().read_text("utf-8"))
-        ok, msg = personas.create("若叶 睦", "kokoro", "3", "", 1.0)
+        self.assertIn('[personas."林 小雨"]', personas.file().read_text("utf-8"))
+        ok, msg = personas.create("林 小雨", "kokoro", "3", "", 1.0)
         self.assertIn("改好了", msg)
-        self.assertEqual(personas.load()["personas"]["若叶 睦"]["engine"], "kokoro")
+        self.assertEqual(personas.load()["personas"]["林 小雨"]["engine"], "kokoro")
 
     def test_refusals(self):
         self.assertFalse(personas.create("", "fish")[0])

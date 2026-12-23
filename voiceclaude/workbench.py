@@ -526,7 +526,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 self._files_back(m["files"])
         return {"ok": True, "text": m["user"]}
 
-    def _draft(self, text: str) -> None:
+    def _to_box(self, text: str) -> None:
         self.bus.publish("draft", {"text": text})
 
     def _still_waiting(self) -> list[str]:
@@ -622,7 +622,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             self.speaker.say(said)
             self._note(f"（{said}）")
         if r.get("ok"):
-            self._draft(str(r.get("text") or text))  # comes back to be changed and sent again
+            self._to_box(str(r.get("text") or text))  # comes back to be changed and sent again
             self.bus.publish("reload", {"line": r.get("line") or self.client.active})
         self._send_queued()
 

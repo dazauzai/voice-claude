@@ -52,7 +52,7 @@ Before a line starts on a vendor, a 3-second TLS probe (`access.reachable`) tell
 
 ## A conversation on disk
 
-`session_store.py` keeps `~/.voice-claude/sessions/<line>.json`: the turns, every tool call with its output, every file change with its diff. What a file was before a change is kept beside it by its hash (files up to 20 MB). It is the same whichever engine answers, and three things read it:
+`session_store.py` keeps `~/.voice-claude/sessions/<line>.json`: the latest 120 turns, every tool call with its output, every file change with its diff; older turns move to `<line>.earlier.jsonl`, where the window can still read them. What a file was before a change is kept beside it by its hash (files up to 20 MB). Every file of our own is written whole (`files.py`); a conversation that cannot be read is left alone, not started over. It is the same whichever engine answers, and three things read it:
 
 - the window, to show a conversation;
 - an engine that takes over after a change of provider: the native one gets the latest turns as messages, Claude Code and Codex get them in words;
@@ -60,11 +60,15 @@ Before a line starts on a vendor, a 3-second TLS probe (`access.reachable`) tell
 
 Claude Code and Codex also keep their own session ids (`lines.json` for projects, the store for workbench conversations), so their conversations resume. Project records (`records.py`) and whiteboards (`board.py`) belong to the folder, not to the conversation.
 
+## Turns
+
+A line does one turn at a time, and every turn ends with exactly one `done` before the next begins (`line.py`). The window chooses the turn's id when it sends the words (`voice_loop.Sending`: the conversation, the id, the sentences, their files), the service uses it, and every event of the turn carries it. That is what keeps an answer that was stopped apart from the next one, although some of it still arrives. Words said while a line is busy wait in the window; a sentence that could not be sent stays there with its files, to be sent again or dropped.
+
 ## The permission gate
 
 Every request that needs your yes arrives at one place: `switchboard.gate` (one action) or `gate_batch` (a series of desktop steps). Tool servers post to the control endpoint (`POST /ask` with the action, the sentence to speak, a detail line, and plain `facts` about the action); the native engine calls it directly. The tool acts only on the gate's answer.
 
-1. **Who asks at all.** Reading, searching, everyday commands, a new file in the working folder, ok-use's everyday steps: nothing is asked. `risk.py` decides from the command or the step itself whether it can do damage (`shell_dangers`, `launch_dangers`, `classify`). `native_files.py` refuses a few things whatever the settings say: files with keys in them, voice-claude's own data, the running program's protected core.
+1. **Who asks at all.** Reading, searching, everyday commands, a new file in the working folder, ok-use's everyday steps: nothing is asked. `risk.py` decides from the command or the step itself whether it can do damage (`shell_dangers`, `launch_dangers`, `classify`): it reads the whole line, through `cd`, aliases, pipes and nested shells, and asks when it cannot tell. `tests/data/commands.txt` is the specification: 500 command lines and what happens to each. `native_files.py` refuses a few things whatever the settings say: files with keys in them, voice-claude's own data, the running program's protected core.
 2. **The permissions table** (`[permissions]`, names in `config.PERMISSION_LABELS`): `deny` refuses without asking, `allow` passes without asking, `ask` asks.
 3. **通透模式** (`[permissions] transparent`): every `ask` passes, except deleting, changing or overwriting an existing file, starting another Claude or typing into its window, and the two in `config.ALWAYS_ASK` (messages to the user's other Claude sessions, applying a self-modification). The question says the reason first. Turning it on is always asked.
 4. **Asking**: the service sends an `ask` event; the window shows a card, speaks the question and listens for 可以 / 不行 (or right Alt / right Ctrl, the buttons, the typed word). No answer within 60 s counts as no.
@@ -80,7 +84,7 @@ Two windows share everything but the face:
 - `voice_loop.py` (`VoiceLoop`): the state machine `idle` → `recording` (tap) or `listening` (continuous conversation) → `busy` → back, `approving` while a request card is up; the audio pipeline, the queue, the fixed phrases, and the service's events. What it wants shown goes into a queue that the window empties on its own thread.
 - `settings_ops.py` (what each setting does), `app_requests.py` (the service's `request` paths, one method each), `app_quit.py` (quitting, standby on quit), `app_attachments.py`.
 
-**The workbench** (`workbench.py`, the default) is a page in Edge WebView2 (`workbench_ui/`, plain HTML, CSS and JavaScript, no build step). `workbench_server.py` serves it on 127.0.0.1 with a token of its own: JSON requests, and one stream of server-sent events. The page's CSP lets only its own script run, and everything the models write is put in as text or through its own small Markdown renderer. Typing works before the speech models are loaded, and without them.
+**The workbench** (`workbench.py`, the default) is a page in Edge WebView2 (`workbench_ui/`, plain HTML, CSS and JavaScript, no build step). `workbench_server.py` serves it on 127.0.0.1 with a token of its own: JSON requests, and one stream of server-sent events. The page's CSP lets only its own script run, and everything the models write is put in as text or through its own small Markdown renderer. Typing works before the speech models are loaded, and without them. `webwindow.py` starts WebView2 for this page and for the whiteboard.
 
 **The small window** (`app.py`, Tk; `--classic`, and what the wake word opens) is one class in several files: `ui_settings_page.py`, `ui_access.py`, `ui_transcript.py`, `ui_widgets.py`, `ui_theme.py`. Widgets are drawn with Pillow so that they stay crisp at any DPI.
 
@@ -104,4 +108,4 @@ Both:
 
 ## Tests
 
-`python -X utf8 -m unittest discover -s tests -t .` runs everything that needs no models, microphone, keys or model service. `voiceclaude/testing.py` makes that safe by construction: under a unit-test runner (or with `VOICECLAUDE_TESTING=1`) no real Claude Code, Codex, gateway or service may start, and `~/.voice-claude` is replaced by a temporary folder. `scripts/selftest.py` drives a real temporary service with synthetic speech; see CONTRIBUTING.md before running it.
+`python -X utf8 -m unittest discover -s tests -t .` runs everything that needs no models, microphone, keys or model service. `voiceclaude/testing.py` makes that safe by construction: under a unit-test runner (or with `VOICECLAUDE_TESTING=1`) no real Claude Code, Codex, gateway or service may start, and `~/.voice-claude` is replaced by a temporary folder. `tests/test_page_markdown.py` runs the page's Markdown renderer in Node and is skipped without it. `scripts/selftest.py` drives a real temporary service with synthetic speech; see CONTRIBUTING.md before running it.

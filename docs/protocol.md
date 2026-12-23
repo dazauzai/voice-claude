@@ -23,7 +23,7 @@ client.active                            # 正在前面的线路，随 'line' �
 client.close()                           # 只断开连接；后台服务和线路继续活着（退出时先 shutdown）
 
 # 说话
-client.say(line, text)                   # 把用户的一句话发给一条线；应答里有 "turn"（这句话的编号）
+client.say(line, text, turn="")          # 把用户的一句话发给一条线；turn = 窗口给这一轮起的编号，应答里的 "turn" 是实际用的
 client.interrupt(line)                   # 打断这条线正在答的这一轮
 client.stop_all()                        # 所有线路的当前一轮和工具一起停（脱离运行的后台任务不停）
 client.answer(request, yes, text="")     # 回答一个 'ask'：批准类给 yes，提问类给 text
@@ -34,7 +34,7 @@ client.reply(request, result)            # 回应一个 'request' 事件（第 4
 client.list_chats()                      # {"active", "chats": [一项一个对话，最近用过的在前]}；不含总机
 client.create_chat(title="", cwd="", provider="")   # 新建并切过去；cwd 空 = 默认文件夹；返回 {"line", "chat", "turns"}
 client.select_chat(line)                 # 切过去（没开着就打开）；返回 {"line", "chat", "turns"}
-client.chat_history(line)                # 只看，不切换也不打开；正在答的那一轮已经说出的话在 "reply"
+client.chat_history(line, earlier=False) # 只看，不切换也不打开；最近 120 轮在 "turns"，更早的有 "earlier" 轮（earlier=True 只取它们）；正在答的那一轮已经说出的话在 "reply"
 client.rename_chat(line, title)
 client.delete_chat(line, force=False)    # 正在做事时不删，返回 "busy": True；force=True 照删
 client.switch(line)                      # 换到一条开着的线（窗口的线路列表用）
@@ -56,21 +56,23 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 接入和服务商的命令在 7a、7b。每个命令都阻塞到后台应答（一般 15 秒，`say` 和撤回 120 秒，超时抛 `TimeoutError`；后台不在了抛 `ConnectionError`）。应答都是 `{"ok": bool, "message": str, ...}`。
 
+**每一轮有一个编号**，窗口起的（`voice_loop.Sending`），随 `say` 发过去；没给或已经用过就由后台另起。这一轮的事件都带着它，窗口只认自己正在等的那一个：被叫停的一轮后面还会来的东西，不会当成下一句的回答。叫停之后马上说的下一句，后台等上一轮真正结束再送出（最多 30 秒）；等的时候又被叫停，就不送，应答是"停了，这句没有发出去"。
+
 `chats` 的一项：`line`、`title`、`cwd`、`provider`、`engine`、`model`、`state`、`unread`、`active`、`kind`、`updated_at`、`turn_count`。`turns` 的一项是 `session_store.py` 里存的一轮：`id`、`user`、`assistant`、`status`、`tool_calls`、`diffs` 等。
 
 ## 3. 事件（后台 → 窗口）
 
 | kind | data | 窗口该做什么 |
 |---|---|---|
-| `text` | `{"line", "turn", "text", "at"}` | 回答的一小段。`at` = 它在这一轮回答里从第几个字开始：半路加载了历史的窗口据此不重复。正在前面的线才朗读 |
+| `text` | `{"line", "turn", "text", "at"}` | 回答的一小段。`at` = 它在这一轮回答里从第几个字开始：半路加载了历史的窗口据此不重复。正在前面的线才朗读。服务商拒绝时（余额不足、key 无效、限流），原因也这样到达，随后 `done` 的 `status` 是 `error` |
 | `tool` | `{"line", "turn", "name", "detail", "input", "id"}` | 开始用一个工具，显示一行 |
 | `tool_result` | `{"line", "turn", "id", "name", "ok", "output", …}` | 那个工具做完了 |
 | `diff` | `{"line", "turn", "id", "path", "action", "diff"}` | 自己的引擎改了一个文件（紧跟在改它的那次 `tool` 后面）；`action` = 新建、修改还是删除 |
-| `writing` | `{"line", "tool", "chars", "seconds", "done"}` | 一个很长的工具参数还在写（比如写一个大文件），免得人以为卡住了 |
-| `done` | `{"line", "turn", "status": "ok"/"error"/"interrupted", "last": 最后一句}` | 这一轮结束：念完剩余，把排队的话 `say` 出去 |
+| `writing` | `{"line", "turn", "tool", "chars", "seconds", "done"}` | 一个很长的工具参数还在写（比如写一个大文件），免得人以为卡住了 |
+| `done` | `{"line", "turn", "status": "ok"/"error"/"interrupted", "last": 最后一句}` | 这一轮结束：念完剩余，把排队的话 `say` 出去。每一轮一定有一个，而且在下一轮开始之前到 |
 | `ask` | `{"request", "line", "line_name", "action", "question", "detail", "kind": "approve"/"question", "background": bool}` | 出一张卡片并念 `question`，听答复，`client.answer(request, …)`。`kind == "question"` 时把用户整句话作为 `text` 送回。60 秒不答由后台当作拒绝 |
 | `ask_closed` | `{"request"}` | 那个申请不用答了（超时、那条线停了或关了）：收起卡片 |
-| `line` | `{"line", "name", "kind", "state", "active", "unread", "provider", "engine"}` | 更新线路列表；`active` 为真的那条在前面（`client.active` 已更新） |
+| `line` | `{"line", "name", "kind", "state", "busy", "turn", "active", "unread", "provider", "engine"}` | 更新线路列表；`active` 为真的那条在前面（`client.active` 已更新）。`busy` = 还有一轮没结束，`turn` 是它的编号；为它排着的话等 `busy` 变成假再发 |
 | `notice` | `{"text"}`，刚连上时的开场白另有 `"greeting": true` | 念出来并显示（"接到 Atlas 项目"、"后台任务 3 做完了"） |
 | `job` | `{"job", "state": "running"/"done"/"failed"/"cancelled", "note", "tail"}` | 更新任务列表；要不要念由后台决定（会另发 `notice`） |
 | `usage`、`limits` | 见 5c | 用量 |
@@ -129,7 +131,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 ## 5b. 撤回（rewind）
 
-- `client.say(line, text)` 的应答里有 `"turn"`：这句话在那条线上的编号（排队的几句一起发出时共用一个），事件和存下来的对话用同一个编号。工作台的「撤回重说」、小窗口右键的「从这里重来」用它。
+- 用的是那句话的编号（见第 2 节；排队的几句一起发出时共用一个），事件和存下来的对话里是同一个。工作台的「撤回重说」、小窗口右键的「从这里重来」用它。
 - `client.rewind(line="", turn=None, steps=1)` → `{"ok", "message", "text", "files_restored"}`。`line` 为空 = 当前线。给了 `turn`：这一句和之后的都撤掉；没给：撤掉最后 `steps` 句。`text` 是被撤掉的第一句的原文（窗口把它放回输入框）；`message` 是要念的一句话（"撤回到「…」之前。N 个文件已改回去。"）。那条线正在回答时拒绝："正在回答，先打断再撤回。"
 - 撤掉的几轮改过文件时，后台先发一个 `ask`（action `rewind_files`）："这几轮改过 N 个文件，要一起改回去吗？"。自己的引擎用 `session_store.py` 留的底改回，之后又被别人改过的不动；Claude Code 线路用它自己的文件检查点改回；Codex 线路只能撤回对话，`message` 会说文件没动。
 - 做法：自己的引擎直接截断存下来的对话，重启以前说的也能撤；Claude Code 线路以 `--resume <对话> --resume-session-at=<保留的最后一条>` 重新接上（只撤一轮时再加 `--resume-drops-turn` 做核对），新对话编号照常记进 lines.json；Codex 线路用 `thread/fork` 的 `lastTurnId`。重新接上之前不算成功；接不上就报失败，那条线留在原来的对话上。
@@ -223,7 +225,8 @@ provider（谁答话）是每条线路的属性，默认值在 `[providers] defa
 工作台的窗口是一个 Edge WebView2 页面（`voiceclaude/workbench_ui/`）。网页不直接连后台服务，它和窗口进程里的 `workbench_server.py` 说话：只听 127.0.0.1 的一个随机端口，每次启动换一个口令。
 
 - 页面在 `/?token=口令` 打开；之后每个请求带 `X-VC-Token` 头。没有口令一律 403。
-- `GET /api/state`、`/api/history?line=…`、`/api/settings`、`/api/devices`、`/api/usage`：取现状。
+- `GET /api/state`、`/api/history?line=…`（`&earlier=1` = 更早的那些轮）、`/api/settings`、`/api/devices`、`/api/usage`：取现状。
 - `POST /api/send`、`/api/stop`、`/api/answer`、`/api/rewind`、`/api/rollback`、`/api/chats/…`、`/api/providers/…`、`/api/voice/…`、`/api/attach/…`、`/api/settings`、`/api/action` 等：做一件事，收发都是 JSON，应答 `{"ok", "message", …}`。全部列在 `WorkbenchController.routes()`。
 - `GET /api/events?token=…`：一条 server-sent events 流。第 3 节里属于对话的事件（`text`、`tool`、`tool_result`、`diff`、`writing`、`done`）原样转过来，其余的变成网页自己的事件（`chats`、`ask`、`ask_over`、`voice`、`note`、`reload` 等）。每个事件有递增的 `seq`；网页落后太多就收到 `reload`，重新取一遍现状。
+- 发出去的话先放在 `WorkbenchController.outbox`，后台收下了才拿掉；没发出去的留在里面，算进那个对话的 `history`，网页重新加载也还在。网页收到 `turn_failed` 后给两个选择：改了再发（`POST /api/unsent/take`，话和附件放回输入框）、去掉。
 - 白板的页面在后台服务那边（`control_port`，口令是 `board_token`），见 `board.py`。

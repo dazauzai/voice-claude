@@ -23,6 +23,8 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 - Each tool it uses is one line; open it for the full input and output. A changed file shows the difference, and an answer that changed files has 改回文件 (put the files back) under it.
 - Requests for your approval come up as a card above the box, see [when it asks](#when-it-asks).
 - Hover something you said for 撤回重说: the conversation goes back to before it, and the sentence returns to the box.
+- A message that did not go out (no network, say) stays where it is: 改了再发 puts it back in the box with its files, 去掉 drops it.
+- A very long conversation shows its latest 120 turns; 前面还有 N 轮 at the top opens the earlier ones.
 
 **The box.** Enter sends, Shift+Enter starts a new line; drop files on the window or paste them with Ctrl+V. Below it are attachments, talk, continuous conversation, mute and the read-aloud switch, and what it is doing now. What you send while it answers waits its turn; when the arrow is a square, it stops.
 
