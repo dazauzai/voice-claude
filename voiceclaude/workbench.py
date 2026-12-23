@@ -162,14 +162,14 @@ class WorkbenchController:
                 self.bus.publish("notice", {"text": "语音模型未下载完整，文字对话可正常使用；补下模型请运行 install.bat。"})
                 return
             self.bus.publish("status", {"state": "starting", "text": "正在加载本地语音模型…"})
-            self.player = audio.Player(self.cfg.speaker)
-            self.recognizer = asr.Recognizer()
-            self.endpointer = audio.Endpointer(self.cfg.silence_seconds, self.cfg.min_level, self.cfg.level_ratio)
-            self.answer_endpointer = audio.Endpointer(1.0, self.cfg.min_level, self.cfg.level_ratio)
-            self.speaker = tts.Speaker(self.player, self.cfg.voice, self.cfg.speed,
-                                       on_idle=self._on_speech_idle,
+            self.player = audio.Player(self.cfg.speaker, fallback=True)
+            self.speaker = tts.Speaker(self.cfg.voice, self.cfg.speed, self.player, self._on_speech_idle,
                                        online=tts.online_engine(self.cfg))
-            self.mic = audio.Microphone(self.cfg.microphone, self._on_audio_chunk)
+            self.recognizer = asr.Recognizer(self.cfg.replacements)
+            gate = dict(min_level=self.cfg.min_level, level_ratio=self.cfg.level_ratio)
+            self.endpointer = audio.Endpointer(self.cfg.silence_seconds, **gate)
+            self.answer_endpointer = audio.Endpointer(0.8, min_speech=0.15, **gate)
+            self.mic = audio.Microphone(self.cfg.microphone, self._on_audio_chunk, fallback=True)
             self.mic.start()
             if not os.environ.get("VOICECLAUDE_NO_HOTKEY"):
                 self.hotkey = HotkeyListener(self.cfg.hotkey, self.cfg.double_tap_seconds,
@@ -449,7 +449,6 @@ class WorkbenchController:
             spoken = self.recognizer.transcribe(samples)
             if not spoken or textmod.is_filler(spoken):
                 return
-            spoken = textmod.apply_replacements(spoken, self.cfg.replacements)
             if self.conversation and textmod.is_exit_phrase(spoken):
                 self.voice_toggle_conversation()
                 return
