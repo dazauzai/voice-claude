@@ -1032,7 +1032,7 @@ class SwitchboardTests(unittest.TestCase):
         self.sb.switch_to_project("Atlas")
         line = self.sb.active()
         for path, data, sent in (("open_board", {}, {"line": line.id}), ("open_settings", {"page": "access"}, {"page": "access"}),
-                                 ("pet", {"action": "come"}, {"action": "come"}), ("standby", {"action": "status"}, {"action": "status"}),
+                                 ("standby", {"action": "status"}, {"action": "status"}),
                                  ("set_wake_word", {"keyword": "hi chat"}, {"keyword": "hi chat"})):
             self.assertEqual(self.sb.control_request(line.id, path, data)["message"], "前台做了", path)
             self.assertEqual(self.forwarded[-1], (path, sent))
@@ -1044,7 +1044,7 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual(self.sb.control_request(line.id, "background", {"mode": "status"})["message"],
                          self.sb.background_status_text())
         from voiceclaude import prompts
-        for name in ("open_settings", "pet", "usage_status", "set_transparent", "switch_line", "background", "open_board",
+        for name in ("open_settings", "usage_status", "set_transparent", "switch_line", "background", "open_board",
                      "standby", "set_wake_word"):
             self.assertIn(name, prompts.PROJECT_PROMPT, name)
         self.assertNotIn("open_board", prompts.SCRATCH_PROMPT)  # only project lines have a board
@@ -1215,10 +1215,12 @@ class SwitchboardTests(unittest.TestCase):
         r = self.sb.control_request(line.id, "switch_provider", {"provider": "DeepSeek"})
         self.assertTrue(r["ok"], r)
         self.assertEqual(line.pending_provider, "deepseek")
+        old_sess = line.session
         self.sb.say(line.id, "x")
-        self.assertNotIn(("restart", None, "deepseek", False), line.session.calls)
+        self.assertNotIn("close", old_sess.calls)
         line.on_session("done", {"status": "ok", "message": "好。"})
-        self.assertIn(("restart", None, "deepseek", False), line.session.calls)
+        self.assertIn("close", old_sess.calls)  # cross-engine switch (claude -> native) closes old session and starts new
+        self.assertIsNot(line.session, old_sess)
         self.assertEqual(line.provider, "deepseek")
         self.assertEqual(self.sb.provider, "claude")  # the default is untouched
         self.assertTrue(any("已换到DeepSeek" in n for n in self.notices()))
@@ -1235,12 +1237,15 @@ class SwitchboardTests(unittest.TestCase):
         self._deepseek_ok()
         self.sb.switch_to_project("Atlas")
         atlas = self.sb.active()
+        old_atlas_sess = atlas.session
         self.assertFalse(self.sb.switch_provider("openai")["ok"])  # no key
         r = self.sb.switch_provider("deepseek")  # no spoken gate: the click is the approval
         self.assertTrue(r["ok"], r)
         self.assertEqual(self.sb.provider, "deepseek")
         self.assertEqual(self.sb.status()["access"]["provider"], "deepseek")
-        self.assertIn(("restart", None, "deepseek", False), atlas.session.calls)  # idle line switched at once
+        self.assertIn("close", old_atlas_sess.calls)  # idle line switched engine (claude -> native) at once
+        self.assertIsNot(atlas.session, old_atlas_sess)
+        self.assertEqual(atlas.provider, "deepseek")
         self.assertEqual(self.sb.lines[MANAGER].provider, "deepseek")  # the manager follows the default
         p = self.sb.list_providers()
         self.assertEqual((p["default"], [x["id"] for x in p["providers"]]), ("deepseek", ["claude", "deepseek", "kimi", "openai"]))
@@ -1433,6 +1438,7 @@ class SwitchboardTests(unittest.TestCase):
             def stop(self):
                 calls.append("stop")
         self.sb.gateway = FakeGateway()
+        self.cfg.providers = {"openai": {"via": "litellm"}}
 
         def detect_provider(pid, cmd, cfg=None):
             return access.AccessStatus(pid == "openai", "openai_key" if pid == "openai" else "none", "ok", claude="c",
@@ -2066,36 +2072,6 @@ class SwitchboardTests(unittest.TestCase):
         self.sb.boards = board.Boards(self.tmp / "boards")
         self.sb.switch_to_project("Atlas")
         return self.sb.active(), self.sb.active().id.removeprefix("p-")
-
-    def test_pet_packs_list_create_delete_and_switch(self):
-        from voiceclaude import pet_packs
-        self.sb.switch_to_project("Atlas")
-        line = self.sb.active()
-        self.assertIn("还没有自己的桌宠包", self.sb.control_request(line.id, "pet_pack_list", {})["message"])
-        self.assertFalse(self.sb.control_request(line.id, "pet_pack_create", {"name": "a/b", "prompt": "x"})["ok"])
-        self.assertFalse(self.sb.control_request(line.id, "pet_pack_create", {"name": "睦"})["ok"], "needs a prompt or an image")
-        asked = []
-        mock.patch.object(self.sb, "ask_frontend", lambda line_id, action, q, detail="", **k: (asked.append((action, q)), True)[1]).start()
-        started = []
-        mock.patch.object(self.sb.jobs, "start", lambda cmd, cwd, lid, note: (started.append((cmd, note)), types.SimpleNamespace(id="j1", pid=1, log="l"))[1]).start()
-        r = self.sb.control_request(line.id, "pet_pack_create", {"name": "睦", "prompt": "a whale girl"})
-        self.assertTrue(r["ok"], r)
-        self.assertEqual(asked[0][0], "background_job")
-        self.assertIn("make_pet_pack.py", started[0][0])
-        self.assertIn('--prompt "a whale girl"', started[0][0])
-        self.assertEqual(started[0][1], "做桌宠包「睦」")
-        d = pet_packs.pack_dir("睦")
-        (d / "pet").mkdir(parents=True)
-        (d / "pet.png").write_bytes(b"x")
-        (d / "pet" / "clips.json").write_text("{}", "utf-8")
-        self.assertIn("「睦」", self.sb.control_request(line.id, "pet_pack_list", {})["message"])
-        self.forwarded.clear()
-        self.sb.control_request(line.id, "pet_switch", {"name": "睦"})
-        self.assertEqual(self.forwarded, [("pet_switch", {"name": "睦"})])
-        r = self.sb.control_request(line.id, "pet_pack_delete", {"name": "睦"})
-        self.assertTrue(r["ok"], r)
-        self.assertEqual(asked[-1], ("pet_pack_delete", "要删掉桌宠包「睦」吗？"))
-        self.assertEqual(pet_packs.names(), [])
 
     def test_personas_list_create_switch_delete(self):
         from voiceclaude import personas

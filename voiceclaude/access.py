@@ -142,18 +142,16 @@ def _defaults() -> dict[str, Provider]:
         "deepseek": Provider("deepseek", "DeepSeek（深度求索）", "deepseek_api_key", "sk-", "platform.deepseek.com 申请，sk- 开头",
                              base_url=DEEPSEEK_ANTHROPIC_URL, model="deepseek-flash", deep_model="deepseek-v4-pro",
                              small_model="deepseek-flash", models={"flash": "deepseek-flash", "pro": "deepseek-v4-pro"},
-                             url="https://platform.deepseek.com/api_keys", host="api.deepseek.com"),
-        # Per Moonshot's own Claude Code guide (platform.kimi.com/docs/guide/claude-code-kimi, 2026-10): base URL
-        # api.moonshot.cn/anthropic, key as ANTHROPIC_AUTH_TOKEN, kimi-k3[1m] in every big slot, kimi-k2.7-code for
-        # haiku (its thinking cannot be turned off, so [providers.kimi] thinking = false needs another small model).
-        # Overseas accounts: base_url = https://api.moonshot.ai/anthropic.
+                             via="native", url="https://platform.deepseek.com/api_keys", host="api.deepseek.com"),
+        # Per Moonshot's own guide: native OpenAI-compatible route works directly in China with zero Claude Code wrapper.
+        # Overseas accounts: base_url = https://api.moonshot.ai/anthropic (or chat_url = https://api.moonshot.ai/v1/chat/completions).
         "kimi": Provider("kimi", "Kimi（月之暗面）", "kimi_api_key", "sk-", "platform.kimi.com（原 moonshot.cn）申请，sk- 开头",
                          base_url="https://api.moonshot.cn/anthropic", model="kimi-k3[1m]", deep_model="kimi-k3[1m]",
                          small_model="kimi-k2.7-code", models={"k3": "kimi-k3[1m]", "code": "kimi-k2.7-code", "k2.6": "kimi-k2.6"},
-                         url="https://platform.kimi.com/console/api-keys", host="api.moonshot.cn"),
+                         via="native", url="https://platform.kimi.com/console/api-keys", host="api.moonshot.cn"),
         "openai": Provider("openai", "GPT（OpenAI）", "openai_api_key", "sk-", "platform.openai.com 申请，sk- 开头",
                            model="gpt-6.1-sol", deep_model="gpt-6.1-sol", small_model="gpt-6-luna",
-                           models={"sol": "gpt-6.1-sol", "luna": "gpt-6-luna", "astra": "gpt-6-astra"}, via="litellm",
+                           models={"sol": "gpt-6.1-sol", "luna": "gpt-6-luna", "astra": "gpt-6-astra"}, via="native",
                            url="https://platform.openai.com/api-keys", host="api.openai.com", methods=("login", "key"),
                            login_command="codex login"),  # login = the user's own Codex (ChatGPT plan) as the engine
     }
@@ -413,6 +411,25 @@ def clear_fish_key(path: Path | None = None) -> tuple[bool, str]:
     return True, "Fish Audio 的 key 删掉了。"
 
 
+# ---------- optional Bocha web search key ----------
+
+SEARCH_KEY_FIELD = "bocha_api_key"
+
+
+def search_api_key(path: Path | None = None) -> str:
+    return str(load_auth(path).get(SEARCH_KEY_FIELD) or "").strip()
+
+
+def set_search_api_key(key: str, path: Path | None = None) -> tuple[bool, str]:
+    key = key.strip()
+    if len(key) < 12 or any(c.isspace() for c in key):
+        return False, "搜索 API key 格式不对。"
+    data = load_auth(path)
+    data[SEARCH_KEY_FIELD] = key
+    save_auth(data, path)
+    return True, f"搜索 API key 存好了（{mask(key)}）。"
+
+
 # ---------- finding Claude Code ----------
 
 def bundled_claude() -> str | None:
@@ -565,6 +582,9 @@ def detect_provider(pid: str, command: str = "claude", *, cfg=None, find=find_cl
         return AccessStatus(False, "none", f"还没填 {p.name} 的 API key。", **base)
     if not valid_provider_key(pid, key):
         return AccessStatus(False, "none", f"{p.name} 的 key 样子不对（应以 {p.key_prefix} 开头），请重新粘贴。", **base)
+    if p.via == "native":
+        return AccessStatus(True, f"{pid}_key", f"用 {p.name} 原生直连（{p.model}，key {mask(key)}）接入。",
+                            account=mask(key), **{**base, "claude": "native"})
     if not claude:
         return AccessStatus(False, "none", f"有 {p.name} 的 key，但找不到 Claude Code 程序（它是引擎）。装官方 Claude Code，或" + paths.repair_hint() + "，装上自带的引擎。", **base)
     if not p.installed:
@@ -705,5 +725,8 @@ def test_provider(pid: str, command: str = "claude", *, cfg=None, timeout: float
     t0 = time.time()
     ok, why = check_reach(pid, cfg)
     if not ok:
-        return {"ok": False, "message": f"{why} 没有起 Claude Code。", "seconds": time.time() - t0}
+        return {"ok": False, "message": f"{why} 没有发起请求。", "seconds": time.time() - t0}
+    if pid not in ("", "claude") and provider_for(pid, cfg).via == "native" and run is subprocess.run:
+        from . import engine_native
+        return engine_native.quick_probe(pid, cfg if cfg is not None else __import__("voiceclaude.config", fromlist=["x"]).Config(), timeout)
     return _probe(st, "haiku" if pid in ("", "claude") else st.model, cfg, timeout, run)

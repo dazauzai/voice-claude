@@ -10,6 +10,8 @@ import time
 import uuid
 from typing import Any, Callable
 
+from . import session_store
+
 log = logging.getLogger(__name__)
 
 STARTING, IDLE, WORKING, WAITING, DEAD, CLOSED = "starting", "idle", "working", "waiting", "dead", "closed"
@@ -74,7 +76,9 @@ class Line:
         self.pending_nudged = False  # nudged for the model / provider switch waiting to be made
         self.quiet, self.nudged_at = False, 0.0  # a turn of the service's own is running: nothing of it shown or said
         self.provider = "claude"  # who answers on this line; the switchboard sets it before start()
-        self.engine = "claude"  # "claude" (Claude Code) or "codex" (the user's own Codex), chosen when the session is made
+        self.engine = "claude"  # "claude" (Claude Code), "codex" (ChatGPT plan), or "native" (DeepSeek/Kimi/OpenAI Key)
+        self.store = session_store.SessionStore(id)  # unified cross-model history, tool logs, and file diff snapshots
+        self._active_store_turn = ""
         self.pending_model: str | None = None  # applied once the current turn is over
         self.pending_provider: str | None = None
         self.pending_restart = False
@@ -109,7 +113,14 @@ class Line:
         """Send the user's words to Claude now. `turn` is the switchboard's id for this user message. If the session
         refuses (it is restarting), nothing is kept: no record entry, the state and the note for the model as before."""
         entry = {"turn": turn or "t" + uuid.uuid4().hex[:10], "text": text, "prompt": None, "last": None,
-                 "codex_turn": None, "files": set(), "created": set(), "hashes": {}}
+                 "codex_turn": None, "native_turn": None, "files": set(), "created": set(), "hashes": {}}
+        if self.engine != "native":
+            try:
+                t_rec = self.store.begin_turn(text, provider=self.provider, model=getattr(self.session, "model", ""),
+                                              turn_id=entry["turn"])
+                self._active_store_turn = t_rec["id"]
+            except Exception:
+                log.debug("[%s] unified store begin_turn skipped", self.id, exc_info=True)
         before = (self.state, self.busy_since, self.reply, self.last_said)
         self._say_seq += 1
         mine = self._say_seq
@@ -268,11 +279,11 @@ class Line:
                 self.api_error = text
             self.on_event(self.id, "text", {"text": sep + text})
         elif kind == "mark":
-            # the engine's ids for the current turn (Claude Code prompt / last entry uuid, Codex turn id)
+            # the engine's ids for the current turn (Claude Code prompt / last entry uuid, Codex turn id, Native turn id)
             if self.turn_log:
                 e = self.turn_log[-1]
-                for k in ("prompt", "codex_turn"):
-                    if data.get(k) and not e[k]:
+                for k in ("prompt", "codex_turn", "native_turn"):
+                    if data.get(k) and not e.get(k):
                         e[k] = data[k]
                 if data.get("last"):
                     e["last"] = data["last"]
@@ -286,13 +297,33 @@ class Line:
                     if f not in e["files"] and not os.path.exists(full):
                         e.setdefault("created", set()).add(f)  # the tool call comes before it runs: a new file
                     e["files"].add(f)
-            detail = inp.get("command") or inp.get("file_path") or inp.get("pattern") or inp.get("description") \
-                or inp.get("name") or inp.get("target") or inp.get("text") or ""
-            self.on_event(self.id, "tool", {"name": data.get("name", ""), "detail": str(detail)[:120]})
+            detail = inp.get("command") or inp.get("file_path") or inp.get("path") or inp.get("query") or inp.get("pattern") \
+                or inp.get("description") or inp.get("name") or inp.get("target") or inp.get("text") or ""
+            tool_id = str(data.get("id") or "")
+            if self.engine != "native" and self._active_store_turn:
+                try:
+                    self.store.record_tool_call(self._active_store_turn, tool_id=tool_id, name=str(data.get("name", "")),
+                                                arguments=inp)
+                except Exception:
+                    pass
+            ev = {"name": data.get("name", ""), "detail": str(detail)[:120], "input": inp}
+            if tool_id:
+                ev["id"] = tool_id
+            self.on_event(self.id, "tool", ev)
+        elif kind == "tool_result":
+            self.on_event(self.id, "tool_result", data)
+        elif kind == "diff":
+            self.on_event(self.id, "diff", data)
         elif kind == "done":
             status = "error" if self.api_error else data.get("status", "ok")
             last = self.api_error or last_sentence(data.get("message") or self.reply)
             what = classify_done(status, data.get("message") or self.reply)
+            if self.engine != "native" and self._active_store_turn:
+                try:
+                    self.store.finish_turn(self._active_store_turn, self.reply or str(data.get("message") or ""), status=status)
+                except Exception:
+                    pass
+                self._active_store_turn = ""
             if self.state != DEAD:  # a turn ending after its process went away: the line stays dead (and reconnects)
                 self.state = WAITING if what == "needs_you" else IDLE
             self.busy_since = None

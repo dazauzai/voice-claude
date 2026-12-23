@@ -14,12 +14,13 @@ window (pythonw -m voiceclaude)            background service (pythonw -m voicec
                                                │
                                                ├─ line "manager"   claude -p (or rules, or Codex)
                                                ├─ line "scratch"   claude -p
-                                               ├─ line per project claude -p  … or codex app-server
-                                               │     each with its MCP tool servers:
-                                               │     mcp_server.py (settings, permissions, jobs)
-                                               │     desktop.py (desktop control)
-                                               │     manager_server.py (manager only: connect, new project)
-                                               └─ LiteLLM gateway (only for an OpenAI API key)
+                                               ├─ line per project NativeSession / claude -p / codex app-server
+                                               │     unified SessionStore (~/.voice-claude/sessions/<line>.json):
+                                               │       cross-model handoff, tool call logs, file diffs & rollback
+                                               │     MCP tool servers:
+                                               │       mcp_server.py (settings, permissions, jobs, China web_search, diffs)
+                                               │       ok_use_mcp.py (high-risk gated ok-use desktop/UIA/Playwright proxy)
+                                               │       manager_server.py (manager only: connect, new project)
 ```
 
 - **The window** (`app.py`) owns audio and the screen and nothing else. It talks to the service only through `client.py` (`DaemonClient`). If it is not running, `connect()` starts the service detached; when the window process lives inside a host's job object (terminals embedded in other apps), the service is started through the Task Scheduler so it outlives the host (`daemon.py`, `scripts/run_daemon.py`).
@@ -34,10 +35,10 @@ window (pythonw -m voiceclaude)            background service (pythonw -m voicec
 
 | Provider | Route | Engine |
 |---|---|---|
-| Claude | the user's own logged-in Claude Code (`subscription`) or an Anthropic API key | Claude Code |
-| DeepSeek, Kimi | API key, through the vendor's Anthropic-compatible endpoint | Claude Code |
-| GPT | the user's own Codex login with a ChatGPT plan (`codex_login`) | Codex |
-| GPT | OpenAI API key, through a local LiteLLM proxy translating Anthropic Messages to Chat Completions (`gateway.py`) | Claude Code |
+| DeepSeek, Kimi | Direct native API key (`via = "native"`, China-direct, zero Claude Code / LiteLLM dependency) | `NativeSession` (`engine_native.py`) |
+| Claude | the user's own logged-in Claude Code (`subscription`) or an Anthropic API key | Claude Code (`claude.py`) |
+| GPT | the user's own Codex login with a ChatGPT plan (`codex_login`) | Codex (`engine_codex.py`) |
+| GPT | OpenAI API key (`via = "native"` direct, or optional `via = "litellm"`) | `NativeSession` (`engine_native.py`) |
 
 LiteLLM is used for the OpenAI key route rather than a home-made translation because it already handles streaming, tool calls and tool results. Codex keeps its own login in its own folder (`CODEX_HOME`, by default `~/.codex`); voice-claude only asks `codex login status` and starts `codex login` when you press 登录….
 

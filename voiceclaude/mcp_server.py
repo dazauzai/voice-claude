@@ -231,12 +231,6 @@ def open_settings(page: str = "settings") -> str:
 
 
 @server.tool()
-def pet(action: str) -> str:
-    """桌宠：action="come" 到鼠标旁边，"home" 回家，"hide" 收起来，"show" 再出来。用户说桌宠挡着了、叫它过来或走开时调用，不用确认。"""
-    return call("pet", action=action)
-
-
-@server.tool()
 def clipboard() -> str:
     """用户的剪贴板里有什么：文件（在资源管理器里复制的）回路径列表；图片（截图）存成一个 PNG 回它的路径；文字回原文。回的路径用 Read 读，
     不要复制文件。用户说"看我复制的""我剪贴板里有张图""刚截的图你看看"时调用，不用确认。用户拖进窗口或粘贴进去的文件不用调这个：
@@ -368,30 +362,27 @@ def persona_delete(name: str) -> str:
 
 
 @server.tool()
-def pet_pack_list() -> str:
-    """列出这台机器上的桌宠包（用户自己做的，在 ~/.voice-claude/pets/）和现在用的哪个。程序只带一个默认桌宠。"""
-    return call("pet_pack_list")
+def web_search(query: str, limit: int = 5) -> str:
+    """国内直连网页搜索（Bing 中国 / 百度 / 可选 Bocha），不需要翻墙，返回标题、网址与摘要。"""
+    return call("web_search", query=query, limit=limit)
 
 
 @server.tool()
-def pet_pack_create(name: str, prompt: str = "", image: str = "") -> str:
-    """做一个桌宠包（长任务，走后台任务那套：会口头申请，之后用 job_status 看进度，几分钟）。name 名字；image 一张参考图的路径
-    （站姿、正面、纯色背景最好，Q 版效果最好），或 prompt 一段角色形象描述（没有图时先按描述生成一张参考图）。生成走用户自己的
-    Codex 登录（ImageGen），一张约 1 分钟：有图 7 张，没图 8 张。调之前把这两点（要花图像生成额度、角色形象只限个人用）告诉用户。
-    做好后用 pet_switch 换上。"""
-    return call("pet_pack_create", name=name, prompt=prompt, image=image)
+def web_fetch(url: str) -> str:
+    """抓取网页正文（用于读搜索到的具体页面），url 需以 http:// 或 https:// 开头。"""
+    return call("web_fetch", url=url)
 
 
 @server.tool()
-def pet_switch(name: str) -> str:
-    """换桌宠包，立刻生效不用重启：name 是 pet_pack_list 里的名字，空字符串或「默认」换回自带的。用户说「换成某某的桌宠」就直接换，不用确认。"""
-    return call("pet_switch", name=name)
+def session_diffs(limit: int = 5) -> str:
+    """查看当前线路最近的文件改动 unified diff 列表。"""
+    return call("session_diffs", limit=limit)
 
 
 @server.tool()
-def pet_pack_delete(name: str) -> str:
-    """删掉一个桌宠包。会自动向用户口头申请，你不用先问；正在用的删掉后换回自带的。"""
-    return call("pet_pack_delete", name=name)
+def rollback_diffs(turn_id: str = "") -> str:
+    """回滚当前线路最近一轮（或指定 turn_id）修改过的文件。会先向用户确认。"""
+    return call("rollback_diffs", turn_id=turn_id)
 
 
 if __name__ == "__main__":

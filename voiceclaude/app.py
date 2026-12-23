@@ -13,7 +13,7 @@ from tkinter import ttk
 
 import numpy as np
 
-from . import attachments, audio, board_window, config, overlay as overlaymod, paths, pet as petmod, pet_packs, standby, testing, tts, usage_view, wake, text as textmod
+from . import attachments, audio, board_window, config, overlay as overlaymod, paths, standby, testing, tts, usage_view, wake, text as textmod
 ICON = config.ROOT / "voiceclaude" / "assets" / "voice-claude.ico"  # Cadence, the mascot (docs/mascot)
 from .app_quit import (APPROVING, BUSY, IDLE, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin, ask_ok, ask_standby,  # noqa: F401
                        standby_choice)
@@ -654,12 +654,6 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin, Attachme
             if not self.turn_open:
                 self._after_turn()
             return None
-        if key and key.startswith("pet_"):  # the pet: a window action
-            self._line("你", text)
-            self.ui_q.put(("call", lambda: self._pet_action(key)))
-            if not self.turn_open:
-                self._after_turn()
-            return None
         if key in ("end_by_phrase", "end_by_pause"):  # a window setting, said back; held words go out when the mode ends
             self._line("你", text)
             said = self._set_end_by("phrase" if key == "end_by_phrase" else "pause")
@@ -844,8 +838,6 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin, Attachme
             self.player.duck(False)
             self._status("等你回答")
             self._note(("（申请）" if kind == "approve" else "（问你）") + question + (f"\n　　{detail}" if detail else ""))
-            if self.pet is not None:
-                self.ui_q.put(("call", lambda: self.pet.on_ask(question, kind)))
             self.speaker.say(question)
         event.wait(60)
         with self.lock:
@@ -1012,9 +1004,6 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin, Attachme
                 delta = data.get("text", "")
                 self._append(delta)
                 self.reply += delta
-                if self.pet is not None and self._pet_tooling:
-                    self._pet_tooling = False
-                    self.ui_q.put(("call", self.pet.on_text))
                 for s in self.splitter.feed(delta):
                     if self.cut:  # you are talking over it: its voice was cut, and stays cut until you finish
                         continue  # (shown, not read; your words start the next turn, which reads from there)
@@ -1029,20 +1018,20 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin, Attachme
                 log.info("tool: %s %s", data.get("name"), str(data.get("detail", ""))[:200])
                 if is_desktop_tool(str(data.get("name", ""))):
                     self.ui_q.put(("call", self._step_aside))
-                if self.pet is not None:
-                    name = str(data.get("name", ""))
-                    x, y = data.get("x"), data.get("y")
-                    self._pet_tooling = True
-                    self.ui_q.put(("call", lambda: self.pet.on_tool(name, x, y)))
                 self._status(tool_word(str(data.get("name", ""))))
+                item = dict(data)
+                self.ui_q.put(("call", lambda it=item: self._record_tool_event(it)))
                 self._note(f"· {data.get('name')} {str(data.get('detail', ''))[:80]}")
+            elif kind == "tool_result":
+                item = dict(data)
+                self.ui_q.put(("call", lambda it=item: self._record_tool_result(it)))
+            elif kind == "diff":
+                item = dict(data)
+                self.ui_q.put(("call", lambda it=item: self._insert_diff_notice(it)))
             elif kind == "done":
                 self.turn_open = False
                 self.done_event.set()
                 status = data.get("status", "ok")
-                if self.pet is not None:
-                    last = str(data.get("last", ""))
-                    self.ui_q.put(("call", lambda: self.pet.on_done(status, last)))
                 log.info("claude (%s): %s", status, self.reply.replace("\n", " ")[:2000])
                 # words waiting (and no card up: _ask sends them itself when it is answered): the rest of this
                 # reply is shown, not read, and the next turn opens now
@@ -1086,14 +1075,11 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin, Attachme
         self.ui_q.put(("lines", dict(self.lines), active, name))
 
     def _on_speech_idle(self):
-        if self.pet is not None:
-            self.ui_q.put(("call", self.pet.on_speech_idle))
         self._check_turn_finished()
 
     def _on_play(self, text: str):
-        """Player thread: a sentence has just started to be heard (the pet's bubble shows it)."""
-        if self.pet is not None:
-            self.ui_q.put(("call", lambda: self.pet.on_play(text)))
+        """Player thread: a sentence has just started to be heard."""
+        pass
 
     # ---------- window ----------
     # Everything below is the window side (docs/architecture.md, "The window"). It only reads the voice state machine's
@@ -1163,24 +1149,13 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin, Attachme
         self._build_band()
         self._build_footer()
         self._build_main()
-        self.pet: petmod.Pet | None = None
-        self._pet_tooling = False  # a tool event went to the pet; the next reply text tells it the tools are over
         self.overlay: overlaymod.Overlay | None = None  # status + last lines, shown while the window is aside
         self._recent: list[list[str]] = []  # [who, text] of the last lines, for the overlay
-        self.pet_var = tk.BooleanVar(value=petmod.load_on())
         if not testing.under_test_runner():
             try:
                 self.overlay = overlaymod.Overlay(self.root, self.theme)
             except Exception:
                 log.exception("overlay not built")
-        if not testing.under_test_runner():
-            try:
-                picture, face_dir, pack = pet_packs.resolve(self.cfg.pet_pack)
-                self.pet = petmod.Pet(self.root, on_pat=lambda: None, picture=picture, face_dir=face_dir)
-                self.pet.pack_name = pack
-                self.pet.show(self.pet_var.get())
-            except Exception:
-                log.exception("pet not shown")
         self._build_settings()
         self._build_permissions()
         self._build_access()
@@ -1690,11 +1665,6 @@ class App(SettingsPageMixin, RequestsMixin, QuitMixin, TranscriptMixin, Attachme
                 kind = item[0]
                 if kind == "status":
                     self._status_raw = item[1]
-                    if self.pet is not None:
-                        self.pet.on_status(item[1])
-                        if item[1] == "等你回答":  # by the card, where the question is
-                            f = self.card_frame
-                            self.pet.go(f.winfo_rootx() + f.winfo_width(), f.winfo_rooty(), where="card")
                 elif kind == "level":
                     self._level = float(item[1])
                 elif kind == "font":

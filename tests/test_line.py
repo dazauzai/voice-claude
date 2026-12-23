@@ -207,7 +207,7 @@ class LineTests(unittest.TestCase):
         self.line.kill_and_resume()
         self.assertEqual(self.line.session.calls[-2:], ["kill", "restart"])
         self.line.on_session("tool", {"name": "mcp__desktop__open_app", "input": {"name": "记事本"}})
-        self.assertEqual(self.events[-1][2], {"name": "mcp__desktop__open_app", "detail": "记事本"})
+        self.assertEqual(self.events[-1][2], {"name": "mcp__desktop__open_app", "detail": "记事本", "input": {"name": "记事本"}})
         self.clock[0] = 130.0
         self.line.say("x")
         self.clock[0] = 142.0

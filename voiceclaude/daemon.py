@@ -521,6 +521,12 @@ class DaemonServer:
             return sb.logout_provider(str(cmd.get("provider", "")))
         if name == "persona_switch":  # the settings page's 切换: the same path the tool takes
             return sb.control_request("", "persona_switch", {"name": str(cmd.get("name", ""))})
+        if name == "session_diffs":
+            lid = str(cmd.get("line", "") or sb.active_id or "")
+            return sb.control_request(lid, "session_diffs", {"limit": int(cmd.get("limit") or 10)})
+        if name == "rollback_diffs":
+            lid = str(cmd.get("line", "") or sb.active_id or "")
+            return sb.control_request(lid, "rollback_diffs", {"turn_id": str(cmd.get("turn_id", "") or "")})
         if name == "phrase":
             r = sb.phrase(str(cmd.get("key", "")))
             if r.get("shutdown"):

@@ -12,7 +12,7 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import ttk
 
-from . import __version__, access, audio, board_window, config, paths, personas, pet as petmod, pet_packs, standby, tts, update, usage_view, wake
+from . import __version__, access, audio, board_window, config, paths, personas, standby, tts, update, usage_view, wake
 from .app_quit import STANDBY_QUIT_WORDS, ask_ok
 from .ui_access import AccessPage, describe as describe_access, describe_is_error
 from .ui_theme import COLORS, PERMISSION_NAMES, PERMISSION_WORDS, permissions_summary
@@ -207,31 +207,11 @@ class SettingsPageMixin:
             if self.cfg.tts_engine == "minimax" and self.speaker is not None:
                 self.speaker.online = self._online_engine()
 
-    def _pet_action(self, key: str) -> None:
-        """Tk thread. pet_come: to the mouse; pet_home: back where it lives; pet_hide / pet_show: off and on (kept)."""
-        if self.pet is None:
-            return
-        if key == "pet_hide":
-            self._set_pet(False)
-        elif key == "pet_show":
-            self._set_pet(True)
-        elif key == "pet_home":
-            self.pet.home()
-        elif key == "pet_come":
-            if not self.pet.shown:
-                self._set_pet(True)
-            x, y = self.root.winfo_pointerxy()
-            self.pet.go(x, y)
-
     def _yield_to_board(self) -> None:
-        """The board was just put in front: the main window and the pet are topmost and would sit on it, so they
-        stop being topmost until this window gets the focus again (then _set_topmost's setting is back)."""
+        """The board was just put in front: the main window is topmost and would sit on it, so it stops
+        being topmost until this window gets the focus again (then _set_topmost's setting is back)."""
         self._yielded = True
         self.root.attributes("-topmost", False)
-        if self.pet is not None:
-            self.pet.win.attributes("-topmost", False)
-            if self.pet.bubble.shown:
-                self.pet.bubble.win.attributes("-topmost", False)
 
     def _unyield(self) -> None:
         if not getattr(self, "_yielded", False):
@@ -239,29 +219,6 @@ class SettingsPageMixin:
         self._yielded = False
         if self.topmost_var.get():
             self.root.attributes("-topmost", True)
-        if self.pet is not None:
-            self.pet.win.attributes("-topmost", True)
-            self.pet.bubble.win.attributes("-topmost", True)
-
-    def _set_pet_pack(self, name: str) -> str:
-        """Tk thread: show another pet pack (or the bundled one for "" / 默认) and keep the choice."""
-        picture, face_dir, pack = pet_packs.resolve(name)
-        if pet_packs.clean_name(name) and not pack:
-            return f"没有叫「{name}」的桌宠包。{pet_packs.listing(self.cfg.pet_pack)}"
-        self.cfg.pet_pack = pack
-        self._persist("ui", "pet_pack", pack)
-        if hasattr(self, "pet_pack_var"):
-            self.pet_pack_var.set(pack or "默认")
-        if self.pet is not None:
-            self.pet.load_pack(picture, face_dir, pack)
-        return f"桌宠换成「{pack}」了" if pack else "桌宠换回自带的了"
-
-    def _set_pet(self, on: bool) -> None:
-        on = bool(on)
-        self.pet_var.set(on)
-        petmod.save_on(on)
-        if self.pet is not None:
-            self.pet.show(on)
 
     def _set_end_by(self, mode: str) -> str:
         """停顿模式 (pause) or 说完了模式 (phrase); remembered. The words said back."""
@@ -546,16 +503,6 @@ class SettingsPageMixin:
         CheckRow(body, t, "始终置顶", self.topmost_var, self._set_topmost, bg).pack(fill="x", padx=ring, pady=(px(2), 0))
         CheckRow(body, t, "操作桌面时缩到角落", self.aside_var, self._set_aside, bg).pack(fill="x", padx=ring, pady=(px(2), 0))
         CheckRow(body, t, "显示快捷键提示", self.hints_var, self._set_hints, bg).pack(fill="x", padx=ring)
-        CheckRow(body, t, "桌宠", self.pet_var, self._set_pet, bg).pack(fill="x", padx=ring)
-        r = tk.Frame(body, bg=bg)
-        r.pack(fill="x", padx=ring, pady=(0, px(4)))
-        tk.Label(r, text="桌宠包", anchor="w", font=t.font("ctrl"), fg=COLORS["text_primary"], bg=bg).pack(side="left")
-        self.pet_pack_var = tk.StringVar(value=self.cfg.pet_pack or "默认")
-        self.pet_pack_box = ttk.Combobox(r, textvariable=self.pet_pack_var, values=["默认"] + pet_packs.names(), state="readonly",
-                                         style="Card.TCombobox", font=t.font("ctrl"),
-                                         postcommand=lambda: self.pet_pack_box.configure(values=["默认"] + pet_packs.names()))
-        self.pet_pack_box.bind("<<ComboboxSelected>>", lambda e: self._set_pet_pack(self.pet_pack_var.get()))
-        self.pet_pack_box.pack(side="right", fill="x", expand=True, padx=(px(16), 0), ipady=px(3))
 
         g = group("高级")
         r = row(g, f"版本 {__version__}")

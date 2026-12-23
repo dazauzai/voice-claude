@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access as accessmod, board, gateway, managers, paths, personas, pet_packs, projects, prompts, records, relay, risk, testing, usage
+from . import access as accessmod, board, engine_native, gateway, managers, paths, personas, projects, prompts, records, relay, risk, testing, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, Config, normalize_permission_value, save as config_save
@@ -67,7 +67,7 @@ def normalize_model(text: str) -> str | None:
     return MODEL_ALIASES.get(t)
 FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_microphone", "set_speaker",
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine",
-                  "open_board", "open_settings", "pet", "standby", "set_wake_word", "check_update", "pet_switch", "clipboard"}
+                  "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
            "rewind_last", "usage_status"}
 TRANSPARENT_QUESTION = "开启通透模式：除删除和覆盖已有文件外，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
@@ -467,7 +467,8 @@ class Switchboard:
             prompt = self._line_prompt(line)
             servers = {SETTINGS_SERVER: server_spec("mcp_server.py")}
             if self.cfg.desktop_enabled:
-                servers[DESKTOP_SERVER] = server_spec("desktop.py")
+                desktop_script = "ok_use_mcp.py" if getattr(self.cfg, "desktop_backend", "ok-use") == "ok-use" else "desktop.py"
+                servers[DESKTOP_SERVER] = server_spec(desktop_script)
             model, effort = None, None
         st = self.provider_status(line.provider)
         if st.method == "codex_login":
@@ -478,6 +479,20 @@ class Switchboard:
                              model=model if line.provider != "claude" else None, effort=effort, servers=servers,
                              ask=lambda action, question, detail, facts=None, _id=line.id: self.gate(_id, action, question, detail, facts),
                              exe=st.claude or None, stderr_path=paths.LINES_DIR / line.id / "codex-stderr.log")
+            s.port = self.control_port
+            return s
+        if line.provider != "claude" and accessmod.provider_for(line.provider, self.cfg).via == "native":
+            # Direct native Python engine (DeepSeek / Kimi / OpenAI API key): zero claude.exe and zero LiteLLM.
+            line.engine = "native"
+            ok, why = self.reach(line.provider, self.cfg)
+            if not ok:
+                raise RuntimeError(why)
+            s = engine_native.NativeSession(
+                self.cfg, prompt, line.on_session, cwd=line.cwd, line_id=line.id, resume=resume,
+                model=model, effort=effort, provider=line.provider,
+                ask=lambda action, question, detail="", facts=None, _id=line.id: self.gate(_id, action, question, detail, facts),
+                store=line.store,
+            )
             s.port = self.control_port
             return s
         line.engine = "claude"
@@ -496,7 +511,12 @@ class Switchboard:
         return s
 
     def _engine_for(self, pid: str) -> str:
-        return "codex" if self._own_route(self.provider_status(pid)) else "claude"
+        st = self.provider_status(pid)
+        if self._own_route(st):
+            return "codex"
+        if pid != "claude" and accessmod.known_provider(pid) and accessmod.provider_for(pid, self.cfg).via == "native":
+            return "native"
+        return "claude"
 
     def open_line(self, line_id: str, name: str, cwd: str, kind: str, resume: str = "", resume_engine: str = "",
                   resume_fork: list | None = None) -> Line:
@@ -628,31 +648,6 @@ class Switchboard:
         for line in list(self.lines.values()):
             self._fresh_prompt(line)
         return {"ok": True, "message": " ".join(w for w in (msg, voice_words, personas.style_words(name, p)) if w)}
-
-    def _pet_pack_create(self, line_id: str, name: str, prompt: str, image: str) -> dict:
-        """Making a pack takes minutes and the user's image-model credit: a background job (asked like any other)."""
-        n = pet_packs.clean_name(name)
-        if not n:
-            return {"ok": False, "message": f"桌宠包要有名字（最多 {pet_packs.NAME_MAX} 字，不能有路径符号）"}
-        if not prompt.strip() and not image.strip():
-            return {"ok": False, "message": "要给一张参考图的路径（image）或一段形象描述（prompt）"}
-        if image.strip() and not os.path.isfile(os.path.expanduser(image.strip())):
-            return {"ok": False, "message": f"参考图不存在：{image}"}
-        script = Path(__file__).resolve().parent.parent / "scripts" / "mascot" / "make_pet_pack.py"
-        cmd = pet_packs.make_command(sys.executable, script, n, prompt.strip(), os.path.expanduser(image.strip()))
-        return self._run_in_background(line_id, cmd, f"做桌宠包「{n}」")
-
-    def _pet_pack_delete(self, line_id: str, name: str) -> dict:
-        n = pet_packs.clean_name(name)
-        if not n or n not in pet_packs.names():
-            return {"ok": False, "message": f"没有叫「{name}」的桌宠包。"}
-        ok, why = self.gate(line_id, "pet_pack_delete", f"要删掉桌宠包「{n}」吗？", n)
-        if not ok:
-            return {"ok": False, "message": why}
-        if pet_packs.clean_name(str(getattr(self.cfg, "pet_pack", "") or "")) == n:
-            self.forward("pet_switch", {"name": ""})
-        ok, msg = pet_packs.delete(n)
-        return {"ok": ok, "message": msg}
 
     def _persona_delete(self, line_id: str, name: str) -> dict:
         name = " ".join(name.split())
@@ -1619,12 +1614,37 @@ class Switchboard:
             return self._persona_switch(str(data.get("name", "")))
         if path == "persona_delete":
             return self._persona_delete(line_id, str(data.get("name", "")))
-        if path == "pet_pack_list":
-            return {"ok": True, "message": pet_packs.listing(str(getattr(self.cfg, "pet_pack", "") or ""))}
-        if path == "pet_pack_create":
-            return self._pet_pack_create(line_id, str(data.get("name", "")), str(data.get("prompt") or ""), str(data.get("image") or ""))
-        if path == "pet_pack_delete":
-            return self._pet_pack_delete(line_id, str(data.get("name", "")))
+        if path == "web_search":
+            scfg = getattr(self.cfg, "search", {}) or {}
+            res = web_search.search(str(data.get("query", "")), limit=int(data.get("limit") or 5),
+                                    provider=str(scfg.get("provider") or "auto"), api_key=accessmod.search_api_key())
+            return {"ok": bool(res.get("ok")), "message": str(res.get("message") or ""), "results": res.get("results", [])}
+        if path == "web_fetch":
+            res = web_search.fetch_url(str(data.get("url", "")))
+            return {"ok": bool(res.get("ok")), "message": str(res.get("message") or "")}
+        if path == "session_diffs":
+            line = self.lines.get(line_id)
+            if line is None:
+                return {"ok": False, "message": "找不到当前线路"}
+            diffs = line.store.list_diffs(limit=max(1, min(20, int(data.get("limit") or 5))))
+            if not diffs:
+                return {"ok": True, "message": "当前线路还没有记录到文件改动。", "diffs": []}
+            summary = "\n\n".join(f"[{d['turn_id']}] {d['path']} ({d['action']})\n{d['diff'][:1000]}" for d in diffs)
+            return {"ok": True, "message": summary, "diffs": diffs}
+        if path == "rollback_diffs":
+            line = self.lines.get(line_id)
+            if line is None:
+                return {"ok": False, "message": "找不到当前线路"}
+            tid = str(data.get("turn_id") or "").strip() or None
+            preview = line.store.rollback_turn(tid, dry_run=True)
+            if not preview.get("ok"):
+                return {"ok": False, "message": preview.get("message", "没有可回滚的文件改动。")}
+            ok, why = self.gate(line_id, "native_write", f"要回滚文件改动（{preview['message']}）吗？",
+                                "\n".join(preview.get("restored", []) + preview.get("deleted", [])))
+            if not ok:
+                return {"ok": False, "message": why}
+            res = line.store.rollback_turn(tid, dry_run=False)
+            return {"ok": bool(res.get("ok")), "message": str(res.get("message") or ""), **res}
         if path == "switch_line":
             return self._switch_line(line_id, str(data.get("to", "")).strip().lower())
         if path == "background":
@@ -1902,7 +1922,7 @@ class Switchboard:
                 log.info("[%s] first init %.2f s after launch (first message accepted)", line_id, time.time() - started)
             self._save_lines()
             return
-        if kind in ("text", "tool"):
+        if kind in ("text", "tool", "tool_result", "diff"):
             started = self.turn_started.get(line_id)
             if kind == "text" and started is not None:
                 log.info("[%s] first text %.2f s after say", line_id, time.time() - started)
@@ -2003,13 +2023,15 @@ class Switchboard:
                     self._ensure_gateway(provider)
                 if provider == "claude" and line.kind == MANAGER and not model:
                     model = str(getattr(self.cfg, "manager_model", "sonnet") or "sonnet")  # its own small model, not cfg.model
-                engine = "codex" if self._own_route(st) else "claude"
+                engine = self._engine_for(provider)
                 if engine != line.engine:
-                    # Claude Code and Codex cannot continue each other's conversations: a new session on the other
-                    # engine, made the way every line's session is made (the line's own factory).
+                    # Cross-engine switch: preserve unified conversation context from line.store
+                    handoff = line.store.export_handoff_context()
                     line.session.close()
                     line.provider = provider
                     line.start("")
+                    if handoff and engine != "native":
+                        line.pending_note = handoff
                 else:
                     line.session.restart(model, provider=provider)
                     line.provider = provider

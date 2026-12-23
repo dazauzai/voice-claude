@@ -41,6 +41,8 @@ PERMISSION_LABELS = {
     "open_app": "打开程序", "switch_model": "切换模型", "batch": "一次批准一串步骤",
     "other_connectors": "账号里的其他连接器", "background_job": "后台运行命令", "switch_provider": "切换厂商",
     "codex_shell": "Codex 在沙箱外运行命令", "codex_edit": "Codex 改文件",
+    "ok_use_command": "ok-use 运行系统命令", "ok_use_kill": "ok-use 结束进程", "ok_use_delete": "ok-use 删除或覆盖文件",
+    "native_shell": "运行高危系统命令", "native_write": "覆写已有文件",
     "send_to_session": "发消息给别的 Claude 会话", "update": "更新 voice-claude",
 }
 # Asked out loud even in 通透模式 (transparent mode): the words go into another session, which acts on them.
@@ -104,13 +106,14 @@ class Config:
     font_size: int = 11
     show_hints: bool = True  # [ui] the one-line shortcut hint under the buttons ("隐藏" in the window turns it off)
     aside_for_desktop: bool = True  # [ui] the window shrinks to a corner while a line works on the desktop
-    pet_pack: str = ""  # [ui] the pet pack in use (a folder under ~/.voice-claude/pets/); "" = the bundled pet
     standby_on_quit: str = "ask"  # [ui] quitting the window: ask whether to keep the wake-word standby, or keep / stop it unasked
     permissions: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_PERMISSIONS))
     transparent: bool = False  # [permissions] transparent: every "ask" goes through, except deleting and overwriting
     desktop_enabled: bool = True  # start the desktop-control MCP server at all ([desktop] enabled)
-    desktop_beat_seconds: float = 0.5  # [desktop] beat_seconds: the window's pet is at the spot this long before the action (0 = off)
+    desktop_backend: str = "ok-use"  # "ok-use" (Windows background + UIA + Playwright) or "legacy" (desktop.py)
+    desktop_beat_seconds: float = 0.0  # [desktop] beat_seconds: optional pause before legacy desktop steps (0 = off)
     desktop_apps: dict[str, str] = field(default_factory=dict)  # [desktop.apps]: name -> command, added to the built-in list
+    search: dict[str, str] = field(default_factory=dict)  # [search]: provider ("auto" | "bing_cn" | "baidu" | "bocha")
     replacements: dict[str, str] = field(default_factory=dict)
     update_proxy: list[str] = field(default_factory=lambda: list(UPDATE_PROXIES))  # [update] proxy: prefixes put before a GitHub url
     update_mirror: str = ""  # [update] mirror: "user/voice-claude" on gitee.com, a mirror of the repository ("" = none)
@@ -129,7 +132,6 @@ def load(path: Path | None = None) -> Config:
     c.font_size = int(ui.get("font_size", c.font_size))
     c.show_hints = bool(ui.get("show_hints", c.show_hints))
     c.aside_for_desktop = bool(ui.get("aside_for_desktop", c.aside_for_desktop))
-    c.pet_pack = str(ui.get("pet_pack", c.pet_pack)).strip()
     c.standby_on_quit = str(ui.get("standby_on_quit", c.standby_on_quit)).strip().lower()
     if c.standby_on_quit not in STANDBY_ON_QUIT:
         c.standby_on_quit = "ask"
@@ -177,8 +179,12 @@ def load(path: Path | None = None) -> Config:
     c.fish_model = str(tts.get("fish_model", c.fish_model)).strip() or "s2.1-pro-free"
     dt = data.get("desktop", {})
     c.desktop_enabled = bool(dt.get("enabled", c.desktop_enabled))
+    backend = str(dt.get("backend", c.desktop_backend)).strip().lower()
+    c.desktop_backend = backend if backend in ("ok-use", "legacy") else "ok-use"
     c.desktop_beat_seconds = min(max(float(dt.get("beat_seconds", c.desktop_beat_seconds)), 0.0), 3.0)
     c.desktop_apps = {str(k): str(v) for k, v in dt.get("apps", {}).items()}
+    sc = data.get("search", {})
+    c.search = {str(k): str(v) for k, v in sc.items()} if isinstance(sc, dict) else {}
     c.replacements = {str(k): str(v) for k, v in data.get("replacements", {}).items()}
     wk = data.get("wake", {})
     c.wake_keyword = str(wk.get("keyword", c.wake_keyword)).strip() or c.wake_keyword

@@ -339,38 +339,6 @@ if __name__ == "__main__":
     unittest.main()
 
 
-class PetPackTests(SettingsTests):
-    def test_switching_a_pack_and_back(self):
-        """A pack is the bundled pictures copied under another name: the pet reloads them and config keeps the name."""
-        import shutil
-        from voiceclaude import pet_packs
-        d = pet_packs.pack_dir("睦")
-        if d.exists():
-            shutil.rmtree(d)
-        d.mkdir(parents=True)
-        shutil.copyfile(pet_packs.ASSETS / "pet.png", d / "pet.png")
-        shutil.copytree(pet_packs.ASSETS / "pet", d / "pet")
-        self.app.pet = mock.Mock(pack_name="")
-        self.assertEqual(self.app._set_pet_pack("睦"), "桌宠换成「睦」了")
-        self.app.pet.load_pack.assert_called_once()
-        self.assertEqual(self.app.pet.load_pack.call_args[0][2], "睦")
-        self.assertEqual(self.cfg.pet_pack, "睦")
-        self.assertIn("没有叫「鬼」的桌宠包", self.app._set_pet_pack("鬼"))
-        self.assertEqual(self.app._set_pet_pack("默认"), "桌宠换回自带的了")
-        self.assertEqual(self.cfg.pet_pack, "")
-        self.app.client = mock.Mock()
-        t = threading.Thread(target=lambda: self.app._handle_request({"request": "r1", "path": "pet_switch", "data": {"name": "睦"}}))
-        t.start()
-        for _ in range(100):
-            self.pump()
-            if not t.is_alive():
-                break
-            time.sleep(0.05)
-        t.join(6)
-        self.assertEqual(self.app.client.reply.call_args[0][1], {"ok": True, "message": "桌宠换成「睦」了"})
-        shutil.rmtree(d)
-
-
 class PersonaTests(SettingsTests):
     def test_apply_persona_sets_engine_voice_and_speed(self):
         probe = mock.Mock(probe=lambda speed: "")

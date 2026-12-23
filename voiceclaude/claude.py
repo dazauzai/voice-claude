@@ -126,8 +126,9 @@ class ClaudeSession:
 
     def default_servers(self) -> dict[str, dict]:
         servers = {SETTINGS_SERVER: server_spec("mcp_server.py")}
-        if self.cfg.desktop_enabled:  # desktop control; every tool asks the user out loud before acting
-            servers[DESKTOP_SERVER] = server_spec("desktop.py")
+        if self.cfg.desktop_enabled:
+            script = "ok_use_mcp.py" if getattr(self.cfg, "desktop_backend", "ok-use") == "ok-use" else "desktop.py"
+            servers[DESKTOP_SERVER] = server_spec(script)
         return servers
 
     def _mcp_config(self) -> str:

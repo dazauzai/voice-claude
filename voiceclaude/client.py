@@ -121,6 +121,12 @@ class DaemonClient:
     def persona_switch(self, name: str) -> dict:
         return self._call("persona_switch", name=name)
 
+    def session_diffs(self, line: str = "", limit: int = 10) -> dict:
+        return self._call("session_diffs", line=line, limit=limit)
+
+    def rollback_diffs(self, line: str = "", turn_id: str = "") -> dict:
+        return self._call("rollback_diffs", timeout=120.0, line=line, turn_id=turn_id)
+
     def status(self) -> dict:
         return self._call("status")
 

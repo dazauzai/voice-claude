@@ -18,13 +18,11 @@ REQUEST_PATHS = {
     "set_silence_seconds": "_req_set_silence_seconds",
     "open_board": "_req_open_board",
     "open_settings": "_req_open_settings",
-    "pet": "_req_pet",
     "check_update": "_req_check_update",
     "update": "_req_update",
     "standby": "_req_standby",
     "set_wake_word": "_req_set_wake_word",
     "apply_persona": "_req_apply_persona",
-    "pet_switch": "_req_pet_switch",
     "clipboard": "_req_clipboard",
     "set_tts_engine": "_req_set_tts_engine",
     "set_end_by": "_req_set_end_by",
@@ -93,16 +91,6 @@ class RequestsMixin:
             self._persist("tts", "speed", speed)
         return {"ok": True, "message": "，".join(parts) + f"，语速 {speed:g}"}
 
-    def _req_pet_switch(self, args: dict) -> dict:
-        """pet_switch: another pet pack, at once, no restart."""
-        name = str(args.get("name") or "").strip()
-        outcome: list = []
-        done = threading.Event()
-        self.ui_q.put(("call", lambda: (outcome.append(self._set_pet_pack(name)), done.set())))
-        done.wait(5.0)
-        msg = outcome[0] if outcome else "窗口没有回应"
-        return {"ok": msg.startswith("桌宠"), "message": msg}
-
     def _req_set_silence_seconds(self, args: dict) -> dict:
         return {"ok": True, "message": self._set_silence(float(args.get("seconds", self.cfg.silence_seconds)))}
 
@@ -124,24 +112,6 @@ class RequestsMixin:
             return {"ok": True, "message": "AI 服务商页打开了"}
         self.ui_q.put(("call", self._open_settings))
         return {"ok": True, "message": "设置页打开了"}
-
-    def _req_pet(self, args: dict) -> dict:
-        action = str(args.get("action", "")).strip().lower()
-        value = str(args.get("value") or "").strip()
-        keys = {"come": "pet_come", "home": "pet_home", "hide": "pet_hide", "show": "pet_show"}
-        if action == "status":
-            return {"ok": True, "message": self.pet.status_words() if self.pet is not None else "桌宠没开"}
-        if action == "say":
-            if not value:
-                return {"ok": False, "message": "say 要带 value：气泡里显示的那句话"}
-            if self.pet is None or not self.pet.shown:
-                return {"ok": False, "message": "桌宠收起了，气泡没地方显示"}
-            self.ui_q.put(("call", lambda: self.pet.say(value[:72], 4.0)))
-            return {"ok": True, "message": "说了"}
-        if action not in keys:
-            return {"ok": False, "message": "桌宠的动作：come（到鼠标旁）、home（回家）、hide（收起）、show（出来）、status（在哪儿、在干什么）、say（气泡显示 value 那句话 4 秒）"}
-        self.ui_q.put(("call", lambda: self._pet_action(keys[action])))
-        return {"ok": True, "message": {"come": "桌宠过来了", "home": "桌宠回家了", "hide": "桌宠收起了", "show": "桌宠出来了"}[action]}
 
     def _req_check_update(self, args: dict) -> dict:  # read-only
         return {"ok": True, "message": update.words(self._check_update())}

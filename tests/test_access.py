@@ -124,12 +124,16 @@ class ProviderTests(unittest.TestCase):
         cfg.providers = {"deepseek": {"model": "deepseek-v4-pro", "thinking": False, "models": {"x": "y"}}}
         p = access.provider_for("deepseek", cfg)
         self.assertEqual((p.model, p.thinking, p.models), ("deepseek-v4-pro", False, {"x": "y"}))
+        # Native engine by default: openai API key needs no LiteLLM unless explicitly configured via="litellm"
+        self.assertTrue(access.provider_for("openai").installed)
+        cfg_llm = config.Config()
+        cfg_llm.providers = {"openai": {"via": "litellm"}}
         with mock.patch.object(access, "gateway_problem", lambda: "还没装"):
-            p = access.provider_for("openai")
+            p = access.provider_for("openai", cfg_llm)
             self.assertFalse(p.installed)
             self.assertIn("pip install", p.install_hint)
         with mock.patch.object(access, "gateway_problem", lambda: ""):
-            self.assertTrue(access.provider_for("openai").installed)
+            self.assertTrue(access.provider_for("openai", cfg_llm).installed)
         d = access.provider_for("deepseek").as_dict()
         self.assertEqual((d["id"], d["models"], d["fields"][0]["key"], d["fields"][0]["secret"]), ("deepseek", ["flash", "pro"], "api_key", True))
         self.assertEqual((d["key_prefix"], d["subscription"]), ("sk-", False))
@@ -190,13 +194,14 @@ class ProviderTests(unittest.TestCase):
         st = access.detect_provider("deepseek", find=lambda c: r"C:\claude.exe")
         self.assertEqual((st.ok, st.provider, st.model), (False, "deepseek", "deepseek-flash"))
         self.assertIn("还没填", st.message)
+        # Native engine: DeepSeek works directly without Claude Code installed
         st = access.detect_provider("deepseek", find=lambda c: None, key=self.KEY)
-        self.assertFalse(st.ok)
-        self.assertIn("Claude Code", st.message)
+        self.assertTrue(st.ok)
+        self.assertEqual(st.claude, "native")
         st = access.detect_provider("deepseek", find=lambda c: r"C:\claude.exe", key="bad")
         self.assertIn("样子不对", st.message)
         st = access.detect_provider("deepseek", find=lambda c: r"C:\claude.exe", key=self.KEY)
-        self.assertEqual((st.ok, st.method, st.claude, st.account), (True, "deepseek_key", r"C:\claude.exe", "…6789"))
+        self.assertEqual((st.ok, st.method, st.claude, st.account), (True, "deepseek_key", "native", "…6789"))
         self.assertIn("deepseek-flash", st.message)
         self.assertNotIn(self.KEY, st.message)
         self.assertFalse(access.detect_provider("gemini", find=lambda c: r"C:\claude.exe").ok)
@@ -340,7 +345,7 @@ class ReachTests(unittest.TestCase):
                 mock.patch.object(access, "reachable", lambda host, port=443, timeout=3.0: (False, f"连不上 {host}（屏蔽）")):
             r = access.test_provider("deepseek", run=lambda *a, **k: calls.append(a), find=lambda c: r"C:\claude.exe")
         self.assertFalse(r["ok"])
-        self.assertIn("没有起 Claude Code", r["message"])
+        self.assertIn("没有发起请求", r["message"])
         self.assertEqual(calls, [])
 
 

@@ -4,10 +4,12 @@ and the font change. Mixed into App; separate because it is pure presentation of
 and never touches the voice state machine."""
 from __future__ import annotations
 
+import json
 import logging
 import threading
 import time
 import tkinter as tk
+from pathlib import Path
 
 from . import overlay as overlaymod, text as textmod
 from .app_quit import APPROVING
@@ -204,8 +206,116 @@ class TranscriptMixin:
         self.textbox.insert("end", s, tag)
         self._end_insert(follow)
 
+    def _record_tool_event(self, data: dict) -> None:
+        """Keep full tool call arguments so clicking a tool row in the transcript opens its details."""
+        items = getattr(self, "_tool_records", None)
+        if items is None:
+            items = self._tool_records = {}
+        order = getattr(self, "_tool_order", None)
+        if order is None:
+            order = self._tool_order = []
+        tid = str(data.get("id") or f"tool_{len(order) + 1}")
+        rec = {
+            "id": tid,
+            "name": str(data.get("name") or ""),
+            "detail": str(data.get("detail") or ""),
+            "input": data.get("input"),
+            "output": "",
+            "ok": None,
+            "duration_ms": 0,
+        }
+        items[tid] = rec
+        order.append(tid)
+        self._last_tool_id = tid
+
+    def _record_tool_result(self, data: dict) -> None:
+        items = getattr(self, "_tool_records", None)
+        if items is None:
+            items = self._tool_records = {}
+        tid = str(data.get("id") or getattr(self, "_last_tool_id", "") or "")
+        rec = items.get(tid)
+        if rec is None:
+            rec = {"id": tid or "tool", "name": str(data.get("name") or ""), "detail": "", "input": data.get("input")}
+            items[rec["id"]] = rec
+        rec["output"] = str(data.get("output") or "")
+        rec["ok"] = bool(data.get("ok", True))
+        rec["duration_ms"] = int(data.get("duration_ms") or 0)
+
+    def _show_tool_detail(self, tid: str) -> None:
+        rec = (getattr(self, "_tool_records", None) or {}).get(tid)
+        if not rec:
+            return
+        win = tk.Toplevel(self.root)
+        win.title(f"工具详情 · {rec.get('name', '')}")
+        win.geometry("620x460")
+        txt = tk.Text(win, wrap="word", font=self.theme.font("code"), padx=10, pady=10)
+        txt.pack(fill="both", expand=True)
+        status = "执行中…" if rec.get("ok") is None else ("成功" if rec.get("ok") else "失败")
+        dur = f" ({rec.get('duration_ms')} ms)" if rec.get("duration_ms") else ""
+        inp_str = json.dumps(rec.get("input"), ensure_ascii=False, indent=2) if rec.get("input") is not None else rec.get("detail", "")
+        txt.insert("end", f"工具: {rec.get('name')}\n状态: {status}{dur}\n\n=== 输入参数 ===\n{inp_str}\n\n=== 返回输出 ===\n{rec.get('output') or '（尚无输出或由内置引擎直接处理）'}\n")
+        txt.configure(state="disabled")
+
+    def _insert_diff_notice(self, data: dict) -> None:
+        """Insert a clickable file-diff row in the transcript; clicking opens unified diff + rollback."""
+        diffs = getattr(self, "_diff_records", None)
+        if diffs is None:
+            diffs = self._diff_records = {}
+        did = f"diff_{len(diffs) + 1}"
+        diffs[did] = dict(data)
+        fname = Path(str(data.get("path") or "")).name or str(data.get("path") or "")
+        action_word = {"create": "新建", "edit": "修改", "delete": "删除"}.get(str(data.get("action") or "edit"), "修改")
+        tag = f"diff_item:{did}"
+        follow = self._begin_insert()
+        self.textbox.insert("end", f"± {action_word} {fname}  [查看 Diff / 回滚]", ("tool", tag))
+        self.textbox.tag_config(tag, underline=True)
+        self.textbox.tag_bind(tag, "<Button-1>", lambda e, k=did: self._show_diff_viewer(k))
+        self._end_insert(follow)
+
+    def _show_diff_viewer(self, did: str) -> None:
+        rec = (getattr(self, "_diff_records", None) or {}).get(did)
+        if not rec:
+            return
+        win = tk.Toplevel(self.root)
+        fname = Path(str(rec.get("path") or "")).name
+        win.title(f"文件改动 Diff · {fname}")
+        win.geometry("700x520")
+        top = tk.Frame(win, padx=10, pady=6)
+        top.pack(fill="x")
+        tk.Label(top, text=str(rec.get("path") or ""), anchor="w").pack(side="left", fill="x", expand=True)
+        turn_id = str(rec.get("turn_id") or "")
+
+        def _do_rollback():
+            fn = getattr(self.client, "rollback_diffs", None)
+            if fn is None:
+                return
+            btn.configure(state="disabled", text="正在回滚…")
+
+            def _go():
+                try:
+                    r = fn(line=self.client.active, turn_id=turn_id)
+                except Exception as exc:
+                    r = {"ok": False, "message": f"回滚失败：{exc}"}
+                self.ui_q.put(("call", lambda: self._note(f"（回滚：{r.get('message', '')}）")))
+                self.ui_q.put(("call", lambda: btn.configure(state="normal", text="已回滚" if r.get("ok") else "回滚失败")))
+
+            threading.Thread(target=_go, daemon=True, name="rollback-diff").start()
+
+        btn = tk.Button(top, text="回滚此轮文件改动", command=_do_rollback)
+        btn.pack(side="right")
+
+        txt = tk.Text(win, wrap="none", font=self.theme.font("code"), padx=10, pady=8)
+        txt.tag_config("add", foreground="#157347", background="#e9f7ef")
+        txt.tag_config("del", foreground="#b02a37", background="#fdedec")
+        txt.tag_config("hunk", foreground="#0a58ca")
+        txt.pack(fill="both", expand=True)
+        for line in (str(rec.get("diff") or "（无文本差异）")).splitlines(keepends=True):
+            t = "hunk" if line.startswith("@@") else ("add" if line.startswith("+") and not line.startswith("+++") else ("del" if line.startswith("-") and not line.startswith("---") else None))
+            txt.insert("end", line, t if t else ())
+        txt.configure(state="disabled")
+
     def _insert_tool(self, s: str):
-        """'· Bash  ls -F …' on one line, cut to the width; '· 麦克风：…' (no ASCII tool name) is a plain small line."""
+        """'· Bash  ls -F …' on one line, cut to the width; clicking opens full arguments and output."""
         rest = s[2:]
         name, _, arg = rest.partition(" ")
         arg = arg.strip().replace("\n", " ")
@@ -219,9 +329,15 @@ class TranscriptMixin:
         head = f"· {name}  "
         font = t.font("code") if is_ascii(arg) else t.font("cap")
         arg = truncate_to_width(arg, font.measure, width - t.font("cap").measure(head))
+        tid = getattr(self, "_last_tool_id", "")
+        click_tag = f"tool_item:{tid}" if tid else ""
         follow = self._begin_insert()
-        self.textbox.insert("end", head, "tool")
-        self.textbox.insert("end", arg, ("tool", "tool_arg") if is_ascii(arg) else "tool")
+        head_tags = ("tool", click_tag) if click_tag else "tool"
+        arg_tags = ("tool", "tool_arg", click_tag) if (is_ascii(arg) and click_tag) else (("tool", "tool_arg") if is_ascii(arg) else head_tags)
+        self.textbox.insert("end", head, head_tags)
+        self.textbox.insert("end", arg, arg_tags)
+        if click_tag:
+            self.textbox.tag_bind(click_tag, "<Button-1>", lambda e, k=tid: self._show_tool_detail(k))
         self._end_insert(follow)
 
     def _insert_card(self, card: AnsweredCard):

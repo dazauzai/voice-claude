@@ -78,7 +78,8 @@ class SaveTests(unittest.TestCase):
         self.assertEqual(config.load(self.path).end_by, "phrase")
 
     def test_the_desktop_beat(self):
-        self.assertEqual(config.load(self.path).desktop_beat_seconds, 0.5)
+        self.assertEqual(config.load(self.path).desktop_beat_seconds, 0.0)
+        self.assertEqual(config.load(self.path).desktop_backend, "ok-use")
         for value, want in (("0", 0.0), ("1.2", 1.2), ("-1", 0.0), ("10", 3.0)):
             self.path.write_text(SAMPLE + f"\n[desktop]\nbeat_seconds = {value}\n", "utf-8")
             self.assertEqual(config.load(self.path).desktop_beat_seconds, want, value)
@@ -86,7 +87,8 @@ class SaveTests(unittest.TestCase):
     def test_the_shipped_example_has_the_new_settings(self):
         cfg = config.load(Path(__file__).resolve().parent.parent / "config.example.toml")
         self.assertEqual((cfg.end_by, cfg.tts_engine, cfg.minimax_voice, cfg.openai_voice), ("pause", "kokoro", "", "alloy"))
-        self.assertEqual(cfg.desktop_beat_seconds, 0.5)
+        self.assertEqual(cfg.desktop_beat_seconds, 0.0)
+        self.assertEqual(cfg.desktop_backend, "ok-use")
         self.assertEqual(cfg.standby_on_quit, "ask")
 
     def test_what_quitting_does_with_the_standby(self):
