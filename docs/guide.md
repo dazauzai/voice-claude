@@ -117,10 +117,10 @@ DeepSeek 的 `deepseek-v4-pro` 只看文字；要看图用 `deepseek-flash`。
 
 ## 小窗口
 
-想要一个放在屏幕角落、一直在最前面的小窗口：
+想要一个放在屏幕角落、一直在最前面的小窗口：在程序文件夹的地址栏输入 cmd 回车，运行
 
 ```bash
-.venv\Scripts\python -X utf8 -m voiceclaude --classic
+run.bat --classic
 ```
 
 用唤醒词叫出来的也是它。电脑上没有 Edge WebView2（Windows 10/11 一般都自带）时，`run.bat` 打开的也是它，原因写在 `voice-claude.log` 里。
@@ -261,24 +261,26 @@ uv tool install ok-use
 
 ## 安装
 
-**用启动器（推荐）**：从 [最新 release](https://github.com/dazauzai/voice-claude/releases/latest) 下载 `voice-claude.exe`，放进一个新建的空文件夹双击。它把程序、Python 运行环境和语音模型（合计约 870 MB）下载到那个文件夹，逐项校验，然后拉起程序；以后双击它就是启动，顺手查更新。连不上 GitHub 时自动改走加速代理。中途断了再双击一次，下载好的部分不重下。第一次运行 Windows 会弹「已保护你的电脑」，点「更多信息」→「仍要运行」（启动器没有代码签名）。这样装的不需要 Python，`install.bat` 不适用；要修复就再双击 `voice-claude.exe`。
+**用启动器（推荐）**：从 [最新 release](https://github.com/dazauzai/voice-claude/releases/latest) 下载 `voice-claude.exe`（GitHub 打不开时用[加速链接](https://gh-proxy.com/https://github.com/dazauzai/voice-claude/releases/latest/download/voice-claude.exe)），放进一个新建的空文件夹双击。它把程序、Python 运行环境和语音模型（合计约 870 MB）下载到那个文件夹，逐项校验，然后拉起程序；以后双击它就是启动，顺手查更新。连不上 GitHub 时自动改走加速代理。中途断了再双击一次，下载好的部分不重下。第一次运行 Windows 会弹「已保护你的电脑」，点「更多信息」→「仍要运行」（启动器没有代码签名）。这样装的不需要 Python，`install.bat` 不适用；要修复就再双击 `voice-claude.exe`。
 
-**手动装**：需要 Windows 10/11、Python 3.11 以上，和约 1.2 GB 磁盘空间。安装 Python 时勾选 "Add python.exe to PATH"（[官网](https://www.python.org/downloads/windows/)，国内可用[镜像](https://registry.npmmirror.com/binary.html?path=python/)）。然后双击 `install.bat`（Windows 默认隐藏扩展名，它可能显示为 "install"）。它先问一句要不要用 Claude 来回答，然后依次：
+**手动装**：在[仓库页](https://github.com/dazauzai/voice-claude)点 Code → Download ZIP，解压（GitHub 打不开时用[加速链接](https://gh-proxy.com/https://github.com/dazauzai/voice-claude/archive/refs/heads/main.zip)），或者 `git clone https://github.com/dazauzai/voice-claude`。需要 Windows 10/11、Python 3.11 以上，和约 1.2 GB 磁盘空间。安装 Python 时勾选 "Add python.exe to PATH"（[官网](https://www.python.org/downloads/windows/)，国内可用[镜像](https://registry.npmmirror.com/binary.html?path=python/)）。然后双击 `install.bat`（Windows 默认隐藏扩展名，它可能显示为 "install"）。它先问一句要不要用 Claude 来回答，然后依次：
 
 1. 创建运行环境 `.venv`；
 2. 安装依赖；
 3. 下载语音模型（约 640 MB：SenseVoice 识别、Silero VAD 断句、Kokoro 朗读、唤醒词；许可证见 [NOTICE.md](../NOTICE.md)）；
 4. 开头选了要用 Claude、电脑上又没有官方 Claude Code 时，装一份（约 130 MB）。
 
-下载源自动选：PyPI 或 GitHub 连不上、太慢时，改用清华 PyPI 镜像和 hf-mirror.com；`install.bat --mirror` 一律用国内镜像。中途失败了再双击一次，已完成的步骤会跳过。后来想用 Claude：`install.bat --with-claude`。
+下载源按实测的速度自动选：PyPI 或 GitHub 连不上、太慢时，改用清华 PyPI 镜像和 hf-mirror.com。中途失败了再双击一次，已完成的步骤会跳过，没下完的接着下。
+
+两个选项，在程序文件夹的地址栏输入 cmd 回车后运行：`install.bat --mirror` 一律用国内镜像；`install.bat --with-claude` 补装 Claude Code。
 
 ### 接入 AI
 
 双击 `run.bat`，点「填 API key」，任选一家，几家可以并存：
 
 - **DeepSeek**、**Kimi（月之暗面）**：填 API key。
-- **GPT（OpenAI）**：填 OpenAI API key；或用 ChatGPT 订阅——先装 OpenAI 的 Codex 命令行：从[官方发布页](https://github.com/openai/codex/releases)下载 Windows 版，把里面的 `codex.exe` 放到 `%LOCALAPPDATA%\Programs\Codex\bin\` 或 PATH 里的任意文件夹（npm 装的 `codex.cmd` 不支持），再点「登录…」。
-- **Claude**：用自己登录的 Claude Code（Pro / Max 订阅，点「登录…」），或填 Anthropic API key；两种都要装 Claude Code。
+- **GPT（OpenAI）**：填 OpenAI API key；或用 ChatGPT 订阅——先装 OpenAI 的 Codex 命令行：从[官方发布页](https://github.com/openai/codex/releases)下载 Windows 版，把里面的 `codex.exe` 放到 `%LOCALAPPDATA%\Programs\Codex\bin\` 或 PATH 里的任意文件夹（npm 装的 `codex.cmd` 不支持），再点「用 ChatGPT 登录」（装好 Codex 才有这个按钮）。
+- **Claude**：用自己登录的 Claude Code（Pro / Max 订阅，点「用 Claude 账号登录」），或填 Anthropic API key；两种都要装 Claude Code。
 
 不用 `install.bat` 时：
 
@@ -320,11 +322,11 @@ API key 不在这个文件里，在 `~/.voice-claude/auth.json`（只有你能�
 
 ## 更新
 
-设置 → 更新和文件 → 检查更新，有新版就点更新；口头说"检查更新""更新一下"也行（动手前问你一次）。只换程序文件（几 MB），模型和你的设置不动，换之前整份备份，重启生效。依赖有变化时会提示先双击 `install.bat`。
+设置 → 更新和文件 → 检查更新，有新版就点更新；口头说"检查更新""更新一下"也行（动手前问你一次）。只换程序文件（几 MB），模型和你的设置不动，换之前整份备份，重启生效。依赖也有变化时它会说：退出后再双击一次 `install.bat`（用启动器装的是 `voice-claude.exe`）。
 
 退回去：同一页的「上一个版本」→「退回」，或说"退回上一版"。备份只留最近一次更新的；要更早的版本，去 [release 页](https://github.com/dazauzai/voice-claude/releases)下载那一版的 zip，告诉它"用这个压缩包更新"和文件在哪儿。
 
-来源按顺序试：GitHub、加速代理（`[update] proxy`，默认 ghfast.top 和 gh-proxy.com）、Gitee 镜像（`[update] mirror = "用户名/voice-claude"`，要你自己建一个同步的镜像仓库）。拿到的包核对版本号，有校验和就比对，对不上不用。
+来源按顺序试：GitHub、加速代理（`[update] proxy`，默认 gh-proxy.com 和 ghproxy.net）、Gitee 镜像（`[update] mirror = "用户名/voice-claude"`，要你自己建一个同步的镜像仓库）。拿到的包核对版本号，有校验和就比对，对不上不用。
 
 ## 隐私
 

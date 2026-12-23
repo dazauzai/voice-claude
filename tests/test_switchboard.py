@@ -1297,6 +1297,7 @@ class SwitchboardTests(unittest.TestCase):
             with mock.patch.object(access, "set_provider_key", lambda pid, key, path=None: (True, "存好了。")):
                 r = self.sb.set_provider_key("deepseek", "sk-0123456789abcdef0123456789", switch=True)
             self.assertEqual((r["ok"], self.sb.provider), (True, "claude"))  # saved, but not switched onto a dead route
+            self.assertEqual(r["message"], "存好了。 现在连不上 api.deepseek.com（屏蔽）。")
 
     def test_pending_waits_for_the_turn_and_a_spoken_approval(self):
         self._deepseek_ok()
@@ -1429,6 +1430,21 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual(sb.lines[MANAGER].provider, "deepseek")
         self.assertTrue(sb.switch_to_project("Atlas")["ok"])
         self.assertEqual(sb.active().provider, "deepseek")
+
+    def test_a_key_saved_while_its_host_is_out_of_reach(self):
+        """Nothing else can answer: it is the default all the same, and the reason is told."""
+        from voiceclaude import access
+        sb = Switchboard(self.cfg, jobs=self.jobs, emit=lambda k, d: self.events.append((k, d)),
+                         forward=lambda p, d: {"ok": True}, session_factory=FakeSession,
+                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3,
+                         detect_access=lambda cmd: access.AccessStatus(False, "none", "没装 Claude Code，也没有 API key。"))
+        self._deepseek_ok(sb)
+        sb.reach = lambda pid, cfg=None: (False, "连不上 api.deepseek.com（TimeoutError）。")
+        sb.start()
+        with mock.patch.object(access, "set_provider_key", lambda pid, key, path=None: (True, "DeepSeek 的 key 存好了。")):
+            r = sb.set_provider_key("deepseek", "sk-0123456789abcdef0123456789", switch=True)
+        self.assertEqual((r["ok"], sb.provider), (True, "deepseek"))
+        self.assertEqual(r["message"], "DeepSeek 的 key 存好了。 默认改成了DeepSeek（深度求索）。 现在连不上 api.deepseek.com（TimeoutError）。")
 
     def test_save_and_use(self):
         from voiceclaude import access

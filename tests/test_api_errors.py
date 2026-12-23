@@ -126,6 +126,10 @@ class WordsTests(unittest.TestCase):
         line = access.api_error_line
         self.assertEqual(line("deepseek", 402), "DeepSeek 余额不足，充值后再说。")
         self.assertEqual(line("kimi", 400, raw="API Error: 400 Insufficient Balance"), "Kimi 余额不足，充值后再说。")
+        for status in (403, 429):  # Kimi's own pages name both
+            self.assertEqual(line("kimi", status, "exceeded_current_quota_error", "You exceeded your current token quota: <org> 0, please check your account balance"),
+                             "Kimi 余额不足，充值后再说。")
+        self.assertEqual(line("kimi", 429, "rate_limit_reached_error", "request reached max request: 3, please try again after 1 seconds"), "Kimi 限流了：过一会儿再说。")
         self.assertEqual(line("openai", 401, method="key"), "GPT 的 API key 无效：设置 → AI 服务商，换一个。")
         self.assertEqual(line("claude", 401, method="api_key"), "Claude 的 API key 无效：设置 → AI 服务商，换一个。")
         self.assertEqual(line("deepseek", 429), "DeepSeek 限流了：过一会儿再说。")

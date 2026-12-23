@@ -14,7 +14,7 @@ from unittest import mock
 os.environ["VOICECLAUDE_HOME"] = tempfile.mkdtemp()
 os.environ["VOICECLAUDE_TESTING"] = "1"
 
-from voiceclaude import update  # noqa: E402
+from voiceclaude import settings_ops, update  # noqa: E402
 
 
 def program_zip(version: str, extra: dict | None = None, top: str = "voice-claude-main/") -> bytes:
@@ -78,10 +78,10 @@ class SourceTests(unittest.TestCase):
             raise urllib.error.URLError("timed out")
 
         with mock.patch.object(update, "_get", get):
-            info = update.check(proxies=["https://ghfast.top/", "https://gh-proxy.com/"], mirror="")
+            info = update.check(proxies=["https://gh-proxy.com/", "https://ghproxy.net/"], mirror="")
         self.assertEqual((info["latest"], info["source"], info["via"], info["newer"]), ("0.9.0", "main", "jsDelivr", True))
-        self.assertEqual([n for n, _ in info["urls"]], ["GitHub", "ghfast.top", "gh-proxy.com"])
-        self.assertEqual(info["urls"][1][1], "https://ghfast.top/" + update.MAIN_ZIP.format(repo=update.REPO))
+        self.assertEqual([n for n, _ in info["urls"]], ["GitHub", "gh-proxy.com", "ghproxy.net"])
+        self.assertEqual(info["urls"][1][1], "https://gh-proxy.com/" + update.MAIN_ZIP.format(repo=update.REPO))
         self.assertIn("更新源：jsDelivr", update.words(info))
 
     def test_the_mirror_is_last_and_only_with_a_mirror(self):
@@ -115,9 +115,9 @@ class SourceTests(unittest.TestCase):
             return json.dumps(rel).encode()
 
         with mock.patch.object(update, "_get", get):
-            info = update.check(proxies=["https://ghfast.top/"], mirror="someone/voice-claude")
+            info = update.check(proxies=["https://gh-proxy.com/"], mirror="someone/voice-claude")
         self.assertEqual((info["source"], info["sha256"], info["url"]), ("release", "abc123", "https://github.com/dl/voice-claude-0.9.0.zip"))
-        self.assertEqual([n for n, _ in info["urls"]], ["GitHub", "ghfast.top"], "a mirror has no release zip")
+        self.assertEqual([n for n, _ in info["urls"]], ["GitHub", "gh-proxy.com"], "a mirror has no release zip")
 
 
 class DownloadTests(unittest.TestCase):
@@ -128,12 +128,12 @@ class DownloadTests(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def info(self, **more):
-        return {"latest": "0.4.0", "urls": [("GitHub", "https://github.com/z.zip"), ("ghfast.top", "https://ghfast.top/https://github.com/z.zip"),
+        return {"latest": "0.4.0", "urls": [("GitHub", "https://github.com/z.zip"), ("gh-proxy.com", "https://gh-proxy.com/https://github.com/z.zip"),
                                              ("Gitee 镜像", "https://gitee.com/m/z.zip")], **more}
 
     def test_falls_through_to_the_relay(self):
         def get(url, timeout=0):
-            if url.startswith("https://ghfast.top/"):
+            if url.startswith("https://gh-proxy.com/"):
                 return program_zip("0.4.0")
             raise urllib.error.URLError("timed out")
 
@@ -141,7 +141,7 @@ class DownloadTests(unittest.TestCase):
         with mock.patch.object(update, "_get", get):
             root = update.download(info)
         self.assertEqual(update.staged_version(root), "0.4.0")
-        self.assertEqual(info["via"], "ghfast.top")
+        self.assertEqual(info["via"], "gh-proxy.com")
 
     def test_a_stale_mirror_is_refused_and_every_reason_told(self):
         def get(url, timeout=0):
@@ -150,7 +150,7 @@ class DownloadTests(unittest.TestCase):
             raise urllib.error.URLError("timed out")
 
         with mock.patch.object(update, "_get", get):
-            with self.assertRaisesRegex(RuntimeError, "GitHub：timed out.*ghfast.top：timed out.*Gitee 镜像：包里是 0.3.0，不是 0.4.0"):
+            with self.assertRaisesRegex(RuntimeError, "GitHub：timed out.*gh-proxy.com：timed out.*Gitee 镜像：包里是 0.3.0，不是 0.4.0"):
                 update.download(self.info())
 
     def test_a_checksum_mismatch_is_refused(self):
@@ -211,6 +211,10 @@ class ApplyTests(unittest.TestCase):
         staged = update.from_zip(self._zip_file(program_zip("0.5.0", {"requirements.txt": "numpy\nnewdep\n"})))
         r = update.apply(staged, self.root)
         self.assertTrue(r["requirements_changed"])
+        for exe, how in ((self.root / "none", "再双击 install.bat 修复安装"), (Path(__file__), "再双击 voice-claude.exe 修复安装")):
+            with mock.patch.object(settings_ops.update, "apply", lambda staged: r), mock.patch.object(settings_ops.paths, "LAUNCHER_PYTHON", exe):
+                said = settings_ops.SettingsOps._update(mock.Mock(), "apply")
+            self.assertEqual(said, {"ok": True, "message": "更新到 0.5.0 了，依赖也有变化：退出 voice-claude，" + how})
 
     def test_a_zip_that_is_not_the_program_is_refused(self):
         buf = io.BytesIO()
@@ -219,11 +223,19 @@ class ApplyTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "不是 voice-claude"):
             update.from_zip(self._zip_file(buf.getvalue()))
 
-    def test_latest_staged_is_the_highest_version(self):
-        update.from_zip(self._zip_file(program_zip("0.4.0", top="a/")))
+    def test_the_one_asked_for_last_is_applied(self):
+        """Going back to an older version: its zip, after a newer one had been downloaded."""
         with mock.patch.object(update, "_get", lambda url, timeout=0: program_zip("0.6.0", top="b/")):
             update.download({"url": "u", "latest": "0.6.0"})
         self.assertEqual(update.staged_version(update.latest_staged()), "0.6.0")
+        update.from_zip(self._zip_file(program_zip("0.4.0", top="a/")))
+        self.assertEqual(update.staged_version(update.latest_staged()), "0.4.0")
+        with self.assertRaises(zipfile.BadZipFile):
+            update.from_zip(self._zip_file(b"half a zip"))
+        with mock.patch.object(update, "_get", lambda url, timeout=0: program_zip("0.5.0")), self.assertRaisesRegex(RuntimeError, "包里是 0.5.0，不是 0.6.0"):
+            update.download({"url": "u", "latest": "0.6.0"})
+        self.assertEqual(update.staged_version(update.latest_staged()), "0.4.0")  # still there after those
+        self.assertEqual(len(list((update.update_dir() / "staged").iterdir())), 1)
 
     def _zip_file(self, data: bytes) -> Path:
         p = Path(tempfile.mkdtemp()) / "prog.zip"

@@ -55,7 +55,7 @@
     {"name": "program", "version": "0.3.2", "size": 11971028, "sha256": "…", "unpack_to": ".", "strip_top": 1,
      "done": "voiceclaude/__init__.py:0.3.2",
      "urls": ["https://github.com/dazauzai/voice-claude/releases/download/v0.3.2/voice-claude-0.3.2.zip",
-              "https://ghfast.top/https://github.com/…/voice-claude-0.3.2.zip",
+              "https://gh-proxy.com/https://github.com/…/voice-claude-0.3.2.zip",
               "https://gitee.com/<mirror>/releases/download/v0.3.2/voice-claude-0.3.2.zip"]},
     {"name": "runtime", "version": "3.12.x+deps-2026-11-05", "size": 420000000, "sha256": "…", "unpack_to": "python",
      "done": "python/.ok:3.12.x+deps-2026-11-05", "requirements_sha256": "…", "urls": ["…三个源…"]},
@@ -99,7 +99,7 @@ voice-claude\                 ← 用户把 exe 放在哪儿，这里就是哪�
 
 ## 国内
 
-源的顺序和程序里 `update.py` 一样：GitHub → 加速代理（`ghfast.top`、`gh-proxy.com`，清单里可以给更多）→ Gitee 镜像；模型 Hugging Face → hf-mirror.com。启动器探测用 HEAD + 8 秒，和 `install.py` 的 `answers_in()` 一个意思。清单里的 URL 列表就是全部策略，启动器不写死任何域名（除了取清单那一步）。
+源的顺序和程序里 `update.py` 一样：GitHub → 加速代理（`gh-proxy.com`、`ghproxy.net`，清单里可以给更多）→ Gitee 镜像；模型 Hugging Face → hf-mirror.com。启动器探测用 HEAD + 8 秒，和 `install.py` 的 `answers_in()` 一个意思。清单里的 URL 列表就是全部策略，启动器不写死任何域名（除了取清单那一步）。
 
 ## SmartScreen 和签名
 

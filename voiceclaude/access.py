@@ -179,14 +179,21 @@ def vendor(pid: str, cfg=None) -> str:
 LASTING_API_STATUSES = {401, 402, 403}
 
 
+def out_of_credit(status: int, kind: str, raw: str) -> bool:
+    """The account's money or quota is used up: waiting does not help. (Kimi answers so with 403 or 429 and the type
+    exceeded_current_quota_error, OpenAI with 429 and insufficient_quota.)"""
+    low = f"{kind} {raw}".lower()
+    return status == 402 or "余额" in raw or any(w in low for w in ("insufficient balance", "billing", "quota", "account balance"))
+
+
 def api_error_line(pid: str, status: int, kind: str = "", raw: str = "", method: str = "", retrying: bool = False,
                    cfg=None) -> str:
     """What the window shows and says when the vendor refuses a request: label, state, action. `kind` is Claude Code's
-    word for it (authentication_failed, rate_limit, ...), `raw` its "API Error: ..." text, `retrying` that Claude
-    Code is trying again."""
+    word for it (authentication_failed, rate_limit, ...) or the vendor's error type, `raw` the text that came with it,
+    `retrying` that it is being tried again."""
     v = vendor(pid, cfg)
     low = f"{kind} {raw}".lower()
-    if status == 402 or "insufficient balance" in low or "billing" in low or "余额" in raw:
+    if out_of_credit(status, kind, raw):
         return f"{v} 余额不足，充值后再说。"
     if status == 401 or "authentication" in low or "invalid api key" in low or "invalid x-api-key" in low:
         if pid in ("", "claude") and method != "api_key":
@@ -227,6 +234,8 @@ def pip_install_hint() -> str:
 def gateway_install_hint(problem: str) -> str:
     """A full sentence for the AI 服务商 page: the translation layer GPT's key route needs, and how to get it. The
     installer only adds a missing LiteLLM; an old or incomplete one needs the pip command."""
+    if paths.LAUNCHER_PYTHON.exists():  # its Python has no pip
+        return f"翻译层{problem}：用启动器装的这一份装不了它。去掉配置里的 via = \"litellm\"，OpenAI 的 key 可以直接用。"
     if problem == "还没装":
         return f"翻译层{problem}：再运行一次 install.bat --with-gpt，或在命令行运行 {pip_install_hint()}（装好不用重启）。"
     return f"翻译层{problem}：在命令行运行 {pip_install_hint()} 更新（装好不用重启）。"

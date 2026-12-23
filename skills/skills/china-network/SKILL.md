@@ -11,7 +11,7 @@ description: 用户在中国大陆，要接一家在线服务（模型、语音�
 |---|---|
 | "接 OpenAI / 换成 GPT / 用 Claude key"（在国内） | 先问"能打开 openai.com 吗"，能再转 tts-online / model-switch |
 | "接 MiniMax / DeepSeek / Kimi" | 直接转 tts-online / model-switch |
-| "安装卡住 / 模型下不动" | 让用户 `install.bat --mirror` |
+| "安装卡住 / 模型下不动" | 让用户关掉那个窗口再双击一次（见走完），从断掉的地方接着来 |
 
 ## 摊牌
 
@@ -34,7 +34,7 @@ description: 用户在中国大陆，要接一家在线服务（模型、语音�
 ## 走完
 
 - 选定一家：【你】转到 tts-online 或 model-switch。
-- 安装或模型下载慢、失败：【用户】再跑一次 `install.bat --mirror`（清华 PyPI + hf-mirror.com，已完成的步骤跳过）。
+- 安装或模型下载慢、失败：【用户】程序文件夹里有 `python` 文件夹的，再双击 `voice-claude.exe`（它自己换下载源）；没有的，再双击 `install.bat`。还是慢：在程序文件夹的地址栏输入 cmd 回车，运行 `install.bat --mirror`（一律用清华 PyPI 和 hf-mirror.com）。
 - Python 下不动：【用户】用 README 里的 npmmirror 镜像下载。
 
 ## 停下让用户做的

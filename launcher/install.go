@@ -14,8 +14,8 @@ import (
 // Everything else the launcher downloads is listed inside the manifest.
 var ManifestURLs = []string{
 	"https://github.com/dazauzai/voice-claude/releases/latest/download/launcher-manifest.json",
-	"https://ghfast.top/https://github.com/dazauzai/voice-claude/releases/latest/download/launcher-manifest.json",
 	"https://gh-proxy.com/https://github.com/dazauzai/voice-claude/releases/latest/download/launcher-manifest.json",
+	"https://ghproxy.net/https://github.com/dazauzai/voice-claude/releases/latest/download/launcher-manifest.json",
 	"https://cdn.jsdelivr.net/gh/dazauzai/voice-claude@main/launcher/launcher-manifest.json",
 }
 

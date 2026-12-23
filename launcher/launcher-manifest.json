@@ -11,8 +11,8 @@
    "strip_top": 1,
    "urls": [
     "https://github.com/dazauzai/voice-claude/releases/download/v0.3.1/voice-claude-0.3.1.zip",
-    "https://ghfast.top/https://github.com/dazauzai/voice-claude/releases/download/v0.3.1/voice-claude-0.3.1.zip",
-    "https://gh-proxy.com/https://github.com/dazauzai/voice-claude/releases/download/v0.3.1/voice-claude-0.3.1.zip"
+    "https://gh-proxy.com/https://github.com/dazauzai/voice-claude/releases/download/v0.3.1/voice-claude-0.3.1.zip",
+    "https://ghproxy.net/https://github.com/dazauzai/voice-claude/releases/download/v0.3.1/voice-claude-0.3.1.zip"
    ],
    "label": "程序"
   },
@@ -26,8 +26,8 @@
    "strip_top": 1,
    "urls": [
     "https://github.com/dazauzai/voice-claude/releases/download/v0.3.1/voice-claude-runtime-0.3.1-win64.zip",
-    "https://ghfast.top/https://github.com/dazauzai/voice-claude/releases/download/v0.3.1/voice-claude-runtime-0.3.1-win64.zip",
-    "https://gh-proxy.com/https://github.com/dazauzai/voice-claude/releases/download/v0.3.1/voice-claude-runtime-0.3.1-win64.zip"
+    "https://gh-proxy.com/https://github.com/dazauzai/voice-claude/releases/download/v0.3.1/voice-claude-runtime-0.3.1-win64.zip",
+    "https://ghproxy.net/https://github.com/dazauzai/voice-claude/releases/download/v0.3.1/voice-claude-runtime-0.3.1-win64.zip"
    ],
    "label": "运行环境"
   },
@@ -2769,8 +2769,8 @@
    "strip_top": 1,
    "urls": [
     "https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2",
-    "https://ghfast.top/https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2",
-    "https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2"
+    "https://gh-proxy.com/https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2",
+    "https://ghproxy.net/https://github.com/k2-fsa/sherpa-onnx/releases/download/kws-models/sherpa-onnx-kws-zipformer-zh-en-3M-2025-12-20.tar.bz2"
    ],
    "label": "唤醒词模型"
   }

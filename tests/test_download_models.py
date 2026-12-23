@@ -1,9 +1,17 @@
-"""scripts/download_models.py without the network: source choice, the Hugging Face file-by-file path (skipped files,
-sizes, the .part folder), the GitHub path, and the Silero VAD fallback when GitHub is unreachable."""
+"""scripts/download_models.py and install.py without the network: source choice, the Hugging Face file-by-file path
+(skipped files, sizes, the .part folder), the GitHub path, the Silero VAD fallback when GitHub is unreachable, and
+downloads that break off (a server of our own on 127.0.0.1)."""
+import hashlib
 import importlib.util
+import io
+import json
 import tempfile
+import threading
 import unittest
+from contextlib import redirect_stdout
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from types import SimpleNamespace
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -17,7 +25,7 @@ class DownloadTests(unittest.TestCase):
         self.dest = Path(tempfile.mkdtemp())
         self.fetched = []
 
-        def fake_fetch(url, dest, size=None, show=True):
+        def fake_fetch(url, dest, size=None, **kw):
             self.fetched.append(url)
             if "unreachable" in getattr(self, "mode", "") and "github.com" in url:
                 raise OSError("connection reset")
@@ -67,7 +75,7 @@ class DownloadTests(unittest.TestCase):
 
     def test_github_archive_is_moved_into_place_only_when_complete(self):
         archive = self.make_archive(dm.ASR)
-        with mock.patch.object(dm, "fetch", lambda url, dest, size=None, show=True: dest.write_bytes(archive)):
+        with mock.patch.object(dm, "fetch", lambda url, dest, size=None, **kw: dest.write_bytes(archive)):
             dm.from_github(dm.ASR, self.dest)
         self.assertTrue((self.dest / dm.ASR / "tokens.txt").exists())
         self.assertEqual(sorted(p.name for p in self.dest.iterdir()), [dm.ASR])  # no archive, no .extract folder left
@@ -75,10 +83,18 @@ class DownloadTests(unittest.TestCase):
     def test_a_stopped_extraction_does_not_count_as_downloaded(self):
         archive = self.make_archive(dm.ASR)
         boom = mock.patch.object(dm, "safe_extract", side_effect=KeyboardInterrupt)
-        with mock.patch.object(dm, "fetch", lambda url, dest, size=None, show=True: dest.write_bytes(archive)), boom:
+        with mock.patch.object(dm, "fetch", lambda url, dest, size=None, **kw: dest.write_bytes(archive)), boom:
             with self.assertRaises(KeyboardInterrupt):
                 dm.from_github(dm.ASR, self.dest)
         self.assertFalse((self.dest / dm.ASR).exists())  # the next run downloads it again
+
+    def test_a_page_instead_of_the_archive(self):
+        """The network's own sign-in page, say: the mirror is asked, and there is no traceback."""
+        with mock.patch.object(dm, "fetch", lambda url, dest, size=None, **kw: (dest.parent.mkdir(parents=True, exist_ok=True), dest.write_bytes(
+                b"<html>" if "github.com" in url else b"x" * size))):
+            self.assertEqual(dm.main(["--source", "github", "--yes", "--dest", str(self.dest)]), 0)
+        self.assertTrue((self.dest / dm.ASR / "model.int8.onnx").exists())
+        self.assertFalse((self.dest / dm.KWS).exists())
 
     def test_unsafe_member_paths_are_refused_without_the_tarfile_filter(self):
         import io
@@ -104,7 +120,7 @@ class DownloadTests(unittest.TestCase):
                 info.size = 3
                 tar.addfile(info, io.BytesIO(b"abc"))
         archive = buf.getvalue()
-        with mock.patch.object(dm, "fetch", lambda url, dest, size=None, show=True: dest.write_bytes(archive)):
+        with mock.patch.object(dm, "fetch", lambda url, dest, size=None, **kw: dest.write_bytes(archive)):
             dm.kws_from_github(self.dest)
         self.assertEqual(sorted(p.name for p in (self.dest / dm.KWS).iterdir()), sorted(dm.KWS_FILES))
         self.assertEqual(sorted(p.name for p in self.dest.iterdir()), [dm.KWS])  # no archive, no .extract folder
@@ -116,11 +132,132 @@ class DownloadTests(unittest.TestCase):
         self.assertEqual(dm.main(["--yes", "--dest", str(self.dest)]), 0)  # the rest is installed, so it is fine
         self.assertFalse((self.dest / dm.KWS).exists())
 
-    def test_auto_source(self):
-        with mock.patch.object(dm, "reachable", lambda url, timeout=8.0: 0.5):
-            self.assertEqual(dm.pick_source(), "github")
-        with mock.patch.object(dm, "reachable", lambda url, timeout=8.0: None if "github" in url else 0.3):
-            self.assertEqual(dm.pick_source(), "hf-mirror")
+    def test_auto_takes_what_really_comes_quickly(self):
+        def picked(github, mirror, hf):
+            asked = []
+
+            def speed(url, seconds=5.0):
+                asked.append(url.split("/")[2])
+                return {"github.com": github, "hf-mirror.com": mirror, "huggingface.co": hf}[asked[-1]] * 1e6
+            with mock.patch.object(dm, "speed", speed):
+                return dm.pick_source(), len(asked)
+        self.assertEqual(picked(9, 9, 9), ("github", 1))
+        self.assertEqual(picked(0.02, 4, 9), ("hf-mirror", 2))  # answers, but at a crawl
+        self.assertEqual(picked(0, 0, 3), ("hf", 3))
+        self.assertEqual(picked(0.4, 0.3, 0.1), ("github", 3))  # a slow line: the best there is
+        self.assertEqual(picked(0, 0, 0), ("github", 3))
+
+    def test_through_a_relay_where_github_is_blocked(self):
+        self.mode = "unreachable"
+        asked = []
+
+        def fetch(url, dest, size=None, sha="", **kw):
+            asked.append((url, sha))
+            if not url.startswith("https://ghproxy.net/"):
+                raise OSError("connection reset")
+            dest.write_bytes(b"x")
+        with mock.patch.object(dm, "fetch", fetch):
+            dm.fetch_github("asr-models/" + dm.VAD, self.dest / dm.VAD, dm.SHA256[dm.VAD], relays_first=False)
+        self.assertEqual([u.split("/")[2] for u, _ in asked], ["github.com", "gh-proxy.com", "ghproxy.net"])
+        self.assertEqual({s for _, s in asked}, {dm.SHA256[dm.VAD]})  # what a relay sends is checked
+        self.assertIn(f"UPDATE_PROXIES = {json.dumps(dm.RELAYS).replace('[', '(').replace(']', ')')}", (ROOT / "voiceclaude" / "config.py").read_text("utf-8"))
+
+    def test_a_voice_detector_cut_short_earlier_is_fetched_again(self):
+        for t in (dm.ASR, dm.TTS, dm.KWS):
+            (self.dest / t).mkdir()
+        (self.dest / dm.VAD).write_bytes(b"x" * 1000)
+        self.assertEqual(dm.main(["--source", "github", "--yes", "--dest", str(self.dest)]), 0)
+        self.assertEqual(len(self.fetched), 1)
+
+
+class Files(BaseHTTPRequestHandler):
+    """/name is server.files[name]; server.cuts: how many bytes each answer still sends before the line goes dead."""
+
+    def do_GET(self):
+        s, data = self.server, self.server.files[self.path[1:]]
+        start = int(self.headers["Range"][6:-1]) if self.headers["Range"] and s.ranges else 0
+        s.asked.append(start)
+        if start >= len(data):
+            self.send_error(416)
+            return
+        self.send_response(206 if start else 200)
+        self.send_header("Content-Length", str(len(data) - start))
+        self.end_headers()
+        self.wfile.write(data[start:][:s.cuts.pop(0) if s.cuts else None])
+
+    def log_message(self, *a):
+        pass
+
+
+class BrokenDownloadTests(unittest.TestCase):
+    DATA = bytes(range(256)) * 4000
+
+    def setUp(self):
+        self.dir = Path(tempfile.mkdtemp())
+        self.server = HTTPServer(("127.0.0.1", 0), Files)
+        self.server.files, self.server.cuts, self.server.asked, self.server.ranges = {"a": self.DATA}, [], [], True
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        p = mock.patch.object(dm.time, "sleep", lambda s: None)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def fetch(self, name="a", **kw):
+        with redirect_stdout(io.StringIO()):
+            dm.fetch(f"http://127.0.0.1:{self.server.server_port}/{name}", self.dir / "m.onnx", **kw)
+        return (self.dir / "m.onnx").read_bytes()
+
+    def left(self):
+        return sorted(p.name.count(".part") for p in self.dir.iterdir())
+
+    def test_it_goes_on_where_it_broke_off(self):
+        self.server.cuts = [1000, 5000]
+        self.assertEqual(self.fetch(), self.DATA)
+        self.assertEqual((self.server.asked, self.left()), ([0, 1000, 6000], [0]))
+
+    def test_also_in_the_next_run(self):
+        self.server.cuts = [1000, 0, 0]
+        with self.assertRaisesRegex(OSError, "断了：应为 1024000 字节，收到 1000"):
+            self.fetch()
+        self.assertFalse((self.dir / "m.onnx").exists())  # one that is there counts as complete
+        self.assertEqual(self.fetch(), self.DATA)
+        self.assertEqual(self.server.asked[-1], 1000)
+
+    def test_a_line_that_keeps_breaking_gets_there(self):
+        """Every try brings something: none of them counts as failed."""
+        self.server.files["a"] = big = self.DATA * 8
+        self.server.cuts = [3 << 19] * 5
+        self.assertEqual(self.fetch(tries=1), big)
+        self.assertEqual(len(self.server.asked), 6)
+
+    def test_a_server_that_cannot_go_on_starts_over(self):
+        self.server.cuts, self.server.ranges = [1000], False
+        self.assertEqual(self.fetch(), self.DATA)
+
+    def test_another_source_does_not_go_on_with_it(self):
+        """The voice detector on Hugging Face is another file than the one on GitHub."""
+        self.server.files["b"] = b"b" * 2000
+        self.server.cuts = [1000]
+        with self.assertRaises(OSError):
+            self.fetch(tries=1)
+        self.assertEqual(self.fetch("b", size=2000), b"b" * 2000)
+        self.assertEqual(self.left(), [0])
+
+    def test_what_is_not_the_file_is_not_kept(self):
+        good = hashlib.sha256(self.DATA).hexdigest()
+        self.assertEqual(self.fetch(sha=good), self.DATA)
+        (self.dir / "m.onnx").unlink()
+        for kw in ({"sha": "0" * 64}, {"size": 999}, {"size": len(self.DATA) + 1}):
+            with self.assertRaises(OSError):
+                self.fetch(**kw)
+            self.assertFalse((self.dir / "m.onnx").exists(), kw)
+        self.assertEqual(self.fetch(sha=good), self.DATA)
+
+    def test_speed(self):
+        url = f"http://127.0.0.1:{self.server.server_port}/a"
+        self.assertGreater(dm.speed(url), 1e5)
+        self.assertEqual(dm.speed(url.replace("/a", "/none")), 0)
 
 
 class InstallerTests(unittest.TestCase):
@@ -149,6 +286,36 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(steps(["--yes"]), (base, 0))
         self.assertEqual(steps(["--with-claude", "--with-gpt"]), (base + ["claude", "litellm"], 0))
         self.assertEqual(steps([], there=True), (base + ["claude"], 0))
+
+    def test_the_models_come_from_what_is_quick_here(self):
+        def source(*args):
+            inst, got = self.installer(), []
+            nothing = lambda *a: None  # noqa: E731
+            with mock.patch.multiple(inst, say=nothing, pick_index=lambda force: inst.PYPI, claude_there=lambda: False, step_venv=nothing,
+                                     step_packages=nothing, step_models=got.append):
+                inst.main(["--yes", *args])
+            return got[0]
+        self.assertEqual([source(), source("--mirror"), source("--no-mirror")], ["auto", "hf-mirror", "github"])
+
+    def test_an_environment_that_was_not_finished_is_made_again(self):
+        inst, ran = self.installer(), []
+        venv = Path(tempfile.mkdtemp())
+        (venv / "python.exe").write_bytes(b"")
+
+        def step(pip_answers):
+            ran.clear()
+
+            def run(cmd, **kw):
+                ran.append(cmd[1:4])
+                if cmd[0] == str(venv / "python.exe") and isinstance(pip_answers, OSError):
+                    raise pip_answers
+                return SimpleNamespace(returncode=pip_answers if "pip" in cmd else 0)
+            with mock.patch.multiple(inst, VENV=venv, VENV_PY=venv / "python.exe", say=lambda t="": None), mock.patch.object(inst.subprocess, "run", run):
+                inst.step_venv()
+            return ran[1:]
+        self.assertEqual(step(0), [])
+        self.assertEqual(step(1), [["-m", "venv", "--clear"]])
+        self.assertEqual(step(OSError("not a valid Win32 application")), [["-m", "venv", "--clear"]])
 
     def test_index_choice(self):
         inst = self.installer()

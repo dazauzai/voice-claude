@@ -149,20 +149,21 @@ OWN_WEB_TOOLS = {"web_search", "web_fetch"}  # voice-claude's tool server has th
 class NativeApiError(RuntimeError):
     """status 0: no answer at all (no network, a timeout, a dropped connection)."""
 
-    def __init__(self, status: int, message: str):
+    def __init__(self, status: int, message: str, kind: str = ""):
         super().__init__(message)
         self.status = status
         self.raw = message
+        self.kind = kind
 
 
-def _error_text(raw: str) -> str:
-    """The vendor's own sentence out of an error body."""
+def _error_text(raw: str) -> tuple[str, str]:
+    """The vendor's own sentence and its type (or code) out of an error body."""
     try:
         d = json.loads(raw)
-        e = d.get("error", d) if isinstance(d, dict) else d
-        return str(e.get("message") or raw) if isinstance(e, dict) else str(e)
     except ValueError:
-        return raw
+        return raw, ""
+    e = d.get("error", d) if isinstance(d, dict) else d
+    return (str(e.get("message") or raw), str(e.get("type") or e.get("code") or "")) if isinstance(e, dict) else (str(e), "")
 
 
 def _read_stream(req: urllib.request.Request, timeout: float, lines: queue.Queue, held: dict) -> None:
@@ -180,7 +181,8 @@ def _read_stream(req: urllib.request.Request, timeout: float, lines: queue.Queue
             body = e.read().decode("utf-8", errors="replace")[:2000]
         except Exception:
             body = ""
-        lines.put(NativeApiError(e.code, _error_text(body) or str(e)))
+        said, kind = _error_text(body)
+        lines.put(NativeApiError(e.code, said or str(e), kind))
     except Exception as e:
         lines.put(NativeApiError(0, str(getattr(e, "reason", "") or e) or type(e).__name__))
 
@@ -248,7 +250,7 @@ def parse_stream(lines: queue.Queue, on_delta: Callable[[str], None], stop_event
         except ValueError:
             continue
         if isinstance(chunk.get("error"), dict):  # refused in the middle of the stream
-            raise NativeApiError(int(chunk["error"].get("status") or 500), str(chunk["error"].get("message") or data))
+            raise NativeApiError(int(chunk["error"].get("status") or 500), *_error_text(data))
         if isinstance(chunk.get("usage"), dict):
             usage = _usage(chunk["usage"])
         for choice in chunk.get("choices") or []:
@@ -527,7 +529,7 @@ class NativeSession:
             return e.raw
         if e.status == 0:
             return f"连不上 {v}：{e.raw[:80]}。"
-        return access.api_error_line(self.provider, e.status, "", e.raw, method=f"{self.provider}_key", cfg=self.cfg)
+        return access.api_error_line(self.provider, e.status, e.kind, e.raw, method=f"{self.provider}_key", cfg=self.cfg)
 
     def _converse(self, turn: _Turn, messages: list[dict], tokens: dict[str, int]) -> None:
         key = access.provider_key(self.provider)
@@ -611,12 +613,12 @@ class NativeSession:
                     shortened = True
                     if compact(messages, limit=_size_all(messages) // 2):
                         continue
-                if said or e.status not in RETRY_STATUS or attempt >= len(RETRY_WAITS):
+                if said or e.status not in RETRY_STATUS or attempt >= len(RETRY_WAITS) or access.out_of_credit(e.status, e.kind, e.raw):
                     raise
                 if attempt and not turn.retry_said and e.status:
                     turn.retry_said = True
                     self._emit(turn, "api_error", {"status": e.status, "kind": "", "final": False, "text": access.api_error_line(
-                        self.provider, e.status, "", e.raw, method=f"{self.provider}_key", retrying=True, cfg=self.cfg)})
+                        self.provider, e.status, e.kind, e.raw, method=f"{self.provider}_key", retrying=True, cfg=self.cfg)})
                 turn.stop.wait(RETRY_WAITS[attempt])
                 attempt += 1
 
@@ -995,7 +997,7 @@ def quick_probe(pid: str, cfg: Config, timeout: float = 30.0) -> dict[str, Any]:
         res = _stream_openai_compat(native_chat_url(pid, cfg), key, {
             "model": chat_model(p.model), "messages": [{"role": "user", "content": "只回答一个字：好"}], **options}, lambda s: None, stop, timeout)
     except NativeApiError as e:
-        words = f"连不上 {v}：{e.raw[:80]}。" if e.status == 0 else access.api_error_line(pid, e.status, "", e.raw, method=f"{pid}_key", cfg=cfg)
+        words = f"连不上 {v}：{e.raw[:80]}。" if e.status == 0 else access.api_error_line(pid, e.status, e.kind, e.raw, method=f"{pid}_key", cfg=cfg)
         return {"ok": False, "message": words, "seconds": time.time() - t0}
     except Exception as e:
         return {"ok": False, "message": f"连不上 {v}：{e}。", "seconds": time.time() - t0}

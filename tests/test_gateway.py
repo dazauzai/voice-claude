@@ -159,6 +159,8 @@ class GatewayTests(unittest.TestCase):
         # a full sentence, with the console python.exe next to the service's pythonw.exe
         hint = access.gateway_install_hint("还没装")
         self.assertTrue(hint.startswith("翻译层还没装：再运行一次 install.bat --with-gpt"), hint)
+        with mock.patch.object(access.paths, "LAUNCHER_PYTHON", access.Path(__file__)):  # the launcher's Python has no pip
+            self.assertNotIn("install", access.gateway_install_hint("还没装"))
         hint = access.gateway_install_hint("装的版本太旧（1.0，要 1.106.2 以上）")
         self.assertNotIn("install.bat", hint)  # the installer skips a LiteLLM that is already there
         self.assertIn("-m pip install", hint)

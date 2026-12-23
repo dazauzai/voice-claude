@@ -5,7 +5,7 @@ Steps, each skipped when already done, so running it again after a failure picks
   1. the environment (.venv)   2. the Python packages   3. the speech models (~640 MB)
   4. optional, asked before anything is downloaded: Claude Code (claude-agent-sdk), which only Claude needs
   5. only with --with-gpt: LiteLLM, for [providers.openai] via = "litellm" (an OpenAI key works without it)
-Downloads pick a source that answers: PyPI or the Tsinghua mirror; GitHub or the Hugging Face mirror (hf-mirror.com).
+Downloads take the source that is quick here: PyPI or the Tsinghua mirror; GitHub or the Hugging Face mirror (hf-mirror.com).
 Nothing here asks for or stores an API key; keys are entered in the app's AI 服务商 page."""
 from __future__ import annotations
 
@@ -15,7 +15,6 @@ import shutil
 import subprocess
 import sys
 import time
-import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -25,6 +24,7 @@ VENV_PY = VENV / "Scripts" / "python.exe"
 PYPI = "https://pypi.org/simple/"
 MIRROR = "https://pypi.tuna.tsinghua.edu.cn/simple/"
 GPT_PACKAGE = "litellm[proxy]>=1.106.2"
+MIRROR_HINT = "想一律用国内镜像：在这个文件夹的地址栏输入 cmd 回车，再运行 install.bat --mirror。"
 
 
 class StepFailed(Exception):
@@ -38,11 +38,14 @@ def say(text: str = "") -> None:
 
 
 def answers_in(url: str, timeout: float = 6.0) -> float | None:
+    """Seconds until the whole page is here (a host that answers at once may still send at a crawl); None when it is not
+    by then."""
     t = time.monotonic()
     try:
-        urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=timeout).close()
-    except urllib.error.HTTPError:
-        pass
+        with urllib.request.urlopen(url, timeout=timeout) as r:
+            while r.read1(1 << 16):
+                if time.monotonic() - t > timeout:
+                    return None
     except Exception:
         return None
     return time.monotonic() - t
@@ -53,8 +56,8 @@ def pick_index(force: str | None) -> str:
         return MIRROR
     if force == "pypi":
         return PYPI
-    pypi = answers_in(PYPI + "pip/")
-    if pypi is not None and pypi < 2.5:
+    pypi = answers_in(PYPI + "numpy/")  # a page of 2 MB
+    if pypi is not None and pypi < 4:
         return PYPI
     return MIRROR if answers_in(MIRROR + "pip/") is not None else PYPI
 
@@ -67,7 +70,7 @@ def run(cmd: list[str], what: str, fix: str) -> None:
 
 def pip(args: list[str], index: str, what: str) -> None:
     run([str(VENV_PY), "-m", "pip", "install", "-q", "--disable-pip-version-check", "-i", index] + args,
-        what, "检查网络后再运行一次 install.bat；也可以加 --mirror 强制用国内镜像。")
+        what, "检查网络后再双击 install.bat。" + MIRROR_HINT)
 
 
 def has_module(name: str) -> bool:
@@ -87,13 +90,23 @@ def ask_yes(question: str, default: bool, assume: bool) -> bool:
 
 # ---------- the steps ----------
 
+def venv_whole() -> bool:
+    """pip comes last when an environment is made: without it, the window was closed too early (or its Python is gone)."""
+    try:
+        return subprocess.run([str(VENV_PY), "-m", "pip", "--version"], capture_output=True).returncode == 0
+    except OSError:
+        return False
+
+
 def step_venv() -> None:
     if VENV_PY.exists():
-        say("  已有，跳过。")
-        return
+        if venv_whole():
+            say("  已有，跳过。")
+            return
+        say("  上次没有建完，重新创建…")
     if sys.version_info < (3, 11):
         raise StepFailed(f"Python 版本是 {sys.version.split()[0]}，需要 3.11 以上", "装新版 Python 后再运行 install.bat。")
-    run([sys.executable, "-m", "venv", str(VENV)], "无法创建运行环境", "确认 Python 安装完整（安装时勾选了 pip），再运行一次。")
+    run([sys.executable, "-m", "venv", "--clear", str(VENV)], "无法创建运行环境", "确认 Python 安装完整（安装时勾选了 pip），再运行一次。")
 
 
 def step_packages(index: str) -> None:
@@ -135,7 +148,7 @@ def version_hint() -> None:
 def step_models(source: str) -> None:
     args = [str(ROOT / "scripts" / "download_models.py"), "--source", source, "--yes"]
     run([str(VENV_PY), "-X", "utf8"] + args, "语音模型没有下载完",
-        "网络好一点时再运行一次 install.bat，已下好的模型不会重下；也可以加 --mirror 用国内镜像。")
+        "网络好一点时再双击 install.bat，从断掉的地方接着下。" + MIRROR_HINT)
 
 
 def gateway_ready() -> bool:
@@ -165,7 +178,7 @@ def main(argv: list[str] | None = None) -> int:
     claude = a.with_claude or claude_there() or ask_yes(
         "要用 Claude 来回答吗？（多下约 130 MB；DeepSeek、Kimi、GPT 不需要）", False, a.yes)
     index = pick_index(force)
-    models_source = "hf-mirror" if a.mirror else "github" if a.no_mirror else ("github" if index == PYPI else "hf-mirror")
+    models_source = "hf-mirror" if a.mirror else "github" if a.no_mirror else "auto"  # auto: download_models.py measures
     steps = [("创建运行环境", step_venv),
              ("安装依赖", lambda: step_packages(index)),
              ("下载语音模型（约 640 MB）", lambda: step_models(models_source))]

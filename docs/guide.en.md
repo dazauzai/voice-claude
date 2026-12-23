@@ -63,7 +63,7 @@ It keeps the old contents of every file it changes (up to 20 MB). 改回文件 u
 
 ## The small window
 
-`python -m voiceclaude --classic` opens a small always-on-top window for a corner of the screen; the wake word opens it too, and so does `run.bat` when Edge WebView2 is missing (the reason is in `voice-claude.log`).
+`run.bat --classic`, typed in a command prompt in the program folder, opens a small always-on-top window for a corner of the screen; the wake word opens it too, and so does `run.bat` when Edge WebView2 is missing (the reason is in `voice-claude.log`).
 
 ![Listening](ui/preview-small-listening.png) ![A request](ui/preview-small-request.png)
 
@@ -157,13 +157,13 @@ A conversation on Claude can pass a message to another session open in the Code 
 
 **With the launcher (recommended)**: download `voice-claude.exe` from the [latest release](https://github.com/dazauzai/voice-claude/releases/latest), put it in a new empty folder and double-click it. It downloads the program, a Python runtime and the speech models (about 870 MB in all) into that folder, checks each and starts the program; later double-clicks start it and check for updates. If GitHub is out of reach it uses relays. An interrupted download resumes. Windows shows "protected your PC" the first time: "More info" → "Run anyway" (the launcher is not signed). No Python is needed and `install.bat` does not apply; to repair, double-click `voice-claude.exe` again.
 
-**By hand**: Windows 10/11, Python 3.11 or newer (tick "Add python.exe to PATH" when installing it), about 1.2 GB of disk space. Double-click `install.bat` (Windows may show it as "install"). It asks whether you want Claude to answer, then creates `.venv`, installs the packages, downloads the speech models (about 640 MB: SenseVoice, Silero VAD, Kokoro and the wake word; licenses in [NOTICE.md](../NOTICE.md)) and, if you said yes and the official Claude Code is not there, adds a copy of Claude Code (about 130 MB). When PyPI or GitHub is slow or out of reach it switches to mirrors; `install.bat --mirror` uses them from the start. If it fails halfway, run it again. To add Claude later: `install.bat --with-claude`.
+**By hand**: on the [repository page](https://github.com/dazauzai/voice-claude) choose Code → Download ZIP and unpack it, or `git clone` it. You need Windows 10/11, Python 3.11 or newer (tick "Add python.exe to PATH" when installing it), about 1.2 GB of disk space. Double-click `install.bat` (Windows may show it as "install"). It asks whether you want Claude to answer, then creates `.venv`, installs the packages, downloads the speech models (about 640 MB: SenseVoice, Silero VAD, Kokoro and the wake word; licenses in [NOTICE.md](../NOTICE.md)) and, if you said yes and the official Claude Code is not there, adds a copy of Claude Code (about 130 MB). It measures the sources and switches to mirrors when PyPI or GitHub is slow or out of reach. If it fails halfway, double-click it again: finished steps are skipped and a broken download goes on. Two options, typed in a command prompt in the program folder: `install.bat --mirror` uses the mirrors from the start, `install.bat --with-claude` adds Claude Code later.
 
 Then double-click `run.bat` and press 填 API key. Pick one; several can be set up side by side:
 
 - **DeepSeek**, **Kimi (Moonshot)**: an API key.
-- **GPT (OpenAI)**: an OpenAI API key, or a ChatGPT plan: download the Windows build of the Codex CLI from the [official releases](https://github.com/openai/codex/releases), put its `codex.exe` in `%LOCALAPPDATA%\Programs\Codex\bin\` or any folder on PATH (the npm `codex.cmd` wrapper is not supported), then press 登录….
-- **Claude**: your own Claude Code (Pro / Max, the 登录… button), or an Anthropic API key; both need Claude Code installed.
+- **GPT (OpenAI)**: an OpenAI API key, or a ChatGPT plan: download the Windows build of the Codex CLI from the [official releases](https://github.com/openai/codex/releases), put its `codex.exe` in `%LOCALAPPDATA%\Programs\Codex\bin\` or any folder on PATH (the npm `codex.cmd` wrapper is not supported), then press 用 ChatGPT 登录 (it appears once Codex is installed).
+- **Claude**: your own Claude Code (Pro / Max: press 用 Claude 账号登录), or an Anthropic API key; both need Claude Code installed.
 
 Without `install.bat`:
 
@@ -191,7 +191,7 @@ Use the settings pages where you can. Everything is in `~/.voice-claude/config.t
 
 ## Updating
 
-Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下" (asked first). Only the program files are replaced, after a full backup; restart to apply. 退回 on the same page, or "退回上一版", puts the backup back. For an older version download its zip from the [releases](https://github.com/dazauzai/voice-claude/releases) and tell it where the file is. Sources in order: GitHub, the relays in `[update] proxy`, a Gitee mirror in `[update] mirror`; packages are checked against the version number and the release checksum.
+Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下" (asked first). Only the program files are replaced, after a full backup; restart to apply. When the packages changed too it says so: quit and double-click `install.bat` once more (`voice-claude.exe` where the launcher installed it). 退回 on the same page, or "退回上一版", puts the backup back. For an older version download its zip from the [releases](https://github.com/dazauzai/voice-claude/releases) and tell it where the file is. Sources in order: GitHub, the relays in `[update] proxy`, a Gitee mirror in `[update] mirror`; packages are checked against the version number and the release checksum.
 
 ## Privacy
 

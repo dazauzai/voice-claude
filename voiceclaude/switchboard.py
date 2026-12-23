@@ -307,7 +307,8 @@ class Switchboard:
 
     def set_provider_key(self, pid: str, key: str, switch: bool = False) -> dict:
         """Save a key. switch=True (the access page's "save and use it") makes it the default when it can answer;
-        otherwise the default only moves to it when the current default cannot answer at all."""
+        otherwise the default only moves to it when the current default cannot answer at all, and then also when its
+        host is out of reach just now: that is told, and it passes."""
         pid = normalize_provider(pid) or pid
         ok, msg = accessmod.set_provider_key(pid, key)
         if not ok:
@@ -317,9 +318,13 @@ class Switchboard:
             r = self._after_access_change()
             return {"ok": True, "message": f"{msg} {r['message']}", "provider": self._provider_info(pid),
                     "default": self.provider, "access": r["access"]}
-        if (switch or not self.access.ok) and self.provider_status(pid).ok and self.reach(pid, self.cfg)[0]:
-            self._set_default_provider(pid)
-            msg += f" 默认改成了{accessmod.provider_for(pid, self.cfg).name}。"
+        if (switch or not self.access.ok) and self.provider_status(pid).ok:
+            there, why = self.reach(pid, self.cfg)
+            if there or not self.access.ok:
+                self._set_default_provider(pid)
+                msg += f" 默认改成了{accessmod.provider_for(pid, self.cfg).name}。"
+            if not there:
+                msg += f" 现在{why}"
         return {"ok": True, "message": msg, "provider": self._provider_info(pid), "default": self.provider,
                 "access": self.access.as_dict()}
 

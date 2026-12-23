@@ -22,17 +22,17 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 
 ## 五分钟上手
 
-**最省事的装法**：从 [最新 release](https://github.com/dazauzai/voice-claude/releases/latest) 下载 `voice-claude.exe`，放进一个新文件夹双击。它会把程序、Python 运行环境和语音模型（约 870 MB）下载到那个文件夹，校验后拉起程序；以后双击它就是启动，顺手查更新。连不上 GitHub 时自动改走加速代理。第一次双击 Windows 会弹「已保护你的电脑」：点「更多信息」→「仍要运行」（启动器没有签名，靠下载量攒信誉）。
+**最省事的装法**：从 [最新 release](https://github.com/dazauzai/voice-claude/releases/latest) 下载 `voice-claude.exe`（GitHub 打不开时用[加速链接](https://gh-proxy.com/https://github.com/dazauzai/voice-claude/releases/latest/download/voice-claude.exe)），放进一个新文件夹双击。它会把程序、Python 运行环境和语音模型（约 870 MB）下载到那个文件夹，校验后拉起程序；以后双击它就是启动，顺手查更新。连不上 GitHub 时自动改走加速代理。第一次双击 Windows 会弹「已保护你的电脑」：点「更多信息」→「仍要运行」（启动器没有签名，靠下载量攒信誉）。
 
 **手动装**：需要 Windows 10 或 11、Python 3.11 以上、约 1.2 GB 磁盘空间。Python 从 [python.org](https://www.python.org/downloads/windows/) 下载（国内可用 [npmmirror 镜像](https://registry.npmmirror.com/binary.html?path=python/)），安装时勾选「Add python.exe to PATH」。
 
-1. 下载或克隆仓库：
+1. 在[仓库页](https://github.com/dazauzai/voice-claude)点 Code → Download ZIP，解压（GitHub 打不开时用[加速链接](https://gh-proxy.com/https://github.com/dazauzai/voice-claude/archive/refs/heads/main.zip)）；会用 git 的话直接克隆：
 
    ```
    git clone https://github.com/dazauzai/voice-claude
    ```
 
-2. 双击 `install.bat`（Windows 隐藏扩展名时它显示成「install」）。它先问要不要用 Claude（只有 Claude 要多装 130 MB），然后创建 `.venv`、装依赖、下载语音模型（约 640 MB）。国内用 `install.bat --mirror`；中途失败就再运行一次。
+2. 双击 `install.bat`（Windows 隐藏扩展名时它显示成「install」）。它先问要不要用 Claude（只有 Claude 要多装 130 MB），然后创建 `.venv`、装依赖、下载语音模型（约 640 MB）。下载源自动挑快的；中途失败就再双击一次，从断掉的地方接着来。
 3. 双击 `run.bat`，打开工作台。第一次点「填 API key」：粘上 DeepSeek、Kimi 或 GPT 的 key，保存就能用；Claude 点登录，用你自己的 Claude Code；GPT 用 ChatGPT 订阅的话先装 [Codex](https://github.com/openai/codex/releases)。可以配好几家，随时换。
 4. 打字，或者按一下右 Ctrl 说话、再按一下发出去。要它在某个文件夹里干活，点「新对话」旁边的文件夹按钮选那个文件夹。
 
@@ -82,7 +82,7 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 - [更新](docs/guide.md#更新)：连不上 GitHub 时自动改走加速代理或 Gitee 镜像。
 - [自带技能](docs/guide.md#自带技能)：给模型读的使用手册，多步骤的事它先摊牌让你选，再一路做完。
 
-想要一个放在屏幕角落的小窗口：`python -m voiceclaude --classic`。
+想要一个放在屏幕角落的小窗口：在程序文件夹里运行 `run.bat --classic`。
 
 ## 它什么时候问你
 

@@ -26,13 +26,13 @@ Online voices (MiniMax, OpenAI, Fish Audio) are optional; without one it uses th
 
 **By hand**: you need Windows 10 or 11, Python 3.11 or newer, and about 1.2 GB of disk space. Get Python from [python.org](https://www.python.org/downloads/windows/) and tick "Add python.exe to PATH" when installing it.
 
-1. Download or clone the repository:
+1. On the [repository page](https://github.com/dazauzai/voice-claude) choose Code → Download ZIP and unpack it, or clone it:
 
    ```
    git clone https://github.com/dazauzai/voice-claude
    ```
 
-2. Double-click `install.bat` (Windows may show it as "install"). It first asks whether you want Claude to answer (only Claude needs another 130 MB), then creates `.venv`, installs the packages and downloads the speech models (about 640 MB). In China use `install.bat --mirror`; if it fails halfway, run it again.
+2. Double-click `install.bat` (Windows may show it as "install"). It first asks whether you want Claude to answer (only Claude needs another 130 MB), then creates `.venv`, installs the packages and downloads the speech models (about 640 MB). It downloads from whatever is quick where you are; if it fails halfway, double-click it again and it goes on.
 3. Double-click `run.bat` to open the workbench. The first time, press 填 API key (enter an API key) and paste a DeepSeek, Kimi or GPT key; for Claude sign in through your own Claude Code; for a ChatGPT plan install [Codex](https://github.com/openai/codex/releases) first. Several can be set up side by side.
 4. Type, or tap right Ctrl, talk, and tap again to send. To have it work in a folder, use the folder button next to 新对话 (new conversation).
 
@@ -82,7 +82,7 @@ More, with the details in the [manual](docs/guide.en.md):
 - [Updating](docs/guide.en.md#updating): if GitHub is out of reach it uses a relay or a Gitee mirror.
 - [Bundled skills](docs/guide.en.md#bundled-skills): a manual the model reads; for multi-step requests it lays out the options first, then carries the chosen one through.
 
-For a small window in a corner of the screen: `python -m voiceclaude --classic`.
+For a small window in a corner of the screen, run `run.bat --classic` in the program folder.
 
 ## When it asks
 

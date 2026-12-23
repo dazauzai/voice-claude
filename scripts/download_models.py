@@ -1,24 +1,28 @@
 """Download the speech models (about 640 MB) into models/, and the optional wake-word model (31 MB download, 8 MB kept).
 
 Sources: the sherpa-onnx GitHub releases (archives), or the same files on Hugging Face, directly or through the
-hf-mirror.com mirror that is fast in mainland China. The Hugging Face copies of the two big models were compared
-file by file with the GitHub archives (2026-10-23: same 10 + 377 files, same sizes). The small Silero VAD file
-(630 KB) only exists in this exact version on GitHub; when GitHub cannot be reached, an older Silero VAD from
-Hugging Face is used instead (sherpa-onnx reads both). The wake-word model is only on GitHub (the Hugging Face copy
-is a WebAssembly package); when GitHub cannot be reached it is skipped and everything else still installs.
+hf-mirror.com mirror that is fast in mainland China. auto takes the one the files really come quickly from. The
+Hugging Face copies of the two big models were compared file by file with the GitHub archives (2026-10-23: same 10 +
+377 files, same sizes). The Silero VAD file (630 KB) in this exact version and the wake-word model are only on GitHub
+(the Hugging Face copy of the latter is a WebAssembly package): where GitHub is slow or blocked they come through a
+relay, checked against their sha256. Without either, an older Silero VAD from Hugging Face is used (sherpa-onnx reads
+both), the wake word is skipped, and everything else still installs.
 
     .venv\\Scripts\\python scripts\\download_models.py [--source auto|github|hf|hf-mirror] [--yes] [--dest DIR]
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import sys
 import tarfile
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
+import zlib
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -40,8 +44,13 @@ MODEL_SOURCES = {
     TTS: ("tts-models/" + TTS + ".tar.bz2", "csukuangfj/kokoro-multi-lang-v1_1", {".gitattributes"}),
     VAD: ("asr-models/" + VAD, "csukuangfj/vad", None),  # None: only the one file below, from Hugging Face
 }
+RELAYS = ("https://gh-proxy.com/", "https://ghproxy.net/")  # GitHub for China, as in config.UPDATE_PROXIES: prefixes put before its address
+SHA256 = {VAD: "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6",
+          KWS: "68447f4fbc67e70eee3a93961f36e81e98f47aef73ce7e7ca00885c6cd3616a6"}  # the archive (32885699 bytes)
 TIMEOUT = 60
 TRIES = 3
+GOOD_SPEED = 1.5e6  # bytes a second: seven minutes for all of it
+FAILED = (OSError, EOFError, tarfile.TarError)  # the last two: what came is not the archive (a sign-in page of the network)
 
 LICENSES = [
     ("SenseVoice-Small（语音识别，FunAudioLLM / FunASR）", "FunASR Model License v1.1：可用、可改、可分享，要求署名并保留模型名；写明“仅供参考学习”",
@@ -69,61 +78,97 @@ def show_licenses(ask: bool = True) -> None:
 
 # ---------- plumbing ----------
 
-def reachable(url: str, timeout: float = 8.0) -> float | None:
-    """Seconds to get any HTTP answer from url, or None when it cannot be reached."""
-    t = time.monotonic()
+def speed(url: str, seconds: float = 5.0) -> float:
+    """Bytes a second that come from url in the first few seconds, connecting included; 0 when nothing does. It stops
+    as soon as the speed is good enough."""
+    t, got = time.monotonic(), 0
     try:
-        urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=timeout).close()
-    except urllib.error.HTTPError:
-        pass  # an HTTP error still means the host answered
+        with urllib.request.urlopen(url, timeout=seconds) as r:
+            while got < GOOD_SPEED * seconds and time.monotonic() - t < seconds and (chunk := r.read1(1 << 16)):
+                got += len(chunk)
     except Exception:
-        return None
-    return time.monotonic() - t
+        pass
+    return got / max(time.monotonic() - t, 0.001)
 
 
 def pick_source() -> str:
-    """auto: GitHub when it answers quickly, else the Hugging Face mirror, else Hugging Face itself."""
-    gh = reachable("https://github.com/k2-fsa/sherpa-onnx/releases")
-    if gh is not None and gh < 3:
-        return "github"
-    for name in ("hf-mirror", "hf"):
-        if reachable(HOSTS[name] + "/api/models/csukuangfj/vad") is not None:
+    """auto: measured on the biggest file of each, since a host that answers at once may still send at a crawl. GitHub
+    when it is good enough, then the mirror, then Hugging Face itself; else the fastest of them."""
+    archive, repo, _ = MODEL_SOURCES[TTS]
+    speeds = {}
+    for name, url in (("github", f"{GITHUB}/{archive}"), *((n, f"{HOSTS[n]}/{repo}/resolve/main/model.onnx") for n in ("hf-mirror", "hf"))):
+        speeds[name] = speed(url)
+        if speeds[name] >= GOOD_SPEED:
             return name
-    return "github"
+    return max(speeds, key=speeds.get)
 
 
-def fetch(url: str, dest: Path, size: int | None = None, show: bool = True) -> None:
-    """Download url to dest (through dest.part), a few tries; checks the size when it is known."""
+def fetch(url: str, dest: Path, size: int | None = None, show: bool = True, sha: str = "", tries: int = TRIES) -> None:
+    """Download url to dest, each try going on where the last one broke off (also one of an earlier run); only tries that
+    brought next to nothing are counted. dest is there only once everything has come: the size, and the sha256 where one
+    is known."""
     dest.parent.mkdir(parents=True, exist_ok=True)
-    part = dest.with_name(dest.name + ".part")
-    last = None
-    for attempt in range(1, TRIES + 1):
+    part = dest.with_name(f"{dest.name}.{zlib.crc32(url.encode()):08x}.part")  # another source's may be another file
+    failed = 0
+    while True:
+        done = before = part.stat().st_size if part.exists() else 0
         try:
-            with urllib.request.urlopen(url, timeout=TIMEOUT) as r, open(part, "wb") as f:
-                total = size or int(r.headers.get("Content-Length") or 0)
-                done = 0
-                while True:
-                    chunk = r.read(1 << 20)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-                    done += len(chunk)
-                    if show and total:
-                        sys.stdout.write(f"\r  {done * 100 // total:3d}%  {done >> 20} / {total >> 20} MB")
-                        sys.stdout.flush()
+            req = urllib.request.Request(url, headers={"Range": f"bytes={done}-"} if done else {})
+            with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+                if r.status != 206:
+                    done = 0
+                length = int(r.headers.get("Content-Length") or 0)
+                total = size or (done + length if length else 0)
+                with open(part, "ab" if done else "wb") as f:
+                    while chunk := r.read(1 << 20):
+                        f.write(chunk)
+                        done += len(chunk)
+                        if show and total:
+                            sys.stdout.write(f"\r  {done * 100 // total:3d}%  {done >> 20} / {total >> 20} MB")
+                            sys.stdout.flush()
             if show and total:
                 print()
-            if size is not None and part.stat().st_size != size:
-                raise OSError(f"大小不对：应为 {size} 字节，收到 {part.stat().st_size}")
+            if total and done < total:
+                raise OSError(f"断了：应为 {total} 字节，收到 {done}")
+            if total and done != total or sha and sha256(part) != sha:
+                part.unlink()
+                raise OSError("收到的不是这个文件")
             part.replace(dest)
+            for left in dest.parent.iterdir():  # begun from another source
+                if left.name.startswith(dest.name + ".") and left.name.endswith(".part") and left.is_file():
+                    left.unlink()
             return
         except Exception as e:
-            last = e
+            if isinstance(e, urllib.error.HTTPError) and e.code == 416:  # what is there does not fit the file any more
+                part.unlink(missing_ok=True)
+            brought = (part.stat().st_size if part.exists() else 0) - before
+            failed = 0 if brought >= 1 << 20 else failed + 1
             if show:
-                print(f"\n  第 {attempt} 次没下完（{e}）" + ("，再试一次…" if attempt < TRIES else ""))
-            time.sleep(2 * attempt)
-    part.unlink(missing_ok=True)
-    raise OSError(f"下载 {url} 失败：{last}")
+                print(f"\n  没下完（{e}）" + ("，接着下…" if failed < tries else ""))
+            if failed >= tries:
+                raise OSError(f"下载 {url} 失败：{e}") from e
+            time.sleep(2 * failed or 1)
+
+
+def sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        while chunk := f.read(1 << 20):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def fetch_github(rel: str, dest: Path, sha: str, relays_first: bool) -> None:
+    """A file that only GitHub has: from there, or through a relay. The sha256 says that it is the same one."""
+    url = f"{GITHUB}/{rel}"
+    urls = [r + url for r in RELAYS]
+    last = None
+    for u in [*urls, url] if relays_first else [url, *urls]:
+        try:
+            return fetch(u, dest, sha=sha, tries=1)
+        except OSError as e:
+            last = e
+    raise OSError(last)
 
 
 def hf_files(host: str, repo: str) -> list[tuple[str, int]]:
@@ -138,13 +183,12 @@ def hf_files(host: str, repo: str) -> list[tuple[str, int]]:
 NAMES = {ASR: "语音识别", VAD: "断句", TTS: "朗读"}
 
 
-def from_github(target: str, dest_root: Path) -> None:
+def from_github(target: str, dest_root: Path, relays_first: bool = False) -> None:
     rel = MODEL_SOURCES[target][0]
-    url = f"{GITHUB}/{rel}"
     print(f"  {NAMES.get(target, target)}")
     tmp = dest_root / Path(rel).name
     if tmp.suffix == ".bz2":
-        fetch(url, tmp)
+        fetch(f"{GITHUB}/{rel}", tmp)
         part = dest_root / (target + ".extract")  # a stopped extraction must not look like a finished model
         shutil.rmtree(part, ignore_errors=True)
         part.mkdir(parents=True)
@@ -154,7 +198,7 @@ def from_github(target: str, dest_root: Path) -> None:
         shutil.rmtree(part, ignore_errors=True)
         tmp.unlink()
     else:
-        fetch(url, dest_root / target)
+        fetch_github(rel, dest_root / target, SHA256[target], relays_first)
 
 
 def safe_extract(tar: tarfile.TarFile, dest: Path) -> None:
@@ -193,12 +237,12 @@ def from_hf(target: str, dest_root: Path, host: str) -> None:
     tmpdir.replace(dest_root / target)
 
 
-def kws_from_github(dest_root: Path) -> None:
+def kws_from_github(dest_root: Path, relays_first: bool = False) -> None:
     """The wake-word model: only the five files wake.py loads are kept (the archive also has float32 copies, a
     lower-latency variant and test recordings)."""
     print("  唤醒词")
     tmp = dest_root / Path(KWS_ARCHIVE).name
-    fetch(f"{GITHUB}/{KWS_ARCHIVE}", tmp)
+    fetch_github(KWS_ARCHIVE, tmp, SHA256[KWS], relays_first)
     part = dest_root / (KWS + ".extract")
     shutil.rmtree(part, ignore_errors=True)
     part.mkdir(parents=True)
@@ -224,6 +268,9 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     dest_root = Path(a.dest)
     dest_root.mkdir(parents=True, exist_ok=True)
+    vad = dest_root / VAD
+    if vad.is_file() and vad.stat().st_size < 600_000:  # an earlier version kept one that was cut short
+        vad.unlink()
     todo = [t for t in MODEL_SOURCES if not (dest_root / t).exists() and (a.only is None or t in a.only)]
     wake = not (dest_root / KWS).exists() and (a.only is None or KWS in a.only)
     if not todo and not wake:
@@ -231,18 +278,22 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if not a.yes:  # run by hand: the licenses once (install.bat passes --yes; they are in NOTICE.md)
         show_licenses(ask=True)
-    source = pick_source() if a.source == "auto" else a.source
+    source = a.source
+    if source == "auto":
+        print("  正在比较下载源…")
+        source = pick_source()
+    print("  从 " + {"github": "github.com"}.get(source, HOSTS.get(source, "").removeprefix("https://")) + " 下载")
     for target in todo:
         try:
             if source == "github":
                 try:
                     from_github(target, dest_root)
-                except OSError:
+                except FAILED:
                     print("  GitHub 连不上，改用国内镜像")
                     from_hf(target, dest_root, HOSTS["hf-mirror"])
             elif target == VAD:  # the exact version lives only on GitHub; try it first, it is small
                 try:
-                    from_github(target, dest_root)
+                    from_github(target, dest_root, relays_first=True)
                 except OSError:
                     from_hf(target, dest_root, HOSTS[source])
             else:
@@ -252,9 +303,9 @@ def main(argv: list[str] | None = None) -> int:
             return 1
     if wake:
         try:
-            kws_from_github(dest_root)
-        except (OSError, tarfile.TarError) as e:  # optional: everything else works without it
-            print(f"  唤醒词模型没下载（只有 GitHub 上有）：{e}\n  能连上 GitHub 时再运行一次就行。")
+            kws_from_github(dest_root, relays_first=source != "github")
+        except FAILED as e:  # optional: everything else works without it
+            print(f"  唤醒词模型没下载（只有 GitHub 上有）：{e}\n  其他功能不受影响；网络好一点时再运行一次就行。")
     print("  完成")
     return 0
 

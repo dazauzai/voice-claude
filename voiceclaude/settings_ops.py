@@ -32,7 +32,7 @@ class SettingsOps:
         try:
             if mode == "from_zip":
                 staged = update.from_zip(Path(path))
-                return {"ok": True, "message": f"压缩包里的 {update.staged_version(staged)} 准备好了；说「应用更新」或点设置里的更新"}
+                return {"ok": True, "message": f"压缩包里的 {update.staged_version(staged)} 准备好了；说「应用更新」就换上"}
             if mode in ("download", "now"):
                 info = getattr(self, "_update_info", None) or self._check_update()
                 if info.get("error"):
@@ -47,9 +47,8 @@ class SettingsOps:
                 if staged is None:
                     return {"ok": False, "message": "还没下载：先 check_update，再 update download"}
             r = update.apply(staged)
-            msg = f"更新到 {r['version']} 了，重启 voice-claude 生效（设置 → 退出，再双击打开）"
-            if r["requirements_changed"]:
-                msg += "；依赖有变化，重启前先双击 install.bat"
+            msg = f"更新到 {r['version']} 了，" + (f"依赖也有变化：退出 voice-claude，{paths.repair_hint()}" if r["requirements_changed"]
+                                                else "重启 voice-claude 生效（设置 → 退出，再双击打开）")
             self._note(f"（{msg}）")
             return {"ok": True, "message": msg}
         except Exception as e:

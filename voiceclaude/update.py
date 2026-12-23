@@ -14,6 +14,7 @@ import re
 import shutil
 import urllib.error
 import urllib.request
+import uuid
 import zipfile
 from pathlib import Path
 
@@ -131,26 +132,38 @@ def check(repo: str = REPO, timeout: float = TIMEOUT, proxies=UPDATE_PROXIES, mi
     return out
 
 
-def _stage(data: bytes, version: str) -> Path:
-    """Unpack a program zip (GitHub's, with one top folder) into update/staged/<version>; the folder with
-    voiceclaude/__init__.py is the program's root."""
-    dest = update_dir() / "staged" / version
-    if dest.exists():
-        shutil.rmtree(dest)
+def _root_in(folder: Path) -> Path | None:
+    """The folder holding voiceclaude/ (GitHub's zips have one top folder around it)."""
+    return min((p.parent.parent for p in folder.rglob("voiceclaude/__init__.py")), key=lambda p: len(p.parts), default=None)
+
+
+def _stage(data: bytes, latest: str = "") -> Path:
+    """Unpack a program zip into a folder of its own under update/staged; the program's root in it. What was staged
+    before is dropped: apply takes the one asked for last, also when that is an older version. latest: it must be this
+    version."""
+    base = update_dir() / "staged"
+    dest = base / uuid.uuid4().hex[:8]
     dest.mkdir(parents=True)
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        for m in z.infolist():
-            name = m.filename.replace("\\", "/")
-            if name.startswith("/") or ".." in name.split("/"):
-                raise ValueError(f"压缩包里有不正常的路径：{name}")
-        z.extractall(dest)
-    roots = [p.parent for p in dest.rglob("voiceclaude/__init__.py") if p.parent.parent != dest or True]
-    roots = [r.parent for r in roots]  # the folder holding voiceclaude/
-    roots = sorted(set(roots), key=lambda p: len(p.parts))
-    if not roots:
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as z:
+            for m in z.infolist():
+                name = m.filename.replace("\\", "/")
+                if name.startswith("/") or ".." in name.split("/"):
+                    raise ValueError(f"压缩包里有不正常的路径：{name}")
+            z.extractall(dest)
+        root = _root_in(dest)
+        if root is None:
+            raise ValueError("压缩包里没有 voiceclaude/__init__.py：不是 voice-claude 的程序包")
+        got = staged_version(root)
+        if latest and parse_version(got) != parse_version(latest):
+            raise ValueError(f"包里是 {got or '没有版本号'}，不是 {latest}")
+    except BaseException:
         shutil.rmtree(dest, ignore_errors=True)
-        raise ValueError("压缩包里没有 voiceclaude/__init__.py：不是 voice-claude 的程序包")
-    return roots[0]
+        raise
+    for old in base.iterdir():
+        if old != dest:
+            shutil.rmtree(old, ignore_errors=True)
+    return root
 
 
 def staged_version(root: Path) -> str:
@@ -179,36 +192,28 @@ def download(info: dict, timeout: float = 120.0) -> Path:
             errors.append(f"{name}：包的校验和对不上")
             continue
         try:
-            root = _stage(data, latest or "unknown")
+            root = _stage(data, latest)
         except (ValueError, zipfile.BadZipFile) as e:
             errors.append(f"{name}：{e}")
             continue
-        got = staged_version(root)
-        if latest and parse_version(got) != parse_version(latest):
-            shutil.rmtree(root.parent if root.parent != update_dir() / "staged" else root, ignore_errors=True)
-            errors.append(f"{name}：包里是 {got or '没有版本号'}，不是 {latest}")
-            continue
         info["via"] = name
-        log.info("update %s staged at %s (%d bytes, via %s)", got, root, len(data), name)
+        log.info("update %s staged at %s (%d bytes, via %s)", staged_version(root), root, len(data), name)
         return root
     raise RuntimeError("下载失败：" + "；".join(errors))
 
 
 def from_zip(path: Path) -> Path:
-    """A program zip brought by hand (China: GitHub out of reach): staged the same way."""
-    data = Path(path).read_bytes()
-    root = _stage(data, "zip")
-    return root
+    """A program zip brought by hand (GitHub out of reach, or an older version): staged the same way."""
+    return _stage(Path(path).read_bytes())
 
 
 def latest_staged() -> Path | None:
+    """The program staged last."""
     base = update_dir() / "staged"
-    if not base.is_dir():
-        return None
-    roots = [r.parent.parent for r in base.rglob("voiceclaude/__init__.py")]
-    if not roots:
-        return None
-    return max(roots, key=lambda r: (parse_version(staged_version(r)), r.stat().st_mtime))
+    for d in sorted(base.iterdir(), key=lambda d: d.stat().st_mtime, reverse=True) if base.is_dir() else []:
+        if root := _root_in(d):
+            return root
+    return None
 
 
 def apply(staged: Path, root: Path = ROOT) -> dict:

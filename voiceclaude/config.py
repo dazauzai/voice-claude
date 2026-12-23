@@ -75,7 +75,7 @@ END_BY = ("pause", "phrase")  # [audio] end_by
 TTS_ENGINES = ("kokoro", "minimax", "openai", "fish")  # [tts] engine
 THEMES = ("auto", "light", "dark")  # [ui] theme
 STANDBY_ON_QUIT = ("ask", "keep", "stop")  # [ui] standby_on_quit
-UPDATE_PROXIES = ("https://ghfast.top/", "https://gh-proxy.com/")  # [update] proxy: GitHub through a relay, for China
+UPDATE_PROXIES = ("https://gh-proxy.com/", "https://ghproxy.net/")  # [update] proxy: GitHub through a relay, for China
 
 
 @dataclass

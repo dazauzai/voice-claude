@@ -103,7 +103,7 @@ class SaveTests(unittest.TestCase):
 
     def test_update_section(self):
         cfg = config.load(self.path)  # SAMPLE has no [update]: the two relays, no mirror
-        self.assertEqual((cfg.update_proxy, cfg.update_mirror), (["https://ghfast.top/", "https://gh-proxy.com/"], ""))
+        self.assertEqual((cfg.update_proxy, cfg.update_mirror), (["https://gh-proxy.com/", "https://ghproxy.net/"], ""))
         self.path.write_text(SAMPLE + '\n[update]\nproxy = "https://my.relay/"\nmirror = "/someone/voice-claude/"\n', "utf-8")
         cfg = config.load(self.path)
         self.assertEqual((cfg.update_proxy, cfg.update_mirror), (["https://my.relay/"], "someone/voice-claude"))

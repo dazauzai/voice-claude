@@ -293,7 +293,9 @@ class TalkTests(Case):
             done = self.turn("你好", en.NativeApiError(status, "nope"))
             self.assertEqual((done["status"], done["api_status"]), ("error", status))
             self.assertIn(word, self.of("api_error")[-1]["text"])
-        self.assertEqual(len(self.payloads), 2)  # not tried again
+        self.turn("你好", en.NativeApiError(429, *en._error_text('{"error": {"message": "please top up", "type": "exceeded_current_quota_error"}}')))
+        self.assertIn("余额不足", self.of("api_error")[-1]["text"])
+        self.assertEqual(len(self.payloads), 3)  # not tried again
 
     def test_nothing_is_repeated_once_words_were_said(self):
         def half(on_delta, stop):
