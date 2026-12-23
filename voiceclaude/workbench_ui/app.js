@@ -370,7 +370,7 @@ class Turn {
     }
     if (at < text.length) t.write(at, text.slice(at).join(''));
     changes(() => true);  // kept before calls were noted with them
-    if (!t.running) t.end(rec.status, rec.message);
+    if (!t.running) t.finished(rec.status, rec.why, rec.message);
     t.flush();
     return t;
   }
@@ -433,6 +433,11 @@ class Turn {
     const s = [...this.steps.values()].find(same) || this.step({ id: 'd-' + (d.id || this.steps.size), name: 'edit_file', ok: true });
     s.update({ diff: d.diff || '', diff_id: d.id, path: d.path, action: d.action });
     this.drawTail();
+  }
+  /** why: the reason it failed. A vendor's refusal is the answer itself; any other stands in a box. */
+  finished(status, why, message) {
+    if (status === 'error' && why && this.text.join('').trimEnd().endsWith(why)) this.end('ok');
+    else this.end(status, status === 'error' && why ? `${this.text.length ? '没有答完' : '出错了'}：${why}` : message);
   }
   end(status, message) {
     this.running = false;
@@ -616,8 +621,7 @@ const ON = {
   done(d) {
     const t = turnFor(d);
     if (!t) return;
-    t.end(d.status, d.status !== 'error' ? '' : d.why ? `${t.text.length ? '没有答完' : '出错了'}：${d.why}` : t.text.length ? '' : d.last);
-    if (d.why && t.text.join('').trimEnd().endsWith(d.why)) { t.status = 'ok'; t.drawTail(); } // the answer is the vendor's refusal, in words
+    t.finished(d.status, d.why, d.status === 'error' && !t.text.length ? d.last : '');
   },
   usage(d) { const t = S.turns.find((x) => x.id === d.turn); if (t) t.used.textContent = String(d.text || '').replace(/^· 本轮用量：/, ''); },
   note(d) { aside(el('div.note', {}, d.text), d.text); },

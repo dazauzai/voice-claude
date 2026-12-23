@@ -262,6 +262,8 @@ class LineTests(unittest.TestCase):
         self.line.on_session("text", "先看一下。")
         self.line.on_session("done", {"status": "error", "message": why})
         said = "stream closed: is the proxy running? (10054; retried 5 times) see the log"
+        kept = self.line.store.turns[-1]
+        self.assertEqual((kept["assistant"], kept["status"], kept["why"]), ("先看一下。", "error", said))
         self.assertEqual(self.events[-1][1:], ("done", {"status": "error", "last": said, "kind": "error", "why": said}))
         self.assertEqual(self.line.mailbox[-1]["text"], "出错了：" + said)
         self.line.say("hi")

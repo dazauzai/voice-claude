@@ -254,12 +254,12 @@ class Line:
         return self.state not in (DEAD, CLOSED) and (self.state == WORKING or bool(self._waiting)
                                                      or bool(getattr(self.session, "turn_active", False)))
 
-    def _end_store_turn(self, reply: str, status: str) -> None:
+    def _end_store_turn(self, reply: str, status: str, why: str = "") -> None:
         """The current turn's end in the line's own record (the native engine writes its own)."""
         turn, self._active_store_turn = self._active_store_turn, ""
         if turn and self.engine != "native":
             try:
-                self.store.finish_turn(turn, reply, status=status)
+                self.store.finish_turn(turn, reply, status=status, why=why)
             except Exception:
                 log.warning("[%s] the turn's end was not stored", self.id, exc_info=True)
 
@@ -404,7 +404,7 @@ class Line:
             why = (self.api_error or why_failed(message, self.reply)) if status == "error" else ""
             last = why or last_sentence(message or self.reply)
             what = classify_done(status, message or self.reply)
-            self._end_store_turn(self.reply or message, status)
+            self._end_store_turn(self.reply or ("" if why else message), status, why)
             if self.state != DEAD:  # a turn ending after its process went away: the line stays dead (and reconnects)
                 self.state = WAITING if what == "needs_you" else IDLE
             self.busy_since = None

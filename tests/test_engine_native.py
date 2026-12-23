@@ -263,6 +263,13 @@ class TalkTests(Case):
         with mock.patch.object(self.store, "finish_turn", side_effect=RuntimeError("no room")):
             self.assertEqual(self.turn("你好", says("你好。"))["status"], "ok")
 
+    def test_the_reason_of_a_failed_turn_stays_with_the_conversation(self):
+        broke, refused = OSError("disk full"), "DeepSeek 余额不足，充值后再说。"
+        for step, said, why in ((lambda say, stop: (say("先看一下。"), broke)[1], "先看一下。", "disk full"), (broke, "", "disk full"),
+                                (en.NativeApiError(402, "Insufficient Balance"), refused, refused)):
+            done, t = self.turn("看", step), self.store.turns[-1]
+            self.assertEqual((done["message"], t["assistant"], t["status"], t["why"]), (why, said, "error", why))
+
     def test_a_quiet_turn_is_not_the_users(self):
         self.turn("你好", says("好"))
         self.turn("记一条", tools(call("list_dir")), says("记了"), quiet=True)

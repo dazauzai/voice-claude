@@ -7,6 +7,7 @@ import itertools
 import logging
 import re
 import tempfile
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -93,7 +94,7 @@ class Spotter:
         d = root or KWS_DIR
         self.keyword = keyword
         lines = keyword_lines(keyword, threshold, d)
-        kw = Path(tempfile.gettempdir()) / f"voice-claude-wake-{abs(hash((keyword, threshold))) % 10**8}.txt"
+        kw = Path(tempfile.gettempdir()) / f"voice-claude-wake-{zlib.crc32(f'{keyword} {threshold}'.encode()):08x}.txt"  # the same one every time
         kw.write_text("\n".join(lines) + "\n", encoding="utf-8")
         self.ks = sherpa_onnx.KeywordSpotter(
             tokens=str(d / _FILES["tokens"]), encoder=str(d / _FILES["encoder"]), decoder=str(d / _FILES["decoder"]),

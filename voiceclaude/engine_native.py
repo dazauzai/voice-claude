@@ -490,7 +490,7 @@ class NativeSession:
         self._emit(turn, "text", text)
 
     def _run_turn(self, turn: _Turn, user_text: str, note: str = "") -> None:
-        status, message, api_status = "ok", "", 0
+        status, message, refusal, api_status = "ok", "", "", 0
         tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
         messages = self.messages  # this turn's own list: a restart gives the session a new one
         try:
@@ -503,7 +503,7 @@ class NativeSession:
                 status = "interrupted"
         except NativeApiError as e:
             status, api_status = "error", e.status
-            message = self._api_words(e)
+            message = refusal = self._api_words(e)
             log.warning("[%s] %s refused: %s %s", self.line_id, self.provider, e.status, e.raw[:300])
             self._emit(turn, "api_error", {"status": e.status, "kind": "api_error", "text": message, "final": True})
         except Exception as e:
@@ -517,7 +517,7 @@ class NativeSession:
             if not turn.dead:
                 try:
                     if not turn.quiet:
-                        self.store.finish_turn(turn.id, turn.text or message, status=status)
+                        self.store.finish_turn(turn.id, turn.text or refusal, status=status, why=message)
                 except Exception:  # whatever went wrong there, the window is waiting for the end of the turn
                     log.exception("[%s] could not note the end of the turn", self.line_id)
                 self.turn_done.set()

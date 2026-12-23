@@ -300,11 +300,14 @@ class SessionStore:
             self.save(soon=True)
             return rec
 
-    def finish_turn(self, turn_id: str, assistant_text: str, status: str = "ok") -> None:
+    def finish_turn(self, turn_id: str, assistant_text: str, status: str = "ok", why: str = "") -> None:
+        """why: the reason it failed, for whoever opens the conversation again."""
         with self.lock:
             turn = self.get_turn(turn_id)
             if turn is not None:
                 turn["assistant"], turn["status"] = assistant_text, status
+                if why:
+                    turn["why"] = why[:500]
                 self.save()
 
     def truncate_before(self, turn_id: str) -> list[dict[str, Any]]:
