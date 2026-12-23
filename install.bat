@@ -17,9 +17,9 @@ if not defined PY (
 if not defined PY (
   echo 没有找到 Python 3.11 或更新的版本。
   echo.
-  echo 请先安装 Python，安装时勾选 "Add python.exe to PATH"：
-  echo   https://www.python.org/downloads/windows/
-  echo   国内镜像：https://registry.npmmirror.com/binary.html?path=python/
+  echo 请先安装 Python 3.13，安装时勾选 "Add python.exe to PATH"：
+  echo   https://www.python.org/ftp/python/3.13.17/python-3.13.17-amd64.exe
+  echo   国内镜像：https://registry.npmmirror.com/-/binary/python/3.13.17/python-3.13.17-amd64.exe
   echo.
   echo 装好后关掉这个窗口，再双击 install.bat。
   pause

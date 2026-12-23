@@ -2,15 +2,34 @@
 audio) is told apart from speech still being read; time asleep does not count. A stuck player can be given up for a
 new one. No model is loaded and no sound device is opened."""
 import os
+import tempfile
 import threading
 import time
 import types
 import unittest
+from pathlib import Path
 from unittest import mock
 
 import numpy as np
 
 from voiceclaude import audio, tts
+
+
+class VersionTests(unittest.TestCase):
+    """sherpa-onnx 1.13 works out how an unknown English word sounds; 2 would leave it out (requirements.txt)."""
+
+    def said(self, version):
+        got = []
+        root = Path(tempfile.mkdtemp())
+        (root / "lexicon-us-en.txt").write_text("deep d ˈ i p\nseek s ˈ i k\n", "utf-8")
+        voice = types.SimpleNamespace(generate=lambda text, sid=0, speed=1.0: got.append((text, sid, speed)))
+        with mock.patch.object(tts, "sherpa_onnx", mock.Mock(version=version, OfflineTts=lambda config: voice)), mock.patch.object(tts, "TTS_DIR", root):
+            tts.load_tts().generate("用 DeepSeek 写", sid=3, speed=1.2)
+        return got
+
+    def test_only_the_newer_one_gets_the_words_in_pieces(self):
+        self.assertEqual(self.said("1.13.8"), [("用 DeepSeek 写", 3, 1.2)])
+        self.assertEqual(self.said("2.0.4"), [("用 Deep Seek 写", 3, 1.2)])
 
 
 class StuckTests(unittest.TestCase):

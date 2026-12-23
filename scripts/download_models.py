@@ -13,7 +13,9 @@ both), the wake word is skipped, and everything else still installs.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import hashlib
+import http.client
 import json
 import shutil
 import sys
@@ -50,7 +52,8 @@ SHA256 = {VAD: "9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6
 TIMEOUT = 60
 TRIES = 3
 GOOD_SPEED = 1.5e6  # bytes a second: seven minutes for all of it
-FAILED = (OSError, EOFError, tarfile.TarError)  # the last two: what came is not the archive (a sign-in page of the network)
+# all but the first: what came is not what was asked for (a sign-in page of the network, say)
+FAILED = (OSError, EOFError, ValueError, tarfile.TarError, http.client.HTTPException)
 
 LICENSES = [
     ("SenseVoice-Small（语音识别，FunAudioLLM / FunASR）", "FunASR Model License v1.1：可用、可改、可分享，要求署名并保留模型名；写明“仅供参考学习”",
@@ -173,8 +176,15 @@ def fetch_github(rel: str, dest: Path, sha: str, relays_first: bool) -> None:
 
 def hf_files(host: str, repo: str) -> list[tuple[str, int]]:
     url = f"{host}/api/models/{repo}/tree/main?recursive=true"
-    with urllib.request.urlopen(url, timeout=TIMEOUT) as r:
-        tree = json.load(r)
+    for left in reversed(range(TRIES)):
+        try:
+            with urllib.request.urlopen(url, timeout=TIMEOUT) as r:
+                tree = json.load(r)
+            break
+        except FAILED:
+            if not left:
+                raise
+            time.sleep(1)
     return [(x["path"], int(x.get("size") or 0)) for x in tree if x.get("type") == "file"]
 
 
@@ -259,6 +269,17 @@ def kws_from_github(dest_root: Path, relays_first: bool = False) -> None:
         tmp.unlink(missing_ok=True)
 
 
+def tidy(dest_root: Path) -> None:
+    """What a download from another source had got to (hundreds of MB), once the model is here."""
+    for target, (rel, _, skip) in MODEL_SOURCES.items():
+        if (dest_root / target).exists() and skip is not None:
+            for left in dest_root.glob(Path(rel).name + "*"):
+                with contextlib.suppress(OSError):  # in use
+                    left.unlink()
+            for left in (target + ".part", target + ".extract"):
+                shutil.rmtree(dest_root / left, ignore_errors=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description="下载语音模型（约 640 MB）")
     ap.add_argument("--source", choices=["auto", "github", "hf", "hf-mirror"], default="auto")
@@ -271,6 +292,7 @@ def main(argv: list[str] | None = None) -> int:
     vad = dest_root / VAD
     if vad.is_file() and vad.stat().st_size < 600_000:  # an earlier version kept one that was cut short
         vad.unlink()
+    tidy(dest_root)
     todo = [t for t in MODEL_SOURCES if not (dest_root / t).exists() and (a.only is None or t in a.only)]
     wake = not (dest_root / KWS).exists() and (a.only is None or KWS in a.only)
     if not todo and not wake:
@@ -294,13 +316,14 @@ def main(argv: list[str] | None = None) -> int:
             elif target == VAD:  # the exact version lives only on GitHub; try it first, it is small
                 try:
                     from_github(target, dest_root, relays_first=True)
-                except OSError:
+                except FAILED:
                     from_hf(target, dest_root, HOSTS[source])
             else:
                 from_hf(target, dest_root, HOSTS[source])
-        except OSError as e:
+        except FAILED as e:
             print(f"没下载成功：{target}\n  原因：{e}\n  网络好一点时再运行一次就行，已下好的不会重下。")
             return 1
+    tidy(dest_root)
     if wake:
         try:
             kws_from_github(dest_root, relays_first=source != "github")

@@ -20,6 +20,7 @@ import sherpa_onnx
 
 from .audio import TTS_RATE, Player, awake_clock
 from .config import TTS_DIR, model_path
+from .text import in_known_words
 
 ONLINE_TIMEOUT = 20.0  # seconds for one sentence; after that Kokoro reads it
 RATE_BACKOFF = (0.5, 1.0, 2.0)  # a rate-limited request is tried again after these waits, then Kokoro reads
@@ -286,10 +287,22 @@ def online_engine(cfg, engine: str | None = None) -> Online | None:
 log = logging.getLogger(__name__)
 
 
-def load_tts(num_threads: int = 4) -> sherpa_onnx.OfflineTts:
+class KnownWords:
+    """sherpa-onnx 2 says the English words of its list and leaves out the others: they are taken apart for it."""
+
+    def __init__(self, voice: sherpa_onnx.OfflineTts):
+        self.voice = voice
+        with open(TTS_DIR / "lexicon-us-en.txt", encoding="utf-8") as f:
+            self.words = {line.split(" ", 1)[0] for line in f}
+
+    def generate(self, text: str, **how):
+        return self.voice.generate(in_known_words(text, self.words), **how)
+
+
+def load_tts(num_threads: int = 4) -> sherpa_onnx.OfflineTts | KnownWords:
     def at(*names: str) -> str:
         return ",".join(model_path(TTS_DIR / n) for n in names)
-    return sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(
+    voice = sherpa_onnx.OfflineTts(sherpa_onnx.OfflineTtsConfig(
         model=sherpa_onnx.OfflineTtsModelConfig(
             kokoro=sherpa_onnx.OfflineTtsKokoroModelConfig(
                 model=at("model.onnx"), voices=at("voices.bin"), tokens=at("tokens.txt"),
@@ -297,6 +310,7 @@ def load_tts(num_threads: int = 4) -> sherpa_onnx.OfflineTts:
             num_threads=num_threads),
         rule_fsts=at("phone-zh.fst", "date-zh.fst", "number-zh.fst"),
         max_num_sentences=1))
+    return voice if sherpa_onnx.version.startswith("1.") else KnownWords(voice)
 
 
 class Speaker:

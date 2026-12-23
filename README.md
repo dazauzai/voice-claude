@@ -24,7 +24,7 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 
 **最省事的装法**：从 [最新 release](https://github.com/dazauzai/voice-claude/releases/latest) 下载 `voice-claude.exe`（GitHub 打不开时用[加速链接](https://gh-proxy.com/https://github.com/dazauzai/voice-claude/releases/latest/download/voice-claude.exe)），放进一个新文件夹双击。它会把程序、Python 运行环境和语音模型（约 870 MB）下载到那个文件夹，校验后拉起程序；以后双击它就是启动，顺手查更新。连不上 GitHub 时自动改走加速代理。第一次双击 Windows 会弹「已保护你的电脑」：点「更多信息」→「仍要运行」（启动器没有签名，靠下载量攒信誉）。
 
-**手动装**：需要 Windows 10 或 11、Python 3.11 以上、约 1.2 GB 磁盘空间。Python 从 [python.org](https://www.python.org/downloads/windows/) 下载（国内可用 [npmmirror 镜像](https://registry.npmmirror.com/binary.html?path=python/)），安装时勾选「Add python.exe to PATH」。
+**手动装**：需要 Windows 10 或 11、约 1.2 GB 磁盘空间和 Python 3.11 以上。还没有 Python 就装 3.13（[官网下载](https://www.python.org/ftp/python/3.13.17/python-3.13.17-amd64.exe)，[国内镜像](https://registry.npmmirror.com/-/binary/python/3.13.17/python-3.13.17-amd64.exe)），安装时勾选「Add python.exe to PATH」。
 
 1. 在[仓库页](https://github.com/dazauzai/voice-claude)点 Code → Download ZIP，解压（GitHub 打不开时用[加速链接](https://gh-proxy.com/https://github.com/dazauzai/voice-claude/archive/refs/heads/main.zip)）；会用 git 的话直接克隆：
 

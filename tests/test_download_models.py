@@ -54,6 +54,24 @@ class DownloadTests(unittest.TestCase):
         self.assertTrue(any("github.com" in u and dm.VAD in u for u in self.fetched))  # the exact VAD comes from GitHub
         self.assertFalse(any("Obama" in u for u in self.fetched))
 
+    def test_what_another_source_had_got_to_goes_once_the_model_is_here(self):
+        """GitHub broke off after hundreds of MB, and the mirror brought the model."""
+        rel = Path(dm.MODEL_SOURCES[dm.TTS][0]).name
+        (self.dest / f"{rel}.0badf00d.part").write_bytes(b"half")
+        (self.dest / f"{rel}").write_bytes(b"a sign-in page")
+        (self.dest / (dm.ASR + ".part")).mkdir()
+        (self.dest / (dm.ASR + ".part") / "tokens.txt").write_bytes(b"x")
+        self.assertEqual(dm.main(["--source", "hf-mirror", "--yes", "--dest", str(self.dest), "--only", dm.TTS, dm.VAD]), 0)
+        self.assertEqual({p.name for p in self.dest.iterdir()}, {dm.TTS, dm.VAD, dm.ASR + ".part"})  # the other is still to be finished
+        (self.dest / dm.VAD).write_bytes(b"x" * 600_000)  # as long as the real one: a short one is fetched again
+        (self.dest / dm.ASR).mkdir()  # it came with the launcher, say
+        held = self.dest / f"{rel}.0badf00d.part"
+        with held.open("wb"):  # another program has it open: the model is there all the same
+            self.assertEqual(dm.main(["--yes", "--dest", str(self.dest), "--only", dm.TTS]), 0)
+            self.assertTrue(held.exists())
+        self.assertEqual(dm.main(["--yes", "--dest", str(self.dest), "--only", dm.TTS]), 0)
+        self.assertEqual({p.name for p in self.dest.iterdir()}, {dm.TTS, dm.VAD, dm.ASR})
+
     def test_vad_falls_back_when_github_is_unreachable(self):
         self.mode = "unreachable"
         rc = dm.main(["--source", "hf-mirror", "--yes", "--dest", str(self.dest), "--only", dm.VAD])
@@ -260,6 +278,34 @@ class BrokenDownloadTests(unittest.TestCase):
         self.assertEqual(dm.speed(url.replace("/a", "/none")), 0)
 
 
+class ListingTests(unittest.TestCase):
+    """The list of a repository's files is asked for more than once."""
+
+    def ask(self, *answers):
+        answers = list(answers)
+
+        def urlopen(url, timeout=0):
+            a = answers.pop(0)
+            if isinstance(a, Exception):
+                raise a
+            return io.BytesIO(a)
+        with mock.patch.object(dm.urllib.request, "urlopen", urlopen), mock.patch.object(dm.time, "sleep", lambda s: None):
+            return dm.hf_files("https://hf-mirror.com", "a/b"), len(answers)
+
+    def test_again_after_a_failure(self):
+        page = json.dumps([{"path": "x.onnx", "size": 5, "type": "file"}, {"path": "d", "type": "directory"}]).encode()
+        self.assertEqual(self.ask(OSError("reset"), b"<html>sign in</html>", page), ([("x.onnx", 5)], 0))
+        with self.assertRaises(ValueError):
+            self.ask(b"<html>", b"<html>", b"<html>", page)
+
+    def test_a_page_instead_of_the_list_is_told_without_a_traceback(self):
+        out = io.StringIO()
+        with mock.patch.object(dm, "hf_files", mock.Mock(side_effect=ValueError("not JSON"))), mock.patch.object(dm, "pick_source", lambda: "hf-mirror"), \
+                redirect_stdout(out):
+            self.assertEqual(dm.main(["--yes", "--dest", tempfile.mkdtemp(), "--only", dm.ASR]), 1)
+        self.assertIn("没下载成功", out.getvalue())
+
+
 class InstallerTests(unittest.TestCase):
     @staticmethod
     def installer():
@@ -316,6 +362,21 @@ class InstallerTests(unittest.TestCase):
         self.assertEqual(step(0), [])
         self.assertEqual(step(1), [["-m", "venv", "--clear"]])
         self.assertEqual(step(OSError("not a valid Win32 application")), [["-m", "venv", "--clear"]])
+
+    def test_an_older_python_when_this_one_is_too_new(self):
+        inst = self.installer()
+
+        def used(this, *others):
+            with mock.patch.object(inst.sys, "version_info", (*this, 1)), mock.patch.object(inst.sys, "executable", "this"), \
+                    mock.patch.object(inst, "other_pythons", lambda: {v: f"{v[0]}.{v[1]}" for v in (this, *others)}):
+                return inst.python_to_use()
+        self.assertEqual(used((3, 13), (3, 14)), "this")
+        self.assertEqual(used((3, 15), (3, 9), (3, 12), (3, 13)), "3.13")
+        self.assertEqual(used((3, 15), (3, 10)), "this")  # the only one that will do
+
+    def test_the_pythons_of_this_computer(self):
+        for version, exe in self.installer().other_pythons().items():
+            self.assertTrue(version > (3, 0) and Path(exe).is_file(), (version, exe))
 
     def test_index_choice(self):
         inst = self.installer()

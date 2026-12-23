@@ -10,7 +10,6 @@ from __future__ import annotations
 import base64
 import codecs
 import io
-import locale
 import os
 import re
 import subprocess
@@ -296,20 +295,10 @@ def kill_tree(pid: int) -> None:
             pass
 
 
-def _oem() -> str:
-    """What console programs print in when they do not print UTF-8 (cp936 on a Chinese Windows)."""
-    if os.name == "nt":
-        try:
-            import ctypes
-            return f"cp{ctypes.windll.kernel32.GetOEMCP()}"
-        except Exception:  # pragma: no cover
-            pass
-    return locale.getpreferredencoding(False) or "utf-8"
-
-
 def decode_output(raw: bytes) -> str:
-    """Program output line by line: UTF-8 where it is, else the console's own encoding (one command can mix both)."""
-    oem, out = _oem(), []
+    """Program output line by line: UTF-8 where it is, else the console's own encoding (GBK on a Chinese Windows; one
+    command can mix both)."""
+    oem, out = "oem" if os.name == "nt" else "utf-8", []
     for line in raw.split(b"\n"):
         try:
             out.append(line.decode("utf-8"))

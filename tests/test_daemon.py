@@ -50,8 +50,7 @@ class JobEscapeTests(unittest.TestCase):
                 mock.patch.object(paths, "TASK_XML_FILE", tmp / "daemon-task.xml"), mock.patch.object(paths, "HOME_DIR", tmp):
             self.assertTrue(daemon.spawn_via_schtasks(["--no-relaunch"], run=fake_run))
         self.assertEqual([c[:2] for c in calls], [["schtasks", "/create"], ["schtasks", "/run"]])
-        import locale
-        self.assertEqual((kwargs[0]["encoding"], kwargs[0]["errors"]), (locale.getpreferredencoding(False), "replace"))  # GBK on a Chinese Windows
+        self.assertEqual((kwargs[0]["encoding"], kwargs[0]["errors"]), ("oem", "replace"))  # GBK on a Chinese Windows
         create = calls[0]
         self.assertEqual(create[create.index("/xml") + 1], str(tmp / "daemon-task.xml"))
         self.assertIn("/f", create)

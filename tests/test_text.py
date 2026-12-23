@@ -1,9 +1,10 @@
+import re
 import unittest
 
 from voiceclaude import text
 
-from voiceclaude.text import (CODE_NOTE, SentenceSplitter, clean_for_speech, fixed_phrase, is_exit_phrase, typed_answer,
-                              is_filler, split_complete, yes_or_no)
+from voiceclaude.text import (CODE_NOTE, SentenceSplitter, clean_for_speech, fixed_phrase, in_known_words, is_exit_phrase,
+                              typed_answer, is_filler, split_complete, yes_or_no)
 
 
 class CleanTests(unittest.TestCase):
@@ -18,6 +19,45 @@ class CleanTests(unittest.TestCase):
     def test_punctuation_only_dropped(self):
         self.assertEqual(clean_for_speech("---"), "")
         self.assertEqual(clean_for_speech("。"), "")
+
+
+class KnownWordsTests(unittest.TestCase):
+    """For a voice that leaves out the English words it does not know."""
+    KNOWN = {*"abcdefghijklmnopqrstuvwxyz", "deep", "seek", "git", "hub", "key", "open", "read", "me", "file", "local", "host", "con", "fig",
+             "don't", "me", "it", "id", "voice", "wi-fi"}
+
+    def said(self, s):
+        return in_known_words(s, self.KNOWN)
+
+    def test_taken_apart_into_known_words_or_letters(self):
+        for word, said in (("DeepSeek", "Deep Seek"), ("deepseek", "deep seek"), ("GitHub", "Git Hub"), ("OpenAI", "Open A I"), ("README", "read me"),
+                           ("API", "A P I"), ("PDFs", "P D F s"), ("url", "u r l"), ("localhost", "local host"), ("Kimi", "key me"), ("qix", "q i x"),
+                           ("zzread", "z z read"), ("Wi-Fi", "Wi-Fi"), ("WiFi", "W i F i"), ("wifi", "wi-fi"), ("voice-key", "voice key")):
+            self.assertEqual(self.said(word), said)
+
+    def test_the_rest_of_the_sentence_stays(self):
+        self.assertEqual(self.said("把 DeepSeek 的 API key 填进去，约 50%，2026/12/24 前。"), "把 Deep Seek 的 A P I key 填进去，约 50%，2026/12/24 前。")
+        self.assertEqual(self.said("用GitHub打开"), "用 Git Hub 打开")
+        self.assertEqual(self.said("don’t read it"), "don't read it")
+        self.assertEqual(self.said("没有英文。"), "没有英文。")
+
+    def test_signs_that_would_make_a_known_word_another_one(self):
+        for s in ("(key)", "'key'", "“key”", "`key`", "key/", "_key_", "-key"):
+            self.assertEqual(self.said(s), "key", s)
+        self.assertEqual((self.said("GPT-5"), self.said("零下 -5 度")), ("G P T 5", "零下 -5 度"))
+        self.assertEqual((self.said("read_file"), self.said("打开 key.file。"), self.said("Read it. Read me.")),
+                         ("read file", "打开 key file。", "Read it. Read me."))
+
+    def test_with_the_real_list(self):
+        from voiceclaude.config import TTS_DIR
+        lexicon = TTS_DIR / "lexicon-us-en.txt"
+        if not lexicon.is_file():
+            self.skipTest("the speech models are not here")
+        known = {line.split(" ", 1)[0] for line in lexicon.read_text("utf-8").splitlines()}
+        said = in_known_words("DeepSeek、Kimi、GitHub 的 API key，pywebview 和 numpy，config.toml，JSON，wifi", known)
+        self.assertEqual([w for w in re.findall(r"[A-Za-z'-]+", said) if w.lower() not in known], [])
+        self.assertTrue(set("abcdefghijklmnopqrstuvwxyz") <= known)
+        self.assertTrue(said.startswith("Deep Seek 、 key me 、 Git Hub 的 A P I key"), said)
 
 
 class SplitTests(unittest.TestCase):

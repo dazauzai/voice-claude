@@ -24,6 +24,7 @@ VENV_PY = VENV / "Scripts" / "python.exe"
 PYPI = "https://pypi.org/simple/"
 MIRROR = "https://pypi.tuna.tsinghua.edu.cn/simple/"
 GPT_PACKAGE = "litellm[proxy]>=1.106.2"
+NEWEST = (3, 14)  # a newer Python only has sherpa-onnx 2, which knows fewer English words (requirements.txt)
 MIRROR_HINT = "想一律用国内镜像：在这个文件夹的地址栏输入 cmd 回车，再运行 install.bat --mirror。"
 
 
@@ -98,6 +99,36 @@ def venv_whole() -> bool:
         return False
 
 
+def other_pythons() -> dict[tuple[int, int], str]:
+    """The 64-bit Pythons on this computer, as they are registered: {(3, 13): its python.exe}."""
+    import winreg
+    out: dict[tuple[int, int], str] = {}
+    for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(root, r"Software\Python\PythonCore") as core:
+                names = [winreg.EnumKey(core, i) for i in range(winreg.QueryInfoKey(core)[0])]
+        except OSError:
+            continue
+        for name in names:
+            try:
+                with winreg.OpenKey(root, rf"Software\Python\PythonCore\{name}") as k, winreg.OpenKey(k, "InstallPath") as path:
+                    version, bits = (winreg.QueryValueEx(k, v)[0] for v in ("SysVersion", "SysArchitecture"))
+                    exe = winreg.QueryValueEx(path, "ExecutablePath")[0]
+                if bits == "64bit" and Path(exe).is_file():
+                    out.setdefault(tuple(int(n) for n in version.split(".")[:2]), exe)
+            except (OSError, ValueError):
+                continue
+    return out
+
+
+def python_to_use() -> str:
+    """The one that runs this, unless it is newer than NEWEST and there is an older one that will do."""
+    if sys.version_info[:2] <= NEWEST:
+        return sys.executable
+    fit = {v: exe for v, exe in other_pythons().items() if (3, 11) <= v <= NEWEST}
+    return fit[max(fit)] if fit else sys.executable
+
+
 def step_venv() -> None:
     if VENV_PY.exists():
         if venv_whole():
@@ -106,7 +137,7 @@ def step_venv() -> None:
         say("  上次没有建完，重新创建…")
     if sys.version_info < (3, 11):
         raise StepFailed(f"Python 版本是 {sys.version.split()[0]}，需要 3.11 以上", "装新版 Python 后再运行 install.bat。")
-    run([sys.executable, "-m", "venv", "--clear", str(VENV)], "无法创建运行环境", "确认 Python 安装完整（安装时勾选了 pip），再运行一次。")
+    run([python_to_use(), "-m", "venv", "--clear", str(VENV)], "无法创建运行环境", "确认 Python 安装完整（安装时勾选了 pip），再运行一次。")
 
 
 def step_packages(index: str) -> None:

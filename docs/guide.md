@@ -265,7 +265,7 @@ uv tool install ok-use
 
 **用启动器（推荐）**：从 [最新 release](https://github.com/dazauzai/voice-claude/releases/latest) 下载 `voice-claude.exe`（GitHub 打不开时用[加速链接](https://gh-proxy.com/https://github.com/dazauzai/voice-claude/releases/latest/download/voice-claude.exe)），放进一个新建的空文件夹双击。它把程序、Python 运行环境和语音模型（合计约 870 MB）下载到那个文件夹，逐项校验，然后拉起程序；以后双击它就是启动，顺手查更新。连不上 GitHub 时自动改走加速代理。中途断了再双击一次，下载好的部分不重下。第一次运行 Windows 会弹「已保护你的电脑」，点「更多信息」→「仍要运行」（启动器没有代码签名）。这样装的不需要 Python，`install.bat` 不适用；要修复就再双击 `voice-claude.exe`。
 
-**手动装**：在[仓库页](https://github.com/dazauzai/voice-claude)点 Code → Download ZIP，解压（GitHub 打不开时用[加速链接](https://gh-proxy.com/https://github.com/dazauzai/voice-claude/archive/refs/heads/main.zip)），或者 `git clone https://github.com/dazauzai/voice-claude`。需要 Windows 10/11、Python 3.11 以上，和约 1.2 GB 磁盘空间。安装 Python 时勾选 "Add python.exe to PATH"（[官网](https://www.python.org/downloads/windows/)，国内可用[镜像](https://registry.npmmirror.com/binary.html?path=python/)）。然后双击 `install.bat`（Windows 默认隐藏扩展名，它可能显示为 "install"）。它先问一句要不要用 Claude 来回答，然后依次：
+**手动装**：在[仓库页](https://github.com/dazauzai/voice-claude)点 Code → Download ZIP，解压（GitHub 打不开时用[加速链接](https://gh-proxy.com/https://github.com/dazauzai/voice-claude/archive/refs/heads/main.zip)），或者 `git clone https://github.com/dazauzai/voice-claude`。需要 Windows 10/11、约 1.2 GB 磁盘空间和 Python 3.11 以上。还没有 Python 就装 3.13（[官网下载](https://www.python.org/ftp/python/3.13.17/python-3.13.17-amd64.exe)，[国内镜像](https://registry.npmmirror.com/-/binary/python/3.13.17/python-3.13.17-amd64.exe)），安装时勾选 "Add python.exe to PATH"。然后双击 `install.bat`（Windows 默认隐藏扩展名，它可能显示为 "install"）。它先问一句要不要用 Claude 来回答，然后依次：
 
 1. 创建运行环境 `.venv`；
 2. 安装依赖；

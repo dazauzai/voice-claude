@@ -1,7 +1,10 @@
-sherpa-onnx>=1.13
+# sherpa-onnx 2 leaves out the English words that are not in its list, 1.13 works out how they sound. Python 3.15 only has
+# 2: there voiceclaude/tts.py takes them apart first.
+sherpa-onnx>=1.13,<2; python_version < "3.15"
+sherpa-onnx>=2,<3; python_version >= "3.15"
 numpy
 sounddevice
-mcp>=2
+mcp>=2,<3
 pyautogui
 pillow
 pywebview>=6.2,<7

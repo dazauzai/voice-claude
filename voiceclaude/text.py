@@ -29,6 +29,41 @@ def clean_for_speech(s: str) -> str:
     return s if re.search(r"[\w一-鿿]", s) else ""
 
 
+_MARK = r"[^\w\s,.!?;:'，。！？；：、…-]"
+# "(API)" is another word than "API" to it, GPT-5 would be GPT minus five, and the point in run.bat would end the sentence
+_GLUED = re.compile(rf"(?<=[A-Za-z]){_MARK}|{_MARK}(?=[A-Za-z])|_|(?<![A-Za-z])['-](?=[A-Za-z])|(?<=[A-Za-z])['-](?![A-Za-z])"
+                    r"|(?<=\w)\.(?=[A-Za-z])")
+_ENGLISH = re.compile(r"[A-Za-z]+(?:['-][A-Za-z]+)*")
+_PARTS = re.compile(r"[A-Z]+(?=s?(?![a-z]))|[A-Z]?[a-z]+")  # DeepSeek: Deep, Seek; PDFs: PDF, s
+_SAID = {"kimi": "key me", "json": "jason", "wifi": "wi-fi"}  # by words that are in the list
+
+
+def in_known_words(text: str, known: set[str]) -> str:
+    """For a voice that leaves out the English words it does not know (tts.py): each of them taken apart into words of
+    `known`, or into letters. "DeepSeek 的 API" -> "Deep Seek 的 A P I"."""
+    def pieces(word: str) -> list[str]:
+        best: list[tuple[int, list[str]]] = [(0, [])]
+        for end in range(1, len(word) + 1):  # few and long ones; a single letter only where nothing else fits
+            best.append(min(((best[s][0] + {1: 5, 2: 4}.get(end - s, 2), best[s][1] + [word[s:end]])
+                             for s in range(end) if end - s == 1 or word[s:end] in known), key=lambda b: b[0]))
+        return best[-1][1]
+
+    def said(m: re.Match) -> str:
+        if m[0].lower() in known:
+            return m[0]
+        out: list[str] = []
+        for part in _PARTS.findall(m[0]):
+            low = part.lower()
+            if low in _SAID:
+                out.append(_SAID[low])
+            elif part.isupper() and len(part) < 6 or len(part) < 4 and low not in known:
+                out += part
+            else:
+                out += [part] if low in known else pieces(low)
+        return f" {' '.join(out)} "
+    return _WS.sub(" ", _ENGLISH.sub(said, _GLUED.sub(" ", text.replace("’", "'")))).strip()
+
+
 def split_complete(text: str, soft_min: int = SOFT_MIN) -> tuple[list[str], str]:
     """Split off complete sentences; return (sentences, remainder)."""
     out, start = [], 0

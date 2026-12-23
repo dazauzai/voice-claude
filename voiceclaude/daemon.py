@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import locale
 import logging
 import os
 import secrets
@@ -237,11 +236,10 @@ def write_task_xml(command: str, arguments: str, path: Path | None = None) -> Pa
 
 
 def _schtasks(run, argv: list[str]):
-    """One schtasks call, hidden and with no console input; None when it could not even be run. schtasks writes
-    in the system code page (GBK on a Chinese Windows), so decode with it, never with UTF-8 (a Chinese line would otherwise raise
-    in subprocess's reader thread and the output would be lost)."""
+    """One schtasks call, hidden and with no console input; None when it could not even be run. It writes in the
+    console's code page (GBK on a Chinese Windows); the locale module says UTF-8 here, as we run with -X utf8."""
     try:
-        return run(argv, capture_output=True, text=True, encoding=locale.getpreferredencoding(False), errors="replace",
+        return run(argv, capture_output=True, text=True, encoding="oem", errors="replace",
                    creationflags=0x08000000, stdin=subprocess.DEVNULL, timeout=60)
     except (OSError, subprocess.SubprocessError) as e:
         log.error("%s failed to run: %s", " ".join(argv[:3]), e)
