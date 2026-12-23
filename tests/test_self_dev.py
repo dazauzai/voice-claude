@@ -80,7 +80,8 @@ class SelfDevTests(unittest.TestCase):
         self.assertIn("验收", self_dev.apply(launch_watchdog=False)["message"])
 
         self.edit(wt, "voiceclaude/feature.py", "def broken(:\n")
-        self.assertEqual(self_dev.verify(run_tests=False)["stage"], "py_compile")
+        v = self_dev.verify(run_tests=False)
+        self.assertEqual((v["stage"], "feature.py" in v["message"], "line 1" in v["message"]), ("py_compile", True, True), v)
         self.edit(wt, "voiceclaude/feature.py", "VALUE = 42\n")
         self.assertTrue(self_dev.verify(run_tests=False)["ok"])
         self.edit(wt, "voiceclaude/feature.py", "VALUE = 99\n")  # after the check

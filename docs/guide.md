@@ -125,7 +125,7 @@ DeepSeek 的 `deepseek-v4-pro` 只看文字；要看图用 `deepseek-flash`。
 run.bat --classic
 ```
 
-用唤醒词叫出来的也是它。电脑上没有 Edge WebView2（Windows 10/11 一般都自带）时，`run.bat` 打开的也是它，原因写在 `voice-claude.log` 里。
+用唤醒词叫出来的也是它。电脑上没有 Edge WebView2（Windows 10/11 一般都自带）或者组件没有装好时，`run.bat` 打开的也是它，里面写着缺什么、怎么补。
 
 ![在听](ui/preview-small-listening.png) ![等你回答](ui/preview-small-request.png)
 

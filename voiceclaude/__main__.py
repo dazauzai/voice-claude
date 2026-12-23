@@ -4,7 +4,7 @@ import os
 import sys
 import threading
 
-from . import config, paths
+from . import config, paths, testing
 
 
 def end_soon(seconds: float = 10.0, code: int = 0) -> threading.Timer:
@@ -22,6 +22,14 @@ def end_soon(seconds: float = 10.0, code: int = 0) -> threading.Timer:
     return t
 
 
+def tell(text: str) -> None:
+    """In a box of Windows' own: there is no window of ours, and pythonw has no console."""
+    if testing.under_test_runner():
+        return
+    import ctypes
+    ctypes.windll.user32.MessageBoxW(None, text, "voice-claude", 0x10010)  # MB_ICONERROR | MB_SETFOREGROUND
+
+
 def main():
     ap = argparse.ArgumentParser(prog="voiceclaude")
     ap.add_argument("--woken", action="store_true", help="started by the wake word: listen as soon as it is ready")
@@ -35,7 +43,7 @@ def main():
         handlers.insert(0, logging.StreamHandler(sys.stdout))
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s", handlers=handlers)
     logging.getLogger("sherpa_onnx").setLevel(logging.WARNING)
-    LauncherApp = None
+    LauncherApp, why = None, ""
     if not args.classic and not args.standby:  # the wake word opens the small window
         try:
             from . import workbench
@@ -43,17 +51,16 @@ def main():
             if not why:
                 LauncherApp = workbench.WorkbenchApp
         except Exception as e:
-            why = str(e)
+            why = f"工作台打不开：{e}。退出 voice-claude，{paths.repair_hint()}。"
             logging.warning("the workbench does not load", exc_info=True)
         if why:
-            logging.warning("no workbench (%s); opening the classic window", why)
+            logging.warning("the small window opens instead: %s", why)
     if LauncherApp is None:
         try:
             from .app import App as LauncherApp
         except Exception as e:
             logging.exception("startup failed")
-            from tkinter import messagebox
-            messagebox.showerror("voice-claude", f"启动失败：{e}\n{paths.repair_hint()}。")
+            tell(f"启动失败：{e}\n{paths.repair_hint()}。")
             sys.exit(1)
     try:
         cfg = config.load()
@@ -61,15 +68,20 @@ def main():
         msg = (f"配置文件有错误：{e}\n文件：{config.user_config_path()}\n"
                "请修正后重新启动。（文字值要加英文引号，例如 key = \"left ctrl\"）")
         logging.error(msg)
-        from tkinter import messagebox
-        messagebox.showerror("voice-claude", msg)
+        tell(msg)
         sys.exit(1)
     failed = False
     try:
-        LauncherApp(cfg, woken=args.woken, from_standby=args.standby).run()
-    except BaseException:  # pythonw has no stderr: the traceback goes to the log (Ctrl+C in a console included)
+        app = LauncherApp(cfg, woken=args.woken, from_standby=args.standby)
+        if why:
+            app._note(why)
+        app.run()
+    except BaseException as e:  # pythonw has no stderr: the traceback goes to the log (Ctrl+C in a console included)
         failed = True
         logging.exception("the window stopped on an error")
+        # after a wake word nobody may be there to close the box, and the watchdog waits for the process to end
+        if isinstance(e, Exception) and not args.standby and not os.environ.get("VOICECLAUDE_BOOT_ID"):
+            tell(f"窗口出错，已经关闭：{e}\n日志：{config.ROOT / 'voice-claude.log'}")
         raise
     finally:  # also when the window never closed its sound streams
         end_soon(code=1 if failed else 0)

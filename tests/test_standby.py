@@ -494,6 +494,22 @@ class WindowSideTests(unittest.TestCase):
         self.assertEqual(armed, [1])  # ends with a failure code, not 0
         self.assertIn("KeyboardInterrupt", "\n".join(logs.output))  # in voice-claude.log even under pythonw
 
+    def test_a_window_that_fails_does_not_vanish_without_a_word(self):
+        from voiceclaude import __main__ as entry
+        from voiceclaude import app as appmod_
+        for args, env, boxes in ((["--classic"], {}, 1), (["--standby"], {}, 0), (["--classic"], {"VOICECLAUDE_BOOT_ID": "b1"}, 0)):
+            broken = mock.Mock()
+            broken.return_value.run.side_effect = RuntimeError("no display")
+            with mock.patch.object(entry, "end_soon"), mock.patch.object(entry, "tell") as tell, mock.patch.dict("os.environ", env), \
+                    mock.patch.object(appmod_, "App", broken), mock.patch.object(standby, "hold_mutex", lambda *a, **k: None), \
+                    mock.patch.object(entry.logging, "FileHandler", lambda *a, **k: mock.Mock()), \
+                    mock.patch.object(entry.logging, "basicConfig", lambda **k: None), \
+                    mock.patch.object(entry.config, "load", config.Config), mock.patch("sys.argv", ["voiceclaude", *args]):
+                with self.assertRaises(RuntimeError), self.assertLogs(level="ERROR"):
+                    entry.main()
+            self.assertEqual(tell.call_count, boxes, (args, env))
+            self.assertTrue(all("no display" in c.args[0] for c in tell.call_args_list))
+
     def test_the_exit_guard_says_why_the_window_went(self):
         from voiceclaude import __main__ as entry
         said = []

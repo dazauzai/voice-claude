@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from voiceclaude import access, config, daemon, engine_native, paths, session_store, testing, workbench, workbench_server
+from voiceclaude import access, config, daemon, engine_native, paths, session_store, testing, webwindow, workbench, workbench_server
 from voiceclaude.switchboard import MANAGER
 
 KEY = "sk-test-0123456789abcdef0123456789abcd"
@@ -964,10 +964,10 @@ class WindowTests(Case):
 
     def test_which_window_opens(self):
         from voiceclaude import __main__ as entry
-        opened = []
+        opened, said = [], []
 
         def window(name):
-            return lambda cfg, woken, from_standby: SimpleNamespace(run=lambda: opened.append((name, woken, from_standby)))
+            return lambda cfg, woken, from_standby: SimpleNamespace(run=lambda: opened.append((name, woken, from_standby)), _note=said.append)
         for args, why, want in (([], "", ("workbench", False, False)), ([], "没有 WebView2", ("classic", False, False)),
                                 (["--classic"], "", ("classic", False, False)), (["--woken", "--standby"], "", ("classic", True, True))):
             with mock.patch.object(workbench, "unavailable", return_value=why), mock.patch.object(workbench, "WorkbenchApp", window("workbench")), \
@@ -977,16 +977,19 @@ class WindowTests(Case):
                     mock.patch("sys.argv", ["voiceclaude", *args]):
                 entry.main()
             self.assertEqual(opened[-1], want, args)
+        self.assertEqual(said, ["没有 WebView2"])  # by the small window, where the other one was wanted
 
     def test_why_it_cannot_open(self):
-        with mock.patch.object(testing, "under_test_runner", return_value=False), mock.patch.object(workbench.os, "name", "nt"):
-            with mock.patch.dict("sys.modules", {"webview": None}):
-                self.assertIn("pywebview", workbench.unavailable())
-            with mock.patch.dict("sys.modules", {"webview": mock.Mock()}):
-                with mock.patch.object(workbench, "_webview2_there", return_value=False):
-                    self.assertIn("WebView2", workbench.unavailable())
-                with mock.patch.object(workbench, "_webview2_there", return_value=True):
-                    self.assertEqual(workbench.unavailable(), "")
+        class Blocked:  # Windows does not let .NET load files that came in a zip from another computer
+            def __getattr__(self, name):
+                raise RuntimeError("Python.Runtime.dll")
+        with mock.patch.object(testing, "under_test_runner", return_value=False), mock.patch.object(webwindow, "missing", return_value="") as missing:
+            for platforms, why in ((SimpleNamespace(winforms=1), ""), (Blocked(), "Python.Runtime.dll")):
+                with mock.patch.dict("sys.modules", {"webview": mock.Mock(), "webview.platforms": platforms}), mock.patch.object(workbench.log, "warning"):
+                    said = workbench.unavailable()
+                self.assertEqual((bool(said), why in said, "修复安装" in said), (bool(why), True, bool(why)), said)
+            missing.return_value = "电脑上没有 Edge WebView2"
+            self.assertEqual(workbench.unavailable(), "工作台打不开：电脑上没有 Edge WebView2。")
 
 
 class DeepSeekTests(Case):

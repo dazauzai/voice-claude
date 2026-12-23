@@ -17,7 +17,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from . import __version__, access, attachments, audio, board_window, config, personas, standby, testing, \
+from . import __version__, access, attachments, audio, board_window, config, paths, personas, standby, testing, \
     text as textmod, tts, update, usage_view, voices, web_search, webwindow
 from .app_attachments import AttachmentsMixin
 from .app_quit import APPROVING, BUSY, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin
@@ -1044,33 +1044,18 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
 # ---------- the window ----------
 
-WEBVIEW2 = r"Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"  # the runtime's own entry
-
-
-def _webview2_there() -> bool:
-    import winreg
-    for hive, base in ((winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node"), (winreg.HKEY_LOCAL_MACHINE, "SOFTWARE"),
-                       (winreg.HKEY_CURRENT_USER, "Software")):
-        try:
-            with winreg.OpenKey(hive, rf"{base}\{WEBVIEW2}") as k:
-                if str(winreg.QueryValueEx(k, "pv")[0] or "0.0.0.0") != "0.0.0.0":
-                    return True
-        except OSError:
-            continue
-    return False
-
-
 def unavailable() -> str:
-    """Why this window cannot open here ("" when it can); the classic one opens then."""
+    """Why this window cannot open here, for the user ("" when it can); the small one opens then and says it."""
     if testing.under_test_runner():
         return testing.REFUSAL
-    if os.name != "nt":
-        return "only on Windows"
-    try:
-        import webview  # noqa: F401
-    except Exception as e:
-        return f"pywebview does not load: {e}"
-    return "" if _webview2_there() else "the WebView2 runtime is not installed"
+    why = webwindow.missing()
+    if not why:
+        try:  # .NET and the browser control: start() would only find out when there is no way back to the small window
+            from webview.platforms import winforms  # noqa: F401
+        except Exception as e:
+            log.warning("the parts of the window do not load", exc_info=True)
+            why = f"组件 pywebview 加载失败（{e}）。退出 voice-claude，{paths.repair_hint()}"
+    return f"工作台打不开：{why}。" if why else ""
 
 
 class WorkbenchApp:

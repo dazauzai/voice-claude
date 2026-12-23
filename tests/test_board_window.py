@@ -3,12 +3,23 @@ under the test runner. pywebview is never imported here."""
 import unittest
 from unittest import mock
 
-from voiceclaude import board_window, standby
+from voiceclaude import board_window, standby, webwindow
 
 
 class BoardWindowTests(unittest.TestCase):
     def setUp(self):
         board_window._spawned.clear()  # one test's board must not count as coming up in the next
+        p = mock.patch.object(webwindow, "missing", return_value="")
+        self.missing = p.start()
+        self.addCleanup(p.stop)
+
+    def test_what_is_missing_for_it_is_told(self):
+        self.missing.return_value = "电脑上没有 Edge WebView2"
+        with mock.patch.object(standby, "_spawn") as spawn:
+            for _ in range(2):  # the second one is not "still coming up"
+                with self.assertRaisesRegex(RuntimeError, "没有 Edge WebView2"):
+                    board_window.open_board("p-1", "论文")
+        spawn.assert_not_called()
 
     def test_the_page_url_carries_the_project_and_the_token(self):
         url = board_window.page_url({"control_port": 50757, "board_token": "abc123"}, "p-4857fd7d", "日常")
@@ -25,7 +36,7 @@ class BoardWindowTests(unittest.TestCase):
         spawn.assert_called_once_with(board_window.command("p-1", "论文"))
 
     def test_a_board_already_open_comes_to_the_front_instead_of_a_second_window(self):
-        with mock.patch.object(board_window, "bring_up", return_value=True) as up,                 mock.patch.object(standby, "_spawn") as spawn:
+        with mock.patch.object(board_window, "bring_up", return_value=True) as up, mock.patch.object(standby, "_spawn") as spawn:
             board_window.open_board("p-1", "论文")
         up.assert_called_once_with("论文 白板 — voice-claude")
         spawn.assert_not_called()
@@ -40,10 +51,6 @@ class BoardWindowTests(unittest.TestCase):
             board_window.main()
         with self.assertRaises(RuntimeError):
             board_window.open_board("p-1")  # _spawn refuses under the test runner
-
-
-if __name__ == "__main__":
-    unittest.main()
 
 
 class CloseTests(unittest.TestCase):
@@ -64,7 +71,7 @@ class OneBoardTests(unittest.TestCase):
     def setUp(self):
         board_window._spawned.clear()
         self.spawned = []
-        patches = [mock.patch.object(board_window, "bring_up", lambda t: False),
+        patches = [mock.patch.object(board_window, "bring_up", lambda t: False), mock.patch.object(webwindow, "missing", lambda: ""),
                    mock.patch.object(standby, "_spawn", lambda cmd: self.spawned.append(cmd))]
         for p in patches:
             p.start()
@@ -92,3 +99,6 @@ class OneBoardTests(unittest.TestCase):
         self.assertEqual(board_window.open_board("p-1", "日常"), board_window.OPENED)
         self.assertEqual(len(self.spawned), 2)
 
+
+if __name__ == "__main__":
+    unittest.main()

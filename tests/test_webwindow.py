@@ -1,4 +1,5 @@
-"""The start of the web windows: no search for a proxy, no variable left behind. pywebview itself is never imported."""
+"""The start of the web windows: what is missing for them, no search for a proxy, no variable left behind. pywebview
+itself is never imported."""
 import os
 import unittest
 from unittest import mock
@@ -29,6 +30,18 @@ class FakeWebview:
         for f in self.window.events.loaded.handlers:
             f()
         self.seen.append(os.environ.get(webwindow.ARGS_VAR))
+
+
+class MissingTests(unittest.TestCase):
+    def test_what_is_missing_and_how_to_get_it(self):
+        for runtime, package, said in ((False, True, webwindow.WEBVIEW2_SETUP), (True, False, "修复安装"), (True, True, "")):
+            with mock.patch.object(webwindow, "_webview2_there", return_value=runtime), \
+                    mock.patch.object(webwindow.importlib.util, "find_spec", return_value=package or None):
+                why = webwindow.missing()
+            self.assertEqual((bool(why), said in why), (bool(said), True), why)
+
+    def test_the_runtime_is_looked_up_without_an_error(self):
+        self.assertIn(webwindow._webview2_there(), (True, False))
 
 
 class StartTests(unittest.TestCase):

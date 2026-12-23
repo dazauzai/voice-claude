@@ -73,6 +73,16 @@ VERIFY_TEST_GROUPS = (
 )
 VERIFY_TEST_MODULES = tuple(m for g in VERIFY_TEST_GROUPS for m in g)
 # the service, both windows, the entry point and the tool servers; everything else is loaded by these
+COMPILE = """import pathlib, sys, traceback
+bad = 0
+for f in sorted(f for d in sys.argv[1:] for f in pathlib.Path(d).rglob('*.py')):
+    try:
+        compile(f.read_bytes(), str(f), 'exec')
+    except (SyntaxError, ValueError):
+        print(f)
+        traceback.print_exc(limit=0, file=sys.stdout)
+        bad = 1
+sys.exit(bad)"""  # in memory: what compileall writes gets a path twice as long, which Windows may refuse
 IMPORTS = ("import voiceclaude.daemon, voiceclaude.workbench, voiceclaude.app, voiceclaude.__main__, voiceclaude.mcp_server, "
            "voiceclaude.manager_server, voiceclaude.desktop, voiceclaude.ok_use_mcp")
 TEST_SECONDS = 200
@@ -311,7 +321,7 @@ def verify(*, python_exe: str | None = None, run_tests: bool = True) -> dict[str
     py = _python(python_exe)
     with tempfile.TemporaryDirectory(prefix="voice-claude-verify-", ignore_cleanup_errors=True) as tmp:
         folders = [f for f in ("voiceclaude", "scripts", "tests") if (wt / f).is_dir()]
-        ok, out = _run(py, ["-m", "compileall", "-q", "-f", *folders], wt, tmp, 90)
+        ok, out = _run(py, ["-c", COMPILE, *folders], wt, tmp, 90)
         if not ok:
             return {"ok": False, "stage": "py_compile", "message": f"有语法错误：\n{out[-1500:]}"}
         summary = "没有跑测试"

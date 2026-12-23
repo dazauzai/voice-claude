@@ -139,6 +139,9 @@ def open_board(project: str, name: str = "") -> str:
     if now - _spawned.get(project, -1e9) < SPAWN_GRACE:
         log.info("board for %s is still coming up; not starting another", project)
         return COMING
+    why = webwindow.missing()
+    if why:
+        raise RuntimeError(why)
     _spawned[project] = now
     standby._spawn(command(project, name))
     return OPENED

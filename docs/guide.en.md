@@ -65,7 +65,7 @@ It keeps the old contents of every file it changes (up to 20 MB). 改回文件 u
 
 ## The small window
 
-`run.bat --classic`, typed in a command prompt in the program folder, opens a small always-on-top window for a corner of the screen; the wake word opens it too, and so does `run.bat` when Edge WebView2 is missing (the reason is in `voice-claude.log`).
+`run.bat --classic`, typed in a command prompt in the program folder, opens a small always-on-top window for a corner of the screen; the wake word opens it too, and so does `run.bat` when Edge WebView2 or another component is missing; it then says what is missing and how to get it.
 
 ![Listening](ui/preview-small-listening.png) ![A request](ui/preview-small-request.png)
 

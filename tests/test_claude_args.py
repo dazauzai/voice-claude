@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import config, paths
+from voiceclaude import config, ok_use_mcp, paths
 from voiceclaude.claude import ClaudeSession
 
 
@@ -41,6 +41,9 @@ class ArgsTests(unittest.TestCase):
     def test_defaults_are_a_single_line_with_our_two_servers(self):
         cfg = config.Config()
         cfg.permissions["other_connectors"] = "allow"
+        installed = mock.patch.object(ok_use_mcp, "is_installed", return_value=True)
+        ok_use = installed.start()
+        self.addCleanup(installed.stop)
         s = ClaudeSession(cfg, "P", lambda k, d: None)
         args = s.build_args()
         self.assertEqual(args[args.index("--allowedTools") + 1], "mcp__voiceclaude,mcp__desktop")
@@ -50,11 +53,10 @@ class ArgsTests(unittest.TestCase):
         cfg_json = json.loads(Path(args[args.index("--mcp-config") + 1]).read_text("utf-8"))
         self.assertEqual(set(cfg_json["mcpServers"]), {"voiceclaude", "desktop"})
         self.assertTrue(cfg_json["mcpServers"]["desktop"]["args"][-1].endswith("ok_use_mcp.py"))
-        cfg.desktop_backend = "legacy"
-        s2 = ClaudeSession(cfg, "P", lambda k, d: None)
-        args2 = s2.build_args()
-        cfg_json2 = json.loads(Path(args2[args2.index("--mcp-config") + 1]).read_text("utf-8"))
-        self.assertTrue(cfg_json2["mcpServers"]["desktop"]["args"][-1].endswith("desktop.py"))
+        for cfg.desktop_backend, ok_use.return_value in (("legacy", True), ("ok-use", False)):  # not wanted, not there
+            args2 = ClaudeSession(cfg, "P", lambda k, d: None).build_args()
+            cfg_json2 = json.loads(Path(args2[args2.index("--mcp-config") + 1]).read_text("utf-8"))
+            self.assertTrue(cfg_json2["mcpServers"]["desktop"]["args"][-1].endswith("desktop.py"))
 
     def test_env_loads_tools_upfront_unless_user_says_otherwise(self):
         s = ClaudeSession(config.Config(), "P", lambda k, d: None, line_id="l9", extra_env={"X": "1"})
