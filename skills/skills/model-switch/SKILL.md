@@ -22,12 +22,12 @@ description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / GP
 
 | 厂商 | 要什么 | 网络 | 型号 |
 |---|---|---|---|
-| Claude | 登录过的 Claude Code，或 API key | 要梯子 | opus / sonnet / fable（fable 最强、慢且贵） |
+| Claude | 装了 Claude Code，并且登录过或填了 API key | 要梯子 | opus / sonnet / fable（fable 最强、慢且贵） |
 | DeepSeek | API key | 国内直连 | flash / pro |
 | Kimi | API key | 国内直连 | k3 / pro / fast |
 | GPT | Codex 登录过 ChatGPT，或 API key | 要梯子 | sol / luna |
 
-念法：「Claude 要登录或 key、要梯子；DeepSeek 和 Kimi 国内直连、要 key；GPT 要梯子，登录过 ChatGPT 的 Codex 就能用，否则要 key。」国内网络判断见 china-network。
+念法：「Claude 要装 Claude Code 再登录或填 key、要梯子；DeepSeek 和 Kimi 国内直连、要 key；GPT 要梯子，登录过 ChatGPT 的 Codex 就能用，否则要 key。」国内网络判断见 china-network。
 
 ## 选择
 
@@ -40,7 +40,7 @@ description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / GP
 **换厂商**
 1. 【你】`provider_ready` 参数 claude / deepseek / kimi / openai。
 2. 能用：【你】`switch_provider`，转述"这一轮结束后生效，对话保留"。
-3. 不能用：【用户】官网注册、充值、建 key（DeepSeek platform.deepseek.com；Kimi platform.kimi.com；OpenAI platform.openai.com；GPT 走 key 的话先 `install.bat --with-gpt`）→【用户】设置 → AI 服务商，粘 key，保存 →【你】回到第 1 步。
+3. 不能用：【用户】官网注册、充值、建 key（DeepSeek platform.deepseek.com；Kimi platform.kimi.com；OpenAI platform.openai.com）→【用户】设置 → AI 服务商，粘 key，保存 →【你】回到第 1 步。
 
 ## 停下让用户做的
 
@@ -55,6 +55,8 @@ description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / GP
 | 现象 | 做法 |
 |---|---|
 | 在总机上调 `switch_provider` | 换的是默认和所有项目线，不是一条，先说清 |
+| 前面说过的话 | 换厂商时程序会带过去：说过的话和改过哪些文件。命令和工具的输出不带；很长的对话只带后面一段 |
 | 换厂商中间用户连着下指令 | 等引擎重连完再接，告诉用户稍等 |
+| DeepSeek 看不了图 | pro 只认文字，切到 flash |
 | Kimi 太慢 | 它的思考模式关不掉，换 fast 型号，不用换家 |
 | 用户报"型号不存在" | 型号名在 `[providers.*]` 里改，以各家文档为准，不自己猜 |

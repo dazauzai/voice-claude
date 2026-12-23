@@ -13,7 +13,7 @@ from . import __version__, access, audio, config, personas, standby, tts, update
 from .app_quit import STANDBY_QUIT_WORDS
 from .settings_ops import FONT_MAX, FONT_MIN, SettingsOps
 from .ui_access import AccessPage, describe as describe_access, describe_is_error
-from .ui_theme import COLORS, PERMISSION_NAMES, PERMISSION_WORDS, permissions_summary
+from .ui_theme import COLORS, PERMISSION_WORDS, permissions_summary
 from .ui_widgets import CheckRow, NavGroup, Segmented, flat_button, header_padx, page_header, place_button, style_button
 
 log = logging.getLogger("voiceclaude.app")  # the window's logger: tests watch voiceclaude.app's log
@@ -386,9 +386,9 @@ class SettingsPageMixin(SettingsOps):
         self.perm_widgets: dict[str, Segmented] = {}
         self._perm_rows: list[tuple[tk.Frame, tk.Label, Segmented]] = []
         options = [(k, PERMISSION_WORDS[k]) for k in ("ask", "allow", "deny")]
-        for name, spoken in config.PERMISSION_LABELS.items():
+        for name, label in config.PERMISSION_LABELS.items():
             r = tk.Frame(self.perm_table, bg=bg)
-            lab = tk.Label(r, text=PERMISSION_NAMES.get(name, spoken), anchor="w", font=t.font("ctrl"), fg=COLORS["text_primary"], bg=bg)
+            lab = tk.Label(r, text=label, anchor="w", font=t.font("ctrl"), fg=COLORS["text_primary"], bg=bg)
             seg = Segmented(r, t, options, self.cfg.permissions.get(name, "ask"), lambda v, name=name: self._change_permission(name, v), bg)
             self.perm_widgets[name] = seg
             self._perm_rows.append((r, lab, seg))
@@ -560,7 +560,7 @@ class SettingsPageMixin(SettingsOps):
     def _change_permission(self, name: str, value: str):
         """Not a direct edit of config.toml: the sentence goes to the line as if you had said it, so Claude asks
         out loud ("要把点击改成允许，可以吗？") exactly like a spoken change would."""
-        label = PERMISSION_NAMES.get(name, config.PERMISSION_LABELS.get(name, name))
+        label = config.PERMISSION_LABELS.get(name, name)
         sent, why = self._send_text(f"把{label}的权限改成{PERMISSION_WORDS.get(value, value)}")
         if sent:
             self._close_page()

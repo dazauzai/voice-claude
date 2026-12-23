@@ -468,7 +468,7 @@ function redraw(turn) { // text arrives in small pieces: drawn at most every few
   if (frame) return;
   frame = setTimeout(() => {
     frame = 0;
-    const stick = atEnd();
+    const stick = following();
     waiting.forEach((t) => t.flush());
     waiting.clear();
     if (stick) toEnd();
@@ -478,26 +478,31 @@ function redraw(turn) { // text arrives in small pieces: drawn at most every few
 // ---------- the conversation ----------
 const wrap = $('feedWrap'), feed = $('feed');
 const atEnd = () => wrap.scrollHeight - wrap.scrollTop - wrap.clientHeight < 90;
-let stuck = true; // at the end when you last scrolled: a request card or a taller box must not hide it
+let stuck = true, tall = 0; // at the end when you last scrolled, and how tall the page was then
+/** At the end, or only pushed from it: a request card or a taller box has just taken its room (the observer below comes after the scroll event). */
+const following = () => atEnd() || (stuck && wrap.clientHeight !== tall);
 function toEnd() { wrap.scrollTop = wrap.scrollHeight; stuck = true; }
-new ResizeObserver(() => { if (stuck) toEnd(); }).observe(wrap);
+new ResizeObserver(() => { tall = wrap.clientHeight; if (stuck) toEnd(); }).observe(wrap);
 new ResizeObserver(() => document.documentElement.style.setProperty('--below', $('below').offsetHeight + 'px')).observe($('below')); // toasts stay clear of it
 /** Change the conversation, staying at its end if you were there. */
 function grow(fn) {
-  const stick = atEnd();
+  const stick = following();
   fn();
   if (stick) toEnd();
   $('toEnd').hidden = atEnd();
 }
 const STARTS = ['查一下今天国内 AI 有什么新消息', '看看我桌面上开着哪些窗口', '这个文件夹里有什么', '帮我写一个待办清单文件'];
+const MANAGER_STARTS = ['有哪些项目', '后台怎么样了'];
+const isManager = (c) => !!c && c.kind === 'manager'; // after 回到总机: on the page while you are on it, never in the list
 function drawHello() {
   const had = feed.querySelector('.hello');
   if (had) had.remove();
   if (S.turns.length || !S.loaded || feed.querySelector('.turn')) return;
-  const works = S.providers.providers.some((p) => p.ok);
+  const works = S.providers.providers.some((p) => p.ok), manager = isManager(S.chat);
   const kids = !S.ready ? [el('h2', {}, S.problem ? '后台服务没有启动' : '正在启动…'), S.problem && el('div.bad', {}, S.problem)]
     : !works ? [el('h2', {}, '先接入一家 AI'), el('button.btn.primary', { onclick: () => openSettings('access') }, '填 API key')]
-      : [el('h2', {}, '说吧'), el('div.starts', {}, STARTS.map((s) => el('button.start', { onclick: () => send(s) }, s)))];
+      : [el('h2', {}, manager ? '要去哪个项目？' : '说吧'),
+        el('div.starts', {}, (manager ? MANAGER_STARTS : STARTS).map((s) => el('button.start', { onclick: () => send(s) }, s)))];
   feed.prepend(el('div.hello', {}, kids));
 }
 function showHistory(h) {
@@ -537,7 +542,7 @@ function reloadHistory(line) { // several reasons at once: one request
     const want = S.active;
     const h = await api('history?line=' + encodeURIComponent(want));
     if (h.ok && want === S.active) {
-      const was = wrap.scrollTop, stick = atEnd();
+      const was = wrap.scrollTop, stick = following();
       showHistory(h);
       if (!stick) wrap.scrollTop = was;
     }
@@ -611,7 +616,7 @@ function drawChats() {
   const box = $('chats');
   if (renaming && box.querySelector('input')) return;
   const q = S.query.trim().toLowerCase();
-  const list = S.chats.filter((c) => c.kind !== 'manager' && (!q || `${c.title} ${c.cwd}`.toLowerCase().includes(q)));
+  const list = S.chats.filter((c) => !isManager(c) && (!q || `${c.title} ${c.cwd}`.toLowerCase().includes(q)));
   const kids = [];
   let day = '';
   for (const c of list) {
@@ -684,8 +689,9 @@ async function removeChat(c) {
 function drawTop() {
   const c = S.chats.find((x) => x.line === S.active) || S.chat;
   $('chatTitle').textContent = c ? c.title : '';
+  $('boardBtn').hidden = $('model').hidden = isManager(c);
   const cwd = $('cwd');
-  cwd.hidden = !(c && c.cwd);
+  cwd.hidden = isManager(c) || !(c && c.cwd);
   if (c && c.cwd) { cwd.textContent = baseName(c.cwd); cwd.title = `打开文件夹：${c.cwd}`; }
   drawModels(c);
   document.title = c && c.title ? `${c.title} · voice-claude` : 'voice-claude';
@@ -934,7 +940,7 @@ const DRAW = {
         el('div.how', {}, f, save, p.configured && el('button.btn.quiet', { onclick: run('清除中…', () => api('providers/clear', { provider: p.id })) }, '清除')),
         el('div.how', {}, p.ok && !p.is_default && el('button.btn', { onclick: run('切换中…', () => api('providers/switch', { provider: p.id })) }, '新对话用它'),
           p.ok && el('button.btn', { onclick: run('测试中…', () => api('providers/test', { provider: p.id })) }, '测试'),
-          login && p.login_state !== 'logged_in' && el('button.btn', { onclick: run('等你登录…', () => api('providers/login', { provider: p.id })) }, p.id === 'openai' ? '用 ChatGPT 登录' : '用 Claude 账号登录'),
+          login && !['logged_in', 'not_installed'].includes(p.login_state) && el('button.btn', { onclick: run('等你登录…', () => api('providers/login', { provider: p.id })) }, p.id === 'openai' ? '用 ChatGPT 登录' : '用 Claude 账号登录'),
           login && p.login_state === 'logged_in' && p.id === 'openai' && el('button.btn.quiet', { onclick: run('退出中…', () => api('providers/logout', { provider: p.id })) }, '退出登录'),
           p.url && el('a.btn.quiet', { href: p.url, target: '_blank', rel: 'noopener noreferrer' }, '申请 key')));
     });
@@ -1126,7 +1132,7 @@ $('model').addEventListener('change', async (e) => {
   else { const r = await act('providers/switch', { line: S.active, provider, model }); if (r.ok && r.message) toast(r.message); }
   drawTop();
 });
-wrap.addEventListener('scroll', () => { stuck = atEnd(); $('toEnd').hidden = stuck; });
+wrap.addEventListener('scroll', () => { stuck = following(); $('toEnd').hidden = stuck; });
 addEventListener('keydown', (e) => {
   if (e.isComposing) return;
   const mod = e.ctrlKey && !e.altKey && !e.shiftKey, key = e.key.toLowerCase();

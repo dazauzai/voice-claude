@@ -15,11 +15,11 @@ description: 用户说"别每次都问""把截图改成不用问""打开 / 关�
 | 打开程序 | open_app | |
 | ok-use 运行系统命令 / 结束进程 | ok_use_command / ok_use_kill | |
 | ok-use 删除或覆盖文件 / 占用鼠标键盘 | ok_use_delete / ok_use_foreground | |
-| Codex 在沙箱外运行命令 / 改文件 | codex_shell / codex_edit | |
-| 切换模型 / 换厂商 | switch_model / switch_provider | |
+| Codex 在沙箱外运行命令 / 改工作区外的文件 | codex_shell / codex_edit | |
+| 切换模型 / 切换服务商 | switch_model / switch_provider | |
 | 一次批准一串步骤 | batch | 默认 allow；改成 ask 会退回每步都问 |
 | 账号里的其他连接器 | other_connectors | 默认 deny；改了要重连引擎 |
-| 发消息给别的会话 | send_to_session | 通透模式下也问；要不问，只能把这一项改成 allow |
+| 发消息给别的 Claude 会话 | send_to_session | 通透模式下也问；要不问，只能把这一项改成 allow |
 | 自我修改并重启 / 更新 voice-claude | self_dev_apply / update | 通透模式下也问 |
 
 每项取值 ask（每次问）/ allow（不用问）/ deny（禁止，不问）。`get_permissions` 看现状，`set_permission` 改一项，改权限本身会口头确认。

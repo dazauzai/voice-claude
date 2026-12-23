@@ -1198,7 +1198,10 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual(set(sb.lines), {MANAGER})  # the manager is up on plain rules, no project lines
         self.assertIsInstance(sb.lines[MANAGER].session, RulesSession)
         self.assertTrue(sb.greeting().startswith("还没接入"))
-        self.assertTrue(any(n.startswith("还没接入：没装 Claude Code") for n in self.notices()))
+        self.assertTrue(any(n.startswith("还没接入 AI：在「AI 服务商」页填 DeepSeek") for n in self.notices()))
+        state["st"] = access.AccessStatus(False, "none", "Claude Code 装了但没登录。", claude="c")
+        sb.access = state["st"]
+        self.assertTrue(sb.greeting().startswith("还没接入：Claude Code 装了但没登录。"))
         self.assertFalse(sb.switch_to_project("Atlas")["ok"])  # no project line can start without access
         self.assertEqual(sb.status()["access"]["method"], "none")
         state["st"] = access.AccessStatus(True, "api_key", "用 API key（…mnop）接入。", claude="c", account="…mnop")

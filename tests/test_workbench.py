@@ -527,6 +527,25 @@ class ConversationTests(Case):
         self.assertTrue(until(lambda: self.page.of("chats") and self.page.of("chats")[-1]["active"] == self.ctrl.client.active))
         self.assertEqual(self.model(self.first).sent, ["你好"])
 
+    def test_back_to_the_manager(self):
+        """回到总机: the manager is on the page while you are on it, and stays out of the list."""
+        self.say("你好").done()
+        self.voice(busy=False)
+        self.page("send", {"text": "回到总机", "line": self.first})
+        self.assertTrue(until(lambda: self.page.of("chats") and self.page.of("chats")[-1]["active"] == "manager"))
+        st = self.page("state")
+        self.assertEqual((st["active"], st["history"]["chat"]["title"], st["history"]["chat"]["kind"]), ("manager", "总机", "manager"))
+        self.assertEqual([c["line"] for c in st["chats"]], [self.first])
+        m = self.say("有哪些项目")
+        self.assertIs(m, self.sessions["manager"])
+        m.says("还没有项目。")
+        m.done()
+        self.assertTrue(until(lambda: [d["line"] for d in self.page.of("done")][-1:] == ["manager"]))
+        self.voice(busy=False)
+        self.assertEqual([t["user"] for t in self.page("state")["history"]["turns"]], ["有哪些项目"])
+        self.assertTrue(self.page("chats/select", {"line": self.first})["ok"])
+        self.assertEqual(self.page("state")["active"], self.first)
+
     def test_sending_goes_to_the_conversation_on_the_page(self):
         """The page still shows A while a voice command has already brought B to the front."""
         self.say("你好").done()

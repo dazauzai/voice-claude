@@ -1,8 +1,8 @@
 # 参与开发
 
-voice-claude 是一个 Windows 上的语音助手：用说话代替打字，和 Claude Code（或 DeepSeek、Kimi、GPT）一起工作。设计原则：**实现越简单越好、交互手感第一、任何动手的动作都先口头申请（门槛在代码里，不靠模型自觉）**。改代码前先读 [docs/architecture.md](docs/architecture.md) 和 [docs/protocol.md](docs/protocol.md)。
+voice-claude 是一个 Windows 上的 AI 助手：说话或打字，让 DeepSeek、Kimi、GPT 或 Claude 在电脑上干活。设计原则：**实现越简单越好、交互手感第一、会造成损失的动作先问用户（门在代码里，不靠模型自觉）**。改代码前先读 [docs/architecture.md](docs/architecture.md) 和 [docs/protocol.md](docs/protocol.md)。
 
-English summary: run the unit tests before every commit (`python -X utf8 -m unittest discover -s tests`); never let a test inject keystrokes or touch the running app or `~/.voice-claude`; keep PRs small and against `main`.
+English summary: run the unit tests before every commit (`python -X utf8 -m unittest discover -s tests -t .`); never let a test inject keystrokes or touch the running app or `~/.voice-claude`; keep PRs small and against `main`.
 
 ## 跑起来
 
@@ -19,8 +19,8 @@ python -m venv .venv
 
 | 种类 | 命令 | 需要什么 | 什么时候跑 |
 |---|---|---|---|
-| **单元测试** | `.venv\Scripts\python -X utf8 -m unittest discover -s tests` | 不需要模型、麦克风、密钥、模型服务；约 30 秒 | 每次改动后、提交前。CI（`.github/workflows/tests.yml`）只跑这个 |
-| **前台假后台** | `.venv\Scripts\python -X utf8 scripts\frontend_harness.py` | 语音模型；不需要模型服务；用一个只讲协议的假后台服务驱动窗口 | 改前台（app.py、audio.py、hotkey.py、ui_*.py）后 |
+| **单元测试** | `.venv\Scripts\python -X utf8 -m unittest discover -s tests -t .` | 不需要模型、麦克风、密钥、模型服务；约 4 分钟。只跑一个文件：`… -m unittest tests.test_risk` | 每次改动后、提交前。CI（`.github/workflows/tests.yml`）只跑这个 |
+| **小窗口配假后台** | `.venv\Scripts\python -X utf8 scripts\frontend_harness.py` | 语音模型；不需要模型服务；用一个只讲协议的假后台服务驱动小窗口 | 改语音循环或小窗口（voice_loop.py、audio.py、hotkey.py、app.py、ui_*.py）后 |
 | **整体自检** | `.venv\Scripts\python -X utf8 scripts\selftest.py` | 语音模型 + 真的模型服务（会起一个临时后台服务、花你的额度），约 5 分钟 | 改后台或协议后、发布前 |
 
 单元测试起不了真进程、也碰不到 `~/.voice-claude`，这是代码保证的（`voiceclaude/testing.py`）：在 `python -m unittest` 或 pytest 下，Claude Code、Codex、翻译层和后台服务都拒绝启动，默认的家目录换成临时目录。自己写的测试运行包装（不是这两种入口）要设 `VOICECLAUDE_TESTING=1` 才受保护。

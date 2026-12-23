@@ -4,4 +4,4 @@ sounddevice
 mcp>=2
 pyautogui
 pillow
-pywebview
+pywebview>=6.2,<7

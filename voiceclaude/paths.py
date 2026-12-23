@@ -51,6 +51,11 @@ def repair_hint() -> str:
     return "再双击 install.bat 修复安装"
 
 
+def engine_hint() -> str:
+    """How to get the Claude Code that comes with this install; only Claude needs it."""
+    return repair_hint() if LAUNCHER_PYTHON.exists() else "再双击 install.bat，问到 Claude 时选 y"
+
+
 def ensure() -> Path:
     for d in (HOME_DIR, MANAGER_DIR, MANAGER_LOG_DIR, SCRATCH_DIR, JOBS_DIR, LINES_DIR):
         d.mkdir(parents=True, exist_ok=True)

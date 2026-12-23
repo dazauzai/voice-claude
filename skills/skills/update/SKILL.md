@@ -1,6 +1,6 @@
 ---
 name: update
-description: 用户说"有新版吗""要不要更新""更新一下""检查更新"，或拿来一个别人下好的程序包要装时用。
+description: 用户说"有新版吗""要不要更新""更新一下""检查更新"，"退回上一版"，或拿来一个别人下好的程序包要装时用。
 ---
 
 # 检查更新、更新
@@ -12,6 +12,7 @@ description: 用户说"有新版吗""要不要更新""更新一下""检查更新
 | "有新版吗 / 要不要更新" | `check_update` |
 | "更新一下 / 更新到最新" | `update` now |
 | "先下载，等会儿再换" | `update` download → 之后 `update` apply |
+| "新版不好用 / 退回上一版" | `update` undo（换回更新前的那一版） |
 | "我有一个下好的包"（zip） | `update` from_zip, path=包的路径 → `update` apply |
 
 ## 摊牌

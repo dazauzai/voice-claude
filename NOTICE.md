@@ -45,9 +45,15 @@ voice-claude 是独立的开源项目，与 Anthropic、OpenAI 没有关联，�
 | pyscreeze / pytweening / pygetwindow / pymsgbox（pyautogui 的依赖） | 同上 | MIT / MIT / BSD / BSD 风格 |
 | **mouseinfo**（pyautogui 的依赖） | pyautogui 自带的小工具，voice-claude 不直接使用 | **GPL-3.0 或更高**。它只是 pip 依赖、不随 voice-claude 分发；如果你要把 voice-claude 打成独立安装包（把依赖打进去），这一项需要单独考虑 |
 | Pillow | 截图编码 | MIT-CMU（HPND） |
-| pywebview（及其依赖 pythonnet、bottle、proxy_tools） | 白板的独立窗口（用 Windows 自带的 WebView2） | BSD-3-Clause（pythonnet MIT，bottle MIT） |
+| pywebview（及其依赖 pythonnet、bottle、proxy_tools） | 工作台和白板的窗口（用 Windows 自带的 WebView2） | BSD-3-Clause（pythonnet MIT，bottle MIT） |
 | claude-agent-sdk（可选） | 没装官方 Claude Code 的人用它自带的 Claude Code 程序 | SDK 的代码是 MIT；**SDK 和它内含的 Claude Code 程序的使用按 Anthropic 的商业服务条款（Commercial Terms of Service）**，见 [Agent SDK 文档](https://code.claude.com/docs/en/agent-sdk/overview) |
-| litellm[proxy]（可选） | 用 OpenAI API key 时的本机翻译层 | litellm 本身 MIT；`[proxy]` 会带上几十个依赖包，各有自己的许可证，其中 **litellm-enterprise 是 BerriAI 的私有许可证**（voice-claude 不用其中的企业功能），psycopg 是 LGPL-3.0 |
+| litellm[proxy]（可选） | 本机翻译层，只在 `via = "litellm"` 时用 | litellm 本身 MIT；`[proxy]` 会带上几十个依赖包，各有自己的许可证，其中 **litellm-enterprise 是 BerriAI 的私有许可证**（voice-claude 不用其中的企业功能），psycopg 是 LGPL-3.0 |
+
+## 桌面控制（可选，用户自己安装，不随仓库分发）
+
+| 组件 | 用途 | 许可证 |
+|---|---|---|
+| [ok-use](https://github.com/ok-oldking/ok-use) | 在后台操作窗口和浏览器。voice-claude 启动用户装好的那一份，经 MCP 和它说话，没有改动它、也没有带它的代码 | Apache-2.0 |
 
 ## 与 AI 服务相关的条款
 
@@ -60,12 +66,12 @@ voice-claude 是独立的开源项目，与 Anthropic、OpenAI 没有关联，�
 ## voice-claude 自己承诺的
 
 - 声音只在本机处理，录音不保存、不上传。
-- 识别出来的文字发给用户选定的那一家。总机的提示词里另外带着项目索引（`~/.claude/projects` 里各项目的路径、最近使用时间、别名、`MEMORY.md` 的前几行），同样发给总机当前用的那一家。
+- 识别出来的文字和用户打的字发给用户选定的那一家；它干活时读到的文件、命令的输出、截的图也会发给那一家。总机的提示词里另外带着项目索引（`~/.claude/projects` 里各项目的路径、最近使用时间、别名、`MEMORY.md` 的前几行），同样发给总机当前用的那一家。
 - 日志在本地，可随时删除。
 - 仓库里没有密钥、没有个人设置（个人设置在 `~/.voice-claude/config.toml`，示例在 `config.example.toml`）。
 
-## LiteLLM（可选，只在用 OpenAI API key 时）
+## LiteLLM（可选，默认不用）
 
 - 项目：[BerriAI/litellm](https://github.com/BerriAI/litellm)，MIT 许可证（`[proxy]` 的依赖见上表）。不在仓库里，由 `install.bat --with-gpt` 或用户自己 `.venv\Scripts\python -m pip install "litellm[proxy]>=1.106.2"` 安装。
-- 用法：后台服务在 127.0.0.1 上起一个 LiteLLM 代理，把 Claude Code 讲的 Anthropic Messages 格式翻成 OpenAI 的 Chat Completions；只拿到用户在「AI 服务商」页填的那一把 key，配置文件里不写 key，不开遥测，不联网下载模型价格表。
+- 用法：在 `config.toml` 的 `[providers.openai]` 里写 `via = "litellm"` 时才用（平常 OpenAI 的 key 直连）。后台服务在 127.0.0.1 上起一个 LiteLLM 代理，把 Claude Code 讲的 Anthropic Messages 格式翻成 OpenAI 的 Chat Completions；只拿到用户在「AI 服务商」页填的那一把 key，配置文件里不写 key，不开遥测，不联网下载模型价格表。
 - 注意：2026-03-24 PyPI 上出现过 40 分钟的投毒版本 1.82.7 / 1.82.8（已下架），我们要求的最低版本远高于它。

@@ -1,6 +1,6 @@
 ---
 name: settings-and-config
-description: 用户要改 voice-claude 自己的设置（字号、麦克风、扬声器、声音、语速、停顿、快捷键、开机值守、桌面控制开关），或问"配置文件在哪""改了要不要重启""key 存在哪"时用。
+description: 用户要改 voice-claude 自己的设置（颜色、字号、麦克风、扬声器、声音、语速、要不要念、停顿、搜索引擎、快捷键、开机值守、桌面控制开关），或问"配置文件在哪""改了要不要重启""key 存在哪"时用。
 ---
 
 # 设置和配置
@@ -10,17 +10,20 @@ description: 用户要改 voice-claude 自己的设置（字号、麦克风、�
 | 用户说 | 你敲 |
 |---|---|
 | "字大一点 / 小一点" | `get_settings` 看当前 → `set_font_size` ±2 |
+| "换成深色 / 太亮了 / 跟着系统" | `set_theme` dark / light / auto |
+| "别念了，我看就行 / 还是念给我听" | `set_read_aloud` false / true |
 | "换麦克风 / 扬声器" | `list_devices` → `set_microphone` / `set_speaker` 名字的一部分 |
 | "换个声音 / 女声 / 说快点" | `list_voices` → `set_voice`（本机认名字编号，在线认 id 或"女声 / 男声"）；`set_speed` 当前 ±0.2 |
 | "打开设置 / 打开 AI 服务商页" | `open_settings` settings / access |
 | "回到总机 / 去杂项线" | `switch_line` manager / scratch |
 | "进入后台模式 / 后台怎么样了" | `background` on / status |
 | "今天用了多少 / 用量" | `usage_status` |
-| "桌宠过来 / 回家 / 藏起来 / 出来" | `pet` come / home / hide / show |
+| "开个新对话" | `new_chat`，要在某个文件夹里开就给 folder |
+| "搜索换成百度" | `set_search` baidu / bing_cn / bocha / auto |
 | "别那么快打断我 / 停顿长一点" | `set_silence_seconds` 当前 +0.5 |
 | "切到说完了模式 / 停顿模式" | `set_end_by` phrase / pause |
 | "现在的设置是什么" | `get_settings` |
-| "改快捷键 / 开机值守 / 工作目录" | 改 config.toml 那一个键，让用户重启 |
+| "改快捷键 / 默认的工作文件夹" | 改 config.toml 那一个键，让用户重启 |
 
 ## 摊牌
 
@@ -31,10 +34,13 @@ description: 用户要改 voice-claude 自己的设置（字号、麦克风、�
 | 字号 | `set_font_size` | 立刻 |
 | 麦克风 / 扬声器 | `set_microphone` / `set_speaker`（先 `list_devices`） | 立刻 |
 | 朗读的声音（本机或在线）/ 语速 / 引擎 | `set_voice`（先 `list_voices`）/ `set_speed` / `set_tts_engine` | 立刻 |
-| 切线路、后台模式、用量、桌宠、打开设置页 | `switch_line` / `background` / `usage_status` / `pet` / `open_settings` | 立刻 |
+| 颜色、要不要念 | `set_theme` / `set_read_aloud` | 立刻 |
+| 切线路、新对话、后台模式、用量、打开设置页 | `switch_line` / `new_chat` / `background` / `usage_status` / `open_settings` | 立刻 |
+| 搜索引擎 | `set_search`（博查的 key 用户在设置页填） | 立刻 |
 | 停顿几秒算说完 / 断句方式 | `set_silence_seconds` / `set_end_by` | 立刻 |
 | 模型、厂商、权限、通透模式 | 见 model-switch、permissions-and-transparent | 立刻或下一轮 |
-| 快捷键、灵敏度、耳机打断、后台服务、总机、工作目录、开机值守、桌面开关、错词替换 | 改配置文件 | 重启后 |
+| 唤醒词、开机值守 | 见 wake-and-standby | 立刻 |
+| 快捷键、灵敏度、耳机打断、后台服务、总机、默认工作文件夹、桌面开关、错词替换 | 改配置文件 | 重启后 |
 | API key、GroupId | 用户在设置页填 | 立刻 |
 
 `get_settings` 看当前值。

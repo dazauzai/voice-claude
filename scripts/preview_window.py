@@ -154,7 +154,7 @@ def scenario_access():
          "methods": ["key"], "login_state": "", "engine": "claude",
          "fields": field("DeepSeek（深度求索） API key", "platform.deepseek.com 申请，sk- 开头")},
         {"id": "openai", "name": "GPT（OpenAI）", "configured": False, "account": "", "ok": False, "message": "没登录，也没填 key。",
-         "model": "gpt-6.1-sol", "models": ["sol", "luna"], "installed": False, "install_hint": "翻译层还没装：再运行一次 install.bat --with-gpt。", "is_default": False,
+         "model": "gpt-6.1-sol", "models": ["sol", "luna"], "installed": True, "install_hint": "", "is_default": False,
          "key_prefix": "sk-", "url": "https://platform.openai.com/api-keys", "subscription": True,
          "methods": ["login", "key"], "login_state": "not_logged_in", "engine": "claude",
          "fields": field("GPT（OpenAI） API key", "platform.openai.com 申请，sk- 开头")}],

@@ -39,8 +39,8 @@ TTS_DIR = MODELS / "kokoro-multi-lang-v1_1"
 PERMISSION_LABELS = {
     "screenshot": "看屏幕", "click": "点击", "type": "输入文字", "hotkey": "按快捷键", "scroll": "滚动",
     "open_app": "打开程序", "switch_model": "切换模型", "batch": "一次批准一串步骤",
-    "other_connectors": "账号里的其他连接器", "background_job": "后台运行命令", "switch_provider": "切换厂商",
-    "codex_shell": "Codex 在沙箱外运行命令", "codex_edit": "Codex 改文件",
+    "other_connectors": "账号里的其他连接器", "background_job": "后台运行命令", "switch_provider": "切换服务商",
+    "codex_shell": "Codex 在沙箱外运行命令", "codex_edit": "Codex 改工作区外的文件",
     "ok_use_command": "ok-use 运行系统命令", "ok_use_kill": "ok-use 结束进程", "ok_use_delete": "ok-use 删除或覆盖文件",
     "ok_use_foreground": "占用鼠标键盘", "native_shell": "运行高危系统命令", "native_write": "修改已有文件",
     "self_dev_apply": "自我修改并重启",
@@ -95,7 +95,7 @@ class Config:
     effort: str = "low"
     working_directory: str = "~"
     command: str = "claude"
-    # [providers] who answers: claude / deepseek / kimi / openai (Claude Code is the engine, except GPT through a ChatGPT plan (Codex)); keys live in auth.json
+    # [providers] who answers: claude / deepseek / kimi / openai; keys live in auth.json
     provider: str = "claude"
     providers: dict[str, dict] = field(default_factory=dict)  # [providers.<id>] overrides: model, models, thinking, ...
     voice: int = 3

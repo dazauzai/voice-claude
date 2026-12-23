@@ -22,13 +22,14 @@ from .app_attachments import AttachmentsMixin
 from .app_quit import APPROVING, BUSY, IDLE, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin
 from .app_requests import RequestsMixin
 from .settings_ops import SettingsOps
-from .ui_theme import PERMISSION_NAMES, classify_status, key_name, status_display
+from .ui_theme import classify_status, key_name, status_display
 from .voice_loop import NEW_CHAT, Silence, VoiceLoop
 from .workbench_server import EventBus, make_http_server
 
 log = logging.getLogger("voiceclaude.workbench")
 
 ICON = config.ROOT / "voiceclaude" / "assets" / "voice-claude.ico"
+MANAGER = "manager"  # its line id
 LINE_EVENTS = {"text", "writing", "tool", "tool_result", "diff", "done"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
 # what the voice side also writes as notes for the classic window; the page shows each of these in its own way
@@ -223,9 +224,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         return r
 
     def _front(self, chats: dict) -> str:
-        """The conversation in front; "" while only the manager is."""
-        line = str(getattr(self.client, "active", "") or chats.get("active") or "")
-        return line if any(c["line"] == line for c in chats.get("chats") or []) else ""
+        """The conversation in front: one of the list, or the manager after 回到总机; "" while there is no conversation."""
+        line, rows = str(getattr(self.client, "active", "") or chats.get("active") or ""), chats.get("chats") or []
+        return line if any(c["line"] == line for c in rows) or (rows and line == MANAGER) else ""
 
     # ---------- what the voice side wants shown (voice_loop.py) ----------
 
@@ -736,7 +737,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def provider_key(self, d: dict) -> dict:
         r = self.client.set_provider_key(str(d.get("provider") or ""), str(d.get("key") or ""), bool(d.get("switch", True)))
         self._push_providers()
-        if r.get("ok") and not self._front(self.client.list_chats()):
+        if r.get("ok") and self._front(self.client.list_chats()) in ("", MANAGER):
             self._land()  # the first key: now there can be a conversation
             self.bus.publish("reload")
         return r
@@ -803,7 +804,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 "search": str(service.get("search") or "auto"),
                 "searches": [{"id": k, "name": n} for k, n in web_search.PROVIDER_NAMES.items()],
                 "persona": personas.current()[0], "personas": personas.names(),
-                "permissions": [{"id": k, "name": PERMISSION_NAMES.get(k, label), "value": (service.get("permissions") or {}).get(k, "ask")}
+                "permissions": [{"id": k, "name": label, "value": (service.get("permissions") or {}).get(k, "ask")}
                                 for k, label in config.PERMISSION_LABELS.items()],
                 "transparent": bool(service.get("transparent", self.transparent)),
                 "wake": {"keyword": keyword, "problem": self._wake_problem(), "running": standby.standby_running(),

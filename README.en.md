@@ -2,11 +2,11 @@
 
 # voice-claude
 
-Talk to Claude Code on Windows instead of typing.
+Put an AI to work on Windows by talking to it: look things up, change files, run commands, operate the desktop. Typing works just as well.
 
-Mandarin and English can be mixed in one sentence. Speech recognition (SenseVoice) and speech output (Kokoro) run on your own CPU; besides Claude it works with DeepSeek, Kimi and GPT. Anything that touches your computer is asked out loud first, and only your "yes" runs it.
+DeepSeek and Kimi need nothing but an API key and are reachable from mainland China; Claude and GPT work too. Speech recognition (SenseVoice) and speech output (Kokoro) run on your own CPU, and Mandarin and English can be mixed in one sentence. Before it deletes something, changes an existing file or runs a risky command it asks out loud, and only your yes runs it. The interface is in Chinese.
 
-<img src="docs/ui/preview-small-speaking.png" width="315" alt="voice-claude reading an answer aloud">
+<img src="docs/ui/workbench.png" width="820" alt="The voice-claude workbench: conversations on the left, the current one on the right">
 
 ## What it costs
 
@@ -14,15 +14,15 @@ Settle this before downloading. Recognition and speech run on your own machine f
 
 | Who answers | What you need | Reachable from mainland China |
 |---|---|---|
-| Claude | a Claude subscription (sign in to your own Claude Code) or an Anthropic API key | no: anthropic.com must be reachable |
-| DeepSeek, Kimi | an account on their platform, credit, and an API key; billed by use | yes |
-| GPT | a ChatGPT subscription (plus Codex) or an OpenAI API key (needs a card that pays in USD) | no |
+| DeepSeek, Kimi | an account on their platform, credit and an API key; billed by use; nothing else to install | **yes** |
+| Claude | a Claude subscription or an Anthropic API key; both need Claude Code installed | no: anthropic.com must be reachable |
+| GPT | an OpenAI API key, or a ChatGPT subscription plus Codex | no |
 
 Online voices (MiniMax, OpenAI, Fish Audio) are optional; without one it uses the local voice. About 1.2 GB of disk; the first download is about 870 MB. With no provider reachable the program installs and opens, but nobody answers.
 
 ## Five-minute start
 
-**The easy way**: download `voice-claude.exe` from the [latest release](https://github.com/dazauzai/voice-claude/releases/latest), put it in a new folder and double-click it. It downloads the program, a Python runtime and the speech models (about 870 MB) into that folder, checks them and starts the program; later double-clicks start it and check for updates. GitHub out of reach falls back to a relay. The first double-click shows Windows' "protected your PC" screen: click "More info" → "Run anyway" (the launcher is unsigned and earns its reputation through downloads).
+**The easy way**: download `voice-claude.exe` from the [latest release](https://github.com/dazauzai/voice-claude/releases/latest), put it in a new folder and double-click it. It downloads the program, a Python runtime and the speech models (about 870 MB) into that folder, checks them and starts the program; later double-clicks start it and check for updates. If GitHub is out of reach it uses a relay. The first double-click shows Windows' "protected your PC" screen: click "More info" → "Run anyway" (the launcher is unsigned and earns its reputation through downloads).
 
 **By hand**: you need Windows 10 or 11, Python 3.11 or newer, and about 1.2 GB of disk space. Get Python from [python.org](https://www.python.org/downloads/windows/) and tick "Add python.exe to PATH" when installing it.
 
@@ -32,73 +32,90 @@ Online voices (MiniMax, OpenAI, Fish Audio) are optional; without one it uses th
    git clone https://github.com/dazauzai/voice-claude
    ```
 
-2. Double-click `install.bat` (Windows may show it as "install"). It creates `.venv`, installs the packages and downloads the speech models (about 640 MB); if Claude Code is not installed it adds a bundled copy. In China use `install.bat --mirror`; if it fails halfway, run it again.
-3. Double-click `run.bat`. The first start opens the AI 服务商 (AI service) page, where you pick who answers: Claude through your own Claude Code (登录…, sign in) or an Anthropic API key; DeepSeek and Kimi with an API key; GPT with a ChatGPT plan (install [Codex](https://github.com/openai/codex/releases) first) or an OpenAI API key. Several can be set up and switched by voice.
-4. When you hear "我是总机，要去哪个项目？" ("I'm the manager, which project?"), tap right Ctrl, talk, tap again to send. Say a project's name and the manager puts you through to it; with no project yet, say "新建一个叫 X 的项目" (new project called X) and it asks which folder.
+2. Double-click `install.bat` (Windows may show it as "install"). It first asks whether you want Claude to answer (only Claude needs another 130 MB), then creates `.venv`, installs the packages and downloads the speech models (about 640 MB). In China use `install.bat --mirror`; if it fails halfway, run it again.
+3. Double-click `run.bat` to open the workbench. The first time, press 填 API key (enter an API key) and paste a DeepSeek, Kimi or GPT key; for Claude sign in through your own Claude Code; for a ChatGPT plan install [Codex](https://github.com/openai/codex/releases) first. Several can be set up side by side.
+4. Type, or tap right Ctrl, talk, and tap again to send. To have it work in a folder, use the folder button next to 新对话 (new conversation).
 
 Manual install and the details of each provider are in the [manual](docs/guide.en.md#install).
 
 ## Usage
 
-| Action | Effect |
+On the left are your conversations. Each has its own folder, model and context and goes on where it left off; when you change the model, what was said goes along. Every tool it used and every file it changed is listed in the conversation and opens on a click; 改回文件 puts the files back.
+
+| Keys | Effect |
 |---|---|
 | Right Ctrl, one tap | Start recording; tap again to send. While it works or speaks, a tap interrupts it |
-| Right Ctrl, two taps | Continuous conversation on / off: you talk, it answers out loud, then listens again |
-| Right Ctrl, hold 0.8 s | Emergency stop for every line and tool |
+| Right Ctrl, two taps | Continuous conversation on / off: you talk, it answers, then listens again |
+| Right Ctrl, hold 0.8 s | Emergency stop for every conversation and tool |
 | Right Alt, one tap | Mute / unmute the microphone; on a request = yes |
 | Right Alt, two taps | Stop this turn and send what you just said |
 
-In continuous conversation with headphones on, just start talking to stop its voice; your words are queued. Pauses under 2 seconds don't cut you off; for pauses of any length say "切到说完了模式" and end with "说完了" to send. When you can't talk, type in the box at the bottom and press Enter.
+In continuous conversation with headphones on, just start talking to stop its voice; your words are queued. Pauses under 2 seconds don't cut you off; for pauses of any length say "切到说完了模式" and end with "说完了" to send.
 
-Some things are a single sentence, handled by the window itself without the model (a lead-in like 好 or 帮我 is fine):
+Some things are a single sentence, handled by the program itself without the model (a lead-in like 好 or 帮我 is fine):
 
 | Say | What happens |
 |---|---|
-| "去 Atlas", "回到总机" | Switch lines (connecting to a project is confirmed first) |
-| "切到 DeepSeek", "把模型切换成 sonnet" | Switch provider or model, asked first |
-| "撤回上一句" | The conversation goes back before that sentence; it lands in the box to edit |
-| "打开白板", "白板过来" | This project's whiteboard: it draws, you draw, 「让它看」 lets it look |
+| "开个新对话" | A new conversation |
+| "撤回上一句" | The conversation goes back before that sentence, which lands in the box to edit |
+| "把文件改回去" | The files it changed last are put back, after asking |
+| "打开白板", "白板过来" | This folder's whiteboard: it draws, you draw, 让它看 lets it look |
 | "看我剪贴板", "把刚复制的发给它" | Files or a screenshot in the clipboard go with your next sentence; files can also be dropped on the window or pasted with Ctrl+V |
-| "桌宠过来 / 回家 / 收起 / 出来" | The desktop pet: her face says what it is doing, her place says where the work is |
-| "用 MiniMax 的声音", "换成某某的声音" | Switch the reading engine or the voice |
-| "检查更新", "更新一下", "退回上一版" | Update the program files only (a few MB), or go back to the backup from before the last update; restart to apply |
-| "用量怎么样", "后台怎么样了" | Today's usage, the background jobs |
+| "关掉朗读" / "打开朗读" | Answers are only shown, or read out |
 | "打开通透模式" / "关闭通透模式" | Fewer questions (see below) |
-| "停顿长一点", "把字号放大两个号" | Change a setting by voice; it is remembered |
+| "回到总机" | To the manager, who knows your projects: say "去 Atlas" and it puts you through |
+| "用量怎么样", "后台怎么样了" | Today's usage, the background jobs |
+| "退回上一版" | Back to the program from before the last update |
+
+Everything else can be said any way you like; the model uses its tools for it: "切到 DeepSeek" (switch provider), "换成深色" (dark theme), "字号放大两个号" (bigger text), "停顿长一点" (wait longer), "检查更新" (check for updates). Changes are remembered.
 
 More, with the details in the [manual](docs/guide.en.md):
 
+- [The web](docs/guide.en.md#the-web): search and page reading through Bing China and Baidu, nothing to set up.
+- [The desktop](docs/guide.en.md#desktop-control): with [ok-use](https://github.com/ok-oldking/ok-use) installed it works windows and the browser in the background, leaving your mouse and keyboard alone.
 - [Reading aloud](docs/guide.en.md#reading-aloud): the local voice by default; for natural prosody switch to MiniMax, OpenAI or Fish Audio (a public voice library, searched by name). Switching tries one sentence first; when the online voice fails, the local one reads and the window says why.
-- [Whiteboard](docs/guide.en.md#whiteboard): one Excalidraw canvas per project; mouse, touch and pen all draw.
-- [Desktop pet](docs/guide.en.md#desktop-pet): face, place, bubble and a small dot, one job each; clicks pass through her while it drives the desktop. For another look, say "做一个某某的桌宠" and the line makes a pet pack on your own image-generation credit.
-- [Standby and the wake word](docs/guide.en.md#keys): double-click `standby.bat`, say "hi chat" and the window opens listening.
-- [Personas](docs/guide.en.md#personas): a name, a voice and a speaking style; "换成某某人设" switches; none bundled, the line builds yours with you.
-- [Updating](docs/guide.en.md#updating): GitHub out of reach falls back to a relay or a Gitee mirror.
-- Records: each project keeps notes of what was done, why and how it turned out, read back when the project is opened again.
-- Bundled skills: a manual the model reads; for multi-step requests it lays out the options first, then carries the chosen one through.
+- [Whiteboard](docs/guide.en.md#whiteboard): one Excalidraw canvas per folder; mouse, touch and pen all draw.
+- [Records](docs/guide.en.md#records): each folder keeps notes of what was done, why and how it turned out, read back next time.
+- [Standby and the wake word](docs/guide.en.md#standby-and-the-wake-word): double-click `standby.bat`, say "hi chat" and a small window opens listening.
+- [Personas](docs/guide.en.md#personas): a name, a voice and a speaking style; none bundled, it builds yours with you.
+- [Changing itself](docs/guide.en.md#changing-itself): it edits a copy of its own code, runs the tests, and swaps it in after your yes; a version that does not start within 60 seconds is rolled back.
+- [Updating](docs/guide.en.md#updating): if GitHub is out of reach it uses a relay or a Gitee mirror.
+- [Bundled skills](docs/guide.en.md#bundled-skills): a manual the model reads; for multi-step requests it lays out the options first, then carries the chosen one through.
 
-## Approvals and desktop control
+For a small window in a corner of the screen: `python -m voiceclaude --classic`.
 
-It asks out loud before doing anything on your computer, and a yellow request card appears above the buttons. If it's going to type, it says which window the text goes into:
+## When it asks
 
-> 我想打开记事本，然后在记事本里输入文字 hello，可以吗？
-> (I'd like to open Notepad and type "hello" in it. OK?)
+Reading files, the web, ordinary commands and new files it simply does. It asks before:
 
-Only a yes runs it: say 可以 (yes) or 不行 (no), or press right Alt for yes and right Ctrl for no. A negation anywhere counts as no; no answer within 60 seconds is a no. The gate is in the tool code, not in a prompt. Each action can be set to ask, allow or deny on the 权限 (permissions) page or by voice. Move the mouse to the top-left corner of the screen to stop mouse and keyboard actions at once.
+- changing an existing file, deleting, overwriting;
+- risky commands: ending programs, changing system settings, installing software, sending things out;
+- taking over your mouse and keyboard;
+- switching model or provider, background jobs, updating the program, messaging another Claude session.
 
-**Transparent mode (通透模式)**: when the questions get tiresome, turn it on by voice or on the 权限 page. Anything set to ask then just runs, except deleting something or overwriting an existing file, which are still asked with the reason given first. It covers voice-claude's own tools only; Claude Code's own shell commands and file edits are checked by Claude Code's auto mode. Details in the [manual](docs/guide.en.md#what-it-does).
+The question is read out and shown on a card:
+
+> 要修改 报告.md，可以吗？
+> (I want to change 报告.md. OK?)
+
+Say 可以 (yes) or 不行 (no), use the buttons, or press right Alt for yes and right Ctrl for no. A negation anywhere counts as no, and so does no answer within 60 seconds. The gate is in the code, not in a prompt. Every item can be set to allow or deny on the 权限 (permissions) page or by voice.
+
+With a Claude or ChatGPT subscription, commands and files are checked by Claude Code's auto mode and Codex's sandbox instead of the first two items above.
+
+**Transparent mode (通透模式)**: turn it on when the questions get tiresome. It then asks only before deleting something or changing or overwriting an existing file, with the reason first; messages to other sessions and changes to its own program are still asked too. Details in the [manual](docs/guide.en.md#when-it-asks).
 
 ## Configuration
 
-Everything lives in `~/.voice-claude/config.toml`, created from `config.example.toml` with every option commented; API keys in `~/.voice-claude/auth.json`, readable only by your account. Changes made on the settings page or by voice are written back.
+Everything lives in `~/.voice-claude/config.toml`, created from `config.example.toml` with every option commented; API keys in `~/.voice-claude/auth.json`, readable only by your account. Changes made on the settings pages or by voice are written back.
 
 ## Privacy
 
 - Audio stays on your computer. Recordings are not stored or uploaded.
-- The recognized text goes to the provider you chose.
-- When the model looks at the screen, a screenshot of the whole screen goes to that provider. You're asked first, unless 看屏幕 (look at the screen) is set to allow or transparent mode is on.
+- The recognized text and the files and pages it reads go to the provider you chose.
+- Searches go to Bing China or Baidu (to Bocha first if you entered its key); pages are opened directly from your computer.
+- When the model looks at the screen, the screenshot goes to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 (look at the screen) to deny if you don't want it.
 - The manager's prompt includes a project index: each project's path from `~/.claude/projects`, when it was last used, its aliases and the first lines of its `MEMORY.md`.
-- Logs contain what you said. They are local files you can delete: `voice-claude.log` and `desktop.log` in the program folder; `daemon.log`, `manager/log/` and `jobs/` in `~/.voice-claude/`. API keys never appear in logs.
+- Conversations, the old contents of files it changed, and logs are local files you can delete: `sessions/`, `records/`, `daemon.log`, `manager/log/` and `jobs/` in `~/.voice-claude/`; `voice-claude.log` and `desktop.log` in the program folder. API keys never appear in logs.
 - Attachments travel as paths, never as copies; the model reads them itself. Only a screenshot pasted from the clipboard is written to a PNG under `~/.voice-claude/clips/`, which you can delete.
 
 ## Known limits
@@ -116,11 +133,11 @@ Everything lives in `~/.voice-claude/config.toml`, created from `config.example.
 
 ## Uninstall
 
-Delete the program folder (launcher install: the whole folder the exe sits in; manual install: it contains `.venv` and `models`) and `~/.voice-claude`. If you turned on 开机自动进入值守 (standby at login), turn it off in Settings first, or delete `voice-claude 值守.lnk` from the Startup folder (Win+R, `shell:startup`). If you ever started the background service from a terminal inside another app, remove the scheduled task it left with `schtasks /delete /tn voice-claude-daemon /f`.
+Delete the program folder (launcher install: the whole folder the exe sits in; manual install: it contains `.venv` and `models`) and `~/.voice-claude`. If you turned on 开机自动运行守卫 (standby at login), turn it off in the settings first, or delete `voice-claude 值守.lnk` from the Startup folder (Win+R, `shell:startup`). If you ever started the background service from a terminal inside another app, remove the scheduled task it left with `schtasks /delete /tn voice-claude-daemon /f`.
 
 ## Documentation and contributing
 
-- [Manual](docs/guide.en.md) ([中文](docs/guide.md)): the window, every config option, the permission table, reading aloud, the whiteboard, the pet, updating, tests
+- [Manual](docs/guide.en.md) ([中文, more detailed](docs/guide.md)): the window, the options, the permission table, reading aloud, the whiteboard, updating, tests
 - Design notes: [architecture](docs/architecture.md), [the protocol between the window and the background service](docs/protocol.md) (in Chinese), [desktop control](docs/desktop-control.md) (in Chinese)
 - [Contributing](CONTRIBUTING.md) (in Chinese, with an English summary), [third-party components and licenses](NOTICE.md) (in Chinese)
 
@@ -128,4 +145,4 @@ Delete the program folder (launcher install: the whole folder the exe sits in; m
 
 MIT, see [LICENSE](LICENSE). The speech models are not in this repository; they are downloaded during install and each has its own license, see [NOTICE.md](NOTICE.md).
 
-This is an independent project, not affiliated with or endorsed by Anthropic or OpenAI. Claude and Claude Code are trademarks of Anthropic; Codex and ChatGPT are trademarks of OpenAI. You install and sign in to Claude Code and Codex yourself; voice-claude never signs in for you and never touches your tokens. This project was written with heavy use of Claude Code.
+This is an independent project, not affiliated with or endorsed by Anthropic, OpenAI, DeepSeek or Moonshot AI. Claude and Claude Code are trademarks of Anthropic; Codex and ChatGPT are trademarks of OpenAI. You install and sign in to Claude Code and Codex yourself; voice-claude never signs in for you and never touches your tokens. This project was written with heavy use of Claude Code.

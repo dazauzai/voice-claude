@@ -24,9 +24,9 @@ description: 用户要"有语气""好听一点"的声音，或提到在线语音
 |---|---|---|---|
 | MiniMax | 国内直连 | 实名认证后才能充值；按量即可 | API key + GroupId |
 | OpenAI | 要梯子 | 绑能付美元的卡，最低 5 美元 | API key |
-| Fish Audio | 直连可达 | 注册、充值（按字符计费）；公开音色库里别人训好的声音都能用，动漫角色多 | API key |
+| Fish Audio | 直连可达 | 注册；默认走免费模型，要更好的再充 API 额度；公开音色库里别人训好的声音都能用，动漫角色多 | API key |
 
-念法：「三条路。MiniMax 国内直连，要实名认证才能充值；OpenAI 要梯子、要能付美元的卡；Fish Audio 能用别人训好的角色声音，要注册充值。都不想要就留本机声音。」
+念法：「三条路。MiniMax 国内直连，要实名认证才能充值；OpenAI 要梯子、要能付美元的卡；Fish Audio 能用别人训好的角色声音，注册就行，有免费模型。都不想要就留本机声音。」
 
 走不通就直接说：没梯子或不绑外卡 → OpenAI 不行；不实名 → MiniMax 不行；都不行 → 留本机，说"暂不支持"。
 
@@ -49,7 +49,7 @@ description: 用户要"有语气""好听一点"的声音，或提到在线语音
 4. 【你】`tts_ready` 参数 `openai` 确认，再 `set_tts_engine` 参数 `openai`。
 
 **Fish Audio**
-1. 【用户】登录 fish.audio，充值，建一把 API key，当场复制。
+1. 【用户】登录 fish.audio，建一把 API key，当场复制。
 2. 【用户】voice-claude 设置 → 朗读，粘进 Fish Audio 的 key 框，保存。
 3. 【你】`tts_ready` 参数 `fish` 确认，再 `set_tts_engine` 参数 `fish`。
 4. 【你】`set_voice` 填角色或音色名（按名搜音色库取第一个）或 reference_id；`list_voices` 列最近用过的。

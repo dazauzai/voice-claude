@@ -619,7 +619,7 @@ BEAT_MAX = 3.0  # however the service is set up, a step never waits longer than 
 
 
 def _point(action: str, name: str, detail: str, xy: tuple[int, int] | None) -> str:
-    """Just before a step lands: the window is told where, in screen pixels (its pet walks there), then the step waits
+    """Just before a step lands: the window is told what and where, in screen pixels, then the step waits
     the service's beat ([desktop] beat_seconds), the user's moment to say 停. '' to go on, else why it is not done.
     A service that does not know "point" answers no beat: the step goes on as before."""
     payload = {"action": action, "name": name, "detail": " ".join(str(detail).split())[:120]}
@@ -1046,7 +1046,7 @@ def mark_own_windows(img, scale: float, rects: list[tuple[int, int, int, int]]) 
 
 def plan_screenshot() -> Plan:
     def go():
-        _point("screenshot", "screenshot", "", None)  # no spot and no beat: the pet may look at the screen
+        _point("screenshot", "screenshot", "", None)  # no spot and no beat: the window only shows what is done
         before = own_windows()
         img = pyautogui.screenshot()
         after = own_windows()

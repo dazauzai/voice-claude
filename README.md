@@ -2,11 +2,11 @@
 
 # voice-claude
 
-在 Windows 上用语音和 Claude Code 对话，不用打字。
+在 Windows 上用说话指挥 AI 干活：查资料、改文件、跑命令、操作桌面。不方便说话时打字，效果一样。
 
-中英文可以在一句话里混着说。语音识别（SenseVoice）和朗读（Kokoro）都在本机 CPU 上跑；除了 Claude，也能用 DeepSeek、Kimi 和 GPT。凡是要动你电脑的事，它先开口问你，你说"可以"才做。
+DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和 GPT。语音识别（SenseVoice）和朗读（Kokoro）都在本机 CPU 上跑，中英文可以在一句话里混着说。删东西、改已有的文件、跑有风险的命令之前，它先开口问你，你说"可以"才做。
 
-<img src="docs/ui/preview-small-speaking.png" width="315" alt="voice-claude 正在朗读回答">
+<img src="docs/ui/workbench.png" width="820" alt="voice-claude 工作台：左边是对话列表，右边是正在进行的对话">
 
 ## 要花什么
 
@@ -14,9 +14,9 @@
 
 | 谁回答 | 要什么 | 国内直连 |
 |---|---|---|
-| DeepSeek、Kimi | 到对方平台注册、充值、拿 API key（**原生直连引擎**，不需要装 Claude Code 或 LiteLLM） | **完全可以（推荐）** |
-| Claude | Claude 订阅（登录你自己的 Claude Code），或 Anthropic API key | 不行，要能访问 anthropic.com |
-| GPT | ChatGPT 订阅（另装 Codex 走 `codex app-server`），或 OpenAI API key（原生直连） | 不行 |
+| DeepSeek、Kimi | 到对方平台注册、充值、拿 API key，按用量计费；不用另装别的 | **可以（推荐）** |
+| Claude | Claude 订阅或 Anthropic API key；都要装 Claude Code | 不行，要能访问 anthropic.com |
+| GPT | OpenAI API key；或 ChatGPT 订阅，要另装 Codex | 不行 |
 
 在线朗读（MiniMax、OpenAI、Fish Audio）是可选项，不接就用本机声音。磁盘约 1.2 GB，第一次下载约 870 MB。一家都接不上时程序能装、能开，但没人回答你。
 
@@ -32,62 +32,76 @@
    git clone https://github.com/dazauzai/voice-claude
    ```
 
-2. 双击 `install.bat`（Windows 隐藏扩展名时它显示成「install」）。它会创建 `.venv`、装依赖、下载语音模型（约 640 MB），没装 Claude Code 的话再装一份自带的。国内用 `install.bat --mirror`；中途失败就再运行一次。
-3. 双击 `run.bat`。第一次会打开「AI 服务商」页，选谁来回答你：Claude 点「登录…」用你自己的 Claude Code，或者填 Anthropic API key；DeepSeek、Kimi 填 API key；GPT 用 ChatGPT 订阅要先装 [Codex](https://github.com/openai/codex/releases)，或填 OpenAI API key。可以配好几家，口头切换。
-4. 听到"我是总机，要去哪个项目？"后，按一下右 Ctrl 说话，再按一下发出去。说出项目名，总机就把你接到那个项目；还没有项目就说"新建一个叫某某的项目"，它会问放在哪个文件夹。
+2. 双击 `install.bat`（Windows 隐藏扩展名时它显示成「install」）。它先问要不要用 Claude（只有 Claude 要多装 130 MB），然后创建 `.venv`、装依赖、下载语音模型（约 640 MB）。国内用 `install.bat --mirror`；中途失败就再运行一次。
+3. 双击 `run.bat`，打开工作台。第一次点「填 API key」：粘上 DeepSeek、Kimi 或 GPT 的 key，保存就能用；Claude 点登录，用你自己的 Claude Code；GPT 用 ChatGPT 订阅的话先装 [Codex](https://github.com/openai/codex/releases)。可以配好几家，随时换。
+4. 打字，或者按一下右 Ctrl 说话、再按一下发出去。要它在某个文件夹里干活，点「新对话」旁边的文件夹按钮选那个文件夹。
 
 手动安装、各家服务商的细节在[使用手册](docs/guide.md#安装)。
 
 ## 怎么用
 
-| 操作 | 效果 |
+左边是所有的对话，每个对话有自己的文件夹、模型和上下文，关掉再开也接得上；换一家模型，前面说过的话会带过去。它用了什么工具、改了哪些文件都列在对话里，点开看全部内容；改动不满意，点「改回文件」。
+
+| 按键 | 效果 |
 |---|---|
 | 右 Ctrl 单按 | 开始录音，再按一下发出去；它在干活或说话时按，就是打断它 |
 | 右 Ctrl 双按 | 开 / 关连续对话：你说完它就回答，答完接着听 |
-| 右 Ctrl 按住 0.8 秒 | 紧急停止：所有线路和工具 |
+| 右 Ctrl 按住 0.8 秒 | 紧急停止：所有对话和工具 |
 | 右 Alt 单按 | 麦克风静音 / 恢复；有申请时 = 可以 |
 | 右 Alt 双按 | 叫停这一轮，马上发你刚插的话 |
 
-连续对话时戴着耳机，直接开口它就停止朗读，你的话排队。停顿不到 2 秒不会被切断；想停多久都行，说"切到说完了模式"，句尾说"说完了"才发。不方便说话时在输入框里打字，回车发送，效果一样。
+连续对话时戴着耳机，直接开口它就停止朗读，你的话排队。停顿不到 2 秒不会被切断；想停多久都行，说"切到说完了模式"，句尾说"说完了"才发。
 
-有些话单独说一句就行（前面可以带"好""帮我"），窗口自己处理，不经过模型：
+有些话单独说一句就行（前面可以带"好""帮我"），程序自己处理，不经过模型：
 
 | 说什么 | 它做什么 |
 |---|---|
-| "去 Atlas"、"回到总机" | 换线路（接项目前会先问你一次） |
-| "切到 DeepSeek"、"把模型切换成 sonnet" | 换厂商或模型，先问你 |
+| "开个新对话" | 新开一个对话 |
 | "撤回上一句" | 对话退回那句之前，那句话放回输入框 |
-| "打开白板"、"白板过来" | 这个项目的画板，它放图、你画，点「让它看」 |
+| "把文件改回去" | 它最近一次改的文件改回去，先问你 |
+| "打开白板"、"白板过来" | 这个文件夹的画板，它放图、你画，点「让它看」 |
 | "看我剪贴板"、"把刚复制的发给它" | 剪贴板里的文件或截图附在下一句话上；文件也可以直接拖进窗口或 Ctrl+V |
-| "用 MiniMax 的声音"、"换成某某的声音" | 换朗读引擎、换音色 |
-| "检查更新"、"更新一下"、"退回上一版" | 只换程序文件（几 MB），重启生效；退回用的是更新前的备份 |
-| "用量怎么样"、"后台怎么样了" | 念今天的用量、后台任务的情况 |
+| "关掉朗读" / "打开朗读" | 回答只显示，或者念出来 |
 | "打开通透模式" / "关闭通透模式" | 少问几句（见下） |
-| "停顿长一点"、"把字号放大两个号" | 口头改设置，改了就记住 |
+| "回到总机" | 总机知道你有哪些项目：再说"去 Atlas"，就接到那个项目 |
+| "用量怎么样"、"后台怎么样了" | 念今天的用量、后台任务的情况 |
+| "退回上一版" | 换回更新前的程序 |
+
+其他的话随便怎么说，它听懂了就用自己的工具做："切到 DeepSeek"、"换成深色"、"字号放大两个号"、"停顿长一点"、"用 MiniMax 的声音"、"检查更新"。改了就记住。
 
 还有这些，细节都在[使用手册](docs/guide.md)：
 
+- [上网](docs/guide.md#上网)：搜索和读网页都走国内能直连的 Bing 中国和百度，不用另外配置。
+- [操作桌面](docs/guide.md#桌面控制)：装了 [ok-use](https://github.com/ok-oldking/ok-use) 就在后台操作窗口和浏览器，不占你的鼠标键盘。
 - [朗读](docs/guide.md#朗读)：默认本机声音；要真人语调换 MiniMax、OpenAI 或 Fish Audio（公开音色库，报个名字就能搜）。切过去先试念一句，不能用就不换；读不出来时自动换回本机声音并说原因。
-- [白板](docs/guide.md#白板)：每个项目一块 Excalidraw 画布，鼠标、触屏、笔都能画。
-- **现代桌面工作台（默认界面）**：基于 `pywebview` 渲染，类 Claude / ChatGPT 桌面端体验——左侧常驻对话栏与显眼的「+ 新建对话」/选项目目录按钮、一键切换历史对话、浅色/深色主题切换、Markdown 代码高亮、内联可折叠工具卡与彩色 Diff 回滚卡，同时完整保留本地语音和全局快捷键（如需退回原版轻量浮窗，运行 `python -m voiceclaude --classic`）。
-- **统一底座（v2 Harness）**：跨模型统一会话历史（`~/.voice-claude/sessions/`，切模型自动交接上下文）、点击工具行可展开完整入参/输出、文件写入/修改自动记录 unified diff 支持弹窗查看与一键回滚，并内置国内直连网页搜索（Bing 中国 / 百度 / 可选 Bocha）。
-- **ok-use 桌面与浏览器控制**：默认通过 [`ok-use`](https://github.com/ok-oldking/ok-use) MCP 替代传统截图点击（后台不抢键鼠、支持 UIA 控件树、Playwright 浏览器和 UAC），仅高危操作（删文件、运行系统命令、结束进程）弹窗/口头确认，常规操作自动执行。
-- **安全自我修改接口（`self_dev` + 看门狗）**：直接让它修改自身功能时，自动在隔离 `git worktree` 中修改并强制跑 `py_compile` + 单元测试验收，确认后由不可变看门狗 `scripts/watchdog.py` 重启（15 秒未报健康心跳自动回滚到安全版本）；受保护内核文件（风险门、密钥、看门狗）禁止静默自改。
-- [值守和唤醒词](docs/guide.md#怎么用)：双击 `standby.bat`，说"hi chat"就打开窗口开始听。
-- [记录](docs/guide.md#窗口)：每个项目一份，一个话题告一段落时记下做了什么、为什么、结果如何。
-- [人设](docs/guide.md#人设)：名字 + 声音 + 说话风格，说"换成某某人设"就切；程序不预置，线路带你建。
+- [白板](docs/guide.md#白板)：每个文件夹一块 Excalidraw 画布，鼠标、触屏、笔都能画。
+- [记录](docs/guide.md#记录)：每个文件夹一份，一个话题告一段落时记下做了什么、为什么、结果如何，下次开口它还记得。
+- [值守和唤醒词](docs/guide.md#值守和唤醒词)：双击 `standby.bat`，说"hi chat"就打开一个小窗口开始听。
+- [人设](docs/guide.md#人设)：名字 + 声音 + 说话风格，说"换成某某人设"就切；程序不预置，它带你建。
+- [让它改自己](docs/guide.md#让它改自己)：在一份副本里改代码、跑测试，你同意了才换上；新版 60 秒没起来就自动退回。
 - [更新](docs/guide.md#更新)：连不上 GitHub 时自动改走加速代理或 Gitee 镜像。
 - [自带技能](docs/guide.md#自带技能)：给模型读的使用手册，多步骤的事它先摊牌让你选，再一路做完。
 
-## 申请和桌面控制
+想要一个放在屏幕角落的小窗口：`python -m voiceclaude --classic`。
 
-凡是要动你电脑的事，它都先开口问你，同时按钮上方出现一张黄色申请卡。要打字时，它会说出输进哪个窗口：
+## 它什么时候问你
 
-> 我想打开记事本，然后在记事本里输入文字 hello，可以吗？
+看文件、上网、跑普通命令、新建文件，它直接做。下面这些先问：
 
-只有你答应了才执行。说"可以"或"不行"，或按右 Alt = 可以、右 Ctrl = 不行；话里带否定就算不行，60 秒没回答算不行。这道门在工具代码里，不靠模型自觉。每个动作都可以在「权限」页或口头设成询问、允许或禁止。把鼠标甩到屏幕左上角，鼠标键盘动作立刻停止。
+- 改已有的文件，删除，覆盖；
+- 有风险的命令：结束程序、改系统设置、安装软件、往外发东西；
+- 占用你的鼠标键盘；
+- 换模型、换厂商、放后台跑任务、更新程序、发消息给别的 Claude 会话。
 
-**通透模式**：嫌它问得多，就口头或在「权限」页打开。开着时设成询问的动作直接执行，只有删除和覆盖已有文件还会先说原因再问。它只管 voice-claude 自己的工具；Claude Code 自己跑的命令和改的文件由 Claude Code 的 auto 模式把关。细节见[使用手册](docs/guide.md#桌面控制)。
+问的时候念出来，同时出现一张卡片：
+
+> 要修改 报告.md，可以吗？
+
+说"可以"或"不行"，点按钮，或按右 Alt = 可以、右 Ctrl = 不行。话里带否定就算不行，60 秒没回答也算不行。这道门在代码里，不靠模型自觉。每一项都能在「权限」页或口头改成允许或禁止。
+
+用 Claude 或 ChatGPT 订阅时，命令和文件由 Claude Code 的 auto 模式、Codex 的沙箱把关，不走上面的前两条。
+
+**通透模式**：嫌它问得多就打开。开着时只有删除、修改或覆盖已有文件还会先说原因再问；发消息给别的会话、换上它自己改的程序也照样问。细节见[使用手册](docs/guide.md#它什么时候问你)。
 
 ## 配置
 
@@ -96,10 +110,11 @@
 ## 隐私
 
 - 声音只在你的电脑上处理，录音不保存、不上传。
-- 识别出的文字发给你选的那家服务商。
-- 模型看屏幕时，整个屏幕的截图会发给那家服务商；会先问你，除非「看屏幕」设成了允许或开着通透模式。
+- 识别出的文字、它读到的文件和网页，发给你选的那家服务商。
+- 上网时，搜索词发给 Bing 中国或百度（填了博查的 key 就先发给博查），网页由你的电脑直接打开。
+- 模型看屏幕时，截图会发给那家服务商。装了 ok-use 时看窗口不先问；不想让它看，把「看屏幕」设成禁止。
 - 总机的提示词里带着项目索引：`~/.claude/projects` 里每个项目的路径、最近使用时间、别名和 `MEMORY.md` 的前几行。
-- 日志里有你说过的话，都是本地文件，可以删：程序文件夹里的 `voice-claude.log`、`desktop.log`，`~/.voice-claude/` 里的 `daemon.log`、`manager/log/`、`jobs/`。API key 不会写进日志。
+- 对话、它改过的文件的旧内容、日志都是本地文件，可以删：`~/.voice-claude/` 里的 `sessions/`、`records/`、`daemon.log`、`manager/log/`、`jobs/`，程序文件夹里的 `voice-claude.log`、`desktop.log`。API key 不会写进日志。
 - 附件只传路径，不复制文件；模型自己去读。只有从剪贴板粘贴的截图会存成 `~/.voice-claude/clips/` 里的一个 PNG，可以删。
 
 ## 已知问题
@@ -117,11 +132,11 @@
 
 ## 卸载
 
-删掉程序文件夹（启动器装的：exe 所在的整个文件夹；手动装的：里面有 `.venv` 和 `models`）和 `~/.voice-claude`。开过「开机自动进入值守」的，先在设置里关掉它，或删掉「启动」文件夹（Win+R 输入 `shell:startup`）里的 `voice-claude 值守.lnk`。如果在别的程序的内置终端里启动过后台服务，再运行 `schtasks /delete /tn voice-claude-daemon /f` 删掉留下的计划任务。
+删掉程序文件夹（启动器装的：exe 所在的整个文件夹；手动装的：里面有 `.venv` 和 `models`）和 `~/.voice-claude`。开过「开机自动运行守卫」的，先在设置里关掉它，或删掉「启动」文件夹（Win+R 输入 `shell:startup`）里的 `voice-claude 值守.lnk`。如果在别的程序的内置终端里启动过后台服务，再运行 `schtasks /delete /tn voice-claude-daemon /f` 删掉留下的计划任务。
 
 ## 文档和参与
 
-- [使用手册](docs/guide.md)（[English](docs/guide.en.md)）：窗口说明、全部配置项、权限表、朗读、白板、桌宠、更新、测试
+- [使用手册](docs/guide.md)（[English](docs/guide.en.md)）：窗口说明、全部配置项、权限表、朗读、白板、更新、测试
 - 设计文档：[整体结构](docs/architecture.md)（英文）、[窗口和后台服务之间的协议](docs/protocol.md)、[桌面控制](docs/desktop-control.md)
 - [参与开发](CONTRIBUTING.md)、[第三方组件和许可证](NOTICE.md)
 
@@ -129,4 +144,4 @@
 
 MIT，见 [LICENSE](LICENSE)。语音模型不在仓库里，安装时下载，各有自己的许可证，见 [NOTICE.md](NOTICE.md)。
 
-这是独立项目，与 Anthropic、OpenAI 没有关联，也没有得到它们的认可。Claude、Claude Code 是 Anthropic 的商标，Codex、ChatGPT 是 OpenAI 的商标。Claude Code 和 Codex 都要你自己安装、自己登录，voice-claude 不替你登录，也不碰登录令牌。这个项目在开发中大量使用了 Claude Code。
+这是独立项目，与 Anthropic、OpenAI、DeepSeek、月之暗面没有关联，也没有得到它们的认可。Claude、Claude Code 是 Anthropic 的商标，Codex、ChatGPT 是 OpenAI 的商标。Claude Code 和 Codex 都要你自己安装、自己登录，voice-claude 不替你登录，也不碰登录令牌。这个项目在开发中大量使用了 Claude Code。

@@ -847,8 +847,8 @@ class ShellShortcutTests(unittest.TestCase):
 
 
 class PointTests(unittest.TestCase):
-    """Before a step lands, the window is told where (screen pixels) and the step waits the beat: the pet is at the
-    spot first, and 停 said in that beat stops it."""
+    """Before a step lands, the window is told where (screen pixels) and the step waits the beat: 停 said in that
+    beat stops it."""
 
     def setUp(self):
         self.order, self.points, self.beat, self.brake = [], [], [0.5, 3], [3]
@@ -901,7 +901,7 @@ class PointTests(unittest.TestCase):
         self.assertNotIn(("beat", 0.5), self.order)  # nothing to stand at
 
     def test_stop_said_during_the_beat(self):
-        self.brake[0] = 4  # the emergency brake was pulled while the pet stood there
+        self.brake[0] = 4  # the emergency brake was pulled during the beat
         out = desktop.click(100, 10, "保存按钮")
         self.assertEqual(out, "没有做：用户按了紧急停止。")
         self.assertNotIn("click", self.order)

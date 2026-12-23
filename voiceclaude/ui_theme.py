@@ -326,14 +326,8 @@ def permissions_summary(table: dict, transparent: bool = False) -> str:
     return f"询问 {ask} · 允许 {allow} · 禁止 {deny}"
 
 
-# The permission table as the window shows it. config.PERMISSION_LABELS /
-# PERMISSION_VALUES stay the words the lines speak; these are display names only, and every one of them is a word
-# the spoken permission change understands (config.normalize_permission_value accepts 询问 / 允许 / 禁止).
-PERMISSION_NAMES = {"screenshot": "查看屏幕", "click": "点击", "type": "输入文字", "hotkey": "按快捷键", "scroll": "滚动",
-                    "open_app": "打开应用", "switch_model": "切换模型", "batch": "批量批准", "other_connectors": "其他连接器",
-                    "background_job": "后台运行命令", "switch_provider": "切换服务商",
-                    "codex_shell": "Codex 沙箱外命令", "codex_edit": "Codex 改工作区外文件",
-                    "send_to_session": "发给其他 Claude 会话"}
+# The values of the permission table as the window shows them (config.PERMISSION_LABELS has the names); the spoken
+# permission change understands each of them (config.normalize_permission_value).
 PERMISSION_WORDS = {"ask": "询问", "allow": "允许", "deny": "禁止"}
 
 

@@ -42,7 +42,7 @@
 | 好处 | 一眼看得见装了什么；和现在的仓库目录、`run.bat`、更新机制、免安装 zip **完全同一种布局**（`run.bat` 已经认 `python\pythonw.exe`） | 桌面上只有一个 exe |
 | 坏处 | 放在"下载"文件夹里双击，就装在"下载"里（启动器第一次要提示"会装在这个文件夹，确定？"） | 多一套路径逻辑；用户找不到文件 |
 
-**我推荐甲**：和现有的一切布局一致，不用改程序。用户数据（`config.toml`、`auth.json`、记录、人设、桌宠包）照旧在 `~/.voice-claude`，不受安装位置影响。
+**我推荐甲**：和现有的一切布局一致，不用改程序。用户数据（`config.toml`、`auth.json`、记录、人设）照旧在 `~/.voice-claude`，不受安装位置影响。
 
 ## 下载清单（manifest）
 
@@ -81,7 +81,7 @@ voice-claude\                 ← 用户把 exe 放在哪儿，这里就是哪�
   models\                     语音模型（sensevoice\、silero_vad\、kokoro\、wake\）
   voiceclaude\ skills\ scripts\ tests\ docs\ README.md run.bat install.bat …   程序包解出来的
   voice-claude.log desktop.log   程序自己的日志（和现在一样）
-~\.voice-claude\              用户数据，照旧：config.toml、auth.json、records\、personas.toml、pets\、update\
+~\.voice-claude\              用户数据，照旧：config.toml、auth.json、records\、personas.toml、update\
 ```
 
 ## 一次运行做什么

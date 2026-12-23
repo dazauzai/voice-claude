@@ -152,7 +152,7 @@ class Switchboard:
         log.info("access: %s %s; manager engine %s -> %s", self.access.method, self.access.message,
                  self.manager_engine, self.manager_brain())
         if not self.access.ok:
-            self.emit("notice", {"text": "还没接入：" + self.access.message + " 总机先用基本功能。"})
+            self.emit("notice", {"text": self._not_connected() + " 总机先用基本功能。"})
         self.start_lines()
 
     def manager_brain(self) -> str:
@@ -779,14 +779,20 @@ class Switchboard:
     def active(self) -> Line | None:
         return self.lines.get(self.active_id)
 
+    def _not_connected(self) -> str:
+        """Why nobody answers yet; on a computer where nothing was ever set up, what to do about it."""
+        if self.provider == "claude" and not self.access.claude and not accessmod.api_key():
+            return "还没接入 AI：在「AI 服务商」页填 DeepSeek、Kimi 或 GPT 的 API key，或者登录 Claude、ChatGPT。"
+        return "还没接入：" + self.access.message
+
     def greeting(self) -> str:
         """Spoken when a front end connects: where the microphone is right now."""
         line = self.active()
         if line is None:
-            return ("还没接入：" + self.access.message) if not self.access.ok else ""
+            return self._not_connected() if not self.access.ok else ""
         if line.kind == MANAGER:
             if not self.access.ok:
-                return "还没接入：" + self.access.message + " 我是总机，先只能报后台和换服务商。"
+                return self._not_connected() + " 我是总机，先只能报后台和换服务商。"
             return self.GREETING
         return f"现在接着{line.name}。" + (line.summary_for_return() or "")
 
@@ -1156,7 +1162,7 @@ class Switchboard:
         if confirm and not self.ask_frontend(MANAGER, "switch_to", f"要接到{label}吗？"):
             return {"ok": False, "message": f"用户没有同意接到{label}。"}
         if not self.access.ok:
-            return {"ok": False, "message": f"还没接入，{label}的线路起不来：{self.access.message}"}
+            return {"ok": False, "message": self._not_connected()}
         line = self.line_for_project(p)
         if line.state == DEAD:
             return {"ok": False, "message": f"{p.display_name}这条线起不来"}
@@ -1173,7 +1179,7 @@ class Switchboard:
                 return {"ok": False, "message": why}
         if line is None or line.state in (DEAD, CLOSED):
             if not self.access.ok:
-                return {"ok": False, "message": "还没接入：" + self.access.message}
+                return {"ok": False, "message": self._not_connected()}
             return {"ok": False, "message": "那条线不在了"}
         if getattr(line, "rewinding", False):
             return {"ok": False, "message": "正在撤回，稍等。"}

@@ -124,10 +124,34 @@ class DownloadTests(unittest.TestCase):
 
 
 class InstallerTests(unittest.TestCase):
+    @staticmethod
+    def installer():
+        spec = importlib.util.spec_from_file_location("install", ROOT / "scripts" / "install.py")
+        inst = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(inst)
+        return inst
+
+    def test_only_claude_needs_claude_code(self):
+        """One question, before anything is downloaded, and none when Claude Code is there; LiteLLM only on request."""
+        def steps(args, there=False, answer=""):
+            inst, done, asked = self.installer(), [], []
+            say = lambda q: asked.append((q, list(done))) or answer  # noqa: E731
+            with mock.patch.multiple(inst, say=lambda text="": None, pick_index=lambda force: inst.PYPI, claude_there=lambda: there,
+                                     step_venv=lambda: done.append("venv"), step_packages=lambda i: done.append("packages"),
+                                     step_models=lambda s: done.append("models"), step_engine=lambda i: done.append("claude"),
+                                     step_gpt=lambda i: done.append("litellm")), mock.patch("builtins.input", say):
+                self.assertEqual(inst.main(args), 0)
+            self.assertTrue(all(before == [] for _, before in asked))
+            return done, len(asked)
+        base = ["venv", "packages", "models"]
+        self.assertEqual(steps([]), (base, 1))
+        self.assertEqual(steps([], answer="y"), (base + ["claude"], 1))
+        self.assertEqual(steps(["--yes"]), (base, 0))
+        self.assertEqual(steps(["--with-claude", "--with-gpt"]), (base + ["claude", "litellm"], 0))
+        self.assertEqual(steps([], there=True), (base + ["claude"], 0))
+
     def test_index_choice(self):
-        spec2 = importlib.util.spec_from_file_location("install", ROOT / "scripts" / "install.py")
-        inst = importlib.util.module_from_spec(spec2)
-        spec2.loader.exec_module(inst)
+        inst = self.installer()
         self.assertEqual(inst.pick_index("mirror"), inst.MIRROR)
         self.assertEqual(inst.pick_index("pypi"), inst.PYPI)
         with mock.patch.object(inst, "answers_in", lambda url, timeout=6.0: 0.4):

@@ -1,7 +1,7 @@
 # voice-claude 配置。改完保存，重新启动程序生效。
 
 [hotkey]
-# 主键：单按 = 单次模式开始/结束（它说话时单按 = 打断；有申请卡时 = 不行），双按 = 进入/退出对话模式，按住 = 紧急停止。
+# 主键：单按 = 开始说 / 说完了（它说话时单按 = 打断；有申请卡时 = 不行），双按 = 进入/退出连续对话，按住 = 紧急停止。
 # 可选：right ctrl, left ctrl, pause, scroll lock, f13 … f24（都是单独按下没有副作用的键）。
 # Shift 不行（输入法切中/英，连按 5 次还会弹出粘滞键）；Caps Lock 不行（切大写）；Alt 不行（激活菜单栏）；Insert 不行（改写模式）。
 # 文字值要加英文引号。
@@ -22,7 +22,7 @@ speaker = ""
 silence_seconds = 2.0
 # 怎样算你说完了："pause" = 停顿上面那么多秒；"phrase" = 停顿不算，说"说完了""好了""发吧"或按键才算。
 end_by = "pause"
-# 戴耳机时，Claude 说话过程中你一开口它就会停下来听。用外放请改成 false，否则它会被自己的声音打断。
+# 戴耳机时，它说话过程中你一开口它就会停下来听。用外放请改成 false，否则它会被自己的声音打断。
 barge_in = true
 # 开口说话多少秒后先把它的声音压低，再过多少秒把声音停掉。它手上的活不会停，你说的话会排队等它做完。
 duck_seconds = 0.3
@@ -37,22 +37,24 @@ level_ratio = 2.0
 port = 0            # 0 = 随机端口
 max_lines = 3       # 同时开几条线路（总机不算），超过就把最久没用的关掉（随时能接回来）
 idle_minutes = 10   # 切走后，一条线闲置多少分钟关掉
-start_with = "manager"  # 开机先接谁："manager" = 总机，或者填一个项目名直接进去
+start_with = "manager"  # 小窗口开机先接谁："manager" = 总机，或者填一个项目名直接进去（工作台打开的是最近的对话）
 
 [manager]
 # 总机只做转接，用快而便宜的模型就够了；它不绑死任何一家。
-# engine："auto" = 能连上 Claude Code 就用它，否则用不需要模型的"规则总机"（只认固定说法：项目名、新建项目、后台怎么样了）；
-#        "claude" / "rules" 强制其一。
+# engine："auto" = 默认那家能用就用它，否则用不需要模型的"规则总机"（只认固定说法：项目名、新建项目、后台怎么样了）；
+#        "rules" = 一直用规则总机。
 engine = "auto"
+# 默认那家是 Claude 时，总机用的模型；别家用它自己的默认型号。
 model = "sonnet"
+# 总机的思考深度。
 effort = "low"
 
 [claude]
-# Claude Code 用的模型：opus / sonnet，或完整型号名。
+# 用 Claude 时的模型：opus / sonnet，或完整型号名。
 model = "opus"
 # 思考深度：low 回答最快（开放性问题 3 秒左右开始说，默认档要 20 秒）；让它干复杂的活时可以改成 medium 或 high。
 effort = "low"
-# Claude 干活时的工作目录。"~" 是你的用户主目录。
+# 没指定文件夹的对话在哪里干活。"~" 是你的用户主目录。
 working_directory = "~"
 # Claude Code 命令。一般不用改；找不到时填完整路径。
 command = "claude"
@@ -78,9 +80,11 @@ models = { k3 = "kimi-k3", pro = "kimi-k3.1-pro", fast = "kimi-k3.1-pro-highspee
 [providers.openai]
 # 两种接入：装了 Codex 并 codex login（用你的 ChatGPT 订阅，Codex 当引擎，我们不碰令牌）优先；否则填 OpenAI 的 key，直连。
 model = "gpt-6.1-sol"
-models = { sol = "gpt-6.1-sol", luna = "gpt-6-luna" }
+models = { sol = "gpt-6.1-sol", luna = "gpt-6-luna", astra = "gpt-6-astra" }
 
 [tts]
+# 回答念不念出来。false = 只显示。也可以口头说"关掉朗读"。
+read_aloud = true
 # 朗读用的声音编号（0–102）。运行 `python -m voiceclaude.voices 3 18 30 50` 可以试听。
 voice = 3
 # 语速，1.0 正常，1.2 快一点。
@@ -99,31 +103,42 @@ fish_model = "s2.1-pro-free"
 [permissions]
 # 每一项都可以是 "ask"（每次口头问你）、"allow"（不用问）或 "deny"（禁止）。
 # 也可以口头改："把截图权限改成不用问"——改权限本身会先口头向你确认。"现在的权限设置是什么"可以查。
+native_write = "ask"      # 修改已有文件（新建文件不问）
+native_shell = "ask"      # 运行高危系统命令：删除、结束程序、安装卸载、改系统设置……平常的命令不问
+# 桌面控制，用 ok-use 时：平常的点击、打字、看窗口不问，只问这几样
+ok_use_command = "ask"    # ok-use 运行系统命令
+ok_use_kill = "ask"       # ok-use 结束进程
+ok_use_delete = "ask"     # ok-use 删除或覆盖文件
+ok_use_foreground = "ask" # 占用鼠标键盘（同意一次管 2 分钟）
+# 桌面控制，没有 ok-use、用自带的工具时：每一步都按这几项来（用 ok-use 时这几项只有 deny 有效）
 screenshot = "ask"        # 看屏幕
 click = "ask"             # 点击
 type = "ask"              # 输入文字
 hotkey = "ask"            # 按快捷键
 scroll = "ask"            # 滚动
 open_app = "ask"          # 打开程序
-switch_model = "ask"      # 切换模型
-switch_provider = "ask"   # 换一家厂商来答话（Claude / DeepSeek / Kimi / GPT）
-codex_shell = "ask"       # GPT 走 Codex 引擎时：它想在沙箱外运行命令或联网
-codex_edit = "ask"        # GPT 走 Codex 引擎时：它想改工作区以外的文件
-send_to_session = "ask"   # 把你的话发给 Claude 桌面版里开着的另一个会话（比如"跟论文写作辅助说……"）
-# 通透模式：true 时上面所有"每次问"的动作都直接执行，不再问；只有删除东西、覆盖已有文件、发给别的会话仍会问（由程序判断，不靠模型自觉）。
-# 设为 deny 的照样禁止。口头"打开通透模式"会先向你确认，"关闭通透模式"立即生效。
-transparent = false
 batch = "allow"           # 一次批准一串步骤（"打开记事本并输入 hello，可以吗"问一次做两步）
-other_connectors = "deny" # 挂不挂你账号里的其他连接器（Docs、Drive、Chrome 插件）。它们动起来不经过申请。改这一项要重连 Claude，对话会保留。
+switch_model = "ask"      # 切换模型
+switch_provider = "ask"   # 切换服务商（Claude / DeepSeek / Kimi / GPT）
 background_job = "ask"    # 把长任务（下载、编译、长脚本）放到后台脱离运行
+codex_shell = "ask"       # 用 ChatGPT 订阅（Codex）时：它想在沙箱外运行命令或联网
+codex_edit = "ask"        # 用 ChatGPT 订阅（Codex）时：它想改工作区外的文件
+send_to_session = "ask"   # 把你的话发给 Claude 桌面版里开着的另一个会话（比如"跟论文写作辅助说……"）
+self_dev_apply = "ask"    # 自我修改并重启
 update = "ask"            # 更新 voice-claude 本身（下载新版、换程序文件；模型和设置不动）
+other_connectors = "deny" # 挂不挂你 Claude 账号里的其他连接器（Docs、Drive、Chrome 插件）。它们动起来不经过申请。改这一项要重连，对话会保留。
+# 通透模式：true 时上面所有 "ask" 的动作都直接执行，不再问；删除东西、修改或覆盖已有文件、发给别的会话、自我修改、更新仍会问
+# （由程序判断，不靠模型自觉）。设为 deny 的照样禁止。口头"打开通透模式"会先向你确认，"关闭通透模式"立即生效。
+transparent = false
 
 [ui]
-# 窗口文字大小。也可以点窗口上的 A- / A+，或者口头说"字号放大两个号"。
+# 界面颜色："auto" = 跟着 Windows，"light" = 浅色，"dark" = 深色。
+theme = "auto"
+# 窗口文字大小。也可以在设置里改，或者口头说"字号放大两个号"。
 font_size = 11
-# 按钮下面那一行快捷键提示。熟了可以点行尾的"隐藏"关掉（就是改这一项），设置页里能再打开。
+# 小窗口按钮下面那一行快捷键提示。熟了可以点行尾的"隐藏"关掉（就是改这一项），设置页里能再打开。
 show_hints = true
-# 线路操作桌面（截图、点击、打字）时，窗口自动缩成小条移到右下角，不挡住它要点的地方；做完或你一碰窗口就恢复。
+# 它在桌面上动手（截图、点击、打字）时，小窗口自动缩成小条移到右下角，不挡住它要点的地方；做完或你一碰窗口就恢复。
 aside_for_desktop = true
 # 退出时守卫（听唤醒词的那个）怎么办：ask 每次问，keep 保留不问，stop 关掉不问。
 standby_on_quit = "ask"
@@ -134,17 +149,18 @@ standby_on_quit = "ask"
 provider = "auto"
 
 [wake]
-# 轻量值守：只开着唤醒词，说出唤醒词就打开完整窗口；从值守打开的窗口空闲一阵后自己回到值守。
-keyword = "hi chat"       # 唤醒词，英文或中文；用中文要先装 pypinyin
+# 轻量值守：只开着唤醒词，说出唤醒词就打开小窗口；从值守打开的窗口空闲一阵后自己回到值守。
+keyword = "hi chat"       # 唤醒词。英文最稳；中文也行，但常常唤不醒，还要先装 pypinyin
 threshold = 0.15          # 越小越容易唤醒，也越容易误唤醒；一般在 0.05–0.5 之间调
 idle_minutes = 5          # 从值守打开的窗口，空闲这么久后回到值守
 
 [desktop]
-# 桌面控制：优先通过 ok-use MCP 驱动 Windows 后台窗口、UIA 控件树与 Playwright 浏览器（无需抢占鼠标键盘）。
-# 仅高危操作（删除文件、运行系统命令、结束进程）会弹窗/口头确认，其余自动执行。不想要这个功能就改成 false。
+# 桌面控制：看窗口、点按钮、打字、打开程序。不想要这个功能就改成 false。
 enabled = true
-# 桌面控制后端："ok-use"（默认，推荐：后台不抢键鼠、支持 UAC 与 Playwright）或 "legacy"（旧版 pyautogui 截图点击）。
+# "ok-use" = 用你装的 ok-use（在后台操作窗口和浏览器，不占鼠标键盘；没装就自动用自带的）；"legacy" = 一直用自带的
+# （截屏幕、按坐标点，占用鼠标键盘，每一步都问）。
 backend = "ok-use"
+# 自带的工具动手前先停多少秒（0–3），让你看清它要点哪里。
 beat_seconds = 0.0
 
 [update]

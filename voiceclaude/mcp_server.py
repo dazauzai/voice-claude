@@ -332,7 +332,7 @@ def set_permission(name: str, value: str) -> str:
     """修改一项权限。name 用英文键：native_write（修改已有文件）、native_shell（运行高危系统命令）、background_job（后台运行命令）、
     screenshot（看屏幕）、click（点击）、type（输入文字）、hotkey（按快捷键）、scroll（滚动）、open_app（打开程序）、batch（一次批准一串步骤）、
     ok_use_command / ok_use_kill / ok_use_delete / ok_use_foreground（ok-use 运行系统命令 / 结束进程 / 删除或覆盖文件 / 占用鼠标键盘）、
-    codex_shell / codex_edit（Codex 在沙箱外运行命令 / 改文件）、switch_model（切换模型）、switch_provider（切换厂商）、
+    codex_shell / codex_edit（Codex 在沙箱外运行命令 / 改工作区外的文件）、switch_model（切换模型）、switch_provider（切换服务商）、
     other_connectors（账号里的其他连接器）、send_to_session（发消息给别的 Claude 会话）、self_dev_apply（自我修改并重启）、
     update（更新 voice-claude）。value：ask（每次问）/ allow（不用问）/ deny（禁止）。
     这个工具会自己向用户口头确认，用户说"可以"才改；你不用先问，直接调用并转述结果。"""

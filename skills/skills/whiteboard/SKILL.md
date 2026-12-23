@@ -5,7 +5,7 @@ description: 用户说"放到白板上""画出来给我看""你看看白板""让
 
 # 白板
 
-每个项目一块无边界画布，用户也能画、写、贴。工具：board_status 查、open_board 开或置顶、board_show 放、board_look 看、board_clear 清。适合"念出来听不清、看一眼就懂"的东西；整段对话、长文、代码不放。
+每个文件夹一块无边界画布，在这个文件夹里的对话共用；用户也能画、写、贴。工具：board_status 查、open_board 开或置顶、board_show 放、board_look 看、board_clear 清。适合"念出来听不清、看一眼就懂"的东西；整段对话、长文、代码不放。
 
 | 用户说 | 你敲 |
 |---|---|
@@ -30,7 +30,7 @@ description: 用户说"放到白板上""画出来给我看""你看看白板""让
 | 图片 | image | 你自己生成的 PNG 或 SVG，最大 2 MB；title 写图下 |
 | 图形 | shape | rectangle / ellipse / arrow，content 写在上面 |
 
-- 【你】先 `board_status`；没开或被挡：`open_board`，没开就开，开着就拉到最前。一个项目只有一块白板，不会开第二块。
+- 【你】先 `board_status`；没开或被挡：`open_board`，没开就开，开着就拉到最前。一个文件夹只有一块白板，不会开第二块。
 - 【你】board_show；并排放时 near_id 填上一张返回的 id，放它右边；不填自动找空地。放完只说一句放了什么，不念卡片内容。
 - 【你】用户说"你看看白板"：board_look 给截图路径和全部文字；Read 看图，再结合文字答。
 - 【你】清空：board_clear，它口头问用户，同意才清（有备份）。

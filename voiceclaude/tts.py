@@ -307,7 +307,7 @@ class Speaker:
         self.voice, self.speed = voice, speed
         self.online = online  # reads instead of Kokoro while it works
         self.on_problem = on_problem or (lambda line: None)
-        self.on_play = on_play  # called with the sentence the moment it starts to be heard (the pet's bubble)
+        self.on_play = on_play  # called with the sentence the moment it starts to be heard
         self._kokoro_until_idle = False  # the online engine failed this turn: Kokoro reads the rest, one voice per turn
         self._held: tuple[int, str] | None = None  # a sentence taken from the queue that did not fit its batch: next
         self._sleep = time.sleep

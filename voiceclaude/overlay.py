@@ -1,6 +1,6 @@
 """The status overlay: while a line works on the desktop the window shrinks to a bar in the corner and, if it says
-nothing, you cannot tell what it is doing. This is a small see-through window above that bar (bottom right, by
-the pet) with the current state and the last few lines of the conversation. It never takes focus (WS_EX_NOACTIVATE)
+nothing, you cannot tell what it is doing. This is a small see-through window above that bar (bottom right)
+with the current state and the last few lines of the conversation. It never takes focus (WS_EX_NOACTIVATE)
 and clicks go through it (WS_EX_TRANSPARENT): nothing you do on the desktop lands on it. It shows only while the
 window is aside; the window coming back hides it."""
 from __future__ import annotations

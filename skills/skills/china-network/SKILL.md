@@ -22,6 +22,8 @@ description: 用户在中国大陆，要接一家在线服务（模型、语音�
 | Kimi（模型） | 直连 | 海外账号换 base_url |
 | OpenAI（语音、GPT、Codex 登录） | 要梯子 | 要能付美元的卡 |
 | Anthropic 直连（Claude 登录、API key） | 要梯子 | |
+| 上网搜索（Bing 中国、百度、博查） | 直连 | 博查要 key |
+| Fish Audio（语音） | 直连 | |
 | GitHub、Hugging Face（模型下载） | 时好时坏 | 安装脚本自动换镜像 |
 | 本机识别和朗读 | 离线 | |
 

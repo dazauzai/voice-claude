@@ -71,7 +71,7 @@ class DetectTests(unittest.TestCase):
         st = access.detect(find=lambda c: None, key="", status=lambda c: None)
         self.assertFalse(st.ok)
         self.assertIn("没装", st.message)
-        self.assertIn("AI 服务商", st.message)  # the first-start message points at the page with its login button
+        self.assertTrue(st.message.startswith("没装 Claude Code："), st.message)
 
     def test_env_overrides(self):
         with mock.patch.object(access, "api_key", lambda: "sk-ant-k"):

@@ -7,7 +7,7 @@ if exist "python\python.exe" (
   exit /b 0
 )
 rem voice-claude installer: finds Python 3.11+, then runs scripts\install.py (each step is skipped when done).
-rem Options: --mirror (always use the China mirrors)  --no-mirror  --with-gpt  --yes
+rem Options: --mirror (always use the China mirrors)  --no-mirror  --with-claude  --with-gpt  --yes
 
 set "PY="
 where py >nul 2>nul && py -3 -c "import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)" >nul 2>nul && set "PY=py -3"

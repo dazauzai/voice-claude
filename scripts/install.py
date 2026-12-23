@@ -1,8 +1,10 @@
-"""voice-claude installer (run by install.bat; also: python scripts\\install.py [--mirror | --no-mirror] [--with-gpt] [--yes]).
+"""voice-claude installer (run by install.bat; also: python scripts\\install.py [--mirror | --no-mirror]
+[--with-claude] [--with-gpt] [--yes]).
 
 Steps, each skipped when already done, so running it again after a failure picks up where it stopped:
-  1. the environment (.venv)       2. the Python packages        3. the Claude Code engine (claude-agent-sdk)
-  4. the speech models (~640 MB)   5. optional: the LiteLLM layer for GPT
+  1. the environment (.venv)   2. the Python packages   3. the speech models (~640 MB)
+  4. optional, asked before anything is downloaded: Claude Code (claude-agent-sdk), which only Claude needs
+  5. only with --with-gpt: LiteLLM, for [providers.openai] via = "litellm" (an OpenAI key works without it)
 Downloads pick a source that answers: PyPI or the Tsinghua mirror; GitHub or the Hugging Face mirror (hf-mirror.com).
 Nothing here asks for or stores an API key; keys are entered in the app's AI 服务商 page."""
 from __future__ import annotations
@@ -99,13 +101,14 @@ def step_packages(index: str) -> None:
     pip(["-r", str(ROOT / "requirements.txt")], index, "依赖没有装完")
 
 
+def claude_there() -> bool:
+    """The user's own Claude Code, or the copy an earlier run of this installer added."""
+    return bool(shutil.which("claude")) or (Path.home() / ".local" / "bin" / "claude.exe").exists() \
+        or (VENV_PY.exists() and has_module("claude_agent_sdk"))
+
+
 def step_engine(index: str) -> None:
-    own = shutil.which("claude") or (Path.home() / ".local" / "bin" / "claude.exe").exists()
-    if own:
-        say("  已有，跳过。")
-        version_hint()
-        return
-    if has_module("claude_agent_sdk"):
+    if claude_there():
         say("  已有，跳过。")
         version_hint()
         return
@@ -141,18 +144,11 @@ def gateway_ready() -> bool:
     return subprocess.run([str(VENV_PY), "-c", check], cwd=str(ROOT), capture_output=True).returncode == 0
 
 
-def step_gpt(index: str, wanted: bool | None, assume: bool) -> None:
+def step_gpt(index: str) -> None:
     if gateway_ready():
         say("  已有，跳过。")
         return
-    if has_module("litellm"):  # installed, but too old or without the proxy extras: bring it up to what is needed
-        wanted = True
-    if wanted is None:
-        wanted = ask_yes("  要用 OpenAI 的 API key 吗？（约 550 MB；用 ChatGPT 订阅登录不需要）", False, assume)
-    if not wanted:
-        say("  跳过。")
-        return
-    pip(["-U", GPT_PACKAGE], index, "LiteLLM 没有装上")
+    pip(["-U", GPT_PACKAGE], index, "LiteLLM 没有装上")  # -U: one too old or without the proxy extras is brought up to date
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -160,18 +156,23 @@ def main(argv: list[str] | None = None) -> int:
     g = ap.add_mutually_exclusive_group()
     g.add_argument("--mirror", action="store_true", help="一律用国内镜像（清华 PyPI、hf-mirror.com）")
     g.add_argument("--no-mirror", action="store_true", help="一律用 PyPI 和 GitHub")
-    ap.add_argument("--with-gpt", action="store_true", help="同时安装 GPT 用的 LiteLLM")
+    ap.add_argument("--with-claude", action="store_true", help="同时安装 Claude Code（只有用 Claude 时需要）")
+    ap.add_argument("--with-gpt", action="store_true", help="同时安装 LiteLLM（配置里写了 via = \"litellm\" 时才需要）")
     ap.add_argument("--yes", action="store_true", help="不停下来提问（用默认答案）")
     a = ap.parse_args(argv)
     force = "mirror" if a.mirror else "pypi" if a.no_mirror else None
     say("安装 voice-claude")
+    claude = a.with_claude or claude_there() or ask_yes(
+        "要用 Claude 来回答吗？（多下约 130 MB；DeepSeek、Kimi、GPT 不需要）", False, a.yes)
     index = pick_index(force)
     models_source = "hf-mirror" if a.mirror else "github" if a.no_mirror else ("github" if index == PYPI else "hf-mirror")
     steps = [("创建运行环境", step_venv),
              ("安装依赖", lambda: step_packages(index)),
-             ("安装 Claude Code", lambda: step_engine(index)),
-             ("下载语音模型（约 640 MB）", lambda: step_models(models_source)),
-             ("OpenAI API key 组件（可选）", lambda: step_gpt(index, True if a.with_gpt else None, a.yes))]
+             ("下载语音模型（约 640 MB）", lambda: step_models(models_source))]
+    if claude:
+        steps.append(("安装 Claude Code", lambda: step_engine(index)))
+    if a.with_gpt:
+        steps.append(("安装 LiteLLM", lambda: step_gpt(index)))
     for i, (name, fn) in enumerate(steps, 1):
         say()
         say(f"[{i}/{len(steps)}] {name}")
