@@ -94,7 +94,7 @@ class Line:
         self.log_from_start = True  # turn_log reaches back to the conversation's first message
         self.base_point: dict | None = None  # where a resumed conversation stood before this process's first message
         self.rewinding = False  # a rewind is running: no new words until it is done
-        self.pending_note = ""  # said to the model with the user's next words (a rewind that only half worked)
+        self.pending_note = ""  # said to the model with the user's next words (files that were put back, say)
         self.sending = False  # inside session.send (a Codex send waits there until its thread is ready)
         self._say_seq = 0
         self._say_lock = threading.RLock()  # one sentence goes out at a time
@@ -163,11 +163,11 @@ class Line:
         if self.quiet and not getattr(self.session, "turn_active", False):
             self.quiet = False  # a quiet turn that never ended (its process went away): this is the user's turn
         try:
-            words = f"{self.pending_note}\n{text}" if self.pending_note else text
-            if self.engine == "native":  # it keeps the conversation itself, under the same id
-                self.session.send(words, turn_id=entry["turn"])
+            note = self.pending_note
+            if self.engine == "native":  # it keeps the conversation itself, under the same id: the note is not the user's words
+                self.session.send(text, turn_id=entry["turn"], **({"note": note} if note else {}))
             else:
-                self.session.send(words)
+                self.session.send(f"{note}\n{text}" if note else text)
         except Exception:
             self.turn_log[:] = [e for e in self.turn_log if e is not entry]
             if self._running is run:
@@ -180,7 +180,7 @@ class Line:
             self._end_store_turn("（没有发出去）", "error")
             raise
         self.sending = False
-        self.pending_note = ""
+        self.pending_note = self.pending_note.removeprefix(note).lstrip("\n")  # one that came meanwhile waits for the next
         if self.name == session_store.UNTITLED:  # called what the list calls it
             self.name = session_store.title_from(text) or self.name
         self.last_used = self.now()

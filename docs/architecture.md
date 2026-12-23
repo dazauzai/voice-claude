@@ -56,7 +56,7 @@ Before a line starts on a vendor, a 3-second TLS probe (`access.reachable`) tell
 
 - the window, to show a conversation;
 - an engine that takes over after a change of provider: the native one gets the latest turns as messages, Claude Code and Codex get them in words;
-- 改回文件 (`rollback_turn`), which never touches a file that somebody changed since.
+- 改回文件 (`rollback_turn`), which never touches a file that somebody changed since. The model hears of it with your next words (`Line.pending_note`).
 
 Claude Code and Codex also keep their own session ids (`lines.json` for projects, the store for workbench conversations), so their conversations resume. Project records (`records.py`) and whiteboards (`board.py`) belong to the folder, not to the conversation.
 
@@ -72,6 +72,8 @@ Every request that needs your yes arrives at one place: `switchboard.gate` (one 
 2. **The permissions table** (`[permissions]`, names in `config.PERMISSION_LABELS`): `deny` refuses without asking, `allow` passes without asking, `ask` asks.
 3. **通透模式** (`[permissions] transparent`): every `ask` passes, except deleting, changing or overwriting an existing file, starting another Claude or typing into its window, and the two in `config.ALWAYS_ASK` (messages to the user's other Claude sessions, applying a self-modification). The question says the reason first. Turning it on is always asked.
 4. **Asking**: the service sends an `ask` event; the window shows a card, speaks the question and listens for 可以 / 不行 (or right Alt / right Ctrl, the buttons, the typed word). No answer within 60 s counts as no.
+
+One thing is one question: the native engine's prompt tells the model to call the tool and leave the asking to the gate (`prompts.GATE_ASKS`). Where `native_shell` is `allow` the gate does not ask, so the model is told to ask before something that cannot be undone.
 
 Changing a permission, switching models and switching providers by voice go through the same gate; picked in the window they do not. Lines that are not in front may not touch the desktop.
 

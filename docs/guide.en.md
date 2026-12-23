@@ -210,7 +210,7 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 
 ## Tests
 
-See [CONTRIBUTING.md](../CONTRIBUTING.md). The unit tests need no models, microphone, network or keys (about 4 minutes): `.venv\Scripts\python -X utf8 -m unittest discover -s tests -t .`
+See [CONTRIBUTING.md](../CONTRIBUTING.md). The unit tests need no models, microphone, network or keys (a few minutes): `.venv\Scripts\python -X utf8 -m unittest discover -s tests -t .`
 
 ## Uninstall
 

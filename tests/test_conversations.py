@@ -653,6 +653,35 @@ class NativeTests(Case):
         self.assertEqual((len(turns), turns[0]["rolled_back"]), (1, True))
         self.assertFalse(self.sb.control_request(self.line, "rollback_diffs", {"turn_id": t["id"]})["ok"])  # done already
 
+    def test_the_model_hears_that_you_put_its_files_back(self):
+        """With your next words, for it alone; after a restart it is in what was said before."""
+        self.answered()
+        (self.work / "a.txt").write_text("原来的", "utf-8")
+        t = self.turn("改", self.write("a.txt", "新的"), "好了。")
+        self.assertTrue(self.sb.roll_back_files(self.line, t["id"])["ok"])
+        self.assertIn("(edit，后来改回去了)", self.sb.control_request(self.line, "session_diffs", {})["message"])
+        said = lambda: self.payloads[-1]["messages"][-1]["content"]  # noqa: E731
+        t = self.turn("现在呢", "原来的。")
+        self.assertEqual((said(), t["user"]), ("（说明：用户刚才撤掉了你对文件的改动：恢复了 a.txt。）\n现在呢", "现在呢"))
+        self.turn("还有吗", "没了。")
+        self.assertEqual(said(), "还有吗")
+        self.sb._save_lines()
+        self.sb.shutdown()
+        self.sb = self.service()
+        self.sb.select_chat(self.line)
+        self.turn("再看看", "好。")
+        self.assertIn(f"后来改回去了：{self.work / 'a.txt'}", self.payloads[-1]["messages"][2]["content"])
+
+    def test_one_question_before_a_risky_command(self):
+        """The program's own; the model asks only where the user has the program let such commands through."""
+        rule = lambda: next(x for x in self.payloads[-1]["messages"][0]["content"].split("\n") if x.startswith("5. "))  # noqa: E731
+        self.turn("你好", "好。")
+        self.assertEqual(rule(), prompts.GATE_ASKS)
+        for value, asks in (("allow", True), ("deny", False)):
+            self.assertTrue(self.sb._set_permission("", "native_shell", value, chosen=True)["ok"])
+            self.turn("你好", "好。")
+            self.assertEqual("并等用户同意" in rule(), asks, value)
+
     def test_another_model_goes_on_with_what_was_said(self):
         self.turn("我叫小李", "记住了。")
         self.assertTrue(self.sb.choose_model(self.line, "deepseek-v4-pro")["ok"])

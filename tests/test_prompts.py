@@ -58,6 +58,16 @@ class PromptTests(unittest.TestCase):
             self.assertEqual(prompts.for_codex(out), out)  # applied twice, still one listing
         self.assertNotIn(str(skills.SKILLS_DIR), prompts.PROJECT_PROMPT)  # a Claude line has the Skill tool instead
 
+    def test_the_native_engine_leaves_the_asking_to_the_program(self):
+        """Every tool it has goes through the gate: a model that asks first makes it two questions for one thing."""
+        for p in (prompts.PROJECT_PROMPT, prompts.SCRATCH_PROMPT, prompts.for_page(prompts.PROJECT_PROMPT)):
+            out = prompts.for_native(p)
+            self.assertIn("\n" + prompts.GATE_ASKS + "\n6. ", out)
+            self.assertNotIn("并等用户同意", out)
+            self.assertEqual(out.count("\n5. "), 1)
+            self.assertEqual(prompts.for_native(out), out)
+        self.assertIn("并等用户同意", prompts.for_codex(prompts.PROJECT_PROMPT))  # its own shell does not come through the gate
+
     def test_intro_missing_file_is_empty_and_safe(self):
         """No skills/README.md (deleted, unreadable): "" and a warning, and no rule with nothing in it."""
         with mock.patch.object(skills, "INTRO_FILE", Path(tempfile.mkdtemp()) / "none.md"), \

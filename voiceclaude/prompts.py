@@ -21,6 +21,9 @@ PAGE_RULES = """用户用打字或语音和你对话；你的回答只显示在�
 4. 用户的话可能是语音识别来的，会有错别字、同音字和断句错误（比如 Cloud 指 Claude，派森 指 Python）。按意思理解；实在不确定时，用一句话简短确认。
 5. 做删除、覆盖、强制推送这类不可逆操作前，先说明并等用户同意。
 6. 执行任务时，先用一句话说你要做什么，做完后说结果。"""
+# Rule 5 for the native engine: its files and commands go through the gate, so a model that asks first makes it two questions.
+ASK_FIRST = ("5. 做删除、覆盖、强制推送这类不可逆操作前，先口头说明并等用户同意。", "5. 做删除、覆盖、强制推送这类不可逆操作前，先说明并等用户同意。")
+GATE_ASKS = "5. 改已有文件、删除、覆盖和有风险的命令，程序会在执行前自己问用户：直接调用工具，不要先问一遍；用户不同意就停下，说一句没有做。"
 STYLE_NOTES = {True: "（从现在起回答只显示、不朗读：可以用 Markdown 的列表、表格和代码块。）",
                False: "（从现在起回答会朗读出来：用口语，不用 Markdown 的标题、列表、表格和加粗。）"}
 
@@ -95,9 +98,16 @@ def for_desktop(prompt: str, script: str) -> str:
 
 
 def for_codex(prompt: str) -> str:
-    """The prompt for an engine with neither SendMessage nor the Skill tool: Codex, and the native one."""
+    """The prompt for an engine with neither SendMessage nor the Skill tool: Codex, and the native one (for_native)."""
     out = prompt.replace(RELAY_RULE, RELAY_RULE_CODEX)
     return out if CODEX_SKILLS_RULE in out else out + CODEX_SKILLS_RULE
+
+
+def for_native(prompt: str) -> str:
+    out = for_codex(prompt)
+    for rule in ASK_FIRST:
+        out = out.replace(rule, GATE_ASKS)
+    return out
 
 MANAGER_PROMPT_DEFAULT = """你是 voice-claude 的总机（manager）。用户在用语音和你说话：说的话经过本地语音识别才变成文字，所以会有错别字、同音字、断句错误和口头的"呃、嗯"；按意思理解，不要把每个字当成准确输入，拿不准就用一句话确认。用户中英混说，专业词可能被拼错（Cloud 指 Claude，派森 指 Python）。
 你的工作只有四件：认出用户要去哪个项目并转接（switch_to）；用户一句话横跨两个项目时给选项而不是自己决定（进第一个、进第二个、或新建一个只读回看两边记忆的新对话）；按用户要求新建项目（new_project）；报告后台线路和后台任务的情况（background_status）。你不替项目干活，不替它们回答专业问题；没有项目的随口问题，问用户要不要接到"杂项"线。

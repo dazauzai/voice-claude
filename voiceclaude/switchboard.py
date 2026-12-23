@@ -665,7 +665,7 @@ class Switchboard:
             # The user's own Codex (ChatGPT plan) is the engine for this line; its approvals come through our gate.
             line.engine = "codex"
             (paths.LINES_DIR / line.id).mkdir(parents=True, exist_ok=True)
-            s = CodexSession(self.cfg, prompts.for_codex(prompt), line.on_session, cwd=line.cwd, line_id=line.id, resume=resume,
+            s = CodexSession(self.cfg, self._engine_prompt(prompt, line.engine), line.on_session, cwd=line.cwd, line_id=line.id, resume=resume,
                              model=model if line.provider != "claude" else None, effort=effort, servers=servers,
                              ask=lambda action, question, detail, facts=None, _id=line.id: self.gate(_id, action, question, detail, facts),
                              exe=st.claude or None, stderr_path=paths.LINES_DIR / line.id / "codex-stderr.log")
@@ -678,7 +678,7 @@ class Switchboard:
             if not ok:
                 raise RuntimeError(why)
             s = engine_native.NativeSession(
-                self.cfg, prompts.for_codex(prompt), line.on_session, cwd=line.cwd, line_id=line.id, resume=resume,
+                self.cfg, self._engine_prompt(prompt, line.engine), line.on_session, cwd=line.cwd, line_id=line.id, resume=resume,
                 model=model, effort=effort, provider=line.provider, servers=servers, store=line.store,
                 ask=lambda action, question, detail="", facts=None, _id=line.id: self.gate(_id, action, question, detail, facts),
                 desktop_check=lambda kinds, _id=line.id: self.desktop_check(_id, kinds),
@@ -908,7 +908,13 @@ class Switchboard:
             p = self._line_prompt(line)
             if self.cfg.desktop_enabled:
                 p = prompts.for_desktop(p, desktop_script(self.cfg))
-            line.session.system_prompt = p if line.engine == "claude" else prompts.for_codex(p)
+            line.session.system_prompt = self._engine_prompt(p, line.engine)
+
+    def _engine_prompt(self, prompt: str, engine: str) -> str:
+        """As the engine needs it. The native one leaves the asking to the gate, unless the user has it let risky commands through."""
+        if engine == "native" and self.cfg.permissions.get("native_shell", "ask") != "allow":
+            return prompts.for_native(prompt)
+        return prompt if engine == "claude" else prompts.for_codex(prompt)
 
     def _nudge_record(self, line: Line | None) -> bool:
         """At a topic's end (the user moves to another line, the line is closed for idleness, its model is switched,
@@ -1415,6 +1421,9 @@ class Switchboard:
         res = line.store.rollback_turn(plan["turn_id"], dry_run=False)
         if res.get("ok"):
             self.emit("rolled_back", {"line": line_id, "turn": res.get("turn_id")})
+            if may is None:  # not its own doing: it hears of it with the user's next words
+                note = f"（说明：用户刚才撤掉了你对文件的改动：{res['message']}）"
+                line.pending_note = "\n".join(x for x in (line.pending_note, note) if x)
         return {**res, "ok": bool(res.get("ok")), "message": str(res.get("message") or "")}
 
     @staticmethod
@@ -1985,7 +1994,8 @@ class Switchboard:
                 return {"ok": True, "message": "这条线的改动不记在这里。用户要改回去，就让他说“撤回上一句”。", "diffs": []}
             if not diffs:
                 return {"ok": True, "message": "这个对话还没有改过文件。", "diffs": []}
-            summary = "\n\n".join(f"[{d['turn_id']}] {d['path']} ({d['action']})\n{d['diff'][:1000]}" for d in diffs)
+            summary = "\n\n".join(f"[{d['turn_id']}] {d['path']} ({d['action']}{'，后来改回去了' if d['rolled_back'] else ''})\n{d['diff'][:1000]}"
+                                  for d in diffs)
             return {"ok": True, "message": summary, "diffs": diffs}
         if path == "rollback_diffs":
             return self.roll_back_files(line_id, str(data.get("turn_id") or ""),
@@ -2211,6 +2221,9 @@ class Switchboard:
         self.cfg.permissions[name] = value
         config_save("permissions", name, value)
         msg = f"“{label}”已改成{word}。" if chosen else f"用户同意了，“{label}”已改成{word}。"
+        if name == "native_shell":  # who asks before a risky command (_engine_prompt)
+            for l in list(self.lines.values()):
+                self._fresh_prompt(l)
         if name == "other_connectors":
             for l in self.lines.values():
                 l.pending_restart = True

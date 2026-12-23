@@ -19,7 +19,7 @@ python -m venv .venv
 
 | 种类 | 命令 | 需要什么 | 什么时候跑 |
 |---|---|---|---|
-| **单元测试** | `.venv\Scripts\python -X utf8 -m unittest discover -s tests -t .` | 不需要模型、麦克风、密钥、模型服务；约 4 分钟。只跑一个文件：`… -m unittest tests.test_risk` | 每次改动后、提交前。CI（`.github/workflows/tests.yml`）只跑这个 |
+| **单元测试** | `.venv\Scripts\python -X utf8 -m unittest discover -s tests -t .` | 不需要模型、麦克风、密钥、模型服务；几分钟。只跑一个文件：`… -m unittest tests.test_risk` | 每次改动后、提交前。CI（`.github/workflows/tests.yml`）只跑这个 |
 | **小窗口配假后台** | `.venv\Scripts\python -X utf8 scripts\frontend_harness.py` | 语音模型；不需要模型服务；用一个只讲协议的假后台服务驱动小窗口 | 改语音循环或小窗口（voice_loop.py、audio.py、hotkey.py、app.py、ui_*.py）后 |
 | **整体自检** | `.venv\Scripts\python -X utf8 scripts\selftest.py` | 语音模型 + 真的模型服务（会起一个临时后台服务、花你的额度），约 5 分钟 | 改后台或协议后、发布前 |
 

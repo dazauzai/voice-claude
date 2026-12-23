@@ -142,7 +142,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 - `client.rollback_diffs(line, turn_id)`：把一轮改过的文件放回那一轮之前的样子，对话不动。只有自己的引擎的线路记得每次改动；别的引擎返回 `ok: false` 和原因。
 - 先问一次：用户自己点的或说的（"把文件改回去"）以 `ask`（action `rewind_files`）确认；模型的工具 `rollback_diffs` 走权限表的 `native_write`。
-- 之后又被改过的文件不动，`message` 里说明。做完发 `rolled_back`，那几条改动在 `session_diffs` 和存下来的对话里带上 `rolled_back`。
+- 之后又被改过的文件不动，`message` 里说明。做完发 `rolled_back`，那几条改动在 `session_diffs` 和存下来的对话里带上 `rolled_back`。用户自己改回去的，模型随用户的下一句话知道（那一行说明只给模型，不进对话记录）。
 
 ## 5c. 用量（token 和额度）
 

@@ -352,7 +352,7 @@ Claude 的对话用 `--plugin-dir` 直接加载它们（要求 Claude Code 2.0.1
 
 详见 [CONTRIBUTING.md](../CONTRIBUTING.md)：
 
-- 单元测试（不需要模型、麦克风、网络或密钥，约 4 分钟）：`.venv\Scripts\python -X utf8 -m unittest discover -s tests -t .`
+- 单元测试（不需要模型、麦克风、网络或密钥，几分钟）：`.venv\Scripts\python -X utf8 -m unittest discover -s tests -t .`
 - 小窗口 + 假后台（需要语音模型）：`.venv\Scripts\python -X utf8 scripts\frontend_harness.py`
 - 整体自检（真的临时后台服务 + 真的模型，约 5 分钟，会花你的额度）：`.venv\Scripts\python -X utf8 scripts\selftest.py`。用合成的语音代替你说话，不碰你正在用的 voice-claude 和 `~/.voice-claude`。
 

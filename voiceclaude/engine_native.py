@@ -347,8 +347,9 @@ class NativeSession:
         self._start_servers()
         self.on_event("ready", {"session_id": self.session_id, "engine": "native", "provider": self.provider})
 
-    def send(self, text: str, turn_id: str = "", quiet: bool = False) -> None:
-        """quiet: a turn of the service's own (the record nudge); it is no part of the conversation kept for the user."""
+    def send(self, text: str, turn_id: str = "", quiet: bool = False, note: str = "") -> None:
+        """quiet: a turn of the service's own (the record nudge); it is no part of the conversation kept for the user.
+        note: for the model alone, before the user's words."""
         if not self._alive:
             raise RuntimeError("正在重新连接，请稍后再说一遍")
         if not self.turn_done.wait(timeout=3):  # (the line has waited for the last one: line.py)
@@ -357,7 +358,7 @@ class NativeSession:
         self.interrupted = False
         self._turn = turn
         self.turn_done.clear()
-        threading.Thread(target=self._run_turn, args=(turn, text), daemon=True, name=f"native-{self.line_id}").start()
+        threading.Thread(target=self._run_turn, args=(turn, text, note), daemon=True, name=f"native-{self.line_id}").start()
 
     def interrupt(self) -> None:
         turn = self._turn
@@ -488,7 +489,7 @@ class NativeSession:
         turn.text += text
         self._emit(turn, "text", text)
 
-    def _run_turn(self, turn: _Turn, user_text: str) -> None:
+    def _run_turn(self, turn: _Turn, user_text: str, note: str = "") -> None:
         status, message, api_status = "ok", "", 0
         tokens = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
         messages = self.messages  # this turn's own list: a restart gives the session a new one
@@ -496,7 +497,7 @@ class NativeSession:
             if not turn.quiet:
                 self.store.begin_turn(user_text, provider=self.provider, model=self.model, turn_id=turn.id)
                 self._emit(turn, "mark", {"native_turn": turn.id})
-            messages.append({"role": "user", "content": user_text})
+            messages.append({"role": "user", "content": f"{note}\n{user_text}" if note else user_text})
             self._converse(turn, messages, tokens)
             if turn.stop.is_set():
                 status = "interrupted"

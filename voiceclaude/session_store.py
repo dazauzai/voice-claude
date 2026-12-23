@@ -464,7 +464,7 @@ class SessionStore:
     def list_diffs(self, limit: int = 10) -> list[dict[str, Any]]:
         with self.lock:
             out = [{"turn_id": t["id"], "diff_id": d["id"], "path": d["path"], "action": d["action"], "diff": d["diff"],
-                    "rolled_back": bool(t.get("rolled_back")), "timestamp": d.get("timestamp", t.get("timestamp", 0))}
+                    "rolled_back": bool(d.get("undone", t.get("rolled_back"))), "timestamp": d.get("timestamp", t.get("timestamp", 0))}
                    for t in reversed(self.turns) for d in reversed(t.get("diffs") or [])]
         return out[:limit]
 
@@ -487,11 +487,13 @@ class SessionStore:
             u, a = str(t.get("user") or "").strip(), str(t.get("assistant") or "").strip()
             if not u and not a:
                 continue
-            files = "、".join(dict.fromkeys(d["path"] for d in t.get("diffs") or []))
+            diffs = t.get("diffs") or []
+            changed = "、".join(dict.fromkeys(d["path"] for d in diffs))
+            undone = "、".join(dict.fromkeys(d["path"] for d in diffs if d.get("undone")))
             if t.get("status") in ("interrupted", "error") or not a:
                 a = (a + "\n" if a else "") + ("（这一句没有答完：被打断了）" if t.get("status") != "error" else "（这一句没有答成）")
-            if files:
-                a += f"\n（这一轮改了文件：{files}）"
+            if changed:
+                a += f"\n（这一轮改了文件：{changed}" + (f"；后来改回去了：{undone}" if undone else "") + "）"
             total += len(u) + len(a)
             if total > max_chars and out:
                 break
