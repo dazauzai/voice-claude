@@ -1,3 +1,4 @@
+import threading
 import time
 import unittest
 
@@ -31,6 +32,90 @@ class FakeSession:
 
     def restart(self, model=None):
         self.calls.append("restart")
+
+
+class SlowToStop:
+    """A model that needs a moment to stop, as the real ones do."""
+
+    def __init__(self, line, resume):
+        self.line, self.sent, self.turn_active = line, [], False
+
+    def start(self):
+        self.line.on_session("ready", {"session_id": "s"})
+
+    def send(self, text):
+        self.sent.append(text)
+        self.turn_active = True
+
+    def interrupt(self):
+        threading.Timer(0.2, self.ends, args=("说到一半", "interrupted")).start()
+
+    def ends(self, text, status="ok"):
+        self.line.on_session("text", text)
+        self.turn_active = False
+        self.line.on_session("done", {"status": status, "message": text})
+
+
+class OneAfterAnotherTests(unittest.TestCase):
+    def setUp(self):
+        self.events, self.on_done = [], None
+
+        def on_event(i, kind, data):
+            self.events.append((kind, self.line.turn_log[-1]["turn"] if self.line.turn_log else "", data.get("status"), bool(data.get("quiet"))))
+            if kind == "done" and self.on_done:
+                self.on_done(data)
+        self.line = Line(self._testMethodName, "Atlas", "E:/Atlas", "project", SlowToStop, on_event)
+        self.line.start()
+
+    def dones(self):
+        return [e[1:] for e in self.events if e[0] == "done"]
+
+    def test_what_still_comes_of_a_stopped_turn_is_its_own(self):
+        self.line.say("第一句", "t1")
+        self.line.interrupt()
+        self.line.say("第二句", "t2")
+        self.assertEqual(self.dones(), [("t1", "interrupted", False)])
+        self.assertEqual((self.line.state, self.line.reply, self.line.in_turn, self.line.keep_alive), (WORKING, "", True, True))
+        self.line.session.ends("答二")
+        self.assertEqual((self.dones()[1:], self.line.state, self.line.reply), ([("t2", "ok", False)], IDLE, "答二"))
+        self.assertEqual([t["assistant"] for t in self.line.store.turns], ["说到一半", "答二"])
+
+    def test_two_sentences_at_once_go_one_after_the_other(self):
+        self.line.say("一", "t1")
+        said = [threading.Thread(target=self.line.say, args=(w, t)) for w, t in (("二", "t2"), ("三", "t3"))]
+        for t in said:
+            t.start()
+        for n in (1, 2, 3):
+            end = time.monotonic() + 5
+            while len(self.line.session.sent) < n and time.monotonic() < end:
+                time.sleep(0.005)
+            time.sleep(0.05)
+            self.assertEqual(len(self.line.session.sent), n)
+            self.line.session.ends(f"答{n}")
+        for t in said:
+            t.join(5)
+        self.assertEqual([t for t, _, _ in self.dones()], [e["turn"] for e in self.line.turn_log])
+
+    def test_a_turn_of_the_services_own_begun_at_the_end_of_yours(self):
+        self.on_done = lambda d: None if d.get("quiet") else self.line.nudge("记一条")  # a record nudge before a switch
+        self.line.say("一", "t1")
+        self.line.session.ends("答一")
+        self.assertEqual((self.line.session.sent, self.line.quiet), (["一", "记一条"], True))
+        self.on_done = None
+        said = threading.Thread(target=self.line.say, args=("二", "t2"))
+        said.start()
+        time.sleep(0.05)
+        self.assertEqual(len(self.line.session.sent), 2)  # it waits for that turn
+        self.line.session.ends("（记好了）")
+        said.join(5)
+        self.assertEqual((self.line.session.sent[-1], self.line.state, self.line.quiet), ("二", WORKING, False))
+        self.assertEqual(self.dones(), [("t1", "ok", False), ("t1", "ok", True)])
+
+    def test_a_turn_that_never_ends_does_not_hold_the_next_sentence_for_good(self):
+        self.line.END_WAIT = 0.05
+        self.line.say("一", "t1")
+        self.line.say("二", "t2")
+        self.assertEqual(self.line.session.sent, ["一", "二"])
 
 
 class SayRollbackTests(unittest.TestCase):

@@ -143,8 +143,8 @@ class DaemonClient:
     def delete_chat(self, line: str, force: bool = False) -> dict:
         return self._call("delete_chat", timeout=30.0, line=line, force=force)
 
-    def chat_history(self, line: str) -> dict:
-        return self._call("chat_history", line=line)
+    def chat_history(self, line: str, earlier: bool = False) -> dict:
+        return self._call("chat_history", line=line, earlier=earlier)
 
     def board_of(self, line: str) -> dict:
         return self._call("board_of", line=line)

@@ -424,9 +424,8 @@ class ClaudeSession:
         if self.proc is None:
             raise RuntimeError("Claude 正在重启，请稍后再说一遍")
         self._await_init()
-        # Wait for the previous (possibly interrupted) turn's result so replies never get mixed up.
-        if not self.turn_done.wait(timeout=30):
-            log.warning("[%s] previous turn still running after 30 s; sending anyway", self.line_id)
+        if not self.turn_done.wait(timeout=3):  # (the line has waited for its end: line.py)
+            log.warning("[%s] the turn before is still running; sending anyway", self.line_id)
         self.interrupted = False
         self.api_status, self.api_retry_said = 0, False
         self.turn_done.clear()
@@ -692,10 +691,9 @@ class ClaudeSession:
                 # the vendor refused (402 balance, say): Claude Code's whole answer is "API Error: 402 ...", never streamed
                 self._api_error(int(d.get("api_error_status") or 0), "", message or "", retrying=False)
             self.turn_active = False
-            # Deliver the result before letting a waiting send() write the next message.
+            self.turn_done.set()  # before the event: what follows a turn (a record nudge) is sent from inside it
             self.on_event("done", {"status": "error" if self.api_status else status, "message": message or "",
                                    "subtype": d.get("subtype"), "api_status": self.api_status})
-            self.turn_done.set()
 
     def _api_error(self, status: int, kind: str, raw: str, retrying: bool) -> None:
         text = access.api_error_line(self.provider, status, kind, raw, self.access_method, retrying, cfg=self.cfg)

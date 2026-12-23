@@ -352,6 +352,21 @@ class CodexSessionTests(unittest.TestCase):
         self.assertEqual(self.asks, [])  # our servers ask the user themselves; no extra question here
         self.assertIn({"name": "mcp__voiceclaude__get_permissions", "input": {}, "id": "m1"}, [d for k, d in self.events if k == "tool"])
 
+    def test_stopped_before_the_turn_has_its_id(self):
+        self.s.start()
+        self.assertTrue(wait_for(lambda: self.s.ready.is_set()))
+        real, go = self.s._request, threading.Event()
+        self.s._request = lambda method, *a: (method != "turn/start" or go.wait(3)) and real(method, *a)
+        self.script["interrupted"] = True
+        self.s.send("slow")
+        self.s.interrupt()
+        self.assertEqual(self.dones(), [])
+        go.set()
+        self.assertTrue(wait_for(lambda: self.dones()))
+        self.assertEqual(self.dones()[0]["status"], "interrupted")
+        self.s.interrupt()  # nothing runs: nothing to stop
+        self.assertEqual([m.get("method") for m in self.fake.received].count("turn/interrupt"), 1)
+
     def test_failed_turn_and_interrupt(self):
         self.s.start()
         self.assertTrue(wait_for(lambda: self.s.ready.is_set()))

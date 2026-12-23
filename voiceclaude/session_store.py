@@ -110,6 +110,17 @@ def snapshot(path: str | Path) -> tuple[bool, bytes | None]:
         return True, None
 
 
+def fingerprint(path: Path) -> str:
+    """Of what is in the file now; "" when there is none, "?" when what is there cannot be read."""
+    try:
+        with open(path, "rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+    except FileNotFoundError:
+        return ""
+    except OSError:
+        return "?"
+
+
 class SessionStore:
     """The record of one line. Safe to use from several threads."""
 
@@ -168,7 +179,7 @@ class SessionStore:
         return {"line_id": str(self.data.get("line_id") or self.line_id), "title": str(self.data.get("title") or ""),
                 "cwd": str(self.data.get("cwd") or ""), "provider": str(self.data.get("provider") or ""),
                 "created_at": float(self.data.get("created_at") or self.data.get("updated_at") or 0),
-                "updated_at": float(self.data.get("updated_at") or 0), "turn_count": len(self.turns)}
+                "updated_at": float(self.data.get("updated_at") or 0), "turn_count": len(self.turns) + self.earlier_count}
 
     def set_session(self, rec: dict | None) -> None:
         """The engine's own conversation behind this one ({id, engine, fork_at}), to be continued when it is opened again."""
@@ -191,8 +202,7 @@ class SessionStore:
         if self._hands_off:
             return False
         if len(self.turns) > MAX_STORED_TURNS:
-            self.data["turns"] = self.turns[-MAX_STORED_TURNS:]
-            self._drop_unused_files()
+            self._put_away(self.turns[:-MAX_STORED_TURNS])
         try:
             files.write_json(self.path, self.data)
             self._dirty = False
@@ -206,6 +216,43 @@ class SessionStore:
         with self.lock:
             if self._dirty:
                 self._write()
+
+    # ---------- the oldest turns of a long conversation: in a file of their own, to be read, not to be undone ----------
+
+    @property
+    def earlier_file(self) -> Path:
+        return self.path.with_suffix(".earlier.jsonl")
+
+    @property
+    def earlier_count(self) -> int:
+        return int(self.data.get("earlier") or 0)
+
+    def _put_away(self, old: list[dict[str, Any]]) -> None:
+        try:
+            with open(self.earlier_file, "ab") as f:
+                f.write("".join(json.dumps(t, ensure_ascii=False) + "\n" for t in old).encode("utf-8", "replace"))
+        except OSError as e:
+            log.warning("could not put the oldest turns of %s away (%s); they stay where they are", self.path.name, e)
+            return
+        del self.turns[:len(old)]
+        self.data["earlier"] = self.earlier_count + len(old)
+        self._drop_unused_files()
+
+    def earlier(self) -> list[dict[str, Any]]:
+        with self.lock:
+            try:
+                lines = self.earlier_file.read_text("utf-8").splitlines()
+            except (OSError, ValueError):
+                return []
+            here, out = {t["id"] for t in self.turns}, {}
+            for line in lines:
+                try:
+                    t = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(t, dict) and t.get("id") and t["id"] not in here:
+                    out[t["id"]] = t
+            return list(out.values())
 
     # ---------- turns ----------
 
@@ -327,24 +374,29 @@ class SessionStore:
             self.save()
             return rec
 
+    def forget_file_diff(self, turn_id: str, diff_id: str) -> None:
+        """The change was not made after all."""
+        with self.lock:
+            for t in self.turns:
+                t["diffs"] = [d for d in t.get("diffs") or [] if d["id"] != diff_id or t["id"] != turn_id]
+            self._drop_unused_files()
+            self.save()
+
     def rollback(self, turn_ids: list[str], *, dry_run: bool = False) -> dict[str, Any]:
         """Put every file these turns changed back to what it was before the first of them. Left alone (skipped): a
         file changed by anyone since, and one whose old content was not kept."""
         with self.lock:
-            wanted = set(turn_ids)
-            first: dict[str, dict] = {}
-            last: dict[str, dict] = {}
-            for t in self.turns:
-                if t["id"] in wanted:
-                    for d in t.get("diffs") or []:
-                        key = os.path.normcase(d["path"])
-                        first.setdefault(key, d)
-                        last[key] = d
-            restored, deleted, changed, skipped = [], [], [], []
-            for key, d in first.items():
+            turns = [t for t in self.turns if t["id"] in set(turn_ids)]
+            changes: dict[str, list[dict]] = {}  # file -> what these turns did to it, but for what is put back already
+            for t in turns:
+                for d in t.get("diffs") or []:
+                    if not d.get("undone", t.get("rolled_back")):
+                        changes.setdefault(os.path.normcase(d["path"]), []).append(d)
+            restored, deleted, changed, skipped, undone = [], [], [], [], []
+            for some in changes.values():
+                d, last = some[0], some[-1]
                 p, target = Path(d["path"]), None
-                now = snapshot(p)[1] if p.exists() else None
-                now_hash = hashlib.sha256(now).hexdigest() if now is not None else ""
+                now_hash = fingerprint(p)
                 created = d["action"] == "create"
                 if not created:
                     target = self._kept(d.get("before_file", ""))
@@ -353,11 +405,12 @@ class SessionStore:
                     if target is None:
                         skipped.append(str(p))
                         continue
-                was = last[key].get("after_hash")
-                if was is None and isinstance(last[key].get("after"), str):
-                    was = hashlib.sha256(last[key]["after"].encode("utf-8")).hexdigest()
-                if created and not p.exists() or target is not None and now == target:
-                    continue  # already as it was
+                was = last.get("after_hash")
+                if was is None and isinstance(last.get("after"), str):
+                    was = hashlib.sha256(last["after"].encode("utf-8")).hexdigest()
+                if now_hash == ("" if created else hashlib.sha256(target).hexdigest()):  # already as it was
+                    undone += [] if dry_run else some
+                    continue
                 if now_hash != (was or ""):
                     changed.append(str(p))
                     continue
@@ -367,12 +420,18 @@ class SessionStore:
                             p.unlink()
                         else:
                             p.parent.mkdir(parents=True, exist_ok=True)
-                            p.write_bytes(target)
+                            files.overwrite(p, target, snapshot(p)[1])
+                        undone += some
                     except OSError as e:
                         log.warning("rollback failed for %s: %s", p, e)
                         skipped.append(str(p))
                         continue
                 (deleted if created else restored).append(str(p))
+            if undone:
+                for d in undone:
+                    d["undone"] = True
+                self.save()
+
         def names(some: list[str]) -> str:
             return "、".join(Path(x).name for x in some) if len(some) <= 2 else f"{len(some)} 个文件"
         parts = [("恢复 " if dry_run else "恢复了 ") + names(restored)] if restored else []
@@ -396,6 +455,8 @@ class SessionStore:
                 return {"ok": False, "restored": [], "deleted": [], "changed": [], "skipped": [], "message": "没有可以回滚的文件改动。"}
             r = self.rollback([turn["id"]], dry_run=dry_run)
             if r["ok"] and not dry_run:
+                for d in turn["diffs"]:
+                    d.setdefault("undone", False)  # one that was changed since: a rewind further back still counts it
                 turn["rolled_back"] = True
                 self.save()
             return {**r, "turn_id": turn["id"]}
@@ -450,7 +511,8 @@ class SessionStore:
 
     def clear(self) -> None:
         with self.lock:
-            self.data["turns"] = []
+            self.data["turns"], self.data["earlier"] = [], 0
+            self.earlier_file.unlink(missing_ok=True)
             self._drop_unused_files()
             self.save()
 
@@ -460,6 +522,7 @@ class SessionStore:
             self.data["turns"] = []
             self._drop_unused_files()
             try:
+                self.earlier_file.unlink(missing_ok=True)
                 self.path.unlink(missing_ok=True)
                 self.files_dir.rmdir()
             except OSError:
@@ -480,13 +543,13 @@ def list_all_sessions() -> list[dict[str, Any]]:
                 items.append(dict(row))
                 continue
             raw = json.loads(files.read_text(fp))
-            turns = raw["turns"] if isinstance(raw.get("turns"), list) else []
+            turns, earlier = raw["turns"] if isinstance(raw.get("turns"), list) else [], int(raw.get("earlier") or 0)
             lid = str(raw.get("line_id") or fp.stem)
             title = str(raw.get("title") or "") or (title_from(str(turns[0].get("user") or "")) if turns else "")
             mtime = st.st_mtime
             items.append({"line_id": lid, "title": title or UNTITLED, "cwd": str(raw.get("cwd") or ""),
                           "provider": str(raw.get("provider") or ""), "created_at": float(raw.get("created_at") or raw.get("updated_at") or mtime),
-                          "updated_at": float(raw.get("updated_at") or mtime), "turn_count": len(turns)})
+                          "updated_at": float(raw.get("updated_at") or mtime), "turn_count": len(turns) + earlier})
             _listed[str(fp)] = ((st.st_mtime_ns, st.st_size), dict(items[-1]))
         except Exception:
             continue

@@ -87,11 +87,22 @@ def _window_open() -> bool:
     return bool(h)
 
 
-def wait_for_exit(pid: int, seconds: float = 25.0, window_open=_window_open, running=_pid_running) -> None:
-    """The old service and window, up to `seconds`: two of them would share the hotkeys and the microphone."""
+def wait_for_exit(pid: int, seconds: float = 90.0, window_open=_window_open, running=_pid_running) -> None:
+    """The old service and window: two of them would share the hotkeys and the microphone, and the new window would
+    connect to the old service. The service may take 30 s for the conversations' records and some more to close them; one
+    that is still there after `seconds` hangs and is stopped."""
     end = time.monotonic() + seconds
-    while time.monotonic() < end and (running(pid) or window_open()):
+    while (there := running(pid)) or window_open():
+        if time.monotonic() >= end:
+            break
         time.sleep(0.3)
+    if there and pid > 0:
+        _kill(pid)
+
+
+def _kill(pid: int) -> None:
+    subprocess.run(["taskkill", "/PID", str(pid), "/F"] if os.name == "nt" else ["kill", str(pid)],
+                   capture_output=True, creationflags=CREATE_NO_WINDOW, timeout=20)
 
 
 def _stop(proc) -> None:
@@ -119,8 +130,7 @@ def _stop_service(daemon_file: Path | None, since: float) -> None:
         return
     pid = int(_json(daemon_file).get("pid") or 0)
     if pid > 0 and _pid_running(pid):
-        subprocess.run(["taskkill", "/PID", str(pid), "/F"] if os.name == "nt" else ["kill", str(pid)],
-                       capture_output=True, creationflags=CREATE_NO_WINDOW, timeout=20)
+        _kill(pid)
 
 
 def _put_back(repo: Path, safe_commit: str, new_commit: str) -> str:

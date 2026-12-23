@@ -29,7 +29,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, mcp_client, native_files, ok_use_mcp, risk, session_store, testing, web_search
+from . import access, files, mcp_client, native_files, ok_use_mcp, risk, session_store, testing, web_search
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -349,7 +349,7 @@ class NativeSession:
         """quiet: a turn of the service's own (the record nudge); it is no part of the conversation kept for the user."""
         if not self._alive:
             raise RuntimeError("正在重新连接，请稍后再说一遍")
-        if not self.turn_done.wait(timeout=30):  # the turn just interrupted ends first, so replies never mix
+        if not self.turn_done.wait(timeout=3):  # (the line has waited for the last one: line.py)
             raise RuntimeError("上一句还没有停下来，请稍后再说一遍")
         turn = _Turn(turn_id or "t" + uuid.uuid4().hex[:10], quiet)
         self.interrupted = False
@@ -731,14 +731,18 @@ class NativeSession:
         return ""
 
     def _changed(self, turn: _Turn, p: Path, before: bytes | None, after: bytes, existed: bool) -> str:
-        """Write it, keep what it was, and show the difference."""
+        """Keep what it was, write it, and show the difference."""
         p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_bytes(after)
-        turn.approved.add(os.path.normcase(str(p)))
-        return self._noted(turn, p, before, after, existed)
-
-    def _noted(self, turn: _Turn, p: Path, before: bytes | None, after: bytes | None, existed: bool) -> str:
         rec = self.store.record_file_diff(turn.id, str(p), before, after, existed=existed)
+        try:
+            files.overwrite(p, after, before)
+        except OSError:
+            self.store.forget_file_diff(turn.id, rec["id"])
+            raise
+        turn.approved.add(os.path.normcase(str(p)))
+        return self._noted(turn, p, rec)
+
+    def _noted(self, turn: _Turn, p: Path, rec: dict[str, Any]) -> str:
         self._emit(turn, "diff", {"id": rec["id"], "turn_id": turn.id, "path": str(p), "action": rec["action"],
                                   "diff": rec["diff"]})
         return rec["diff"]
@@ -791,9 +795,13 @@ class NativeSession:
             self._changed(turn, p, None, after, p.exists())
             return True, f"新建了 {p}（{len(content)} 字）。"
         try:
-            after = native_files.rewritten_bytes(native_files.read_text(p), content)
+            old = native_files.read_text(p)
         except native_files.NotText:
-            after = content.encode("utf-8")
+            old = None
+        try:
+            after = native_files.rewritten_bytes(old, content) if old else content.encode("utf-8")
+        except native_files.NotText as e:
+            return False, f"{p.name} 改不了：{e}。"
         if after == before:
             return True, "内容和原来一样，没有动。"
         why = self._approve(turn, p, f"要把 {p.name} 整个重写，可以吗？", self._diff(p, before, after), "update")
@@ -862,10 +870,9 @@ class NativeSession:
         why = native_files.refuse_command(cmd, self.cwd)
         if why:
             return False, why
-        danger = risk.shell_dangers(cmd, cwd=self.cwd)
-        if danger:
-            short = " ".join(cmd.split())
-            ok, why = self.ask("native_shell", f"要运行：{short[:80]}{'…' if len(short) > 80 else ''}（{danger}），可以吗？", cmd,
+        found = risk.dangers(cmd, cwd=self.cwd)
+        if found:
+            ok, why = self.ask("native_shell", f"要运行：{risk.quoted(cmd, found)}（{'、'.join(w for _, w, _ in found)}），可以吗？", cmd,
                                {"kind": "shell", "command": cmd, "cwd": self.cwd})
             if not ok:
                 return False, why or "用户没有同意，没有运行。"
@@ -875,7 +882,7 @@ class NativeSession:
         for p, before in held:  # what it did to the files it names is shown and can be taken back, like an edit
             there, now = session_store.snapshot(p)
             if now != before and (now is not None or not there):
-                self._noted(turn, p, before, now, True)
+                self._noted(turn, p, self.store.record_file_diff(turn.id, str(p), before, now, existed=True))
         if ended == "stopped":
             return False, "（被用户打断，命令已经停掉）\n" + out
         if ended == "timeout":

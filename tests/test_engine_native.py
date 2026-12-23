@@ -71,9 +71,11 @@ class Case(unittest.TestCase):
         return step
 
     def turn(self, text, *script, **kw):
-        self.script = list(script)
+        self.script, n, end = list(script), len(self.of("done")), time.monotonic() + 20
         self.s.send(text, **kw)
-        self.assertTrue(self.s.turn_done.wait(20), "the turn did not end")
+        while len(self.of("done")) == n and time.monotonic() < end:
+            time.sleep(0.005)
+        self.assertGreater(len(self.of("done")), n, "the turn did not end")
         return self.of("done")[-1]
 
     def of(self, kind):
@@ -106,6 +108,36 @@ class FileTests(Case):
             self.assertEqual(f.read_text("utf-8"), "old")
         self.assertEqual(len(self.asked), 2)
         self.assertEqual(self.of("diff"), [])
+
+    def test_a_write_that_fails_changes_nothing(self):
+        f = self.tmp / "a.txt"
+        f.write_text("old", "utf-8")
+        with mock.patch.object(en.files, "overwrite", side_effect=OSError(28, "No space left on device")):
+            self.turn("改", tools(call("edit_file", path="a.txt", old_text="old", new_text="new")), says("没有改成"))
+        self.assertFalse(self.result()["ok"])
+        self.assertIn("No space left", self.result()["output"])
+        self.assertEqual((self.of("diff"), self.store.turns[-1]["diffs"]), ([], []))
+
+    def test_the_old_content_is_kept_before_the_file_is_touched(self):
+        f = self.tmp / "a.txt"
+        f.write_text("old", "utf-8")
+        kept = []
+
+        def write(path, data, old):
+            kept.extend(p.read_bytes() for p in self.store.files_dir.iterdir())
+            path.write_bytes(data)
+        with mock.patch.object(en.files, "overwrite", write):
+            self.turn("改", tools(call("edit_file", path="a.txt", old_text="old", new_text="new")), says("好了"))
+        self.assertEqual((sorted(kept), f.read_text("utf-8")), ([b"new", b"old"], "new"))
+
+    def test_a_gbk_file_stays_gbk(self):
+        f = self.tmp / "a.txt"
+        f.write_bytes("你好".encode("gbk"))
+        for c in (call("edit_file", path="a.txt", old_text="你好", new_text="你好😀"), call("write_file", path="a.txt", content="😀")):
+            self.turn("改", tools(c), says("没有改成"))
+            self.assertFalse(self.result()["ok"])
+            self.assertIn("a.txt 改不了：它是 GBK 编码，写不了 😀", self.result()["output"])
+        self.assertEqual((f.read_bytes(), self.asked), ("你好".encode("gbk"), []))
 
     def test_the_time_a_step_took_leaves_out_the_waiting_for_your_answer(self):
         f = self.tmp / "a.txt"

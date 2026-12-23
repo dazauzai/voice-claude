@@ -2,6 +2,7 @@
 streams no text then, so the turn ended empty. The stream shapes below are what Claude Code 2.1 emits in stream-json
 against an endpoint answering with DeepSeek's error bodies (probed against a local fake endpoint)."""
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -106,6 +107,18 @@ class EngineTests(unittest.TestCase):
         s.turn_done.set()
         s.send("再试一次")
         self.assertEqual((s.api_status, s.api_retry_said), (0, False))
+
+
+    def test_what_follows_a_turn_may_be_sent_from_inside_its_end(self):
+        """The record nudge before a switch: the reader thread must not wait for itself."""
+        s = self.session()
+        s.turn_done.clear()
+        s.on_event = lambda k, d: s.send("记一条") if k == "done" else None
+        t0 = time.monotonic()
+        s._handle({"type": "result", "subtype": "success", "is_error": False, "result": "好的。", "usage": {}})
+        self.assertLess(time.monotonic() - t0, 1)
+        self.assertIn("记一条", "".join(s.proc.stdin.lines))
+        self.assertTrue(s.turn_active)
 
 
 class WordsTests(unittest.TestCase):

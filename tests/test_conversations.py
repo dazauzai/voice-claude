@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from voiceclaude import access, attachments, board, config, engine_native, jobs, paths, projects, prompts, records, self_dev, session_store, switchboard
-from voiceclaude.line import CLOSED, IDLE, WORKING
+from voiceclaude.line import CLOSED, DEAD, IDLE, WORKING
 from voiceclaude.projects import Project
 from voiceclaude.switchboard import MANAGER, Switchboard
 
@@ -253,6 +253,35 @@ class ConversationTests(Case):
         self.assertEqual({x["line"] for x in self.sb.list_chats()["chats"]}, {a, b, c})
         self.assertTrue(self.sb.select_chat(b)["ok"])
 
+    def test_the_brake_stops_every_running_turn(self):
+        a, b, c = (self.sb.create_chat()["line"] for _ in range(3))
+        self.sb.say(a, "慢慢做")
+        self.sb.say(b, "慢慢做")
+        self.sb.lines[b].state = IDLE  # whatever the line believes: the model is at it
+        for i in (a, b):
+            self.sb.lines[i].session.restart = lambda *x, **k: None
+        self.assertEqual(len(self.sb.stop_all()["killed"]), 2)
+        self.assertEqual([self.sb.lines[i].session.calls for i in (a, b, c)], [["interrupt", "close"], ["interrupt", "close"], []])
+
+    def test_one_that_does_not_close_does_not_keep_the_others_open(self):
+        lines = [self.sb.lines[self.sb.create_chat()["line"]] for _ in range(3)]
+        lines[0].session.close = mock.Mock(side_effect=OSError("handle"))
+        self.sb.shutdown()
+        self.assertEqual([l.session.calls for l in lines[1:]], [["close"], ["close"]])
+
+    def test_the_first_turns_of_a_long_one(self):
+        self.patch(mock.patch.object(session_store, "MAX_STORED_TURNS", 2))
+        a = self.sb.create_chat()["line"]
+        for i in range(4):
+            self.sb.say(a, f"第{i}句")
+            self.sb.lines[a].session.answers("好。")
+        for is_open in (True, False):
+            self.assertEqual(a in self.sb.lines, is_open)
+            h = self.sb.chat_history(a)
+            self.assertEqual((h["earlier"], [t["user"] for t in h["turns"]]), (2, ["第2句", "第3句"]))
+            self.assertEqual([t["user"] for t in self.sb.chat_history(a, earlier=True)["turns"]], ["第0句", "第1句"])
+            if is_open:
+                self.sb.lines.pop(a).close()
 
     def test_one_asked_for_in_words(self):
         a = self.sb.create_chat()["line"]
@@ -321,6 +350,78 @@ class ModelTests(Case):
         self.assertEqual(s.model, "deepseek-flash")
         s.answers("好。")
         self.assertTrue(until(lambda: s.model == "deepseek-v4-pro"))
+
+
+class Engine(Scripted):
+    """Says which engine it is, as the real sessions do. Claude Code does not start here."""
+
+    def __init__(self, line, resume):
+        super().__init__(line, resume)
+        line.engine = "claude" if line.provider == "claude" else "native"
+        self.provider = line.provider
+
+    def start(self):
+        if self.line.provider == "claude":
+            raise OSError("目录名称无效")
+        super().start()
+
+    def send(self, text, turn_id="", quiet=False):
+        if not quiet:
+            self.line.store.begin_turn(text, provider=self.provider, turn_id=turn_id)
+        super().send(text)
+
+
+class SwitchTests(Case):
+    factory = staticmethod(Engine)
+
+    def setUp(self):
+        super().setUp()
+        self.line = self.sb.lines[self.sb.create_chat()["line"]]
+        self.sb.say(self.line.id, "你好")
+        self.line.session.answers("你好呀。")
+        self.events.clear()
+
+    def goes_on(self, provider="deepseek"):
+        self.assertEqual((self.line.provider, self.line.engine, self.line.state), (provider, "native", IDLE))
+        self.assertTrue(self.sb.say(self.line.id, "还在吗")["ok"])
+        self.assertEqual(self.line.session.sent[-1], "还在吗")
+
+    def test_what_cannot_start_leaves_the_conversation_where_it_was(self):
+        r = self.sb.switch_provider("claude", self.line.id)
+        self.assertEqual((r["ok"], r["message"]), (False, "你好没有换到 Claude：目录名称无效"))
+        self.assertEqual(self.of("notice"), [])  # the click has its answer
+        self.goes_on()
+        self.sb.switch_provider("claude", self.line.id)  # it is answering now: after the turn, and then it is said
+        self.line.session.answers("在。")
+        self.assertTrue(self.line.quiet)  # the old model notes the topic first
+        self.line.session.answers("")
+        self.assertEqual([d["text"] for d in self.of("notice")], ["你好没有换到 Claude：目录名称无效"])
+        self.goes_on()
+
+    def test_when_the_old_one_does_not_start_either_the_next_sentence_tries_again(self):
+        with mock.patch.object(Scripted, "start", side_effect=OSError("也不行")):
+            self.assertFalse(self.sb.switch_provider("claude", self.line.id)["ok"])
+        self.assertEqual((self.line.provider, self.line.state), ("deepseek", DEAD))
+        self.assertTrue(self.sb.say(self.line.id, "还在吗")["ok"])
+        self.assertIn(("restart", None, None, False), self.line.session.calls)
+
+    def test_the_same_engine_on_another_vendor(self):
+        s = self.line.session
+        real = s.restart
+
+        def restart(model=None, provider=None, fresh=False):
+            real(model, provider, fresh)
+            if provider == "kimi":
+                raise OSError("端口被占用")
+        s.restart = restart
+        self.assertEqual(self.sb.switch_provider("kimi", self.line.id)["message"], "你好没有换到 Kimi：端口被占用")
+        self.assertEqual(s.calls[-1], ("restart", "deepseek-flash", "deepseek", False))
+        self.goes_on()
+
+    def test_it_is_remembered_before_anything_is_said(self):
+        self.assertTrue(self.sb.switch_provider("kimi", self.line.id)["ok"])
+        self.assertEqual(session_store.SessionStore(self.line.id).meta()["provider"], "kimi")
+        self.goes_on("kimi")
 
 
 class PermissionTests(Case):

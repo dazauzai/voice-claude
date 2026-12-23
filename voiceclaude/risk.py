@@ -9,8 +9,13 @@ the texts themselves are scanned."""
 from __future__ import annotations
 
 import base64
+import contextlib
+import fnmatch
+import itertools
 import os
 import re
+import tarfile
+import zipfile
 from pathlib import Path
 from typing import Callable
 
@@ -23,13 +28,9 @@ OVERWRITE_WORDS_CJK = ("替换", "覆盖")
 OVERWRITE_WORDS_EN = re.compile(r"\b(replace|overwrite)\b", re.I)
 
 SHELL_DELETE = re.compile(
-    r"(?<![\w.-])(rm|rmdir|rd|del|erase|remove-item|ri|clear-content|format|diskpart)(?![\w.-])"
-    r"|\bgit\s+clean\b|\bgit\s+reset\s+--hard\b|\bgit\s+push\b[^|&;\n]*?\s(-f|--force)(?![\w-])|\bgit\s+branch\s+-D\b"
-    r"|\bgit\s+stash\s+(?:drop|clear)\b"
-    r"|\b(drop|truncate)\s+(table|database|schema|index|view)\b|\bdelete\s+from\b", re.I)
-# uncommitted work replaced by what git has
-GIT_DISCARD = re.compile(r"\bgit\s+(?:-\S+\s+\S+\s+)*(?:checkout\s+(?:[^|&;\n]*\s)?(?:--\s|-f\b|--force\b|\.(?=\s|$))|switch\s+[^|&;\n]*(?:-f\b|"
-                         r"--force\b|--discard-changes\b)|restore\s+(?!(?:--staged|-S)\s+(?![^|&;\n]*(?:--worktree|-W\b))))")
+    r"(?<![\w.-])(?:rm|rmdir|rd|del|erase|remove-item|ri|clear-content|clc|diskpart|format-volume|clear-disk|initialize-disk|remove-partition)(?![\w.-])"
+    r"|(?<![\w.-])format(?:\.com)?\s+[\"']?[a-z]:(?![\\/]?\w)"
+    r"|\b(?:drop|truncate)\s+(?:table|database|schema|index|view)\b|\bdelete\s+from\b", re.I)
 PATH_TOKEN = re.compile(r"\"([^\"]+)\"|'([^']+)'|(\S+)")
 PATH_LIKE = re.compile(r"^(?:[A-Za-z]:[\\/]|\\\\|~[\\/]|/)")
 # A plain Save As dialog: saving there overwrites nothing by itself (Windows asks before replacing a file), so it
@@ -125,13 +126,17 @@ def _first_program(text: str) -> str:
     return re.sub(r"\.(?:exe|cmd|bat|ps1|com)$", "", re.split(r"[\\/]", first)[-1].lower())
 
 
+def _runs_typed(window: str, program: str) -> bool:
+    """Is what is typed there a command? A terminal, a launch box (Run, the address bar, Start search), an editor with one."""
+    title, image = (window or "").strip(), (program or "").lower()
+    return hosts_commands(image) or image in LAUNCH_IMAGES or bool(TERMINAL.search(title) or LAUNCH_BOX.search(title))
+
+
 def types_claude(text: str, window: str = "", program: str = "") -> bool:
     """Typing this would start Claude Code: a command line typed into a terminal, a launch box (Run, Explorer's address
     bar, Start search) or an editor that has a terminal; elsewhere the bare invocation, or a launcher's command line."""
-    text, image, title = text or "", (program or "").lower(), (window or "").strip()
-    if hosts_commands(image) or image in LAUNCH_IMAGES or TERMINAL.search(title) or LAUNCH_BOX.search(title):
-        return starts_claude(text)
-    if _first_program(text) in _LAUNCHERS:
+    text = text or ""
+    if _runs_typed(window, program) or _first_program(text) in _LAUNCHERS:
         return starts_claude(text)
     return bool(TYPED_CLAUDE.match(text))
 
@@ -152,30 +157,86 @@ def _clean(token: str) -> str:
     return token.strip().strip("\"'").rstrip(";,)")
 
 
-# words that are only looked for or written down: what a search looks for, a commit's message
-_ONLY_WORDS = re.compile(r"((?:(?<![\w-])-[ci]?(?:not)?(?:match|like|replace|split)|(?<![\w-])-pattern|"
-                         r"(?<![\w.\\/-])(?:select-string|sls|findstr|e?grep|rg|git\s+grep|git\s+commit)(?:\s+[-/][^\s\"'|;&(){}]+)*)\s+)"
-                         r"(\"[^\"\n]*\"|'[^'\n]*')", re.I)
+# ---------- a command line: words that are only looked for or written down ----------
+
+_QUOTED = r"\"[^\"\n]*\"|'[^'\n]*'"
+_REST = rf"((?:{_QUOTED}|[^;|&\n\"'])*)"  # the rest of one step of the line; separators inside quotes belong to it
+_OPERATOR_WORDS = re.compile(rf"((?<![\w-])-[ci]?(?:not)?(?:match|like|replace|split)\s+)({_QUOTED})(\s*,\s*(?:{_QUOTED}))?", re.I)
+_PATTERN_WORDS = re.compile(rf"((?:(?<![\w-])-pattern|--grep)[\s=]+)({_QUOTED}|[\w.*+?-]+(?=\s|$))", re.I)
+# a commit's message may go over several lines
+_MESSAGE = re.compile(r"(\bgit\b[^;|&\n]*?\bcommit\b[^;|&\n]*?\s(?:-[a-z]*m|--message)[\s=]*)"
+                      r"(@'\r?\n.*?\n'@|@\"\r?\n.*?\n\"@|\"(?!_*\")[^\"]*\"|'(?!_*')[^']*')", re.I | re.S)
+_ABOUT = re.compile(rf"(?<![\w.\\/-])(select-string|sls|findstr|[ef]?grep|rg|git(?:\s+-C\s+(?:{_QUOTED}|[^\s\"']+))?\s+(?:grep|commit|log|tag|stash)|"
+                    rf"get-help|help|man|get-command|gcm|get-alias|gal|which|where(?:\.exe)?)(?=\s){_REST}", re.I)
+_FIRST_WORD = re.compile(r"^((?:\s+(?:--?[\w-]+(?:=\S+)?|/[a-z]+(?::\S+)?))*\s+)([\w.*+?^\\-]+)(?=\s|$)", re.I)
+# what lives in this shell only: Remove-Item Env:FOO
+_SHELL_ONLY = re.compile(r"(?<![\w.-])(?:remove-item|ri|rm|del|clear-item|set-item)\s+(?:-\w+\s+)*[\"']?(?:env|function|variable|alias):[^;|&\n]*", re.I)
+
+
+_CODEC = re.compile(rf"(?<![\w.-])ffmpeg(?:\.exe)?(?=\s){_REST}", re.I)  # -c copy is no copying of files
+
+
+def _blank(words: str) -> str:
+    """As long as before, so that a place in the line stays the same place."""
+    return words[0] + "_" * (len(words) - 2) + words[-1] if len(words) > 1 and words[0] in "\"'@" else "_" * len(words)
+
+
+def _only_words(words: str) -> bool:
+    """Nothing in these quotes is run: no $( ) or backtick, no quotes PowerShell takes for the end, and nothing cmd would
+    see in '…' (they are no quotes to it)."""
+    if re.search(r"[\u2018-\u201f]", words):
+        return False
+    return not (re.search(r"\$\(|`", words) if words.startswith(('"', '@"')) else re.search(r"[&>]|\|.*\s|\s.*\|", words) if words[0] == "'" else None)
 
 
 def _without_words(command: str) -> str:
-    """The line without them, so that searching for "rm -rf" is not taken for doing it. They stay when a shell could still
-    run something in them: $( ) and backticks, quotes PowerShell takes for the end, and what cmd sees in '…' (no quotes to it)."""
-    def blank(m: re.Match) -> str:
-        words = m.group(2)
-        runs = re.search(r"[\u2018-\u201f]", words) or "--pre" in m.group(1) or (
-            re.search(r"\$\(|`", words) if words[0] == '"' else re.search(r"[&>]|\|.*\s|\s.*\|", words))
-        return m.group(0) if runs else m.group(1) + "''"
-    return _ONLY_WORDS.sub(blank, command)
+    """The line without the words it only looks for, reads about or writes into a commit: searching for "rm -rf" is not
+    doing it."""
+    def quoted(m: re.Match) -> str:
+        return _blank(m.group(0)) if _only_words(m.group(0)) else m.group(0)
+
+    def operator(m: re.Match) -> str:
+        return m.group(1) + (re.sub(_QUOTED, quoted, m.group(0)[len(m.group(1)):]))
+
+    def pattern(m: re.Match) -> str:
+        return m.group(1) + (_blank(m.group(2)) if m.group(2)[0] not in "\"'" or _only_words(m.group(2)) else m.group(2))
+
+    def about(m: re.Match) -> str:
+        head, rest = m.group(0)[:m.start(2) - m.start()], m.group(2)
+        if re.search(r"--pre\b|--open-files-in-pager|(?<!\S)-O", rest) or re.search(r"\$\(|`", re.sub(_QUOTED, "", rest)):
+            return m.group(0)  # it runs a program
+        rest = re.sub(_QUOTED, quoted, rest)
+        if not re.search(r"[{($`%]", rest):
+            if m.group(1).lower().startswith("git"):
+                pass  # only what is in quotes
+            elif re.match(r"(?:get-|help|man|gcm|gal|which|where)", m.group(1), re.I):
+                if re.search(r"(?:^|[;&|({\n\"'])\s*$", command[:m.start()]):  # the program, not a word: wmic process where …
+                    rest = re.sub(r"[\w.*+?-]+", lambda w: "_" * len(w.group(0)), rest)
+            else:
+                rest = _FIRST_WORD.sub(lambda w: w.group(1) + "_" * len(w.group(2)), rest, count=1)
+        return head + rest
+    for _ in range(8):  # one -m after the other
+        m = _MESSAGE.search(command)
+        if not m or not _only_words(m.group(2)):
+            break
+        command = command[:m.start(2)] + _blank(m.group(2)).replace("@", "_") + command[m.end(2):]
+    command = _SHELL_ONLY.sub(lambda m: "_" * len(m.group(0)), command)
+    command = _CODEC.sub(lambda m: re.sub(r"(\s-(?:c|[avs]?codec)(?::\S+)?\s+)copy\b", r"\1____", m.group(0)), command)
+    return _ABOUT.sub(about, _PATTERN_WORDS.sub(pattern, _OPERATOR_WORDS.sub(operator, command)))
 
 
-# ---------- which files a command line writes to ----------
+# ---------- where it runs and which files it writes to ----------
 
-_QUOTED = r"\"[^\"\n]*\"|'[^'\n]*'"
-_REDIRECT = re.compile(rf"(?<![>&=\-\d])[1*]?>(>?)(?![>&])\s*({_QUOTED}|[^\s;|&)]+)")
-_OUT_VERB = re.compile(r"(?<![\w.\-\\/:])(set-content|add-content|out-file|tee-object|tee|export-csv|export-clixml|new-item|ni)(?![\w.(-])([^;|\n]*)", re.I)
-_COPY_VERB = re.compile(r"(?<![\w.\-\\/:])(cp|copy|copy-item|cpi|mv|move|move-item|xcopy|robocopy|ren|rename-item)(?![\w.(-])([^;|&\n]*)", re.I)
-_DOWNLOAD_TO = re.compile(rf"\b(?:curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|;\n]*?\s(?:-o|--output|--output-document|-outf\w*)[\s=]+({_QUOTED}|\S+)", re.I)
+_REDIRECT = re.compile(rf"(?<![>=\-\d])[1*]?>(>?)(?![>&])\s*({_QUOTED}|[^\s;|&)]+)")
+_OUT_VERB = re.compile(r"(?<![\w.\-\\/:])(set-content|add-content|out-file|tee-object|tee|export-csv|export-clixml|start-transcript|new-item|ni|"
+                       r"sc(?!\s+(?:\\\\\S+\s+)?(?:query\w*|qc|config|create|delete|start|stop|pause|continue|control|description|failure\w*|sd\w+|enumdepend|"
+                       r"interrogate|getkeyname|getdisplayname|triggerinfo|qtriggerinfo|qdescription|qfailure\w*|boot|lock)\b))(?![\w.(-])([^;|\n]*)", re.I)
+_COPY_VERB = re.compile(r"(?<![\w.\-\\/:])(cp|copy|copy-item|cpi|mv|move|move-item|mi|xcopy|robocopy|rsync|ren|rename-item|rni)(?![\w.(-])([^;|&\n]*)", re.I)
+_MOVES = {"mv", "move", "move-item", "mi", "ren", "rename-item", "rni"}
+_DELETE_VERB = re.compile(r"(?<![\w.\-\\/:])(?:rm|rmdir|rd|del|erase|remove-item|ri)(?![\w.(-])([^;|&\n]*)", re.I)
+_CURL_FLAGS = r"[#0-9afgiIjkLlMnNOpqRsSvZ]*"  # curl's one-letter options that take no value: -sLo file, -fsSLO
+_DOWNLOADS = re.compile(rf"(?<![\w.-])(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer)(?:\.exe)?(?=\s){_REST}", re.I)
+_SAVED_AS = re.compile(rf"(?<!\S)(?:-{_CURL_FLAGS}o|--output|--output-document|(?i:-outf\w*|-dest\w*))(?:[\s=]+|(?<=o)(?=[^\s-]))({_QUOTED}|\S+)")
 _ARG = rf"(?:[rbuf]{{0,2}}(?:{_QUOTED})|[^,()\"']*(?:\([^()]*\)[^,()\"']*)*)"
 # the calls programs write files with: the file is the first argument, the second one, or not named in the call
 _WRITES_FIRST = re.compile(rf"(?:\bfile\]::(?:writeall\w+|create(?:text)?|openwrite)|\bstreamwriter\]::new|\b(?:writefile|createwritestream)(?:sync)?|"
@@ -186,10 +247,15 @@ _WRITES_SECOND = re.compile(rf"(?:\bfile\]::(?:copy|move|replace)|\bos\.(?:repla
 _WRITES_SOMEWHERE = re.compile(r"\bpath\(\s*(\"[^\"\n]*\"|'[^'\n]*')\s*\)\.write_(?:text|bytes)\(|()\.write_(?:text|bytes)\(|()\.open\(\s*[\"'][^\"'\n]*[w+]|"
                                r"()\$\w+\.save\(\s*\)|()\bstreamwriter\s*\(|()(?<![\w.-])(?:sed|perl)(?:\.exe)?\s(?:[^|;\n]*\s)?-\w*i(?![\w-])", re.I)
 _APPENDS = re.compile(rf"(?:\bfile\]::append\w+|\bappendfile(?:sync)?)\(\s*({_ARG})|\bopen\(\s*({_ARG})\s*,\s*(?:mode\s*=\s*)?[\"']a", re.I)
-_SWITCHES = {"-nonewline", "-force", "-append", "-passthru", "-noclobber", "-notypeinformation", "-recurse", "-whatif", "-confirm", "-verbose"}
+_SWITCHES = {"-nonewline", "-force", "-append", "-passthru", "-noclobber", "-notypeinformation", "-recurse", "-whatif", "-confirm", "-verbose", "-update"}
 _ASSIGNED = re.compile(rf"\$(\w+)\s*=\s*({_QUOTED})\s*(?=[;\n]|$)")
-_CHANGES_FOLDER = re.compile(r"(?:^|[;&|(\n]\s*)(?:cd|chdir|sl|pushd|set-location|push-location)(?![\w.-])", re.I)
-_NOWHERE = {"nul", "$null", "/dev/null", "con", ""}
+_CHANGES_FOLDER = re.compile(rf"(?:^|[;&|({{\n]\s*)(?:cd|chdir|sl|pushd|set-location|push-location)(?![\w.-])"
+                             rf"(?:(?:\s+/d)?(?:\s+-(?:literal)?path)?\s+({_QUOTED}|[^\s;&|)}}]+))?", re.I)
+_NOWHERE = {"nul", "$null", "/dev/null", "con", "-", ""}
+# programs that write over a file they are told to make: its name comes after a flag, or last
+_MAKES = re.compile(rf"(?<![\w.-])(pandoc|sort|dot|mmdc|inkscape|openssl|dd|truncate|ffmpeg|magick|compress-archive|tar)(?:\.exe)?(?=\s){_REST}", re.I)
+_MADE_AS = {"pandoc": r"-o|--output", "sort": r"-o|--output", "dot": r"-o", "mmdc": r"-o|--output", "inkscape": r"-o|--export-filename", "openssl": r"-out"}
+_UNPACKS = re.compile(rf"(?<![\w.\\/-])(expand-archive|tar|unzip|7za?)(?:\.exe)?(?=\s){_REST}", re.I)
 
 
 def _filled_in(command: str) -> str:
@@ -223,6 +289,27 @@ def _parts(args: str) -> tuple[dict[str, str], list[str]]:
     return named, alone
 
 
+def _value(named: dict[str, str], *flags: str) -> str:
+    return next((v for k, v in named.items() if v and k.startswith(flags)), "")
+
+
+def _tar(args: str) -> tuple[str, str, str]:
+    """(what tar does: its letters, the archive, the folder it unpacks into)."""
+    letters, archive, folder, words = "", "", ".", [_clean(w) for w in _tokens(args)]
+    for i, w in enumerate(words):
+        nxt = words[i + 1] if i + 1 < len(words) else ""
+        if re.fullmatch(r"-[A-Za-z]+", w) or (i == 0 and re.fullmatch(r"[A-Za-z]+", w)):
+            letters += w.lstrip("-")
+            archive = nxt if "f" in w else archive
+            folder = nxt if "C" in w else folder
+        elif w in ("--extract", "--get", "--create", "--keep-old-files", "--skip-old-files"):
+            letters += {"--extract": "x", "--get": "x", "--create": "c"}.get(w, "k")
+        elif w.startswith(("--file", "--directory")):
+            value = w.partition("=")[2] or nxt
+            archive, folder = (value, folder) if w.startswith("--file") else (archive, value)
+    return letters, "" if archive == "-" else archive, folder
+
+
 def writes_to(command: str, appends: bool = False) -> list[tuple[str, list[str] | None]]:
     """[(the file it writes to as the command names it, "" when it does not say, what is copied there or None)].
     appends: also what is only added to."""
@@ -242,16 +329,43 @@ def writes_to(command: str, appends: bool = False) -> list[tuple[str, list[str] 
             continue  # a folder, or a file that must not be there yet
         if "-noclobber" in named or not appends and (verb == "add-content" or "-append" in named or "-a" in named):
             continue
-        name = next((v for k, v in named.items() if v and k.startswith(("-lit", "-path", "-file"))), alone[0] if alone else "")
+        name = _value(named, "-lit", "-path", "-file") or (alone[0] if alone else "")
+        if verb == "start-transcript" and not name:
+            continue
         out.append((os.path.join(name, named["-name"]) if named.get("-name") else name, None))
     for m in _COPY_VERB.finditer(cmd):
         verb, (named, alone) = m.group(1).lower(), _parts(m.group(2))
         what = [v for k, v in named.items() if v and k.startswith(("-lit", "-path"))]
-        to = next((v for k, v in named.items() if v and k.startswith(("-dest", "-newn"))), "")
+        to = _value(named, "-dest", "-newn")
         if not to and len(what) + len(alone) > 1:
             to = alone.pop(1 if verb == "robocopy" else -1) if alone else ""
-        out.append((to, what + alone))
-    out += [(_clean(m.group(1)), None) for m in _DOWNLOAD_TO.finditer(cmd)]
+        if verb != "rsync" or not re.match(r"[\w.@-]{2,}:", to):  # to another computer: that is sending
+            out.append((to, what + alone))
+    for m in _DOWNLOADS.finditer(cmd):
+        names = [_clean(n) for n in _SAVED_AS.findall(m.group(2))]
+        if m.group(1).lower() == "wget":
+            names += [_clean(n) for n in re.findall(rf"(?<!\S)-[A-Za-z]*O[\s=]*({_QUOTED}|\S+)", m.group(2))]
+        elif m.group(1).lower() == "curl" and re.search(rf"(?<!\S)(?:-{_CURL_FLAGS}O[A-Za-z]*|--remote-name)(?!\S)", m.group(2)):
+            names += [re.split(r"[?#]", u)[0].rsplit("/", 1)[-1] for u in re.findall(r"https?://[^\s\"'/]+/([^\s\"']+)", m.group(2))]
+        out += [(n, None) for n in names if n.lower() not in _NOWHERE]
+    for m in _MAKES.finditer(cmd):
+        verb, args = m.group(1).lower(), m.group(2)
+        named, alone = _parts(args)
+        name = ""
+        if verb in _MADE_AS:
+            hit = re.search(rf"(?<!\S)(?:{_MADE_AS[verb]})[\s=]+({_QUOTED}|\S+)", args)
+            name = _clean(hit.group(1)) if hit else ""
+        elif verb == "dd":
+            name = next((w[3:] for w in _tokens(args) if w.startswith("of=")), "")
+        elif verb == "compress-archive":
+            name = (_value(named, "-dest") or (alone[-1] if len(alone) > 1 else "")) if {"-force", "-update"} & set(named) else ""
+        elif verb == "tar":
+            letters, archive, _ = _tar(args)
+            name = archive if "c" in letters else ""
+        elif verb == "truncate" or verb == "ffmpeg" and "-y" in named or verb == "magick" and len(alone) > 1:
+            name = alone[-1] if alone else ""
+        if name and name.lower() not in _NOWHERE and "://" not in name:
+            out.append((name, None))
     code = cmd.replace('\\"', '"').replace('`"', '"')
     out += [(literal(m.group(1)), None) for rx in (_WRITES_FIRST, _OPENS_TO_WRITE, _WRITES_SECOND) for m in rx.finditer(code)
             if m.group(1).strip() or rx is not _WRITES_FIRST]
@@ -263,19 +377,34 @@ def writes_to(command: str, appends: bool = False) -> list[tuple[str, list[str] 
 
 def at(name: str, cwd: str = "") -> str | None:
     """The path a name in a command means; None when that cannot be known from here."""
+    name = re.sub(r"^\$(?:pwd|\(pwd\)|\{pwd\})(?=[\\/]|$)", lambda m: cwd or "$", name, flags=re.I)
     name = re.sub(r"\$env:(\w+)", lambda m: os.environ.get(m.group(1), m.group(0)), name, flags=re.I)
     name = os.path.expanduser(os.path.expandvars(re.sub(r"^\$home\b", "~", name, flags=re.I)))
-    if not name or re.search(r"[$%*?`]", name):
+    if not name or re.search(r"[$%*?`]", name.removeprefix("\\\\?\\")):
         return None
+    if re.match(r"//|\\\\(?![\w.-]{2,}\\[\w$ .-]+|[?.]\\)", name):  # //cdn.x/y.js, \\n\t: no shared folder, and asking Windows
+        return None  # for one takes five seconds
     if PATH_LIKE.match(name):
         return name
     return os.path.join(cwd, name) if cwd else None
 
 
+def places(command: str, cwd: str) -> list[str] | None:
+    """Every folder this line is in at some point, cwd first; None when it goes somewhere that cannot be told."""
+    out = [cwd]
+    for m in _CHANGES_FOLDER.finditer(_filled_in(command)):
+        to = at(_clean(m.group(1) or ""), out[-1])
+        if to is None or m.group(1) == "-":
+            return None
+        out.append(os.path.normpath(to))
+    return out
+
+
 def _named(command: str, cwd: str) -> list[str]:
     cmd = _filled_in(command)
     words = [w[1:-1] for w in re.findall(r"'[^'\n]+'", cmd) + re.findall(r'"[^"\n]+"', cmd)] + re.findall(r"[^\s\"'(),;|=<>&]+", cmd)
-    return list(dict.fromkeys(os.path.normpath(p) for p in (at(w, cwd) for w in dict.fromkeys(words) if len(w) < 260 and "\0" not in w) if p))
+    words = [w for w in dict.fromkeys(words) if len(w) < 260 and "\0" not in w]
+    return list(dict.fromkeys(os.path.normpath(p) for f in places(command, cwd) or [cwd] for p in (at(w, f) for w in words) if p))
 
 
 def named_files(command: str, cwd: str = "") -> list[str]:
@@ -283,103 +412,355 @@ def named_files(command: str, cwd: str = "") -> list[str]:
     return [p for p in _named(command, cwd) if os.path.isfile(p)]
 
 
+def read_files(command: str, cwd: str = "", most: int = 500) -> list[str]:
+    """Every path this command names, there or not, and what its wildcards stand for."""
+    cmd, out = _filled_in(command), _named(command, cwd)
+    words = re.findall(rf"{_QUOTED}|[^\s\"'(),;|=<>&]+", cmd)
+    for w in dict.fromkeys(_clean(w) for w in words):
+        if not re.search(r"[*?]", w) or len(w) > 260:
+            continue
+        for f in places(command, cwd) or [cwd]:
+            folder, name = os.path.split(w)
+            folder = at(folder, f) if folder else f
+            if folder and os.path.isdir(folder):
+                with contextlib.suppress(OSError):
+                    out += [os.path.join(folder, n) for n in itertools.islice(fnmatch.filter(os.listdir(folder), name), most)]
+    return list(dict.fromkeys(out))
+
+
+def taken_away(command: str, cwd: str = "") -> list[str]:
+    """What this command deletes or moves away by name, a file or a whole folder, and what git puts back to an older state."""
+    cmd, folders = _filled_in(command), places(command, cwd) or [cwd]
+    names: list[str] = []
+    for m in _COPY_VERB.finditer(cmd):
+        if m.group(1).lower() in _MOVES:
+            named, alone = _parts(m.group(2))
+            names += [_value(named, "-lit", "-path")] + alone[:-1 if len(alone) > 1 else None]
+    for m in _DELETE_VERB.finditer(cmd):
+        named, alone = _parts(m.group(1))
+        names += [_value(named, "-lit", "-path")] + alone
+    out = [at(n, f) for n in names if n for f in folders]
+    for folder, sub, args in git_calls(command, folders):
+        if folder and git_loses(sub, args, lambda n, f=folder: os.path.exists(os.path.join(f, n)))[0]:
+            out += [os.path.join(folder, a) for a in args if not a.startswith("-") and os.path.exists(os.path.join(folder, a))] or [folder]
+    return list(dict.fromkeys(os.path.normpath(p) for p in out if p))
+
+
 def changed_paths(command: str, cwd: str = "") -> list[str]:
-    """What this command writes, adds to or deletes, as far as it says which."""
-    out = [at(name, cwd) for name, _ in writes_to(command, appends=True)]
-    if SHELL_DELETE.search(command):
+    """What this command writes, adds to, moves away or deletes, as far as it says which."""
+    folders = places(command, cwd) or [cwd]
+    names, into = [], []
+    for name, copied in writes_to(command, appends=True):
+        names.append(name)
+        into += [(name, os.path.basename(c.rstrip("\\/"))) for c in copied or []]
+    out = [at(n, f) for n in names if n for f in folders]
+    out += [os.path.join(d, n) for to, n in into for d in (at(to, f) for f in folders) if d and os.path.isdir(d)]
+    if SHELL_DELETE.search(command) or CODE_DELETES.search(command):
         out += [p for p in _named(command, cwd) if os.path.exists(p)]
-    return [os.path.normpath(p) for p in out if p]
+    return list(dict.fromkeys([os.path.normpath(p) for p in out if p] + taken_away(command, cwd)))
+
+
+def _unpacks_over(archive: str | None, folder: str | None, exists: Callable[[str], bool]) -> str | None:
+    """The file in that folder that unpacking this would replace: "" = none, None = it cannot be told."""
+    if folder and not exists(folder):
+        return ""
+    try:
+        if not folder or not archive:
+            raise OSError
+        if not os.listdir(folder) or os.path.isfile(archive) and os.listdir(folder) == [os.path.basename(archive)]:
+            return ""
+        if os.path.getsize(archive) > 50 * 1024 * 1024:
+            raise OSError
+        if zipfile.is_zipfile(archive):
+            with zipfile.ZipFile(archive) as z:
+                inside = z.namelist()
+        else:
+            with tarfile.open(archive) as t:
+                inside = t.getnames()
+    except (OSError, ValueError, tarfile.TarError, zipfile.BadZipFile):
+        return None
+    return next((n for n in inside if os.path.isfile(os.path.join(folder, n))), "")
+
+
+def _unpacked(command: str) -> list[tuple[str, str]]:
+    """[(archive, the folder its files go to)] where files that are there would be replaced without a word."""
+    out = []
+    for m in _UNPACKS.finditer(_filled_in(command)):
+        verb, words, (named, alone) = m.group(1).lower(), [_clean(w) for w in _tokens(m.group(2))], _parts(m.group(2))
+        if verb == "expand-archive" and "-force" in named:
+            archive = _value(named, "-lit", "-path") or (alone[0] if alone else "")
+            out.append((archive, _value(named, "-dest") or (alone[1] if len(alone) > 1 else ".")))
+        elif verb == "tar":
+            letters, archive, folder = _tar(m.group(2))
+            if "x" in letters and "k" not in letters:
+                out.append((archive, folder))
+        elif verb == "unzip" and any(re.fullmatch(r"-[a-zA-Z]*o[a-zA-Z]*", w) for w in words):
+            files = [w for w in words if not w.startswith("-")]
+            out.append((files[0] if files else "", words[words.index("-d") + 1] if "-d" in words[:-1] else "."))
+        elif verb.startswith("7z") and words[:1] in (["x"], ["e"]) and {"-y", "-aoa"} & set(words):
+            files = [w for w in words[1:] if not w.startswith("-")]
+            out.append((files[0] if files else "", next((w[2:] for w in words if w.startswith("-o") and len(w) > 2), ".")))
+    return out
 
 
 def _overwrites(command: str, exists: Callable[[str], bool], cwd: str) -> str:
     """Why writing here is asked about: it replaces a file that is there, or it cannot be told from here. "" = it does not."""
-    folder = "" if _CHANGES_FOLDER.search(command) else cwd
-    unsure = ""
+    folders = places(command, cwd) if cwd else None
+    if folders is None and not (cwd and not _CHANGES_FOLDER.search(command)):
+        folders = [""]
+    unsure, over = "", []
     for name, copied in writes_to(command):
-        where = at(name, folder)
-        if where is None:
+        wheres = [w for w in dict.fromkeys(at(name, f) for f in folders) if w]
+        if not wheres:
             plain = PATH_LIKE.match(name) or "." in name or "/" in name or "\\" in name
             if copied is not None or plain or not name or "$" in name:
                 unsure = unsure or "可能覆盖已有文件" + (f" {name}" if name and "$" not in name else "")
-        elif exists(where):
+        for where in filter(exists, wheres):
             if copied is None or not os.path.isdir(where):
-                return f"会覆盖已有文件 {name}"
+                over.append(name)
+                continue
+            if re.search(r"\brobocopy\b[^;|&\n]*\s/(?:mir|purge)\b|\brsync\b[^;|&\n]*\s--del", command, re.I):
+                return f"会删掉 {name} 里多出来的文件"
             inside = [None if re.search(r"[*?$]", c) else os.path.join(where, os.path.basename(c.rstrip("\\/"))) for c in copied]  # into a folder
-            hit = next((p for p in inside if p and exists(p)), "")
-            if hit:
-                return f"会覆盖已有文件 {hit}"
-            if None in inside or re.search(r"\b(?:xcopy|robocopy)\b", command, re.I):
+            over += [p for p in inside if p and exists(p)]
+            if None in inside or re.search(r"\b(?:xcopy|robocopy|rsync)\b", command, re.I):
                 unsure = unsure or f"可能覆盖已有文件 {name}"
-    return unsure
+    for archive, folder in _unpacked(command):
+        for f in folders:
+            hit = _unpacks_over(at(archive, f) if archive else None, at(folder, f), exists)
+            over += [hit] if hit else []
+            unsure = unsure or ("可能覆盖已有文件" if hit is None else "")
+    over = list(dict.fromkeys(over))
+    return "会覆盖已有文件 " + " 和 ".join(over[:3]) + (f" 等 {len(over)} 个" if len(over) > 3 else "") if over else unsure
 
 
-def shell(command: str, exists: Callable[[str], bool] | None = None, cwd: str = "") -> tuple[str | None, str]:
-    """A shell / PowerShell command: delete verbs, or writing onto a file that already exists. cwd: where it runs, for
-    the names in it that are relative; without it those are asked about."""
-    exists = exists or os.path.exists  # looked up per call, so a test can patch os.path.exists
-    cmd = command or ""
-    if starts_claude(cmd):
-        return CLAUDE, STARTS_CLAUDE_WHY
-    cmd = _without_words(cmd)
-    if SHELL_DELETE.search(cmd):
+# ---------- git ----------
+
+_GIT = re.compile(rf"(?<![\w.-])git(?:\.exe)?[\"']?\s+(?={_REST})", re.I)
+_GIT_TAKES = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env", "--super-prefix"}
+LOSES = "会丢掉没提交的改动"
+
+
+def git_calls(command: str, folders: list[str]) -> list[tuple[str, str, list[str]]]:
+    """[(the folder it works in, the git command, its arguments)] for every git call in the line."""
+    line = re.sub(r"(?<=[\w.~^-])[\"']\s*,\s*[\"'](?=[\w./~^-])", " ", _filled_in(command))  # ["git", "reset", "--hard"]
+    out = []
+    for m in _GIT.finditer(line):
+        words, where = [_clean(w) for w in _tokens(m.group(1))], ""
+        while words and words[0].startswith("-"):
+            flag = words.pop(0)
+            if flag in _GIT_TAKES and words:
+                where = words[0] if flag == "-C" else where
+                words.pop(0)
+        if words and "--help" not in words:
+            out += [((at(where, f) or "") if where else f, words[0].lower(), words[1:]) for f in folders]
+    return out
+
+
+def git_loses(sub: str, args: list[str], there: Callable[[str], bool]) -> tuple[str | None, str]:
+    """What this git command would throw away: (DELETE | OVERWRITE | None, the reason). there: is that name a file here?"""
+    own, after = (args[:args.index("--")], args[args.index("--") + 1:]) if "--" in args else (args, [])
+    names = [a for a in own if not a.startswith("-")]
+
+    def has(letter: str, *long: str) -> bool:
+        return any(a.split("=")[0] in long or letter and re.fullmatch(rf"-[A-Za-z]*{letter}[A-Za-z]*", a) for a in own)
+    if sub == "clean":
+        return (None, "") if has("n", "--dry-run") else (DELETE, "删除")
+    if sub == "reset":
+        return (DELETE, LOSES) if has("", "--hard", "--merge") else (None, "")
+    if sub == "push":
+        gone = has("f", "--force", "--mirror", "--prune") or has("d", "--delete") or any(n[0] in "+:" for n in names if n)
+        return (DELETE, "会覆盖或删掉远端的提交") if gone and not has("n", "--dry-run") else (None, "")
+    if sub == "branch":
+        return (DELETE, "删除") if has("D") or has("d", "--delete") and has("f", "--force") else (None, "")
+    if (sub, names[0].lower() if names else "") in (("stash", "drop"), ("stash", "clear"), ("worktree", "remove"), ("reflog", "expire"), ("reflog", "delete")):
         return DELETE, "删除"
-    if GIT_DISCARD.search(cmd):
-        return OVERWRITE, "会丢掉没提交的改动"
-    why = _overwrites(cmd, exists, cwd)
-    return (OVERWRITE, why) if why else (None, "")
+    if sub in ("filter-branch", "filter-repo") or sub == "gc" and any(a in ("--prune=now", "--prune=all") for a in own) or sub == "update-ref" and has("d"):
+        return DELETE, "删除"
+    if sub == "checkout":
+        if has("f", "--force", "--pathspec-from-file") or after:
+            return OVERWRITE, LOSES
+        if has("b") or has("B", "--orphan"):
+            return None, ""
+        paths = [n for n in names if n == "." or re.search(r"[*?]", n)] or len(names) > 1 or [n for n in names if there(n)]
+        return (OVERWRITE, LOSES) if paths else (None, "")
+    if sub == "switch" and has("f", "--force", "--discard-changes") or sub == "checkout-index" and has("f", "--force"):
+        return OVERWRITE, LOSES
+    if sub == "restore" and (not has("S", "--staged") or has("W", "--worktree")):
+        return OVERWRITE, LOSES
+    return None, ""
 
 
-# ---------- what a command does beyond deleting and overwriting: asked before a line runs it (engine_native, ok-use) ----------
+# ---------- everything a command is asked about ----------
+
+# deleting without a delete verb: calls, tools, whole disks
+CODE_DELETES = re.compile(
+    r"\brmtree\(|\bos\.(?:remove|unlink|rmdir|removedirs)\b|\bfrom\s+os\s+import\b[^;\n]*\b(?:remove|unlink|rmdir|removedirs)\b|\.(?:unlink|rmdir)\(|"
+    r"\b(?:rm|unlink|rmdir)Sync\(|\b(?:fs|fsp|promises)[\"')]*\.(?:rm|unlink|rmdir)\(|"
+    r"(?:^|[;&|(\n]\s*|\b(?:npx|bunx|yarn|exec|dlx)\s+(?:-\S+\s+)*)(?:rimraf|del-cli)(?:@\S+)?\s|"
+    r"\]::Delete\w*\b|\.Delete\(|\bdelete(?:file|directory|subkey\w*)\(|invokeverb\(\s*[\"']delete|(?<![\w-])-delete(?![\w-])|\brsync\b[^;|&\n]*\s--del|"
+    r"clear-recyclebin|(?<![\w.-])(?:shred|sdelete|cipher)(?![\w.-])|(?<![\w.-])wsl(?:\.exe)?\s[^;|&\n]*--unregister\b|"
+    r"\bdocker(?:-compose)?\b[^;|&\n]*(?:\bprune\b|\bdown\b[^;|&\n]*\s(?:-v|--volumes)(?![\w-]))", re.I)
+_REGISTRY = re.compile(r"\b(?:hklm|hkcu|hkcr|hku|hkcc):|\bhkey_[a-z_]+|\bregistry::", re.I)
+_SETS_ITEM = re.compile(r"(?<![\w.-])(?:(?:set|new|remove|rename|clear|copy|move)-item(?:property)?|sp|rp|si|ni|clp|rnp|cpp)(?![\w.-])", re.I)
+_PIPED_INTO = re.compile(rf"\|\s*((?:ba|z|da|k)?sh|powershell|pwsh|python[\d.]*|py|node|perl|ruby|php|cmd)(?:\.exe)?(?![\w.\\/-]){_REST}", re.I)
+_SENDS = re.compile(
+    r"(?<![\w.\\/-])(?:(?:scp|sftp|ftp|rclone|twine)(?:\.exe)?\s|ssh(?:\.exe)?\s+(?!-V\b))|\brsync\b[^;|&\n]*\s(?:[\w.-]+@)?[\w.-]{2,}:(?!\d*[\"']?$)|"
+    r"\b(?:npm|yarn|pnpm|cargo)\s+publish\b|\bgh\s+(?:pr|issue|release|repo|gist|workflow|run|secret|variable|label|cache|project|ruleset)\s+"
+    r"(?!(?:list|ls|view|status|diff|checks|checkout|clone|download|watch|verify)\b)[a-z]|\bgh\s+api\b[^;|&\n]*\s(?:-X|--method|-f|-F|--field|--raw-field|--input)|"
+    r"send-mailmessage|\baws\s+s3\s+(?:cp|mv|sync|rm|rb)\b|\b(?:docker|podman|helm)\s+push\b|(?<![\w.\\/-])(?:gsutil|ossutil(?:64)?|coscmd|coscli)\s|"
+    r"\bgit\s[^;|&\n]*\bsend-email\b", re.I)
+_SENDS_HTTP = re.compile(
+    rf"\b(?i:curl)(?:\.exe)?\b[^|;\n]*\s(?:-{_CURL_FLAGS}[dFT]|-{_CURL_FLAGS}X\s*[\"']?(?i:post|put|patch|delete)\b)|"
+    r"\b(?i:curl|wget)(?:\.exe)?\b[^|;\n]*\s--(?i:data|form|json|upload-file|post|body|(?:request|method)[\s=]+[\"']?(?:post|put|patch|delete)\b)|"
+    r"\b(?i:iwr|irm|invoke-webrequest|invoke-restmethod|curl|wget)\b[^|;\n]*\s(?i:-m\w*\s+[\"']?(?:post|put|patch|delete)\b|-bo?d?y?(?![\w-])|-inf\w*|-form\b)|"
+    r"(?i:\.upload(?:file|string|data|values)\w*\(|\b(?:requests|httpx|aiohttp|session|client|axios|http)\.(?:post|put|patch|delete)\(|"
+    r"\bmethod\s*[:=]\s*[\"'](?:post|put|patch|delete)\b|\burlopen\([^)\n]*\bdata\s*=)")
+_LIKE_A_FILE = re.compile(r"[\\/].*\.[a-z]\w{0,4}$|\.(?:txt|md|py|js|ts|json|csv|docx?|xlsx?|html?|css|toml|ya?ml)$", re.I)
+_HOSTS = re.compile(r"https?://(\[[^\]\s]*\]|[^/\s\"'?:#]+)", re.I)
+_STEP = rf"[^;|&\n]*"
 
 _DANGERS: tuple[tuple[str, re.Pattern], ...] = (
-    ("删除", re.compile(r"\b(?:shutil\.rmtree|os\.(?:remove|unlink|rmdir|removedirs)|fs\.(?:rm|unlink|rmdir)(?:Sync)?)\b|\.unlink\(|"
-                      r"\]::Delete\b|\.Delete\(|(?<![\w-])-delete(?![\w-])|clear-recyclebin|(?<![\w.-])(?:shred|sdelete|cipher)(?![\w.-])", re.I)),
-    ("结束程序", re.compile(r"(?<![\w.-])(?:taskkill|stop-process|spps|pkill|killall|stop-service|spsv)(?:\.exe)?(?![\w.-])|"
-                        r"(?:^|[;&|(]\s*)kill\s|\bwmic\b[^|;\n]*\b(?:delete|terminate)\b", re.I)),
+    ("结束程序", re.compile(r"(?<![\w.-])(?:taskkill|tskill|stop-process|spps|pkill|killall|stop-service|spsv|restart-service)(?:\.exe)?(?![\w.-])|"
+                        r"(?:^|[;&|({\n]\s*)kill(?=\s|$|[;|)}])|(?:\bforeach-object|\bforeach|%)\s+kill\b|\.(?:kill|terminate|closemainwindow)\(|"
+                        rf"\bwmic\b[^|;\n]*\b(?:delete|terminate)\b|(?<![\w.-])wsl(?:\.exe)?\s{_STEP}(?:--shutdown|--terminate|\s-t\s)", re.I)),
     ("关机或重启", re.compile(r"(?<![\w.-])(?:shutdown|restart-computer|stop-computer|logoff)(?:\.exe)?(?![\w.-])", re.I)),
     ("改系统设置", re.compile(
-        r"(?<![\w.-])(?:reg(?:\.exe)?\s+(?:add|delete|import|copy|restore|load)|regedit|schtasks(?:\.exe)?\s[^|;\n]*/(?:create|delete|change)|"
-        r"(?:un)?register-scheduledtask|sc(?:\.exe)?\s+(?:config|create|delete|stop|start)|(?:new|set)-service|"
-        r"net1?(?:\.exe)?\s+(?:user|localgroup|stop|start|share|use)|netsh|icacls|takeown|cacls|attrib|bcdedit|vssadmin|setx|"
-        r"set-executionpolicy|(?:set|add)-mppreference|disable-\w+|dism|diskpart|mountvol|fsutil)(?![\w-])|"
-        r"\b(?:set|new|remove|rename)-item(?:property)?\b[^|;\n]*\b(?:hklm|hkcu|hkcr|hku|registry)[:\\]|"
-        r"\[(?:system\.)?environment\]::setenvironmentvariable", re.I)),
+        rf"(?<![\w.-])(?:reg(?:\.exe)?\s+(?:add|delete|import|copy|restore|load)|regedit|schtasks(?:\.exe)?\s{_STEP}/(?:create|delete|change|end|run)|"
+        r"(?:(?:un)?register|set|start|stop)-scheduledtask|sc(?:\.exe)?\s+(?:\\\\\S+\s+)?(?:config|create|delete|stop|start|pause|failure|sdset|triggerinfo)|"
+        r"(?:new|set|remove|suspend|resume|start)-service|"
+        r"net1?(?:\.exe)?\s+(?:(?:stop|start|pause|continue)\s+[^\s;|&]+|(?:user|localgroup|group|share|use|accounts)\s+[^;|&\n]*(?:/[a-z]+|=\S*|\\\\\S*|[^\s;|&]\s+[^\s;|&]+))|"
+        rf"netsh(?!{_STEP}\s(?:show|dump|help)\b(?!{_STEP}key=clear))|icacls(?:\.exe)?\s{_STEP}/(?:grant|deny|remove|reset|setowner|inheritance|setintegritylevel|substitute|restore)|"
+        rf"takeown|cacls(?:\.exe)?\s{_STEP}/[a-z]|attrib(?:\.exe)?\s(?:{_STEP}\s)?[+-][a-z]|bcdedit|vssadmin|setx|"
+        r"powercfg(?:\.exe)?\s+[-/](?!(?:l|list|q|query|qh|a|availablesleepstates|batteryreport|energy|sleepstudy|getactivescheme|lastwake|waketimers|requests|devicequery|aliases|srumutil|"
+        r"systemsleepdiagnostics|systempowerreport|provisioningxml|help|\?)(?![\w]))\w+|"
+        rf"set-executionpolicy|(?:set|add|remove)-mppreference|(?:en|dis)able-\w+|dism(?:\.exe)?(?!{_STEP}/(?:get-|\?))|mountvol|"
+        rf"fsutil(?!{_STEP}\b(?:query\w*|diskfree|\w*info|list)\b)|"
+        r"(?:new|set|remove|add|rename|clear|reset|restart)-(?:localuser|localgroup\w*|netfirewall\w*|dnsclient\w*|netip\w*|netadapter\w*|netroute|netconnectionprofile|"
+        r"timezone|date|acl|printer\w*|smb\w+|vpnconnection|psdrive(?=[^;|\n]*-persist)))(?![\w-])|"
+        r"\[(?:system\.)?environment\]::setenvironmentvariable|registry\]::setvalue|\bwinreg\.(?:set|create|delete)\w+|\.(?:deletevalue|createsubkey)\(", re.I)),
     ("用管理员权限", re.compile(r"\brunas\b|(?<![\w.-])(?:sudo|gsudo)(?![\w.-])", re.I)),
     ("运行网上下载的或加密的代码", re.compile(
-        r"(?<![\w.-])(?:iex|invoke-expression|mshta|regsvr32|rundll32|certutil|bitsadmin)(?:\.exe)?(?![\w.-])|"
-        r"\|\s*(?:ba|z|da)?sh\b|\|\s*(?:powershell|pwsh|python|node|cmd)\b|\bdownload(?:string|file)\b|"
-        r"(?:^|\s)[-/]e(?:c|nc|ncodedcommand)?\s+[A-Za-z0-9+/=]{24,}", re.I)),
+        r"(?<![\w.-])(?:iex|invoke-expression|mshta|regsvr32|rundll32|bitsadmin)(?:\.exe)?(?![\w.-])|"
+        r"(?<![\w.-])certutil(?:\.exe)?\s+(?![-/](?:hashfile|dump|verify|\?)(?![\w-]))|\bdownload(?:string|file|data)\b|"
+        r"\b(?:powershell|pwsh)\b[^|;\n]*\s[-/\u2013-\u2015]e(?:c|nc|ncodedcommand)?\s+[\"']?[A-Za-z0-9+/=]{24,}", re.I)),
     ("安装或卸载程序", re.compile(
-        r"(?<![\w.-])(?:msiexec|winget\s+(?:install|uninstall|upgrade|import)|choco\s+(?:install|uninstall|upgrade)|"
-        r"scoop\s+(?:install|uninstall)|(?:add|remove)-appxpackage|install-module|install-package)(?![\w-])", re.I)),
-    ("把东西发到网上", re.compile(
-        r"\bgit\s+(?:-\S+\s+\S+\s+)*push\b|(?<![\w.\\/-])(?:scp|sftp|ftp|ssh|rclone|twine)(?:\.exe)?\s|"
-        r"\b(?:npm|yarn|pnpm|cargo)\s+publish\b|\bgh\s+(?:pr|issue|release|repo|gist|api|workflow|secret)\b|send-mailmessage|"
-        r"\b(?:curl|wget)(?:\.exe)?\b[^|;\n]*(?:\s-(?:d|F|T)\b|\s--(?:data|form|upload-file|post)|\s-X\s*(?:post|put|patch|delete))|"
-        r"\b(?:iwr|irm|invoke-webrequest|invoke-restmethod)\b[^|;\n]*-(?:method\s+[\"']?(?:post|put|patch|delete)|body|infile)", re.I)),
+        rf"(?<![\w.-])(?:msiexec|winget(?:\.exe)?\s+(?:install|add|uninstall|remove|rm|import|configure|pin)|"
+        r"winget(?:\.exe)?\s+(?:upgrade|update)\s+(?!--include-unknown\b|-u\b|--source\b)[^\s;|&]+|choco\s+(?:install|uninstall|upgrade)|cinst|cuninst|"
+        r"scoop\s+(?:install|uninstall|update\s+\S+)|(?:add|remove)-appx\w+|(?:un)?install-(?:module|package|script|packageprovider)|"
+        r"wsl(?:\.exe)?\s+--(?:install|update|import))(?![\w-])|(?:^|[\s\\/\"'])[\w.-]*(?:setup|installer)[\w.-]*\.(?:exe|msi)\b", re.I)),
     ("打开程序或窗口", re.compile(
         r"(?:^|[;&|(]\s*|\bcmd(?:\.exe)?\s+/[ck]\s+[\"']?)(?:start|start-process|saps|invoke-item|ii|explorer|notepad)(?:\.exe)?(?![\w.-])", re.I)),
 )
+ONLINE = "把东西发到网上"
+
+
+def _runs_what_is_piped(text: str) -> list[int]:
+    """Where something is piped into a program that runs it as code (| python), not into a script of its own."""
+    out = []
+    for m in _PIPED_INTO.finditer(text):
+        named, alone = _parts(m.group(2))
+        if not [a for a in alone if a != "-"] or m.group(1).lower().endswith("sh") and "-s" in named:
+            out.append(m.start(1))
+    return out
+
+
+def _sends(text: str) -> list[int]:
+    """Where the line sends something to another computer. A server on this one does not count."""
+    hosts = [h.lower() for h in _HOSTS.findall(text)]
+    here = bool(hosts) and all(h in ("localhost", "127.0.0.1", "[::1]", "0.0.0.0") for h in hosts)
+    return [m.start() for m in _SENDS.finditer(text)] + ([] if here else [m.start() for m in _SENDS_HTTP.finditer(text)])
+
+
+def dangers(command: str, exists: Callable[[str], bool] | None = None, cwd: str = "", depth: int = 0) -> list[tuple[str | None, str, list[int]]]:
+    """Everything this command is asked about, the worst first: (CLAUDE | DELETE | OVERWRITE | None, why, the places in the
+    line that do it). Errs toward asking; what a script file does cannot be seen from here."""
+    exists = exists or os.path.exists  # looked up per call, so a test can patch os.path.exists
+    command = command or ""
+    found: list[tuple[str | None, str, list[int]]] = []
+    if starts_claude(command):
+        found.append((CLAUDE, STARTS_CLAUDE_WHY, [m.start() for m in _CLAUDE_WORD.finditer(command)]))
+    cmd = _without_words(command)
+    texts = list(dict.fromkeys((cmd, _unescaped(cmd), _filled_in(cmd))))  # as written, without its quotes and escapes, with $p filled in
+
+    def search(rx: re.Pattern) -> list[int] | None:
+        there = [m.start() + len(m.group(0)) - len(m.group(0).lstrip(" ;|&(\n{")) for m in rx.finditer(cmd)]
+        return there or ([] if any(rx.search(t) for t in texts[1:]) else None)
+    for rx in (SHELL_DELETE, CODE_DELETES):
+        where = search(rx)
+        if where is not None:
+            found.append((DELETE, "删除", where))
+    folders = places(cmd, cwd) or [""]
+    for text in texts:
+        for folder, sub, args in git_calls(text, folders):
+            def there(name: str, f=folder) -> bool:
+                return exists(os.path.join(f, name)) if f else bool(_LIKE_A_FILE.search(name))
+            where = [m.start() for m in re.finditer(rf"\bgit\b[^;|&\n]*?(?<![\w-]){re.escape(sub)}(?![\w-])", cmd, re.I)]
+            kind, why = git_loses(sub, args, there)
+            if kind:
+                found.append((kind, why, where))
+            if sub == "push":
+                found.append((None, ONLINE, where))
+    why = _overwrites(cmd, exists, cwd)
+    if why:
+        names = why.partition("文件 ")[2].split(" 和 ")
+        where = [m.start() for n in names if n for m in re.finditer(re.escape(n.partition(" 等 ")[0]), cmd)]
+        first = _REDIRECT.search(cmd) or _OUT_VERB.search(cmd) or _COPY_VERB.search(cmd) or _DOWNLOADS.search(cmd) or _MAKES.search(cmd) or _UNPACKS.search(cmd)
+        found.append((OVERWRITE, why, where or ([first.start()] if first else [])))
+    if depth < 4:
+        for inner in _decoded(cmd) or []:
+            found += [(k, w, []) for k, w, _ in dangers(inner, exists, cwd, depth + 1)]
+    if _REGISTRY.search(texts[-1]) and _SETS_ITEM.search(cmd):
+        found.append((None, "改系统设置", [m.start() for m in _SETS_ITEM.finditer(cmd)]))
+    for label, rx in _DANGERS:
+        where = search(rx)
+        if where is not None:
+            found.append((None, label, where))
+    for label, look in (("运行网上下载的或加密的代码", _runs_what_is_piped), (ONLINE, _sends)):
+        where = look(cmd)
+        if where or any(look(t) for t in texts[1:]):
+            found.append((None, label, where))
+    rank = (CLAUDE, DELETE, OVERWRITE, None)
+    out: dict[str, tuple[str | None, str, list[int]]] = {}
+    for kind, why, where in sorted(found, key=lambda f: rank.index(f[0])):
+        if why in out:
+            out[why][2].extend(w for w in where if w not in out[why][2])
+        else:
+            out[why] = (kind, why, list(dict.fromkeys(where)))
+    return list(out.values())
+
+
+def shell(command: str, exists: Callable[[str], bool] | None = None, cwd: str = "") -> tuple[str | None, str]:
+    """A shell / PowerShell command in 通透模式: does it delete, or write onto a file that is there? cwd: where it runs, for
+    the names in it that are relative; without it those are asked about."""
+    return next(((kind, why) for kind, why, _ in dangers(command, exists, cwd) if kind), (None, ""))
 
 
 def shell_dangers(command: str, exists: Callable[[str], bool] | None = None, cwd: str = "") -> str:
-    """In a few words, why this command is asked about before it runs ("" = an everyday one): it deletes, overwrites,
-    ends programs, changes the system, sends something out, runs downloaded code. Errs toward asking; what a script
-    file does cannot be seen from here."""
-    kind, why = shell(command or "", exists, cwd)
-    if kind:
-        return why
-    cmd = _without_words(command or "")
-    plain = _unescaped(cmd)
-    if SHELL_DELETE.search(plain):
-        return "删除"
-    for text in (cmd, plain, *(_decoded(cmd) or [])):
-        if text is not cmd and text is not plain and shell(text, exists, cwd)[0]:
-            return shell(text, exists, cwd)[1]
-        for label, rx in _DANGERS:
-            if rx.search(text):
-                return label
-    return ""
+    """In a few words, everything this command is asked about before it runs ("" = an everyday one)."""
+    return "、".join(why for _, why, _ in dangers(command, exists, cwd))
+
+
+def quoted(command: str, found: list[tuple[str | None, str, list[int]]], room: int = 80) -> str:
+    """The command as the question says it: whole when it is short, else the steps the question is about."""
+    def short(text: str) -> str:
+        return " ".join(text.split()).strip("|& ")
+    if len(short(command)) <= room:
+        return short(command)
+    parts, places_ = [], sorted({w for _, _, where in found for w in where})
+    for step in re.finditer(rf"(?:{_QUOTED}|\|(?!\|)|[^;|&\n])+", command):
+        here = [w for w in places_ if step.start() <= w < step.end()]
+        if not here:
+            continue
+        text = short(step.group(0))
+        if len(text) > room:  # one long step: how it begins, and from the word it is about
+            word = short(command[here[0]:step.end()])
+            text = (short(command[step.start():here[0]])[:room // 2] + " … " if here[0] > step.start() + 3 else "") + word[:room] + ("…" if len(word) > room else "")
+        parts.append(text)
+    parts = list(dict.fromkeys(parts))
+    if not parts:
+        return short(command)[:room] + "…"
+    return "… " + " … ".join(parts[:3]) + (f" …等 {len(parts)} 步" if len(parts) > 3 else "")
 
 
 # Programs that run whatever they are given, and files that are programs themselves: starting one with something to run
@@ -413,8 +794,7 @@ def launch_dangers(target: str, arguments: str = "") -> str:
     low = os.path.normcase(os.path.expandvars(target))
     if low.startswith("\\\\") or (ext == ".exe" and re.search(r"[\\/](?:downloads|temp|tmp)[\\/]", low)):
         return "会运行下载来的程序"
-    why = shell_dangers(line)
-    return "" if why == "打开程序或窗口" else why
+    return "、".join(why for _, why, _ in dangers(line) if why != "打开程序或窗口")
 
 
 MODIFIERS = {"ctrlleft": "ctrl", "ctrlright": "ctrl", "control": "ctrl", "shiftleft": "shift", "shiftright": "shift",
@@ -425,6 +805,10 @@ MODIFIERS = {"ctrlleft": "ctrl", "ctrlright": "ctrl", "control": "ctrl", "shiftl
 def keys_of(facts: dict) -> list[str]:
     """The keys of a step with left / right modifier names folded ("ctrlleft+d" is Ctrl+D)."""
     return [MODIFIERS.get(str(k).lower(), str(k).lower()) for k in facts.get("keys") or []]
+
+
+def _deletes(text: str) -> bool:
+    return bool(SHELL_DELETE.search(text)) or any(git_loses(sub, args, lambda name: False)[0] == DELETE for _, sub, args in git_calls(text, [""]))
 
 
 def in_replace_dialog(title: str) -> bool:
@@ -469,7 +853,7 @@ def classify(action: str, question: str = "", detail: str = "", facts: dict | No
         text = str(facts.get("text") or "")
         if types_claude(text, str(facts.get("window") or ""), str(facts.get("program") or "")):
             return CLAUDE, f"{STARTS_CLAUDE_WHY}（输入的是启动 Claude 的命令）"
-        if SHELL_DELETE.search(text):
+        if _deletes(text) or _runs_typed(str(facts.get("window") or ""), str(facts.get("program") or "")) and CODE_DELETES.search(text):
             return DELETE, "删除（输入的是删除命令）"
         t = text.strip().strip('"')
         if PATH_LIKE.match(t) and "\n" not in t and exists(os.path.expanduser(t)) and not Path(os.path.expanduser(t)).is_dir():
@@ -514,7 +898,7 @@ def classify(action: str, question: str = "", detail: str = "", facts: dict | No
         return None, ""
     # no facts: the texts
     text = f"{question}\n{detail}"
-    if _words_delete(text) or SHELL_DELETE.search(detail or ""):
+    if _words_delete(text) or _deletes(detail or ""):
         return DELETE, "删除"
     if _words_overwrite(text):
         return OVERWRITE, "可能覆盖已有文件"

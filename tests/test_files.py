@@ -63,6 +63,23 @@ class FileTests(unittest.TestCase):
         self.assertGreater(len(reads), 20)
         self.assertEqual(self.left(), ["a.json"])
 
+    def test_a_write_into_somebodys_file_that_fails_half_way(self):
+        real, new = Path.write_bytes, self.path.with_name("new.txt")
+
+        def full(path, data):
+            if data == b"after":
+                real(path, data[:2])
+                raise OSError(28, "No space left on device")
+            return real(path, data)
+        real(self.path, b"before")
+        with mock.patch.object(Path, "write_bytes", full):
+            for path, old in ((self.path, b"before"), (new, None)):
+                with self.assertRaises(OSError):
+                    files.overwrite(path, b"after", old)
+        self.assertEqual((self.path.read_bytes(), new.exists()), (b"before", False))
+        files.overwrite(self.path, b"after", b"before")
+        self.assertEqual(self.path.read_bytes(), b"after")
+
     def test_half_an_emoji(self):
         files.write_json(self.path, {"title": "表 \ud83d"})
         self.assertEqual(json.loads(files.read_text(self.path)), {"title": "表 ?"})

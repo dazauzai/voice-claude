@@ -22,7 +22,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import config, files, paths, testing
+from . import config, files, paths, testing, webwindow
 from .control import ControlServer
 from .jobs import Jobs
 from .switchboard import Switchboard
@@ -550,7 +550,7 @@ class DaemonServer:
         if name == "delete_chat":
             return sb.delete_chat(str(cmd.get("line", "") or ""), bool(cmd.get("force")))
         if name == "chat_history":
-            return sb.chat_history(str(cmd.get("line", "") or ""))
+            return sb.chat_history(str(cmd.get("line", "") or ""), bool(cmd.get("earlier")))
         if name == "board_of":
             return sb.board_of(str(cmd.get("line", "") or ""))
         if name == "phrase":
@@ -659,6 +659,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--status", action="store_true", help="看后台服务在不在")
     parser.add_argument("--no-relaunch", action="store_true", help="内部用：即使在 Job 里也不再自我重拉")
     args = parser.parse_args(argv)
+    os.environ.pop(webwindow.ARGS_VAR, None)  # the window that starts us may still have it set
     if args.status:
         info = read_info()
         print("后台服务没有在运行" if not info else f"后台服务在运行：pid {info['pid']}，端口 {info['port']}，启动于 {info.get('started')}")

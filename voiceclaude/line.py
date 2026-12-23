@@ -6,6 +6,7 @@ import hashlib
 import logging
 import os
 import re
+import threading
 import time
 import uuid
 from typing import Any, Callable
@@ -96,6 +97,8 @@ class Line:
         self.pending_note = ""  # said to the model with the user's next words (a rewind that only half worked)
         self.sending = False  # inside session.send (a Codex send waits there until its thread is ready)
         self._say_seq = 0
+        self._say_lock = threading.RLock()  # one sentence goes out at a time
+        self._running: object | None = None  # the turn the session is at; None once its `done` has been passed on
 
     # ---------- lifecycle ----------
 
@@ -104,14 +107,31 @@ class Line:
         'ready' (system/init) AFTER it has accepted the first message, so nothing may wait for that event."""
         self.started_resume, self.ready_seen, self.started_at = resume or "", False, self.now()
         self.turn_log = []  # turns of an earlier process are not known here, so they cannot be rewound
-        self.log_from_start, self.base_point = not resume, None
+        self.log_from_start, self.base_point, self._running = not resume, None, None
         self.session = self.session_factory(self, resume)
         self.session.start()
         self.state = IDLE
 
+    END_WAIT = 30.0
+
+    def _let_it_end(self) -> None:
+        """A turn that is still running (just stopped, or the service's own) ends first, its `done` passed on: what still
+        comes of it is its own, not the next sentence's."""
+        until = time.monotonic() + self.END_WAIT
+        while getattr(self.session, "turn_active", False) and time.monotonic() < until:
+            time.sleep(0.01)
+        until = time.monotonic() + 2.0
+        while self._running is not None and hasattr(self.session, "turn_active") and time.monotonic() < until:
+            time.sleep(0.01)
+
     def say(self, text: str, turn: str | None = None) -> bool:
         """Send the user's words to Claude now. `turn` is the switchboard's id for this user message. If the session
         refuses (it is restarting), nothing is kept: no record entry, the state and the note for the model as before."""
+        with self._say_lock:
+            self._let_it_end()
+            return self._say(text, turn)
+
+    def _say(self, text: str, turn: str | None) -> bool:
         entry = {"turn": turn or "t" + uuid.uuid4().hex[:10], "text": text, "prompt": None, "last": None,
                  "codex_turn": None, "native_turn": None, "files": set(), "created": set(), "hashes": {}}
         if self.engine != "native":
@@ -124,6 +144,7 @@ class Line:
         before = (self.state, self.busy_since, self.reply, self.last_said)
         self._say_seq += 1
         mine = self._say_seq
+        self._running = run = object()
         self.turn_log.append(entry)  # before sending: the engine's ids for it may come back at once
         self.reply, self.api_error = "", ""
         self.last_said = text
@@ -140,6 +161,8 @@ class Line:
                 self.session.send(words)
         except Exception:
             self.turn_log[:] = [e for e in self.turn_log if e is not entry]
+            if self._running is run:
+                self._running = None
             if self._say_seq == mine:  # nothing said since: undo this call's own changes
                 self.sending = False
                 if self.state == WORKING:  # a DEAD from the process going away meanwhile stays
@@ -169,7 +192,7 @@ class Line:
         if self.session is None:
             return
         self.session.kill()
-        self.quiet = False
+        self.quiet, self._running = False, None
         try:
             self.session.restart()
             self.state = IDLE
@@ -182,7 +205,7 @@ class Line:
             self.session.close()
         self._end_store_turn(self.reply, "interrupted")
         self.store.flush()
-        self.state, self.quiet = CLOSED, False
+        self.state, self.quiet, self._running = CLOSED, False, None
 
     def nudge(self, text: str) -> bool:
         """A quiet turn of the service's own (the record nudge): nothing of it is shown, read out or kept as news, and
@@ -190,11 +213,11 @@ class Line:
         if self.session is None or self.state != IDLE:
             return False
         self.quiet, self.nudged_at = True, self.now()
-        self.state, self.busy_since = WORKING, self.now()
+        self.state, self.busy_since, self._running = WORKING, self.now(), object()
         try:
             self.session.send(text, quiet=True) if self.engine == "native" else self.session.send(text)
         except Exception:
-            self.quiet, self.state, self.busy_since = False, IDLE, None
+            self.quiet, self.state, self.busy_since, self._running = False, IDLE, None, None
             return False
         return True
 
@@ -205,7 +228,12 @@ class Line:
     @property
     def keep_alive(self) -> bool:
         """Lines that must not be closed by the idle/limit rules."""
-        return self.state in (STARTING, WORKING, WAITING) or bool(self.unread())
+        return self.state in (STARTING, WORKING, WAITING) or self.in_turn or bool(self.unread())
+
+    @property
+    def in_turn(self) -> bool:
+        """The model is at it, also while a request waits for the user's answer."""
+        return self.state not in (DEAD, CLOSED) and (self.state == WORKING or bool(getattr(self.session, "turn_active", False)))
 
     def _end_store_turn(self, reply: str, status: str) -> None:
         """The current turn's end in the line's own record (the native engine writes its own)."""
@@ -253,6 +281,16 @@ class Line:
     # ---------- events from the session ----------
 
     def on_session(self, kind: str, data: Any) -> None:
+        if kind == "exit":
+            self._running = None
+        run = self._running
+        try:
+            self._on_session(kind, data)
+        finally:
+            if kind == "done" and self._running is run:  # (a record nudge may have begun a turn of its own meanwhile)
+                self._running = None
+
+    def _on_session(self, kind: str, data: Any) -> None:
         if self.quiet and kind in ("text", "tool", "tool_result", "diff", "writing", "api_error"):
             return  # the service's own turn: not the user's conversation
         if self.quiet and kind == "mark":

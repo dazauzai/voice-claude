@@ -35,12 +35,16 @@ class NotText(ValueError):
 
 # ---------- text files ----------
 
+POWERSHELL = (".ps1", ".psm1", ".psd1")  # Windows PowerShell reads them as GBK when there is no BOM
+
+
 @dataclass
 class TextFile:
     raw: bytes
     text: str  # as in the file, its own line endings included
     encoding: str  # a codec that turns `text` back into `raw` (after the BOM)
     bom: bytes = b""
+    powershell: bool = False  # one of POWERSHELL
 
     @property
     def newline(self) -> str:
@@ -49,10 +53,23 @@ class TextFile:
         return "\r\n" if crlf and crlf * 2 >= self.text.count("\n") else "\n"
 
     def encode(self, text: str) -> bytes:
-        try:
-            return self.bom + text.encode(self.encoding)
-        except UnicodeEncodeError:  # new characters the old encoding does not have (an emoji in a GBK file)
-            return text.encode("utf-8")
+        """NotText when the file's encoding has no such characters (an emoji in a GBK file): the programs that read it
+        would show rubbish there, and everywhere if the file became UTF-8."""
+        if self.powershell and self.encoding == "utf-8" and self.text.isascii() and not text.isascii():
+            return codecs.BOM_UTF8 + text.encode("utf-8")
+        enc = "gbk" if self.encoding == "gb18030" and _has(self.text, "gbk") else self.encoding
+        if not _has(text, enc):
+            odd = list(dict.fromkeys(c if c.isprintable() else f"U+{ord(c):04X}" for c in text if not _has(c, enc)))
+            raise NotText(f"它是 {enc.upper()} 编码，写不了 {' '.join(odd[:10])}：换掉这些字，或者先把文件转成 UTF-8")
+        return self.bom + text.encode(enc)
+
+
+def _has(text: str, encoding: str) -> bool:
+    try:
+        text.encode(encoding)
+        return True
+    except UnicodeEncodeError:
+        return False
 
 
 def decode(raw: bytes) -> TextFile:
@@ -79,17 +96,19 @@ def read_text(path: Path) -> TextFile:
     size = path.stat().st_size
     if size > MAX_TEXT_BYTES:
         raise NotText(f"文件太大（{size // (1024 * 1024)} MB）")
-    return decode(path.read_bytes())
+    f = decode(path.read_bytes())
+    f.powershell = path.suffix.lower() in POWERSHELL
+    return f
 
 
 def new_file_bytes(path: Path, text: str) -> bytes:
-    """A new file: UTF-8 with \\n, except where Windows itself needs otherwise (cmd scripts want CRLF, Windows
-    PowerShell reads a script without a BOM as GBK)."""
+    """A new file: UTF-8 with \\n, except where Windows itself needs otherwise (cmd scripts want CRLF, a PowerShell
+    script a BOM)."""
     ext = path.suffix.lower()
     text = text.replace("\r\n", "\n")
-    if ext in (".bat", ".cmd", ".ps1"):
+    if ext in (".bat", ".cmd", *POWERSHELL):
         text = text.replace("\n", "\r\n")
-    if ext == ".ps1" and not text.isascii():
+    if ext in POWERSHELL and not text.isascii():
         return codecs.BOM_UTF8 + text.encode("utf-8")
     return text.encode("utf-8")
 
@@ -100,27 +119,33 @@ def rewritten_bytes(old: TextFile, text: str) -> bytes:
 
 
 def replaced(old: TextFile, old_text: str, new_text: str, every: bool = False) -> str:
-    """The file's text with old_text replaced. ValueError says what is wrong (not there, or there more than once)."""
+    """The file's text with old_text replaced. ValueError says what is wrong (not there, or there more than once).
+    Line endings do not matter when looking for it, and each place keeps its own."""
     if not old_text:
         raise ValueError("old_text 不能为空。")
-    find, put = old_text.replace("\r\n", "\n"), new_text.replace("\r\n", "\n")
-    if old.newline == "\r\n":
-        find, put = find.replace("\n", "\r\n"), put.replace("\n", "\r\n")
-    n = old.text.count(find)
-    if not n and old.newline == "\r\n":  # a file with mixed line endings: the lines in question use \n
-        find, put = find.replace("\r\n", "\n"), put.replace("\r\n", "\n")
-        n = old.text.count(find)
+    text, put = old.text, new_text.replace("\r\n", "\n")
+    find = re.compile("\r?\n".join(re.escape(s) for s in old_text.replace("\r\n", "\n").split("\n")))
+    n = sum(1 for _ in find.finditer(text))
     if not n:
         raise ValueError("没有找到 old_text：要和文件里一字不差（空格和缩进也算），先用 read_file 看一眼原文。")
     if n > 1 and not every:
         raise ValueError(f"old_text 在文件里有 {n} 处：多带几行上下文让它只剩一处，或者全部替换用 replace_all=true。")
-    return old.text.replace(find, put) if every else old.text.replace(find, put, 1)
+
+    def there(m: re.Match) -> str:
+        nl = text.find("\n", m.start())  # the first line end in it, or else the one behind it
+        crlf = text[nl - 1] == "\r" if nl > 0 else old.newline == "\r\n"
+        return put.replace("\n", "\r\n") if crlf else put
+    return find.sub(there, text)
 
 
 # ---------- where the tools may not go ----------
 
 def _norm(p: Path | str) -> str:
-    return os.path.normcase(os.path.abspath(str(p)))
+    """One spelling for one file: \\\\?\\C:\\x and \\\\localhost\\C$\\x are C:\\x."""
+    s = os.path.abspath(str(p))
+    s = re.sub(r"^\\\\[?.]\\(?:UNC\\)?", lambda m: "\\\\" if "UNC" in m.group(0).upper() else "", s, flags=re.I)
+    s = re.sub(r"^\\\\[^\\]+\\([a-z])\$(?=\\|$)", r"\1:", s, flags=re.I)
+    return os.path.normcase(s)
 
 
 def _inside(p: str, folder: Path | str) -> bool:
@@ -131,12 +156,15 @@ def _inside(p: str, folder: Path | str) -> bool:
 _SECRET_NAMES = {".credentials.json", ".git-credentials", ".netrc", "_netrc", ".pgpass", "id_rsa", "id_dsa", "id_ecdsa",
                  "id_ed25519", "id_ecdsa_sk", "id_ed25519_sk", "login data", "cookies"}
 KEY_FILE = "这个文件里是密钥或登录信息，不能读也不能改。"
+OWN_DATA = "这是 voice-claude 自己的数据，用它的工具改（设置、权限、人设、记录都有对应的工具），不要用命令改。"
+CORE = "这是正在运行的 voice-claude 的核心文件，不能直接改：用 self_dev_start 开隔离工作区。"
 
 
 def secret_file(path: Path | str) -> bool:
     """Does this file hold keys or a login? (voice-claude's keys, Claude Code, Codex, SSH, git, cloud and browser logins)"""
     p, home = _norm(path), Path.home()
-    name = os.path.basename(p)
+    name = os.path.basename(p).partition(":")[0].rstrip(". ")  # auth.json::$DATA, "auth.json " are the same file
+    p = os.path.join(os.path.dirname(p), name)
     if name in _SECRET_NAMES:
         return True
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
@@ -164,11 +192,11 @@ def refuse_write(path: Path | str) -> str:
     p = _norm(path)
     if _inside(p, paths.HOME_DIR):
         if not any(_inside(p, d) for d in (paths.MANAGER_DIR, paths.SCRATCH_DIR, paths.CLIPS_DIR, self_dev.self_dev_dir() / "worktree")):
-            return "这是 voice-claude 自己的数据，用它的工具改（设置、权限、人设、记录都有对应的工具），不要用命令改。"
+            return OWN_DATA
     if _inside(p, paths.REPO_DIR):
         rel = os.path.relpath(p, _norm(paths.REPO_DIR)).replace("\\", "/")
         if rel in {x.lower() if os.name == "nt" else x for x in self_dev.PROTECTED_PATHS}:
-            return "这是正在运行的 voice-claude 的核心文件，不能直接改：用 self_dev_start 开隔离工作区。"
+            return CORE
     return ""
 
 
@@ -182,15 +210,39 @@ def outside(path: Path | str, cwd: str) -> bool:
 _SECRET_IN_COMMAND = re.compile(
     r"\.voice-claude[\\/]+(?:auth|daemon)\.(?:json|tmp)|(?<![\w-])auth\.json|\.credentials\.json|\.git-credentials|"
     r"[\\/]\.ssh[\\/]+(?!config\b|known_hosts\b)[\w.-]+(?<!\.pub)(?=[\s\"']|$)|(?<![\w-])id_(?:rsa|dsa|ecdsa|ed25519)(?![\w.-])|"
-    r"\.claude[\\/]+sessions[\\/]+[^\s\"']*\.key", re.I)
+    r"\.claude[\\/]+sessions[\\/]+[^\s\"']*\.key|\bgit\s+credential(?:-[\w-]+)?\s+(?:fill|get)\b", re.I)
+# what opens, copies or packs a file (dir and Test-Path only say that it is there)
+_OPENS = re.compile(
+    r"(?<![\w.-])(?:get-content|gc|cat|type|more|less|head|tail|copy|cp|cpi|copy-item|xcopy|robocopy|move|mv|mi|move-item|compress-archive|tar|zip|7z\w?|rar|scp|"
+    r"rsync|curl|iwr|irm|invoke-\w+|import-\w+|select-string|sls|findstr|[ef]?grep|rg|python[\d.]*|py|node|base64|certutil|format-hex|fhx)"
+    r"(?:\.exe)?(?![\w.-])|\]::(?:read|open|copy|move)", re.I)
+KEYS_IN_COMMAND = "这条命令碰到存密钥或登录信息的文件，没有执行。"
+
+
+def _secret_folders() -> list[str]:
+    home, appdata = Path.home(), os.environ.get("APPDATA")
+    return [_norm(p) for p in (paths.HOME_DIR, home / ".ssh", home / ".aws", home / ".codex", *([Path(appdata) / "Claude"] if appdata else []))]
 
 
 def refuse_command(command: str, cwd: str = "") -> str:
     """Why this command is not run, whatever the user's permissions say: it names a file with keys in it, or it changes
     a file the file tools may not change."""
-    if _SECRET_IN_COMMAND.search(command or ""):
-        return "这条命令碰到存密钥或登录信息的文件，没有执行。"
-    return next((why for why in map(refuse_write, risk.changed_paths(command or "", cwd)) if why), "")
+    command = command or ""
+    if _SECRET_IN_COMMAND.search(command):
+        return KEYS_IN_COMMAND
+    if _OPENS.search(command):
+        gone_to = [os.path.realpath(f) for f in (risk.places(command, cwd) or [])[1:]]  # going there is no reading
+        for p in (os.path.realpath(p) for p in risk.read_files(command, cwd) if os.path.exists(p)):
+            if (_norm(p) in _secret_folders() and p not in gone_to) if os.path.isdir(p) else secret_file(p):
+                return KEYS_IN_COMMAND
+    why = next(filter(None, (refuse_write(os.path.realpath(p)) for p in risk.changed_paths(command, cwd))), "")
+    if not why:  # a whole folder with them in it
+        gone = [os.path.realpath(p) for p in risk.taken_away(command, cwd) if os.path.isdir(p)]
+        if any(_inside(_norm(Path(paths.REPO_DIR) / x), p) for p in gone for x in self_dev.PROTECTED_PATHS):
+            return CORE
+        if any(_inside(_norm(paths.HOME_DIR), p) for p in gone):
+            return OWN_DATA
+    return why
 
 
 def held_now(command: str, cwd: str, room: int) -> list[tuple[Path, bytes]]:
@@ -316,6 +368,8 @@ def run_command(command: str, cwd: str, timeout: float, stop: threading.Event, s
     except subprocess.TimeoutExpired:  # pragma: no cover
         pass
     reader.join(1.5)  # a program it left running may keep the pipe open: do not wait for that one
+    if not reader.is_alive():
+        proc.stdout.close()
     with lock:
         out = decode_output(bytes(head) + bytes(tail))
     return proc.returncode, out.strip(), ended

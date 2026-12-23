@@ -1,6 +1,7 @@
 """voice-claude changing itself: the copy, the check, what may never be applied from there, and the way back."""
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import shutil
@@ -315,6 +316,14 @@ class SelfDevTests(unittest.TestCase):
             watchdog.wait_for_exit(1, running=lambda pid: next(seen), window_open=lambda: False)
         self.assertEqual(sleep.call_count, 2)
         self.assertTrue(watchdog._pid_running(os.getpid()))
+
+    def test_an_old_program_that_hangs_is_stopped(self):
+        from voiceclaude.switchboard import Switchboard
+        self.assertGreater(inspect.signature(watchdog.wait_for_exit).parameters["seconds"].default, 2 * Switchboard.SHUTDOWN_RECORD_WAIT)
+        p = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+        self.addCleanup(p.kill)
+        watchdog.wait_for_exit(p.pid, seconds=0.5, window_open=lambda: False)
+        p.wait(10)
 
 
 if __name__ == "__main__":

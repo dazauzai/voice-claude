@@ -260,6 +260,8 @@ class CodexSession:
             self.turn_id = (r.get("turn") or {}).get("id")
             if self.turn_id and gen == self.generation:
                 self.on_event("mark", {"codex_turn": self.turn_id})  # the point a rewind can fork after
+                if self.interrupted:  # stopped before it had an id
+                    self.interrupt()
         except Exception as e:
             log.exception("[%s] turn/start failed", self.line_id)
             if gen == self.generation:
@@ -267,8 +269,10 @@ class CodexSession:
                 self.on_event("done", {"status": "error", "message": f"Codex 没接受这句话：{e}", "subtype": "turn_start"})
 
     def interrupt(self) -> None:
-        if self.turn_active and self.turn_id and self.session_id:
-            self.interrupted = True
+        if not self.turn_active:
+            return
+        self.interrupted = True
+        if self.turn_id and self.session_id:
             threading.Thread(target=self._request, args=("turn/interrupt", {"threadId": self.session_id, "turnId": self.turn_id}, 15.0),
                              daemon=True).start()
 

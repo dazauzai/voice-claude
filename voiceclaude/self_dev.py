@@ -47,6 +47,7 @@ PROTECTED_PATHS = frozenset({
     "voiceclaude/native_files.py",
     "tests/test_self_dev.py",
     "tests/test_risk.py",
+    "tests/data/commands.txt",
     "tests/test_ok_use.py",
     "tests/test_native_files.py",
     "tests/test_engine_native.py",

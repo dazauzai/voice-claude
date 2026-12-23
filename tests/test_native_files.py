@@ -10,6 +10,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from voiceclaude import native_files as nf
 from voiceclaude import paths
@@ -40,6 +41,37 @@ class TextTests(unittest.TestCase):
                 nf.replaced(f, old, "x")
         self.assertEqual(nf.replaced(f, "a", "x", every=True), "x\nb\nx\n")
 
+    def test_each_place_keeps_its_own_line_ending(self):
+        f = nf.decode(b"x\r\ny\r\nq\r\nx\ny\n")
+        self.assertEqual(nf.replaced(f, "x\ny", "1\n2", every=True), "1\r\n2\r\nq\r\n1\n2\n")
+        with self.assertRaises(ValueError):
+            nf.replaced(f, "x\ny", "z")  # there twice, whatever the line endings
+        f = nf.decode(b"a\nb\nc\nd\r\ne\r\n")  # most lines use \n, the ones in question do not
+        self.assertEqual(nf.replaced(f, "d\ne", "d\nnew\ne"), "a\nb\nc\nd\r\nnew\r\ne\r\n")
+        self.assertEqual(nf.replaced(f, "e", "e\nf"), "a\nb\nc\nd\r\ne\r\nf\r\n")
+        self.assertEqual(nf.replaced(f, "b", r"\1 \g<0>"), "a\n\\1 \\g<0>\nc\nd\r\ne\r\n")
+
+    def test_a_gbk_file_gets_no_characters_gbk_does_not_have(self):
+        f = nf.decode("你好\r\n世界".encode("gbk"))
+        with self.assertRaisesRegex(nf.NotText, "GBK.*😀 ñ"):
+            f.encode(nf.replaced(f, "世界", "世界😀ñ"))
+        self.assertEqual(f.encode(nf.replaced(f, "世界", "大家")), "你好\r\n大家".encode("gbk"))
+        f = nf.decode("你好😀".encode("gb18030"))  # this one has them already
+        self.assertEqual(f.encode(f.text + "ñ"), "你好😀ñ".encode("gb18030"))
+        with self.assertRaisesRegex(nf.NotText, "UTF-8.*U\\+D83D"):
+            nf.decode("你好".encode()).encode("你好\ud83d")
+
+    def test_a_powershell_script_gets_a_bom_with_its_first_chinese(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "a.ps1"
+            p.write_bytes(b"Write-Host hi\r\n")
+            f = nf.read_text(p)
+            self.assertEqual(f.encode(nf.replaced(f, "hi", "你好")), "\ufeffWrite-Host 你好\r\n".encode())
+            self.assertEqual(nf.rewritten_bytes(f, "echo 你好\n"), "\ufeffecho 你好\r\n".encode())
+            self.assertEqual(f.encode(nf.replaced(f, "hi", "hello")), b"Write-Host hello\r\n")
+            p.write_bytes("# 你好\n".encode())  # its first line works without one: left as it is
+            self.assertEqual(nf.read_text(p).encode("# 大家好\n"), "# 大家好\n".encode())
+
     def test_a_rewrite_keeps_the_files_ways(self):
         old = nf.decode("一\r\n二\r\n".encode("gb18030"))
         self.assertEqual(nf.rewritten_bytes(old, "三\n四\n"), "三\r\n四\r\n".encode("gb18030"))
@@ -68,6 +100,56 @@ class SecretTests(unittest.TestCase):
     def test_a_command_on_the_key_file_is_refused(self):
         self.assertTrue(nf.refuse_command(f'type "{paths.HOME_DIR / "auth.json"}"'))
         self.assertEqual(nf.refuse_command("dir"), "")
+
+    def test_another_spelling_is_the_same_file(self):
+        key = paths.HOME_DIR / "auth.json"
+        drive, rest = str(key)[0], str(key)[3:]
+        for p in ("\\\\?\\" + str(key), "\\\\.\\" + str(key), f"\\\\localhost\\{drive}$\\{rest}", f"{key}::$DATA", f"{key}.", str(key).upper()):
+            self.assertTrue(nf.refuse_read(p), p)
+            self.assertTrue(nf.refuse_write(p), p)
+
+    def home(self) -> Path:
+        t = tempfile.TemporaryDirectory()
+        self.addCleanup(t.cleanup)
+        h = Path(os.path.realpath(t.name))
+        for n in (".aws/credentials", ".npmrc", ".docker/config.json", ".netrc", ".pgpass", ".pypirc", ".claude.json", ".ssh/id_work", ".ssh/config", ".codex/auth.json",
+                  "notes.txt", "daemon.log"):
+            (h / n).parent.mkdir(exist_ok=True)
+            (h / n).write_text("x", "utf-8")
+        for p in (mock.patch.dict(os.environ, {"USERPROFILE": str(h), "HOME": str(h)}), mock.patch.object(paths, "HOME_DIR", h / ".voice-claude"),
+                  mock.patch.object(paths, "AUTH_FILE", h / ".voice-claude" / "auth.json")):
+            p.start()
+            self.addCleanup(p.stop)
+        os.environ.pop("CODEX_HOME", None)
+        os.environ.pop("CLAUDE_CONFIG_DIR", None)
+        (h / ".voice-claude").mkdir()
+        for n in ("auth.json", "state.json", "daemon.log"):
+            (h / ".voice-claude" / n).write_text("x", "utf-8")
+        return h
+
+    def test_a_command_does_not_get_at_the_keys(self):
+        self.home()
+        for c in ("gc ~\\.aws\\credentials", "type %USERPROFILE%\\.npmrc", "gc $env:USERPROFILE\\.docker\\config.json", "cat ~/.netrc", "gc ~\\.pgpass", "gc $HOME\\.pypirc",
+                  "gc ~\\.claude.json", "cd ~\\.ssh; gc id_work", "gc ~\\.voice-claude\\au*.json", "gc ~\\.voice-claude\\*.json", "Get-ChildItem ~\\.voice-claude -Filter *.json | Get-Content",
+                  "Copy-Item ~\\.voice-claude D:\\backup -Recurse", "Compress-Archive ~\\.ssh keys.zip", "git credential fill",
+                  "python -c \"print(open(r'%USERPROFILE%\\.npmrc').read())\""):
+            self.assertEqual(nf.refuse_command(c, "C:\\"), nf.KEYS_IN_COMMAND, c)
+        for c in ("gc ~\\notes.txt", "dir ~\\.voice-claude", "Get-ChildItem ~", "gc ~\\.voice-claude\\daemon.log -Tail 20", "cd ~\\.ssh; gc config", "Test-Path ~\\.npmrc",
+                  "robocopy ~\\docs D:\\backup"):
+            self.assertEqual(nf.refuse_command(c, "C:\\"), "", c)
+
+    def test_a_command_does_not_change_the_program_or_its_data(self):
+        h, repo = self.home(), Path(os.path.realpath(paths.REPO_DIR))
+        d = h / ".voice-claude"
+        for c in (f"'x' | sc '{d}\\state.json'", f"cd '{d}'; Add-Content state.json x", f"Rename-Item '{d}\\state.json' b", f"Move-Item '{d}\\state.json' D:\\b", f"Remove-Item '{d}' -Recurse",
+                  f"Add-Content '\\\\?\\{d}\\state.json' x"):
+            self.assertEqual(nf.refuse_command(c, "C:\\"), nf.OWN_DATA, c)
+        for c in (f"'x' | sc '{repo}\\voiceclaude\\risk.py'", f"cd '{repo}'; Add-Content voiceclaude/risk.py x", f"cd '{repo}\\voiceclaude'; Move-Item risk.py risk2.py",
+                  f"git -C '{repo}' checkout HEAD~1 voiceclaude/risk.py", f"git -C '{repo}' reset --hard", f"Remove-Item '{repo}' -Recurse", f"Move-Item '{repo}\\voiceclaude' D:\\x",
+                  f"Copy-Item D:\\x\\risk.py '{repo}\\voiceclaude'"):
+            self.assertEqual(nf.refuse_command(c, "C:\\"), nf.CORE, c)
+        for c in (f"cd '{repo}'; del x.tmp", f"Get-ChildItem '{repo}' -Filter *.tmp | Remove-Item", f"gc '{repo}\\voiceclaude\\risk.py'", f"git -C '{repo}' status"):
+            self.assertEqual(nf.refuse_command(c, "C:\\"), "", c)
 
     def test_outside(self):
         with tempfile.TemporaryDirectory() as d:

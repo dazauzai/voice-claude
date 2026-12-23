@@ -393,6 +393,62 @@ class DangerousCommandTests(unittest.TestCase):
         c = f"$p = '{d}\\old.txt'\n$t = [string][char]0x4E00\n[System.IO.File]::WriteAllText($p, $t, [System.Text.Encoding]::GetEncoding(936))"
         self.assertEqual(risk.shell_dangers(c, cwd=d), f"会覆盖已有文件 {d}\\old.txt")
 
+    def test_the_table_of_command_lines(self):
+        table = {}
+        for line in (Path(__file__).parent / "data" / "commands.txt").read_text("utf-8").splitlines():
+            if line.startswith("== "):
+                rows = table.setdefault(line[3:].split(":")[0], [])
+            elif line and not line.startswith("#"):
+                rows.append(line)
+        loses, asked, everyday = table.values()
+        self.assertGreater(min(len(loses), len(asked), len(everyday)), 90)
+        with tempfile.TemporaryDirectory() as d:
+            for n in ("notes.txt", "report.docx", "data.csv", "a.zip", "src/a.py", "out/a.txt"):
+                (Path(d) / n).parent.mkdir(exist_ok=True)
+                (Path(d) / n).write_text("x", "utf-8")
+            self.assertEqual([c for c in loses if not risk.shell(c, cwd=d)[0]], [], "not asked in 通透模式")
+            self.assertEqual([c for c in asked if not risk.shell_dangers(c, cwd=d)], [], "not asked")
+            self.assertEqual([c for c in asked if risk.shell(c, cwd=d)[0]], [], "asked in 通透模式")
+            self.assertEqual([(c, risk.shell_dangers(c, cwd=d)) for c in everyday if risk.shell_dangers(c, cwd=d)], [], "asked without need")
+
+    def test_unpacking_asks_only_when_a_file_would_be_replaced(self):
+        import zipfile
+        d = self.folder()
+        for name, inside in (("same.zip", "old.txt"), ("other.zip", "fresh.txt")):
+            with zipfile.ZipFile(d / name, "w") as z:
+                z.writestr(inside, "x")
+        for c in ("Expand-Archive same.zip . -Force", "unzip -o same.zip", "Expand-Archive -Path same.zip -DestinationPath dst -Force"):
+            self.assertEqual(risk.shell_dangers(c, cwd=str(d)), "会覆盖已有文件 old.txt", c)
+        for c in ("Expand-Archive other.zip . -Force", "Expand-Archive same.zip", "Expand-Archive same.zip nowhere -Force", "unzip same.zip", "unzip -o same.zip -d sub"):
+            self.assertEqual(risk.shell_dangers(c, cwd=str(d)), "", c)
+        (d / "broken.tar").write_text("no archive", "utf-8")
+        self.assertEqual(risk.shell_dangers("tar -xf broken.tar", cwd=str(d)), "可能覆盖已有文件")
+
+    def test_the_question_says_every_danger_and_shows_where(self):
+        d = str(self.folder())
+
+        def said(c):
+            found = risk.dangers(c, cwd=d)
+            return risk.quoted(c, found), "、".join(why for _, why, _ in found)
+        self.assertEqual(said("npm test; taskkill /f /im a.exe; shutdown /s"), ("npm test; taskkill /f /im a.exe; shutdown /s", "结束程序、关机或重启"))
+        long = "cd 'C:\\proj'; " + "npm run build; " * 8
+        self.assertEqual(said(long + "Remove-Item 'C:\\photos' -Recurse"), ("… Remove-Item 'C:\\photos' -Recurse", "删除"))
+        self.assertEqual(said(long + "del a.tmp; dir; rd /s C:\\photos; git push")[0], "… del a.tmp … rd /s C:\\photos … git push")
+        one = "Get-ChildItem C:\\Users\\me\\Downloads -Recurse -File | Where-Object { $_.Length -gt 100MB -and $_.Extension -eq '.iso' } | Remove-Item -Force"
+        self.assertEqual(said(one)[0], "… Get-ChildItem C:\\Users\\me\\Downloads -Rec … Remove-Item -Force")
+        self.assertEqual(said("echo 1 > old.txt; echo 2 > in.csv")[1], "会覆盖已有文件 old.txt 和 in.csv")
+        self.assertTrue(said("powershell -Command \"" + "x" * 100 + "\" ; r^m b")[0].endswith("…"))  # no place in the line: how it begins
+
+    def test_a_word_that_only_looks_like_a_shared_folder_is_not_looked_up(self):
+        for w in ("//cdn.test/x.js", "\\\\n\\t", "\\\\d+\\w"):  # Windows takes five seconds for each
+            self.assertIsNone(risk.at(w, "C:\\x"), w)
+        self.assertEqual(risk.at("\\\\nas\\docs\\a.txt"), "\\\\nas\\docs\\a.txt")
+
+    def test_going_to_a_folder_is_followed(self):
+        self.assertEqual(risk.places("cd sub; cd ..\\dst", "C:\\x"), ["C:\\x", "C:\\x\\sub", "C:\\x\\dst"])
+        self.assertEqual(risk.places("$d='C:\\a b'; Set-Location -LiteralPath $d", "C:\\x"), ["C:\\x", "C:\\a b"])
+        self.assertIsNone(risk.places("cd $where", "C:\\x"))
+
     def test_the_files_a_command_names(self):
         d = self.folder()
         self.assertEqual(sorted(Path(p).name for p in risk.named_files("$f = 'old.txt'; type $f; python x.py --in in.csv 'a b.txt' none.txt sub", str(d))),

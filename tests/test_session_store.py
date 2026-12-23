@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import session_store
+from voiceclaude import paths, session_store
 
 
 class StoreCase(unittest.TestCase):
@@ -100,6 +100,52 @@ class RollbackTests(StoreCase):
         self.store.rollback(ids[1:])
         self.assertEqual((self.tmp / "a.txt").read_bytes(), b"1")
 
+    def test_a_large_new_file_where_one_was_deleted_is_left_alone(self):
+        (self.tmp / "data.csv").write_bytes(b"old")
+        t = self.store.begin_turn("删掉")
+        self.change(t, "data.csv", None)
+        with mock.patch.object(session_store, "MAX_SNAPSHOT_BYTES", 10):
+            (self.tmp / "data.csv").write_bytes(b"new " * 10)  # too large to keep a copy of
+            r = self.store.rollback_turn(t["id"])
+        self.assertEqual((r["ok"], len(r["changed"])), (False, 1), r)
+        self.assertEqual((self.tmp / "data.csv").read_bytes(), b"new " * 10)
+
+    def test_further_back_after_the_last_turn_was_put_back(self):
+        (self.tmp / "a.txt").write_bytes(b"0")
+        (self.tmp / "b.txt").write_bytes(b"0")
+        ids = []
+        for v in (b"1", b"2"):
+            t = self.store.begin_turn("改")
+            ids.append(t["id"])
+            self.change(t, "a.txt", v)
+            self.change(t, "b.txt", v)
+        (self.tmp / "b.txt").write_bytes(b"mine")
+        self.assertTrue(self.store.rollback_turn()["ok"])  # a is at 1 again, b was changed by somebody
+        self.assertEqual(((self.tmp / "a.txt").read_bytes(), (self.tmp / "b.txt").read_bytes()), (b"1", b"mine"))
+        store = self.again()
+        r = store.rollback(ids)
+        self.assertEqual(((self.tmp / "a.txt").read_bytes(), (self.tmp / "b.txt").read_bytes()), (b"0", b"mine"), r)
+        self.assertEqual([Path(p).name for p in r["changed"]], ["b.txt"])
+
+    def test_a_full_disk_leaves_the_file_as_it_is(self):
+        p = self.tmp / "a.txt"
+        p.write_bytes(b"old" * 100)
+        t = self.store.begin_turn("改")
+        self.change(t, "a.txt", b"new" * 100)
+        real = Path.write_bytes
+
+        def full(path, data):
+            if path == p and data[:3] == b"old" and p.read_bytes()[:3] == b"new" and not full.done:
+                full.done = True
+                real(path, data[:10])
+                raise OSError(28, "No space left on device")
+            return real(path, data)
+        full.done = False
+        with mock.patch.object(Path, "write_bytes", full):
+            r = self.store.rollback_turn(t["id"])
+        self.assertEqual((full.done, r["ok"], len(r["skipped"])), (True, False, 1))
+        self.assertEqual(p.read_bytes(), b"new" * 100)
+
     def test_without_an_id_the_latest_changes_not_yet_put_back(self):
         for i in (1, 2):
             self.change(self.store.begin_turn("改"), f"{i}.txt", b"x")
@@ -173,6 +219,27 @@ class ConversationTests(StoreCase):
         self.assertIn("改一下", out)
         self.assertIn("a.txt", out)
         self.assertEqual(self.store.export_handoff_context(skip=t["id"]), "")
+
+    def test_the_oldest_turns_of_a_long_conversation_stay_readable(self):
+        with mock.patch.object(session_store, "MAX_STORED_TURNS", 3), mock.patch.object(paths, "HOME_DIR", self.tmp):
+            for i in range(5):
+                self.turn(f"第{i}句", "答")
+            store = self.again()
+            self.assertEqual([t["user"] for t in store.turns], ["第2句", "第3句", "第4句"])
+            self.assertEqual([t["user"] for t in store.earlier()], ["第0句", "第1句"])
+            self.assertEqual((store.earlier_count, store.meta()["turn_count"]), (2, 5))
+            with mock.patch.object(session_store, "sessions_dir", lambda: store.path.parent):
+                self.assertEqual([s["turn_count"] for s in session_store.list_all_sessions()], [5])
+            with store.earlier_file.open("a", encoding="utf-8") as f:  # cut off while it was written, and one that is still here
+                f.write(json.dumps(store.turns[0], ensure_ascii=False) + "\n" + '{"id": "t')
+            self.assertEqual([t["user"] for t in store.earlier()], ["第0句", "第1句"])
+            with mock.patch.object(session_store, "open", create=True, side_effect=OSError("disk full")):
+                self.turn("第5句", "答")  # it cannot be put away now: nothing is lost
+            self.assertEqual(len(self.store.turns), 4)
+            self.turn("第6句", "答")
+            self.assertEqual([t["user"] for t in self.again().earlier()], ["第0句", "第1句", "第2句", "第3句"])
+            self.store.delete_file()
+            self.assertEqual(list(store.path.parent.iterdir()), [])
 
     def test_a_deleted_conversation_stays_deleted(self):
         t = self.store.begin_turn("x")

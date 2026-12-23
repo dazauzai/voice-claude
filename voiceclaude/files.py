@@ -47,6 +47,22 @@ def write(path: Path, data: str | bytes) -> None:
         raise
 
 
+def overwrite(path: Path, data: bytes, old: bytes | None) -> None:
+    """Somebody else's file, written in place: its links, attributes and permissions stay. When that fails half way (a full
+    disk), what was in it goes back. old: what was in it, None when it was not there or is too large to keep."""
+    path = Path(path)
+    there = path.exists()
+    try:
+        path.write_bytes(data)
+    except OSError:
+        with contextlib.suppress(OSError):
+            if not there:
+                path.unlink(missing_ok=True)
+            elif old is not None:
+                path.write_bytes(old)
+        raise
+
+
 def write_json(path: Path, data: Any) -> None:
     """Half an emoji (a window title cut in the middle of one) is written as "?": there is no UTF-8 for it."""
     write(path, json.dumps(data, ensure_ascii=False, indent=1).encode("utf-8", "replace"))
