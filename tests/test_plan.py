@@ -468,9 +468,10 @@ class WordsTests(unittest.TestCase):
     def test_what_they_come_to(self):
         rows, how, want = 0, None, ""
         for row in (Path(__file__).parent / "data" / "plan_words.txt").read_text("utf-8").splitlines():
-            heading = re.fullmatch(r"\[(said|to the plan|to a list): (\w+)\]", row)
+            heading = re.fullmatch(r"\[(said|to the plan|to a list|to a deletion): (\w+)\]", row)
             if heading:
-                how = {"said": text.plan_words, "to the plan": text.plan_answer, "to a list": text.list_answer}[heading[1]]
+                how = {"said": text.plan_words, "to the plan": text.plan_answer, "to a list": text.list_answer,
+                       "to a deletion": lambda words: text.list_answer(words, deletes=True)}[heading[1]]
                 want = {"yes": True, "no": False, "unclear": None}.get(heading[2], heading[2].replace("nothing", ""))
             elif row and not row.startswith("#"):
                 rows += 1
@@ -484,11 +485,18 @@ class WordsTests(unittest.TestCase):
             self.assertEqual(text.plan_answer(words, late=True), "wait", words)
         for words in ("可以", "同意", "就这么做", "按方案做"):
             self.assertEqual(text.plan_answer(words, late=True), "go", words)
+        for deletes in (False, True):
+            for words in ("就这么办，明天下午三点开会", "动手吧，菜都凉了", "可以，三点到"):  # a yes to a list is nothing but a yes
+                self.assertIs(text.list_answer(words, late=True, deletes=deletes), False, words)
+            for words in ("这些都行", "开始了", "对了", "删吧" if deletes else "移吧", "嗯"):
+                self.assertEqual(text.list_answer(words, late=True, deletes=deletes), "wait", words)
+            for words in ("可以", "同意"):
+                self.assertIs(text.list_answer(words, late=True, deletes=deletes), True, words)
 
 
 class ListTests(unittest.TestCase):
     def test_every_tool_is_sorted(self):
-        changes = {"export_chat", "edit_file", "edit_sheet", "write_file", "move_files", "run_shell", "board_clear", "board_page_delete", "update", "run_in_background",
+        changes = {"export_chat", "edit_file", "edit_sheet", "write_file", "move_files", "delete_files", "run_shell", "board_clear", "board_page_delete", "update", "run_in_background",
                    "persona_delete", "write_document", "edit_document", "rollback_diffs", "self_dev_start", "self_dev_verify", "self_dev_apply",
                    "self_dev_rollback", "schedule_create", "schedule_change"}
         src = (Path(ok_use_mcp.__file__).parent / "mcp_server.py").read_text("utf-8")

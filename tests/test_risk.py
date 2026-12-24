@@ -436,6 +436,7 @@ class DangerousCommandTests(unittest.TestCase):
         self.assertEqual(said("npm test; taskkill /f /im a.exe; shutdown /s"), ("npm test; taskkill /f /im a.exe; shutdown /s", "结束程序、关机或重启"))
         long = "cd 'C:\\proj'; " + "npm run build; " * 8
         self.assertEqual(said(long + "Remove-Item 'C:\\photos' -Recurse"), ("… Remove-Item 'C:\\photos' -Recurse", "删除"))
+        self.assertEqual(said(long + "Clear-RecycleBin -Force"), ("… Clear-RecycleBin -Force", "清空回收站"))
         self.assertEqual(said(long + "del a.tmp; dir; rd /s C:\\photos; git push")[0], "… del a.tmp … rd /s C:\\photos … git push")
         one = "Get-ChildItem C:\\Users\\me\\Downloads -Recurse -File | Where-Object { $_.Length -gt 100MB -and $_.Extension -eq '.iso' } | Remove-Item -Force"
         self.assertEqual(said(one)[0], "… Get-ChildItem C:\\Users\\me\\Downloads -Rec … Remove-Item -Force")
@@ -511,6 +512,7 @@ class DangerousCommandTests(unittest.TestCase):
             back = {"kind": "move_files", "changes": [{"path": os.path.join(real, "x.bat"), "to": os.path.join(real, "x.bat"), "kind": "back"}]}
             self.assertEqual(risk.classify("native_write", "", "", back)[0], risk.AUTOSTART)
         self.assertEqual(risk.classify("native_write", "", "", {"kind": "move_files"}), (None, ""))
+        self.assertEqual(risk.classify("native_write", "", "", {"kind": "delete_files", "changes": [{"path": r"C:\a.txt", "kind": "delete"}]}), (risk.DELETE, "删除"))
         goes = lambda was, to: risk.classify("native_write", "", "", {"kind": "move_files", "changes": [{"path": was, "to": to, "kind": "move"}]})  # noqa: E731
         with mock.patch("os.path.realpath", lambda p, **k: {r"Z:\\": r"\\nas\share"}.get(p, os.path.abspath(p))):  # nothing is looked for in the network
             for was, to, asked in ((r"C:\a.txt", r"\\nas\share\a.txt", True), (r"C:\a.txt", r"\\?\UNC\nas\share\a.txt", True), (r"\\nas\share\a.txt", r"\\NAS\Share\x\a.txt", False), (r"\\nas\share\a.txt", r"\\nas\other\a.txt", True),

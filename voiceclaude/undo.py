@@ -1,11 +1,12 @@
 """The way back: what some turns did to files, taken back from the last change to the first (SessionStore.rollback). A file
-gets the content it had, a new one goes, one that was moved or renamed goes back to its place. Left alone: a file whose
+gets the content it had, a new one goes, one that was moved, renamed or deleted goes back to its place. Left alone: a file whose
 content somebody has changed since, one that is not there any more, and a place that another file has taken by now. What could
 not go back can be tried again, and that is only what is still left."""
 from __future__ import annotations
 
 import contextlib
 import hashlib
+import itertools
 import json
 import logging
 import os
@@ -13,7 +14,7 @@ import threading
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from . import files, moves
+from . import files, moves, recycle
 
 log = logging.getLogger(__name__)
 
@@ -44,6 +45,17 @@ def fingerprint(path: str | Path) -> str:
 
 class Disk(moves.Disk):
     """The files as they are."""
+    from_bin = False
+
+    def move(self, a: str, b: str, stop: threading.Event | None = None) -> None:
+        if os.path.isdir(moves.long(a)) and not moves.within(moves.key(a), moves.key(b)) and moves.only_folders(b):  # 输出 was deleted, and something new was written there
+            for up, _, _ in os.walk(moves.long(b, always=True), topdown=False):
+                with contextlib.suppress(OSError):
+                    os.rmdir(up)
+        super().move(a, b, stop)
+        if recycle.holds(a):
+            recycle.drop_note(a)
+            self.from_bin = True
 
     def fingerprint(self, p: str) -> str:
         return fingerprint(p)
@@ -68,6 +80,8 @@ class Disk(moves.Disk):
         for d in emptied:
             with contextlib.suppress(OSError):
                 os.makedirs(moves.long(d), exist_ok=True)
+        if self.from_bin:
+            recycle.show()
 
 
 class Thought(Disk):
@@ -115,15 +129,37 @@ class Thought(Disk):
         x, y = moves.key(a), moves.key(b)
         if x == y:
             return
-        if self.there(b):
+        folder, up = self._is_folder(a), next(filter(self.there, itertools.islice(moves.upward(y), 1, None)), "")
+        if up and not self._is_folder(up) or self.there(b) and not (folder and not moves.within(x, y) and self._only_folders(b)):
             raise FileExistsError(17, "taken", b)
-        if os.path.isdir(moves.long(self._now(a)[0])):
+        if self.there(b):
+            self.went.append({y: ""})
+        if folder:
             self.went.append((x, y))
             return
         if not self.went or not isinstance(self.went[-1], dict):
             self.went.append({})
         step = self.went[-1]
         step[y], step[x] = step.get(x) or x, ""
+
+    def _is_folder(self, p: str) -> bool:
+        at = self._now(p)
+        return self.has.get(at) == "folder" or os.path.isdir(moves.long(at[0]))
+
+    def _came_into(self, k: str) -> set[str]:
+        return {p for step in self.went for p in (step if isinstance(step, dict) else step[1:]) if p != k and moves.within(p, k)}
+
+    def _only_folders(self, p: str) -> bool:
+        at, k, some = self._now(p), moves.key(p), []
+        if self.has.get(at) != "folder":
+            try:
+                f = moves.entry(at[0])
+                if not f.folder or f.link:
+                    return False
+                some = [os.path.join(k, os.path.relpath(q, at[0])) for q in moves.files_in(at[0])]
+            except OSError:
+                return False
+        return not any(self.there(q) and not self._only_folders(q) for q in {*some, *self._came_into(k)})
 
     def write(self, p: str, raw: bytes) -> None:
         self.has[self._now(p)] = hashlib.sha256(raw).hexdigest()
@@ -135,8 +171,7 @@ class Thought(Disk):
         for d in map(moves.key, reversed(made)):
             at, there = self._now(d)
             names = os.listdir(moves.long(at)) if there and os.path.isdir(moves.long(at)) else []
-            came = {p for step in self.went for p in (step if isinstance(step, dict) else step[1:]) if p != d and moves.within(p, d)}
-            if not any(map(self.there, came | {os.path.join(d, n) for n in names})):
+            if there and not any(map(self.there, self._came_into(d) | {os.path.join(d, n) for n in names})):
                 self.went.append({d: ""})
         for d in emptied:
             self.has[self._now(d)] = "folder"
@@ -153,12 +188,12 @@ def put_back(records: list[dict[str, Any]], kept: Callable[[str], bytes | None],
     and with where the files are that it has moved back, by where they were; and how many of them it had already. None: it is
     only worked out what would come of it. stop ends it between two files.
 
-    What came of it, all of them paths but for the words: restored, deleted, moved (the places where files are again), changed
-    and lost (left alone), skipped (nothing was put by), stuck {place: why nothing went back there}, ok, what (is moved), message,
-    rest (of it, but for what is moved), away (every name that did not go back, for the model)."""
+    What came of it, all of them paths but for the words: restored, deleted, moved (the places where files are again), changed,
+    lost, thrown out (of the bin) and replaced (thrown out, and another one has its place; all left alone), skipped (nothing was put by), stuck {place: why nothing went back there}, ok, what
+    (is moved), message, rest (of it, but for what is moved), away (every name that did not go back, for the model)."""
     dry = so_far is None
     disk = Thought() if dry else Disk()
-    out: dict[str, Any] = {"restored": [], "deleted": [], "changed": [], "skipped": [], "moved": [], "stuck": {}, "lost": []}
+    out: dict[str, Any] = {"restored": [], "deleted": [], "changed": [], "skipped": [], "moved": [], "stuck": {}, "lost": [], "thrown_out": [], "replaced": []}
     done: Done = []
     folders: set[str] = set()  # the keys of those among what is moved that are folders
     records = [*records]
@@ -199,6 +234,9 @@ def _contents(records: list[dict], kept: Callable[[str], bytes | None], disk: Di
         d, last = some[0], some[-1]
         p, target = str(Path(d["path"])), None
         if held(p):  # it is still where it was moved to
+            continue
+        if d.get("in_bin"):
+            out["stuck"][p] = IN_THE_BIN
             continue
         now, created = disk.fingerprint(p), d["action"] == "create"
         if not created:
@@ -251,25 +289,34 @@ def _moves(d: dict, kept: Callable[[str], bytes | None], disk: Disk, out: dict[s
     if what is None:
         out["skipped"].append(d["path"])
         return folders
-    numbers = what.get("numbers") or [0] * len(what["steps"])
+    numbers, kept_so = what.get("numbers") or [0] * len(what["steps"]), what["steps"]
+    if now := d.get("now"):  # what was deleted goes back into its folder, wherever a later list has put that
+        what = {**what, "steps": [[os.path.join(now(os.path.dirname(a)), os.path.basename(a)), *more] for a, *more in kept_so]}
     steps = [(s[1], s[0]) for s in reversed(what["steps"])]
     number, waits = dict(zip(steps, reversed(numbers))), {a: b for a, b in steps if moves.parked(a)}  # a name that was only for a moment -> where that file belongs
-    home = {s: waits.get(s[1], s[1]) for s in steps}
+    home, was_at = {s: waits.get(s[1], s[1]) for s in steps}, dict(zip(steps, (s[0] for s in reversed(kept_so))))
     not_gone = _not_now(steps, number, home, disk, out["stuck"])
     todo = [s for s in steps if s not in not_gone]
     went, failed = moves.run(todo, disk, stop)
     not_gone = {s: why for s, why in not_gone.items() if why} | {todo[n]: e for n, e in failed.items()}
     back = {a: b for a, b in went if not moves.parked(b)}
-    stuck, lost, left, reached = {}, {}, set(), set(back.values())
+    stuck, lost, thrown_out, replaced, left, reached = {}, {}, {}, {}, set(), set(back.values())
     for s, why in not_gone.items():
-        place, taken = home[s], isinstance(why, FileExistsError)
+        place = home[s]
+        if isinstance(why, FileNotFoundError) and number[s] and disk.which(s[0], number[s] < 0) == number[s]:  # it is there: a file is where its folder was
+            why = FileExistsError(17, "taken", place)
+        taken = isinstance(why, FileExistsError)
         if place in reached or taken and not (number[s] or what.get("over")):  # the program ended before it came to this step: it is at home
             continue
         if not isinstance(why, FileNotFoundError):
             stuck.setdefault(place, why if isinstance(why, str) else TAKEN if taken else moves.why_not(why))
             left.add((s[1], s[0]))
+        elif now and number[s] and disk.which(now(was_at[s]), number[s] < 0) == number[s]:  # nor to this one, and a later list has moved it
+            continue
         elif not disk.there(place):
-            lost[place] = True
+            (thrown_out if recycle.holds(s[0]) else lost)[place] = True
+        elif what.get("over") and number[s] and recycle.holds(s[0]) and place not in out["stuck"] and disk.which(place, number[s] < 0) != number[s]:
+            replaced[place] = True
     if back or not stuck:
         disk.tidy(what["made"], what["emptied"])
     whole = {s[0] for s in what["steps"] if len(s) > 2}
@@ -280,6 +327,8 @@ def _moves(d: dict, kept: Callable[[str], bytes | None], disk: Disk, out: dict[s
     now, came_from = moves.places(went), {moves.key(a) for a, _ in steps}
     out["stuck"] = {now(p): why for p, why in out["stuck"].items() if moves.key(p) not in came_from} | stuck
     out["lost"] += lost
+    out["thrown_out"] += thrown_out
+    out["replaced"] += replaced
     for kind in ("restored", "changed", "skipped", "moved"):  # they are there now
         out[kind] = list(dict.fromkeys(map(now, out[kind])))
     folders = {moves.key(now(p)) for p in folders} | {moves.key(b) for b in back.values() if b in whole}
@@ -289,12 +338,12 @@ def _moves(d: dict, kept: Callable[[str], bytes | None], disk: Disk, out: dict[s
         if w:
             done[n] = r, {**w, "steps": [[now(s[0]), now(s[1]), *s[2:]] for s in w["steps"]]}, f
     keep = [n for n, s in enumerate(what["steps"]) if (s[0], s[1]) in left]
-    rest = {**what, "steps": [[s[0], now(s[1]), *s[2:]] for s in map(what["steps"].__getitem__, keep)], "numbers": [numbers[n] for n in keep]}
+    rest = {**what, "steps": [[s[0], now(s[1]), *s[2:]] for s in map(kept_so.__getitem__, keep)], "numbers": [numbers[n] for n in keep]}
     done.append((d, rest if stuck else None, now))
     return folders
 
 
-TAKEN = "原来的位置已经有别的文件"
+TAKEN, IN_THE_BIN = "原来的位置已经有别的文件", "在回收站里，要先拿回来"
 
 
 def _not_now(steps: list[tuple[str, str]], number: dict[tuple[str, str], int | None], home: dict[tuple[str, str], str], disk: Disk,
@@ -308,7 +357,7 @@ def _not_now(steps: list[tuple[str, str]], number: dict[tuple[str, str], int | N
             disk.sweep(s[1])
         if at := held(s[0]) or held(os.path.dirname(s[1])):  # a later list has not come back: what is there now is somebody else's, and its folder is awaited
             out[s] = stuck[at]
-        elif why := disk.off(s[0]) or disk.off(s[1]):
+        elif why := disk.off(s[0]) or disk.off(s[1]) or ("它的文件夹也在回收站里，要先拿回来" if recycle.inside(s[1]) else ""):
             out[s] = why
         elif n:
             at_home, there = (disk.which(p, n < 0) for p in (home[s], s[0]))
@@ -373,7 +422,11 @@ def _in_words(out: dict[str, Any], dry: bool) -> list[str]:
     if out["skipped"]:
         parts.append(f"{len(out['skipped'])} 个文件没有留底，恢复不了")
     for why in dict.fromkeys(out["stuck"].values()):
-        parts.append(f"{_first([p for p, w in out['stuck'].items() if w == why])} {'放不回去' if dry else '没有放回'}（{why}）")
+        parts.append(f"{_first([p for p, w in out['stuck'].items() if w == why])} " + (why if why == IN_THE_BIN else f"{'放不回去' if dry else '没有放回'}（{why}）"))
     if out["lost"]:
         parts.append(f"{_first(out['lost'])} 找不到了，不动")
+    if out["thrown_out"]:
+        parts.append(f"{_first(out['thrown_out'])} 已经不在回收站里了，拿不回来")
+    if out["replaced"]:
+        parts.append(f"{_first(out['replaced'])} 已经不在回收站里了，原来的位置有同名的文件")
     return parts

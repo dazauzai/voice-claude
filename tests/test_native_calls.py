@@ -46,6 +46,16 @@ class ArgumentTests(unittest.TestCase):
             self.assertIn(word, wrong)
             self.assertIn("没有执行", wrong)
 
+    def test_what_would_do_more_when_it_is_dropped(self):
+        """exclude="*合同*" for skip: without it the contracts would be deleted too."""
+        schema = {"properties": {n: {"type": "string"} for n in ("path", "files", "skip", "dates")}, "required": ["path"]}
+        read = lambda **args: nc.arguments(json.dumps(args), schema, strict=True)  # noqa: E731
+        self.assertEqual(read(folder="下载", pattern="*.tmp", exclude="*合同*", date="2026"), ({"path": "下载", "files": "*.tmp", "skip": "*合同*", "dates": "2026"}, ""))
+        for args in ({"files": "*", "pattern": "*.tmp"}, {"files": "*", "min_size": 5}, {"files": "*", "keep": "a", "exclude": "b"}, {"files": "*", "skip": "a", "keep": "b"}):
+            got, wrong = read(path=".", **args)
+            self.assertEqual((got, wrong.endswith(" 这一项，没有执行。能写的有 path、files、skip、dates"), wrong[:3]), (None, True, "没有 "), args)
+        self.assertEqual(nc.arguments('{"path": ".", "why": "x"}', schema)[0], {"path": ".", "why": "x"})  # else it does no harm
+
     def test_nothing_is_cut_or_guessed_in_the_middle_of_a_file(self):
         """A write that was cut off must never be run with half of its text."""
         whole = json.dumps({"path": "a.txt", "content": "第一行\n" * 200}, ensure_ascii=False)

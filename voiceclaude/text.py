@@ -205,10 +205,23 @@ _ALWAYS = re.compile(r"(?:都(?:允许|同意|批准)|(?:以后|后面|今后|�
                      r"(?:以后|后面|今后|接下来|这类|这种|这样|这些)(?:的|就|都)*(?:不用|不要|别|不必)(?:再)?(?:问|确认)(?:我)?)(?:了|吧)?$")
 
 
+_ALWAYS_LEAD = re.compile("(?:那么?|以后|后面|今后|接下来|你|就|反正|像|遇到|碰到|只要是|这|类|种|样|些|个|事情?|操作|步骤|文件|的|时候|时)*")
+
+
+def _says_always(clause: str, and_nothing_else: bool = False) -> bool:
+    """以后发邮件都允许, and not 除了发邮件以后都允许."""
+    if not (m := _ALWAYS.search(clause)):
+        return False
+    lead = clause[:m.start()]
+    if and_nothing_else:
+        return bool(_ALWAYS_LEAD.fullmatch(lead)) or _yes_words(lead) is not None
+    return not re.search("[不别没除但]|[以之]外|只有|如果|要是|的话", lead)
+
+
 def always(text: str) -> bool:
     """可以，以后都不用问 / 这类都允许: every other word of it must be a yes."""
     clauses = [c for c in _CLAUSE.split(text.lower()) if c]
-    said = [c for c in clauses if _ALWAYS.search(c) and not re.match(r"[不别没]", c)]
+    said = [c for c in clauses if _says_always(c)]
     return bool(said) and "?" not in text and "？" not in text and all(c in said or _yes_words(c) is not None for c in clauses)
 
 
@@ -306,13 +319,62 @@ def plan_answer(text: str, late: bool = False) -> str:
     return "wait" if late and typed_answer(text) is None else "go"
 
 
-def list_answer(text: str, late: bool = False) -> bool | str | None:
-    """What the answer to a list of files to be moved (…，可以吗？) comes to: True; False, and what beyond_no() leaves of it is for whoever made
-    the list (PDF 不要动 / 按年份分就行); "wait": the card stays (等一下，我看看); None: cannot tell."""
-    means = "go" if always(text) else plan_answer(text, late)
-    if means in ("go", "wait"):
-        return means == "go" or means
-    return False if means == "drop" or beyond_no(text) or yes_or_no(text) is False else None
+_THESE = "(?:(?:它们?|他们|这些|那些|这几个|这个|这)(?:文件|东西)?|东西)"
+_OF_NO_USE = r"(?:它们|这些|反正|都|也|是|早就?|已经|我)*(?:不(?:要|需要)(?:它们|这些)?了|(?:没用|没有用|用不[着到上]|过期)(?:的|了)*|垃圾)"
+_SEEN = r"我?(?:都|刚|已经)*(?:看|确认|检查)(?:过|完|好)?了|没有?(?:什么)?要留的|不用留了?|(?:一个)?都?不留了?|不用看了?|(?:别|不用)再?问了|别废话|放心|对?就是?这些"
+_DELETE_YES = re.compile(
+    rf"(?!你(?:都|全部?|全都)*删了$|你(?:真的?|是)*(?:确[定认]|要|同意)|.*了啊$)(?:{_OF_NO_USE}|{_SEEN})?"  # 你删了, 你确定删除 and 都删了啊 may well be asked, or said in alarm
+    rf"(?:(?:好的?|行|嗯+|对|是的?|那|就|这么|这样|先|都|全|全部|统统|通通|一起|一块儿?|可以|我?(?:确认|确定|同意|要)|没错|直接|帮忙|帮我|给我|你|麻烦你?|请|赶紧|赶快|快点?|马上|"
+    rf"立刻|放心|大胆|继续|[按照](?:这个|清单|这个清单|你说的)|把?{_THESE})*"
+    r"(?:(?:删|扔|丢|清理?|清空|移)(?:除|掉|光|干净)*|(?:处理|干)掉|(?:放|移|扔|丢|删)(?:进|到)?(?:回收站|进去))"
+    rf"(?:了|吧|的|一下|{_THESE}|就行|就好|可以|啊|呗|啦|哈)*)+")
+_LIST_YES = re.compile("(?:(?:这个|这样|这些|全|全部|全都|都|我|那|就|看|是)*(?:可以|行|好|同意|确认|确定|允许|没(?:有|什么|啥)?问题)(?:的|了|吧|啊|呀|嘞|勒|咧|滴|哒)*)+|[成妥](?:吧|了|啊)?|准了|得嘞")
+_NO_YES = re.compile("(?:对|是|好|行|开始)了|还好|(?:[对是](?:的|啊|呀)*|没错|不错|没问题|确定|打开|去|开|点|发|切|换|装|输入)吧")  # 对了，… / 是吧
+
+
+def _to_a_list(clause: str, deletes: bool) -> str:
+    """What one clause of the answer to a list is: "yes", "why" (what may stand beside a yes), "hm" (no yes for sure), "wait", "drop",
+    "sound", or "": something else."""
+    if len(clause) > 30:
+        return ""
+    core = _PLAN_LEAD.sub("", clause)
+    if _JUST_A_SOUND.fullmatch(clause):
+        return "sound"
+    if _NO_YES.fullmatch(clause) or deletes and core == "放吧":  # 放着吧?
+        return "hm"
+    if deletes and _DELETE_YES.fullmatch(clause):
+        return "yes"
+    if re.fullmatch(_SEEN, clause) or deletes and re.fullmatch(_OF_NO_USE, clause):
+        return "why"
+    if _PLAN_WAIT.fullmatch(clause):
+        return "wait"
+    if _PLAN_LEAVE.fullmatch(core):
+        return "drop"
+    return "yes" * bool(_says_always(clause, True) or _yes_words(clause) or deletes and clause in ("delete", "remove", "them", "all")
+                        or any(p.fullmatch(x) for p in (_LIST_YES, _PLAN_YES, _PLAN_GO, _PLAN_GO_ALONE) for x in (clause, core)))
+
+
+def list_answer(text: str, late: bool = False, deletes: bool = False) -> bool | str | None:
+    """What the answer to a list of files to be moved or deleted (…，可以吗？) comes to: True; False, and what beyond_no() leaves of it is for
+    whoever made the list (PDF 不要动 / 按年份分就行); "wait": the card stays (等一下，我看看); None: cannot tell. deletes: 都删了吧 is a yes.
+    A yes is one when nothing else is said: 就这么做，但是合同不要删 is a change of the list. late: as with a plan; then 可以 and its like only."""
+    kinds = {_to_a_list(c, deletes) for c in (_THANKS.sub("", x) for x in _CLAUSE.split(text.lower())) if c} - {"sound"}
+    if not kinds & {"", "drop"} and not re.search("[?？吗]", text):
+        if "wait" in kinds or not kinds:
+            return "wait"
+        if "yes" in kinds:
+            return not late or typed_answer(text) is True and not always(text) or "wait"  # 这些都行 may be about the dishes
+        return "wait" if late else None
+    return False if kinds == {"drop"} or beyond_no(text) or yes_or_no(text) is False else None
+
+
+_GO_BACK = re.compile("(?:好的?|行|嗯+|对|是的?|那|就|都|全|全部|先|可以|要|帮我|给我|麻烦|把?(?:它们?|这些|那些|东西|文件))*(?:放回(?:去|来|原处|原位)?|拿回(?:来|去)?|改回(?:去|来)?|恢复(?:原样)?|还原)(?:了|吧|的|一下|就行|就好|啊|呗)*")
+
+
+def goes_back(text: str) -> str:
+    """The answer to 要把 a.txt 放回原处吗？ in which 放回去吧 is a yes: 可以."""
+    parts = [c for c in _CLAUSE.split(text) if c]
+    return text if re.search("[?？吗]", text) or not any(map(_GO_BACK.fullmatch, parts)) else "，".join("可以" if _GO_BACK.fullmatch(c) else c for c in parts)
 
 
 _ONLY_NO = re.compile("|".join(sorted({*_ZH_NO, "不行", "不可以", "不要", "不用", "不同意", "不允许", "不能", "先别", "别做", "先不要", "停下", "等一下", "等下",
@@ -379,6 +441,10 @@ _FIXED = [
     ("put_back_files", ("放回原处", "文件放回原处", "把文件放回原处", "把文件都放回原处", "都放回原处", "全部放回原处", "放回原来的地方", "把文件放回原来的地方", "把文件放回去", "文件放回去",
                         "把文件都放回去", "把文件放回来", "把文件移回去", "把文件移回来", "把文件挪回去", "把文件挪回来", "把文件搬回去", "把文件搬回来", "把文件名改回去", "把文件名改回来",
                         "文件名改回去", "撤销移动文件", "撤回移动文件", "撤销整理文件")),
+    # (not 把删掉的拿回来: that may be about a paragraph)
+    ("bring_back_files", ("把删掉的文件拿回来", "把删的文件拿回来", "把刚删的文件拿回来", "把刚才删的文件拿回来", "把刚删掉的文件拿回来", "把刚才删掉的文件拿回来", "删掉的文件拿回来",
+                          "把删掉的文件找回来", "把删掉的文件都拿回来", "恢复删掉的文件", "恢复删除的文件", "恢复刚删的文件", "恢复刚才删的文件", "把删掉的文件恢复", "撤销删除文件", "撤回删除文件",
+                          "从回收站拿回来", "把文件从回收站拿回来")),
     ("read_aloud_off", ("关掉朗读", "关闭朗读", "关朗读", "把朗读关掉", "把朗读关了", "朗读关掉", "不要朗读", "不用朗读", "别朗读了", "不用念出来",
                         "不要念出来")),
     ("read_aloud_on", ("打开朗读", "开启朗读", "开朗读", "把朗读打开", "朗读打开", "恢复朗读")),

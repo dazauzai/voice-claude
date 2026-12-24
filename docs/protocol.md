@@ -47,8 +47,8 @@ client.delete_chat(line, force=False)    # 正在做事时不删，返回 "busy"
 client.switch(line)                      # 换到一条开着的线（窗口的线路列表用）
 client.rewind(line="", turn=None, steps=1)          # 撤回到一句话之前（5b）
 client.session_diffs(line="", limit=10)  # 这个对话改过的文件：每项 path、action、name、diff、turn_id、rolled_back
-client.rollback_diffs(line="", turn_id="", what="") # 把一轮改的、移动的文件改回去；不给 turn_id = 最近一次还没改回的，
-                                         # what="edits" 只找改过内容的，"moves" 只看最后一次移动、改名
+client.rollback_diffs(line="", turn_id="", what="") # 把一轮改的、移动的、删掉的文件改回去；不给 turn_id = 最近一次还没改回的，
+                                         # what="edits" 只找改过内容的，"moves" 只看最后一次移动、改名、删除，"deleted" 只把删掉的拿回来
 client.board_of(line)                    # 这条线的白板：{"project": 打开白板页要给的编号, "name"}
 
 # 状态和设置
@@ -83,10 +83,10 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `tool` | `{"line", "turn", "name", "detail", "input", "id"}` | 开始用一个工具，显示一行 |
 | `tool_result` | `{"line", "turn", "id", "name", "ok", "output", …}` | 那个工具做完了 |
 | `todos` | `{"line", "turn", "now", "todos": [{"text", "state": "todo"/"doing"/"done"/"dropped"}]}` | 模型列的步骤变了：`now` 是一句"第 3 步，共 6 步：画图"。没有 `now` = 没有没做完的步骤了，收起来。各家模型列步骤的工具（`todo_write`、`TodoWrite`、`update_plan`）在 `tool` 事件里的 `input` 也是这个样子，见 `todos.py` |
-| `diff` | `{"line", "turn", "id", "path", "action", "diff"}` | 自己的引擎改了一个文件（紧跟在改它的那次 `tool` 后面）；`action` = 新建、修改还是删除。`action` 是 `move` 时是一次移动或改名（`move_files`）：`path` 是整理的文件夹，`name` 是一句"移动 37 个文件"，`diff` 是整张清单 |
+| `diff` | `{"line", "turn", "id", "path", "action", "diff"}` | 自己的引擎改了一个文件（紧跟在改它的那次 `tool` 后面）；`action` = 新建、修改还是删除。`action` 是 `move` 时是一次移动或改名（`move_files`）：`path` 是整理的文件夹，`name` 是一句"移动 37 个文件"，`diff` 是整张清单。删除（`delete_files`）也是 `move`，移进回收站，另有 `"deleted": true` |
 | `writing` | `{"line", "turn", "tool", "chars", "seconds", "done"}` | 一个很长的工具参数还在写（比如写一个大文件），免得人以为卡住了 |
 | `done` | `{"line", "turn", "status": "ok"/"error"/"interrupted", "last": 最后一句, "kind": "needs_you"（它在问你）/"error"/""}` | 这一轮结束：念完剩余，把排队的话 `say` 出去。每一轮一定有一个，而且在下一轮开始之前到。是定时任务自己做的那一轮时带 `"task": 编号`，它的结果由 `task_over` 说。带 `"goes_on": true` 时活还没做完，是为排队的话停下的：队里没有话了，就 `say` 一句"（接着做）" |
-| `ask` | `{"request", "line", "line_name", "action", "question", "detail", "kind": "approve"/"choose"/"question", "always", "options": […], "many": bool, "seconds", "background": bool}` | 出一张卡片并念 `question`，听答复，`client.answer(request, …)`。`always` 不空 = 多一个按钮，写这几个字（「都允许」）。`choose`：从 `options` 里选（`many` = 能选几个），也可以自己说一句；`question`：把用户整句话作为 `text` 送回；其中 `action` 是 `plan` 的是一份方案，`detail` 是 Markdown，按钮送回的也是话（「就这么做」「算了」）。`approve` 里 `action` 是 `move_files` 的是一张整理文件的清单：可以、不行以外的话也是答复（"PDF 不要动"），`yes` 为假，整句话作为 `text` 送回；什么算同意见 `text.list_answer`。`seconds` = 后台等多久，0 = 一直等。同时可以有好几个。刚连上时，还没答的重新发一遍，带 `"again": true` |
+| `ask` | `{"request", "line", "line_name", "action", "question", "detail", "kind": "approve"/"choose"/"question", "always", "options": […], "many": bool, "seconds", "background": bool}` | 出一张卡片并念 `question`，听答复，`client.answer(request, …)`。`always` 不空 = 多一个按钮，写这几个字（「都允许」）。`choose`：从 `options` 里选（`many` = 能选几个），也可以自己说一句；`question`：把用户整句话作为 `text` 送回；其中 `action` 是 `plan` 的是一份方案，`detail` 是 Markdown，按钮送回的也是话（「就这么做」「算了」）。`approve` 里 `action` 是 `move_files`、`delete_files` 的是一张整理或删除文件的清单：可以、不行以外的话也是答复（"PDF 不要动"），`yes` 为假，整句话作为 `text` 送回；什么算同意见 `text.list_answer`（"删吧"只对删除算）。`seconds` = 后台等多久，0 = 一直等。同时可以有好几个。刚连上时，还没答的重新发一遍，带 `"again": true` |
 | `ask_closed` | `{"request"}` | 那个申请不用答了（过了时间、那条线停了或关了）：收起卡片 |
 | `allowed` | `{"line", "name"}` | 用户点了「都允许」：这个对话里以后不问 `name` |
 | `line` | `{"line", "name", "kind", "state", "busy", "turn", "active", "unread", "provider", "engine"}` | 更新线路列表；`active` 为真的那条在前面（`client.active` 已更新）。`busy` = 还有一轮没结束，`turn` 是它的编号；为它排着的话等 `busy` 变成假再发 |
@@ -101,7 +101,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `task_over` | `{"task", "line", "line_name", "turn", "how": "ok"/"asks"/"failed"/"stopped", "why", "text"}` | 一个定时任务做完了一次：`text` 是它的回答，`asks` = 它以问句结束。`turn` 为空 = 一轮也没开始。窗口有空时念出来；那一轮正在前面、已经边答边念过的就不再念 |
 | `goto` | `{"line", "turn"}` | 用户要看以前的一处（模型用 `open_chat`）：那个对话已经在前面了，滚到这一轮 |
 | `rewound` | `{"line", "turn", "text"}` | 对话退回到这一句之前了，不管是谁发起的 |
-| `rolled_back` | `{"line", "turn"}` | 这一轮改的文件改回去了，移动的放回原处了（对话不变） |
+| `rolled_back` | `{"line", "turn"}` | 这一轮改的文件改回去了，移动的、删掉的放回原处了，或者其中一部分（对话不变） |
 | `transparent` | `{"on": bool}` | 通透模式开了或关了 |
 | `board` | `{"line", "want": "look"}` | 模型往白板上画了东西，窗口可以打开它 |
 | `relay_waiting`、`relay_reply`、`relay_done` | 见 5d | 发给别的 Claude 会话的消息 |
@@ -120,7 +120,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 窗口 15 秒不回（`check_update` 40 秒，`update` 240 秒），后台替它回"语音端没有响应"；没有窗口连着时回"语音端没有连接，这件事做不了"。
 
-其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`move_files`、`search_chats` / `read_chat` / `open_chat` / `export_chat`、`save_shortcut` / `shortcuts`、`schedule_create` / `schedule_list` / `schedule_change`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
+其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`move_files`、`delete_files`、`search_chats` / `read_chat` / `open_chat` / `export_chat`、`save_shortcut` / `shortcuts`、`schedule_create` / `schedule_list` / `schedule_change`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
 
 ## 5. 固定说法（窗口听，后台做）
 
@@ -144,7 +144,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `tasks` | 有哪些定时任务 | 念出每个任务的时间、下一次、上次怎样 |
 | `transparent_on` / `transparent_off` | 打开 / 关闭通透模式 | 见 5a |
 
-这些由窗口自己做：停一下（`stop`，= 单按打断）、别念了（`hush`，这一轮剩下的不念，活照做），两个都只在有东西可停时算口令；知道了（`got_it`，不在 `text._FIXED` 里：有念过的提醒、或刚念完任务的结果时才算，对结果"好的""谢谢"也算）；新对话、把文件改回去（`rollback_files`）、放回原处（`put_back_files`）、打开 / 关掉朗读、打开 / 关掉通知、再问一遍、撤销排队、看我剪贴板、打开白板、打开接入页、退回上一版、说完了模式 / 停顿模式。"结束对话"也是窗口自己处理。
+这些由窗口自己做：停一下（`stop`，= 单按打断）、别念了（`hush`，这一轮剩下的不念，活照做），两个都只在有东西可停时算口令；知道了（`got_it`，不在 `text._FIXED` 里：有念过的提醒、或刚念完任务的结果时才算，对结果"好的""谢谢"也算）；新对话、把文件改回去（`rollback_files`）、放回原处（`put_back_files`）、把删掉的文件拿回来（`bring_back_files`）、打开 / 关掉朗读、打开 / 关掉通知、再问一遍、撤销排队、看我剪贴板、打开白板、打开接入页、退回上一版、说完了模式 / 停顿模式。"结束对话"也是窗口自己处理。
 
 ## 5a. 通透模式
 
@@ -152,7 +152,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 - **删除**、**修改或覆盖已有文件**（"删除：…，可以吗？"、"会覆盖已有文件 a.docx：…"）；
 - 会另开一个 Claude 的命令，在别的 Claude 会话的窗口里打字或点击；
-- 以后每次开机都会自动运行的：登记开机启动、往「启动」文件夹里放；把文件移到别的电脑上（`move_files`）。这两样 `native_write` 设成允许也问；
+- 以后每次开机都会自动运行的：登记开机启动、往「启动」文件夹里放；把文件移到别的电脑上（`move_files`）；删文件（`delete_files`）。这三样 `native_write` 设成允许也问，删文件在自我修改的副本里也问，都没有「都允许」；
 - `config.ALWAYS_ASK` 里的两项：发消息给别的 Claude 会话、自我修改并重启；更新 voice-claude 算覆盖程序文件，也问。
 
 判断在 `voiceclaude/risk.py`，看动作本身，不靠模型，拿不准就问。Claude Code 自己的 Bash / Write 在它的 auto 模式里，不经我们的门，通透与否都一样。
@@ -174,10 +174,11 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 ### 只改回文件（rollback）
 
-- `client.rollback_diffs(line, turn_id, what)`：把一轮改过的文件放回那一轮之前的样子，移动、改名过的放回原处，对话不动。只有自己的引擎的线路记得每次改动；别的引擎返回 `ok: false` 和原因。
+- `client.rollback_diffs(line, turn_id, what)`：把一轮改过的文件放回那一轮之前的样子，移动、改名过的放回原处，删掉的从回收站拿回来，对话不动。内容的改动只有自己的引擎的线路记得；别的引擎的线路上，能放回的是用 `move_files`、`delete_files` 移动和删掉的，没有就返回 `ok: false` 和原因。
 - 先问一次：用户自己点的或说的以 `ask`（action `rewind_files`）确认；只是把移动过的放回原处、而且点的就是那一轮（或者它是最后一次动文件的）时不问。模型的工具 `rollback_diffs` 走权限表的 `native_write`。
-- 没给 `turn_id` 时：说"把文件改回去"找最近一次改过内容的（`what="edits"`，没有就找移动过的），说"放回原处"只看最后一次移动、改名（`what="moves"`），放回去过了就说"已经放回去了"，不接着退更早的。
-- 正在移动时说"放回原处"：先停下，再把已经移动的放回去。后面又移动过同样文件的，要先放回后面那一次。
+- 没给 `turn_id` 时：说"把文件改回去"找最近一次改过内容的（`what="edits"`，没有就找移动过的），说"放回原处"只看最后一次移动、改名、删除（`what="moves"`），说"把删掉的文件拿回来"只看最后一次删除、只退那一轮里删掉的（`what="deleted"`），放回去过了就说"已经放回去了"，不接着退更早的。
+- 正在移动时说"放回原处"：先停下，再把已经移动的放回去。后面又移动过、删掉过同样文件的，要先退后面那一次。
+- 删掉的东西放回它原来的文件夹；那个文件夹后来移动过，就放回它现在的地方。
 - 之后又被改过的文件不动，`message` 里说明；移动过的，原来的位置被别的文件占了就留在现在的地方，也说明，占着的挪开以后可以再放一次。做完发 `rolled_back`，那几条改动在 `session_diffs` 和存下来的对话里带上 `rolled_back`。用户自己改回去的，模型随用户的下一句话知道（那一行说明只给模型，不进对话记录）。
 
 ## 5c. 用量（token、钱和额度）

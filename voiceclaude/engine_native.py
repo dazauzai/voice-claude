@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, mcp_client, money, native_api, native_calls, native_context, native_files, native_tools, ok_use_mcp, plan, session_store, testing, todos
+from . import access, mcp_client, money, native_api, native_calls, native_context, native_files, native_tools, ok_use_mcp, plan, risk, session_store, testing, todos
 from . import text as textmod
 from .config import Config
 from .native_tools import NO_EYES
@@ -49,6 +49,7 @@ GARBLED = "（你把工具调用写成了文字，没有执行。用工具调用
 MEANWHILE = "（用户在你做事的时候说了下面这句。前面没做完的接着做完，除非他要你停下或者改了主意。）"
 UNDONE = "（清单里还有没做的：{}。{}能做就接着做；不用做了，或者要等用户决定，就把清单改对，不用再说一遍。）"
 HALT = "用户刚才要是叫你停下，就停着，清单不用动，也不用再说话。要不然，"
+LIST_WAITS = "没有执行：先看用户对上一张清单说了什么。"
 STUCK = "（先停下来，别再用工具了。用一两句话告诉用户：做到哪一步，卡在哪里，要他做什么。）"
 
 
@@ -498,13 +499,15 @@ class NativeSession:
             todo = [self._read_call(tc, offered, cut_short=finish == "length" and tc is calls[-1]) for tc in calls]
             ctx.add(turn.id, {"role": "assistant", "content": content, **thought, "tool_calls": [tc for tc, _, _ in todo]})
             pictures: list[str] = []
-            handed_in = False
+            handed_in = turn.list_refused = False
             for tc, args, wrong in todo:
                 if turn.stop.is_set():
                     break  # settle() says for the rest that they did not run
                 name = tc["function"]["name"]
                 if handed_in and not plan.looks(name, args):  # it has not read yet what the user says to its plan
                     args, wrong = None, plan.WAITS
+                if turn.list_refused and name in risk.LISTS:
+                    args, wrong = None, LIST_WAITS
                 handed_in = handed_in or name.endswith("present_plan")
                 # the list as it was, beside other steps, is no going round in circles; alone it is
                 pictures += self._call(turn, ctx, tc["id"], name, args, wrong, counts=notes or name != "todo_write")
@@ -531,7 +534,7 @@ class NativeSession:
         """(the call as it goes into the conversation, its arguments, what is wrong with them)"""
         raw = tc["function"].get("arguments") or ""
         name = native_calls.tool_name(tc["function"]["name"], offered)
-        args, wrong = native_calls.arguments(raw, offered.get(name))
+        args, wrong = native_calls.arguments(raw, offered.get(name), strict=name in risk.LISTS)
         try:
             as_it_was = args is not None and json.loads(raw) == args
         except ValueError:

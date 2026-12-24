@@ -42,8 +42,8 @@ class StatusTests(unittest.TestCase):
         self.assertEqual(t.tool_word("Task"), "正在派活…")
         self.assertEqual(t.tool_word("mcp__voiceclaude-desktop__click"), "正在操作桌面…")
         self.assertEqual(t.tool_word("mcp__voiceclaude__set_font_size"), "正在改设置…")
-        self.assertEqual(t.tool_word("move_files"), "正在移动文件…")
-        for name, word in (("move_files", "正在移动文件…"), ("board_show", "正在用白板…"), ("open_board", "正在用白板…"), ("record", "正在记下来…"), ("job_status", "正在看后台任务…"),
+        self.assertEqual((t.tool_word("move_files"), t.tool_word("delete_files")), ("正在移动文件…", "正在删除文件…"))
+        for name, word in (("move_files", "正在移动文件…"), ("delete_files", "正在删除文件…"), ("board_show", "正在用白板…"), ("open_board", "正在用白板…"), ("record", "正在记下来…"), ("job_status", "正在看后台任务…"),
                            ("get_settings", "正在看设置…"), ("set_theme", "正在改设置…"), ("rollback_diffs", "正在看改动…"), ("web_fetch", "正在查网页…")):
             self.assertEqual(t.tool_word("mcp__voiceclaude__" + name), word)
         self.assertEqual(t.tool_word("mcp__manager__switch_to"), "正在换对话…")

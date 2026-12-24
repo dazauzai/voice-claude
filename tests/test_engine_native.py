@@ -2,7 +2,9 @@
 risky command runs without the user's yes."""
 from __future__ import annotations
 
+import _winapi
 import json
+import os
 import re
 import tempfile
 import threading
@@ -13,6 +15,8 @@ from pathlib import Path
 from unittest import mock
 
 from voiceclaude import access, config, documents, engine_native as en, native_api as api, native_context, session_store, todos
+
+from . import test_deletes
 
 USAGE = {"input": 5, "output": 2, "cache_read": 1, "cache_write": 0}
 
@@ -442,6 +446,170 @@ class MoveTests(Case):
         self.made("a.jpg")
         self.turn("改名", tools({"id": "c1", "type": "function", "function": {"name": "rename_file", "arguments": '{"file": "a.jpg", "rules": "[{\\"rename\\": \\"b\\"}]"}'}}), says("好"))
         self.assertEqual((self.result()["ok"], self.there()), (True, ["b.jpg"]))
+
+
+class DeleteTests(MoveTests):
+    """delete_files: into the recycle bin, never without a yes to the whole list."""
+
+    def setUp(self):
+        super().setUp()
+        self.bin = test_deletes.bin_in(self, self.tmp.parent)
+
+    def delete(self, files="", path=".", **more):
+        self.turn("删", tools(call("delete_files", path=path, **({"files": files} if files else {}), **more)), says("好了"))
+        return self.result()
+
+    def test_the_whole_list_is_asked_about(self):
+        self.made("a.tmp", "b.tmp", "c.txt", "旧/d.txt")
+        r = self.delete("*.tmp;旧/")
+        action, question, detail, facts = self.asked[0]
+        self.assertEqual((action, question), ("native_write", "要把「work」里的 2 个文件和 1 个文件夹（里面有 1 个文件）放进回收站，可以吗？"))
+        self.assertRegex(detail, r"\n  旧\\（1 个文件，9 字节，20\d\d-\d\d-\d\d）\n")
+        self.assertEqual((facts["kind"], facts["folder"], [(Path(c["path"]).name, c["kind"], "to" in c) for c in facts["changes"]]),
+                         ("delete_files", str(self.tmp), [("a.tmp", "delete", False), ("b.tmp", "delete", False), ("旧", "delete", False)]))
+        self.assertTrue(r["ok"], r["output"])
+        self.assertTrue(r["output"].startswith("好了：删除 2 个文件和 1 个文件夹。\n"), r["output"])
+        self.assertNotIn("$R", r["output"] + json.dumps(self.store.turns[-1]["diffs"][0], ensure_ascii=False))  # where it lies is nobody's business
+        self.assertEqual((self.there(), len(list(self.bin.iterdir()))), (["c.txt"], 6))
+        d = self.of("diff")[0]
+        self.assertEqual((d["action"], d["name"], d["path"], d["diff"]), ("move", "删除 2 个文件和 1 个文件夹", str(self.tmp), detail))
+        self.assertEqual(self.store.rollback_turn(what="deleted")["message"], "2 个文件和 1 个文件夹放回了原处。")
+        self.assertEqual((self.there(), list(self.bin.iterdir())), (["a.tmp", "b.tmp", "c.txt", "旧/d.txt"], []))
+
+    def test_a_no_moves_nothing(self):
+        self.made("a.jpg")
+        self.answer = False
+        r = self.delete("*")
+        self.assertEqual((r["ok"], r["output"], self.there(), self.of("diff"), self.store.turns[-1]["diffs"]), (False, "用户没有同意", ["a.jpg"], [], []))
+
+    def test_a_second_list_waits_for_the_answer_to_the_first(self):
+        """合同留着 is said to the first, and may be meant for the second too: that one is not on the screen before the model has heard it."""
+        self.made("a.tmp", "b.log", "c.txt", "d.txt")
+        self.answer = False
+        self.turn("清", tools(call("delete_files", path=".", files="*.tmp"), call("delete_files", _id="c2", path=".", files="*.log"), call("move_files", _id="c3", path=".", rules=[{"files": "*.log", "to": "去"}]),
+                             call("read_file", _id="c4", path="c.txt")), says("好，不删"))
+        self.assertEqual([(r["ok"], r["output"].split("\n")[0]) for r in self.of("tool_result")[-4:-1]], [(False, "用户没有同意"), (False, en.LIST_WAITS), (False, en.LIST_WAITS)])
+        self.assertEqual((self.of("tool_result")[-1]["ok"], len(self.asked), len(self.there())), (True, 1, 4))
+        self.answer = True  # after a yes the next one is asked about at once, and after a no in the next round
+        self.turn("清", tools(call("delete_files", path=".", files="*.tmp"), call("delete_files", _id="c2", path=".", files="*.log")), says("好了"))
+        self.assertEqual((len(self.asked), self.there()), (3, ["c.txt", "d.txt"]))
+        self.answer = False
+        self.turn("清", tools(call("delete_files", path=".", files="c.txt")), tools(call("delete_files", _id="c2", path=".", files="d.txt")), says("好"))
+        self.assertEqual((len(self.asked), self.there()), (5, ["c.txt", "d.txt"]))
+
+    def test_what_it_cannot_do_it_says(self):
+        self.made("a.jpg", "合同.pdf", "报告.docx")
+        for more, words in (({"min_size": "5MB"}, "没有 min_size 这一项，没有执行。能写的有 path、files、dates、skip、recursive、dry_run"), ({"path": "报告.docx."}, "名字末尾是点的，动不了"),
+                            ({"path": "报告.docx.\\"}, "名字末尾是点的，动不了")):
+            r = self.delete("*", **more)
+            self.assertEqual((r["ok"], words in r["output"]), (False, True), r["output"])
+        self.assertEqual((self.asked, self.there()), ([], ["a.jpg", "合同.pdf", "报告.docx"]))
+        self.assertTrue(self.delete("*", exclude="合同")["ok"])
+        self.assertEqual(self.there(), ["合同.pdf"])
+        self.assertIs(self.of("diff")[-1]["deleted"], True)
+
+    def test_only_the_list(self):
+        self.made("a.jpg")
+        for dry in (True, "true", "yes"):
+            r = self.delete("*", dry_run=dry)
+            self.assertTrue(r["ok"] and r["output"].startswith("还没有动，清单是这样（删除 a.jpg）：\n"), r["output"])
+        self.assertEqual((self.asked, self.there()), ([], ["a.jpg"]))
+
+    def test_what_the_turn_made_itself(self):
+        """That is asked about like any other: the user may want it."""
+        self.turn("做", tools(call("write_file", path="a.txt", content="x")), tools(call("delete_files", path="a.txt")), says("好"))
+        self.assertEqual(([a[1] for a in self.asked], self.there()), (["要把「work」里的 a.txt 放进回收站，可以吗？"], []))
+        self.turn("再做", tools(call("write_file", path="a.txt", content="y")), says("好"))
+        self.assertEqual(self.there(), ["a.txt"])  # a new one: nobody asks
+        self.store.rollback_turn()
+        self.store.rollback_turn()
+        self.assertEqual((self.there(), list(self.bin.iterdir())), ([], []))
+
+    def test_a_yes_to_change_a_file_is_none_to_move_it(self):
+        self.made("a.txt")
+        self.turn("改", tools(call("edit_file", path="a.txt", old_text="a", new_text="b")), tools(call("delete_files", path="a.txt")), says("好"))
+        self.assertEqual([a[1] for a in self.asked], ["要修改 a.txt，可以吗？", "要把「work」里的 a.txt 放进回收站，可以吗？"])
+        self.assertEqual(self.store.rollback_turn()["message"], "a.txt 放回了原处，恢复了 a.txt。")
+        self.assertEqual((self.there(), (self.tmp / "a.txt").read_text("utf-8")), (["a.txt"], "a.txt"))
+
+    def test_the_yes_does_not_stay_behind(self):
+        """Another file is there now: the yes to change the one before it went with that."""
+        self.made("a.txt", "b.txt")
+        edit = lambda name, old: tools(call("edit_file", path=name, old_text=old, new_text="x"))  # noqa: E731
+        self.turn("改", edit("a.txt", "a"), tools(call("delete_files", path="a.txt")), tools(call("move_files", path="b.txt", rules=[{"rename": "a"}])), edit("a.txt", "b"), says("好"))
+        self.assertEqual([a[1] for a in self.asked], ["要修改 a.txt，可以吗？", "要把「work」里的 a.txt 放进回收站，可以吗？", "要把 b.txt 改名成 a.txt，可以吗？", "要修改 a.txt，可以吗？"])
+
+    def test_what_did_not_go(self):
+        self.made("a.jpg", "b.jpg")
+        with open(self.tmp / "a.jpg", "rb"):
+            r = self.delete("*.jpg")
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["output"].startswith("做了一部分：删除 b.jpg，原来要动 2 个。\n"), r["output"])
+        self.assertTrue(r["output"].endswith("没动成：\na.jpg：正开着，或者没有权限\n请用户把正开着的关掉，再调一次，files 只写这几个文件"), r["output"])
+
+    def test_nothing_to_do(self):
+        self.made("a.txt", "图片/b.jpg")
+        r = self.delete("没有的.txt")
+        self.assertEqual((r["ok"], r["output"]), (False, "没有要删的文件。\n没找到：没有的.txt"))
+        for args, why in (({}, "写清楚删哪些"), ({"files": "图片"}, "要删文件夹写 图片/"), ({"files": "*", "path": "没有"}, "没有这个文件或文件夹")):
+            r = self.delete(**args)
+            self.assertFalse(r["ok"])
+            self.assertIn(why, r["output"])
+        with mock.patch.object(en.native_tools.deletes.recycle, "of", side_effect=ValueError("U 盘和存储卡没有回收站")):
+            self.assertIn("U 盘和存储卡没有回收站，删掉就找不回来，所以没有动", self.delete("a.txt")["output"])
+        self.assertEqual((self.asked, len(self.there())), ([], 2))
+
+    def test_stopped_while_the_question_is_up(self):
+        self.made("a.jpg")
+        self.s._gate = lambda *a: (self.s.interrupt(), (True, ""))[1]
+        self.turn("删", tools(call("delete_files", path=".", files="*")), says("好了"))
+        self.assertEqual((self.there(), self.store.turns[-1]["diffs"]), (["a.jpg"], []))
+
+    def test_not_written_down_not_moved(self):
+        self.made("a.jpg")
+        with mock.patch.object(self.store, "_keep", return_value=""):
+            r = self.delete("*")
+        self.assertEqual((r["ok"], self.there(), list(self.bin.iterdir())), (False, ["a.jpg"], []))
+        self.assertIn("没能记下", r["output"])
+
+    def test_keys_and_our_own_files_stay(self):
+        self.made("a.txt", ".voice-claude/auth.json", ".ssh/id_rsa", "x/.ssh/id_rsa")
+        home = self.tmp / ".voice-claude"
+        with mock.patch.object(en.native_files.paths, "HOME_DIR", home), mock.patch.object(en.native_files.Path, "home", return_value=self.tmp):
+            for path, files in ((str(home / "auth.json"), ""), (".", ".voice-claude/"), (".ssh", "id_rsa"), (".", ".ssh/"), ("..", "work/")):
+                r = self.delete(files, path=path)
+                self.assertFalse(r["ok"], (path, files, r["output"]))
+        self.assertEqual((self.asked, len(self.there())), ([], 4))
+
+    def test_the_folders_people_name(self):
+        known = {"桌面": self.tmp / "Desktop", "下载": self.tmp / "Downloads", "图片": self.tmp / "Pictures"}
+        self.made("Downloads/a.tmp", "Downloads/旧/b.tmp", "Desktop/c.tmp", "Pictures/d.jpg")
+        with mock.patch.object(en.native_tools.paths, "known_folders", return_value=known):
+            self.assertTrue(self.delete("*.tmp", path="下载")["ok"])
+            self.assertTrue(self.delete("旧/", path="下载")["ok"])
+            self.assertTrue(self.delete(path="桌面/c.tmp")["ok"])
+            self.assertIn("这是 Windows 用的文件夹，不能删", self.delete("Pictures/", path=str(self.tmp))["output"])
+        self.assertEqual([a[1] for a in self.asked], ["要把「下载」里的 a.tmp 放进回收站，可以吗？", "要把「下载」里的 旧 文件夹（里面有 1 个文件）放进回收站，可以吗？", "要把「桌面」里的 c.tmp 放进回收站，可以吗？"])
+        self.assertEqual(self.there(), ["Pictures/d.jpg"])
+
+    def test_called_another_way(self):
+        self.made("a.jpg", "b.jpg", "c.jpg", "d [1], 2.txt", "e.txt")
+        self.turn("删", tools({"id": "c1", "type": "function", "function": {"name": "delete_file", "arguments": '{"file_path": "a.jpg"}'}}), says("好"))
+        self.assertEqual((self.result()["ok"], self.there()), (True, ["b.jpg", "c.jpg", "d [1], 2.txt", "e.txt"]))
+        self.assertTrue(self.delete(["b.jpg", "d [1], 2.txt"], skip=["c.jpg"])["ok"])  # a list where a text was asked for
+        self.assertEqual(self.there(), ["c.jpg", "e.txt"])
+        self.assertTrue(self.delete("*.jpg", recursive="false", dry_run="false", skip="", dates="")["ok"])
+        self.assertEqual(self.there(), ["e.txt"])
+
+    def test_a_link_and_not_what_it_leads_to(self):
+        self.made("真的/a.txt")
+        _winapi.CreateJunction(str(self.tmp / "真的"), str(self.tmp / "链接"))
+        self.assertTrue(self.delete(path="链接/a.txt")["ok"])  # a file in there is one
+        self.assertTrue(self.delete("链接/")["ok"])
+        self.assertEqual((self.there(), (self.tmp / "真的").is_dir(), os.path.lexists(self.tmp / "链接")), ([], True, False))
+        self.assertEqual(self.asked[1][1], "要把「work」里的 链接 文件夹 放进回收站，可以吗？")
+
+    test_into_the_folder_whose_programs_start_with_windows = None
 
 
 class LookingTests(Case):

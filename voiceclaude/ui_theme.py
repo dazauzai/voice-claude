@@ -34,7 +34,7 @@ _TOOL_EXACT = {
     "agent": "正在派活…", "task": "正在派活…",
     # the native engine's own (engine_native.py)
     "run_shell": "正在跑命令…", "read_file": "正在看文件…", "edit_file": "正在改文件…", "write_file": "正在改文件…",
-    "edit_sheet": "正在改文件…", "move_files": "正在移动文件…", "summarize": "正在整理前文…",
+    "edit_sheet": "正在改文件…", "move_files": "正在移动文件…", "delete_files": "正在删除文件…", "summarize": "正在整理前文…",
     "todo_write": "正在列步骤…", "todowrite": "正在列步骤…", "update_plan": "正在列步骤…",
     "search_files": "正在找文件…", "list_dir": "正在找文件…", "web_fetch": "正在查网页…", "web_search": "正在查网页…",
 }
@@ -45,6 +45,7 @@ _TOOL_OWN = (
     (("board_", "open_board"), "正在用白板…"), (("record",), "正在记下来…"), (("web_",), "正在查网页…"),
     (("schedule_",), "正在看定时任务…"), (("run_in_background", "job_", "background"), "正在看后台任务…"), (("usage_",), "正在看用量…"),
     (("read_document",), "正在看文件…"), (("write_document", "edit_document", "edit_sheet"), "正在改文件…"), (("move_files",), "正在移动文件…"),
+    (("delete_files",), "正在删除文件…"),
     (("session_diffs", "rollback_"), "正在看改动…"), (("self_dev",), "正在改 voice-claude…"),
     (("check_update", "update"), "正在看更新…"), (("clipboard",), "正在看剪贴板…"),
     (("search_chats", "read_chat"), "正在找以前的对话…"), (("export_chat",), "正在导出对话…"),

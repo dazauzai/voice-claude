@@ -38,6 +38,17 @@ class ToolArgumentsTests(unittest.TestCase):
                 srv.close()
         self.assertIn("board_show", [t.name for t in mcp_server.server._tool_manager.list_tools()])
 
+    def test_an_argument_that_is_not_known(self):
+        """The library drops it. When it says what is to stay, more would go than was meant."""
+        for name, args in (("delete_files", {"path": ".", "files": "*", "exclude": "*合同*"}), ("move_files", {"path": ".", "rules": [], "skip": "*合同*"})):
+            with mock.patch.object(mcp_server, "call") as call, self.assertRaisesRegex(Exception, "没有 (exclude|skip) 这一项，没有执行。能写的有 path、"):
+                asyncio.run(mcp_server.server.call_tool(name, args))
+            call.assert_not_called()
+        with mock.patch.object(mcp_server, "call", return_value="好") as call:
+            asyncio.run(mcp_server.server.call_tool("delete_files", {"path": ".", "files": "*", "skip": "*合同*"}))
+            asyncio.run(mcp_server.server.call_tool("memories", {"why": "x"}))
+        self.assertEqual((call.call_args_list[0].kwargs["skip"], call.call_count), ("*合同*", 2))
+
 
 if __name__ == "__main__":
     unittest.main()

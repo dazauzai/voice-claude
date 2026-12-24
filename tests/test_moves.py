@@ -327,7 +327,7 @@ class RuleTests(Case):
             self.assertEqual(self.plan({"files": "a.jpg", "to": "图片"}).question(), "要把 a.jpg 移到「下载」里的「图片」，可以吗？")
             self.make("桌面/")  # there is one here: that is meant
             self.assertEqual(self.plan({"files": "*.pdf", "to": "桌面"}).items[0].dst, str(self.top / "桌面" / "b.pdf"))
-        self.refuses("不放进回收站", {"files": "a.jpg", "to": "回收站"})
+        self.refuses("要放进回收站，用 delete_files", {"files": "a.jpg", "to": "回收站"})
 
     def test_dates_as_people_write_them(self):
         p = self.top / "IMG_20260705_101112.jpg"

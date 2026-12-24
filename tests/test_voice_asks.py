@@ -367,6 +367,73 @@ class AnswerTests(Case):
         self.assertTrue(Ask.of({"kind": "approve", "action": "move_files"}).in_words)
         self.assertFalse(Ask.of({"kind": "approve", "action": "native_write"}).in_words)
 
+    def test_a_list_of_files_to_be_deleted(self):
+        """删吧 is a yes to that one, and only to that one."""
+        w = self.w
+        ask = lambda n, action="delete_files": self.ask(f"r{n}", "要把「下载」里的 3 个文件放进回收站，可以吗？", action=action)  # noqa: E731
+        self.in_a_turn()
+        for n, said in enumerate(("嗯，都删了吧", "别删", "发票不要删"), 1):
+            ask(n)
+            self.hears(said)
+        ask(4, "move_files")
+        self.hears("都删了吧")
+        ask(5)
+        self.hears("都删了吗")
+        ask(6)
+        self.assertTrue(w._type_answer(w.approval, "放进回收站吧"))
+        ask(7)
+        self.later()  # to somebody else in the room, for all we know: the card stays
+        self.hears("都删了吧")
+        self.assertIn("r7", w.asks)
+        self.hears("可以")
+        self.assertEqual(self.answers(7), [("r1", True, "", False, []), ("r2", False, "", False, []), ("r3", False, "发票不要删", False, []), ("r4", False, "都删了吧", False, []),
+                                           ("r5", False, "都删了吗", False, []), ("r6", True, "", False, []), ("r7", True, "", False, [])])
+
+    def test_said_before_a_list_was_read_out(self):
+        """合同留着, just as the card comes: that is about the list, and not lost. A yes is none yet."""
+        w = self.w
+        for n, action in enumerate(("delete_files", "move_files"), 1):
+            self.ask(f"r{n}", "要把「下载」里的 3 个文件放进回收站，可以吗？", action=action)
+            for said in ("可以", "合同留着"):
+                w.recognizer.transcribe.return_value = said
+                w._answer(w.approval, SAMPLES, early=True)
+        self.assertEqual([a[:3] for a in self.answers(2)], [("r1", False, "合同留着"), ("r2", False, "合同留着")])
+
+    def test_put_it_back_then(self):
+        """放回去吧 is a yes to 要放回原处吗, by voice and typed; to a list of what is to be moved it is none."""
+        w = self.w
+        for n, (question, action) in enumerate((("要把 a.txt 放回原处吗？", "move_files"), ("要把文件改回去吗？恢复 a.txt。", "rewind_files"), ("这几轮动过 a.txt，要一起放回原处吗？", "rewind_files"))):
+            for k, (said, yes) in enumerate((("放回去吧", True), ("对，放回去", True), ("拿回来吧", True), ("恢复吧", True), ("别放回去", False), ("不用放回去", False))):
+                self.ask(f"r{n}{k}", question, action=action)
+                self.hears(said)
+                self.assertEqual(self.answers()[0][:2], (f"r{n}{k}", yes), (question, said))
+                w.client.answer.reset_mock()
+            self.ask(f"t{n}", question, action=action)
+            w.speaker.read()
+            with w.lock:
+                self.assertTrue(w._type_answer(w.approval, "放回去"))
+            self.assertEqual(self.answers()[0][:2], (f"t{n}", True))
+            w.client.answer.reset_mock()
+        self.ask("m", "要把「下载」里的 3 个文件移到里面的「图片」，可以吗？", action="move_files")
+        self.hears("放回去吧")
+        self.assertNotIn(True, [c.args[1] for c in w.client.answer.call_args_list])
+
+    def test_a_click_that_comes_as_the_question_does(self):
+        """The second click of two on 可以 was meant for the question before; a no is one at any time."""
+        w = self.w
+        self.ask("r1")
+        self.ask("r2", "全部删掉？")
+        with mock.patch.object(type(w), "TOO_SOON", 0):
+            w._toggle_mute("button")
+        self.assertEqual(self.answers()[0][:2], ("r1", True))
+        w._tick_asks()
+        w.client.answer.reset_mock()
+        w._toggle_mute("button")
+        self.assertEqual((w.client.answer.called, w.approval.id, w.muted), (False, "r2", False))
+        w.approval.since -= 1
+        w._toggle_mute("button")
+        self.assertEqual(self.answers()[0][:2], ("r2", True))
+
     def test_a_thinking_sound_is_nothing(self):
         self.ask()
         self.hears("嗯")

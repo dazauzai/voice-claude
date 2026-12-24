@@ -26,6 +26,7 @@ class ApprovalKeyTests(unittest.TestCase):
         a.client = mock.Mock(connected=True, active="p-1")
         a.speaker, a.player = mock.Mock(quiet=False), mock.Mock()
         a.endpointer, a.answer_endpointer = mock.Mock(active=False), mock.Mock(active=False)
+        a.TOO_SOON = 0  # these click at once
 
     def tearDown(self):
         for p in self.patches:
@@ -95,6 +96,15 @@ class ApprovalKeyTests(unittest.TestCase):
         self.assertEqual(self.footnote(), "你点了「可以」")
         self.app.btn_mute.invoke()
         self.assertTrue(self.app.muted)
+
+    def test_the_second_click_of_two(self):
+        """It is no yes to the question that comes when the first is answered."""
+        self.app.TOO_SOON = 60  # (a window takes its time here)
+        self.ask()
+        self.press("可以")
+        self.assertFalse(self.app.client.answer.called)
+        self.app.card.buttons[-1].invoke()  # 不行 is one at any time
+        self.assertEqual(self.answer(), ("r1", False, ""))
 
     def test_a_click_on_yes_gives_the_focus_back_before_answering(self):
         back, order = [], []

@@ -2,6 +2,7 @@
 Started by Claude Code for every line (see claude.py); runs as a plain script, so it uses nothing from the package.
 It talks to the background service over the local control endpoint (VOICECLAUDE_PORT), naming its line
 (VOICECLAUDE_LINE) so the service knows who is asking."""
+import inspect
 import json
 import os
 import urllib.error
@@ -9,11 +10,23 @@ import urllib.request
 from typing import Any
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 PORT = os.environ.get("VOICECLAUDE_PORT", "")
 LINE = os.environ.get("VOICECLAUDE_LINE", "")
 WAIT = 86_400  # seconds a tool waits for the service: many of them ask the user first, who may be away
-server = MCPServer("voiceclaude", instructions="语音助手 voice-claude 自身的设置（字号、麦克风、扬声器、模型、权限）和后台任务。")
+
+
+class Server(MCPServer):
+    async def call_tool(self, name: str, arguments: dict[str, Any], context: Any = None) -> Any:
+        """The library drops an argument it does not know. exclude="*合同*" dropped, the contracts would go as well."""
+        known = inspect.signature(globals()[name]).parameters if name in ("move_files", "delete_files") else arguments
+        if odd := [k for k in arguments if k not in known]:
+            raise ToolError(f"没有 {odd[0]} 这一项，没有执行。能写的有 {'、'.join(known)}")
+        return await super().call_tool(name, arguments, context)
+
+
+server = Server("voiceclaude", instructions="语音助手 voice-claude 自身的设置（字号、麦克风、扬声器、模型、权限）和后台任务。")
 tool = server.tool(structured_output=False)  # answers are words: with a declared shape Claude Code hands them on wrapped in JSON
 
 
@@ -199,7 +212,7 @@ if LINE != "manager":
     @tool
     def present_plan(summary: str, plan: str = "") -> str:
         """把方案交给用户，停在这里等用户点头。用户要先看方案再动手时用（"先给我个方案""你先说说打算怎么弄""别急着改"）；要改很多文件、不容易还原的事，
-        没说也先交；只是移动、改名文件不用交，move_files 会把清单给用户看。先看清楚再交，同意了才动手；小事直接做。
+        没说也先交；只是移动、改名、删除文件不用交，move_files 和 delete_files 会把清单给用户看。先看清楚再交，同意了才动手；小事直接做。
         summary：一句话说清做什么、动多少东西，会念出来。plan：Markdown，按先后写步骤，写明动哪些文件、改成什么样、哪些不动；改名、移动用表格列原名和新名，太多就写规则、举几个例子。
         用户要改的，改好再交一次；方案没变就只写 summary。"""
         return call("present_plan", summary=summary, plan=plan)
@@ -576,15 +589,27 @@ def move_files(path: str, rules: list[dict[str, Any]], recursive: bool = False, 
 
 
 @tool
+def delete_files(path: str, files: str | list[str] = "", dates: str = "", skip: str | list[str] = "", recursive: bool = False, dry_run: bool = False) -> str:
+    """删除文件或文件夹，一个或一批：放进 Windows 的回收站，用户说一声就能全部拿回来（rollback_diffs）。每次都会先把整张清单给用户看，用户同意才删，你不用先问，也不用先交方案。
+    删文件都用它，不要用命令删；代码仓库里的用 git rm。没有回收站的地方（U 盘、网络文件夹）删不了。放进回收站还占着空间：要腾出来，请用户自己清空回收站。
+    path：要删的东西在哪个文件夹里，或者就是要删的那一个文件；用户的下载、桌面、文档、图片、视频、音乐文件夹直接写名字。
+    files 删哪些：*.tmp、*合同*、文件名，或类型（截图、图片、视频、音乐、文档、表格、PPT、压缩包、安装包、空文件夹、其他），几种用分号隔开；删整个文件夹写 名字/（全部写 */），
+    只删里面的文件写 名字/*，这一层的所有文件写 *。dates 只要这段时间的：2025、2026-03、2026-01..2026-06，或 90d（九十天没改过）。skip 这些不删：*.pdf、文件名、文件夹名，或者名字里的一个词（合同）。
+    recursive：子文件夹里的也算。dry_run=true 只列清单，不删。"""
+    return call("delete_files", path=path, files=files, dates=dates, skip=skip, recursive=recursive, dry_run=dry_run)
+
+
+@tool
 def session_diffs(limit: int = 5) -> str:
-    """查看当前线路最近的文件改动：改了什么（unified diff），移动、改名了哪些。"""
+    """查看当前线路最近的文件改动：改了什么（unified diff），移动、改名、删除了哪些。"""
     return call("session_diffs", limit=limit)
 
 
 @tool
-def rollback_diffs(turn_id: str = "") -> str:
-    """把当前线路最近一轮（或指定 turn_id）改过的文件恢复原样、移动和改名的放回原处；之后又改过的文件不动。程序会先问用户。"""
-    return call("rollback_diffs", turn_id=turn_id)
+def rollback_diffs(turn_id: str = "", only_deleted: bool = False) -> str:
+    """把当前线路最近一轮（或指定 turn_id）改过的文件恢复原样、移动和改名的放回原处、删掉的从回收站拿回来；之后又改过的文件不动。程序会先问用户。
+    only_deleted=true：只把删掉的拿回来（不给 turn_id 就是最近删过文件的那一轮），那一轮做的别的事不动。"""
+    return call("rollback_diffs", turn_id=turn_id, only_deleted=only_deleted)
 
 
 @tool

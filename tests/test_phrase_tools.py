@@ -45,13 +45,17 @@ class PhraseToolTests(unittest.TestCase):
         tools = {t.name: list(t.parameters.get("properties", {})) for t in mcp_server.server._tool_manager.list_tools()}
         self.assertEqual({k: tools.get(k) for k in ("set_read_aloud", "set_notify", "set_theme", "set_search", "new_chat", "rollback_diffs")},
                          {"set_read_aloud": ["on"], "set_notify": ["on"], "set_theme": ["theme"], "set_search": ["provider"], "new_chat": ["title", "folder"],
-                          "rollback_diffs": ["turn_id"]})
+                          "rollback_diffs": ["turn_id", "only_deleted"]})
         self.assertLessEqual({"set_read_aloud", "set_notify", "set_theme"}, switchboard.FRONTEND_PATHS)
         self.assertLessEqual({"set_read_aloud", "set_notify", "set_theme"}, set(REQUEST_PATHS))
         self.assertEqual({w: text.fixed_phrase(w) for w in ("关掉朗读", "好，把朗读打开", "开个新对话", "把文件改回去")},
                          {"关掉朗读": "read_aloud_off", "好，把朗读打开": "read_aloud_on", "开个新对话": "new_chat", "把文件改回去": "rollback_files"})
         for w in ("放回原处", "好，放回原处吧", "把文件放回去", "帮我把文件都放回原处", "文件放回原处。", "把文件名改回去", "撤销整理文件"):
             self.assertEqual(text.fixed_phrase(w), "put_back_files", w)
+        for w in ("把删掉的文件拿回来", "好，把刚才删的文件拿回来吧", "恢复删除的文件", "撤销删除文件。", "帮我把删掉的文件都拿回来"):
+            self.assertEqual(text.fixed_phrase(w), "bring_back_files", w)
+        for w in ("把删掉的那一段拿回来", "把删掉的拿回来", "删掉的文件在哪", "把文件删掉"):  # that may be about something else
+            self.assertNotEqual(text.fixed_phrase(w), "bring_back_files", w)
         for w in ("改回文件", "把文件改回来吧", "撤销文件改动"):
             self.assertEqual(text.fixed_phrase(w), "rollback_files", w)
         self.assertEqual({w: text.fixed_phrase(w) for w in ("关掉通知", "别弹通知了", "好，打开通知")},

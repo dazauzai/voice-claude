@@ -14,7 +14,8 @@ from pathlib import Path
 from . import overlay as overlaymod, text as textmod
 from .ui_theme import JOB_WORDS, ask_title, heard_suffix, is_ascii, key_name, parse_job_note, truncate_to_width, wrap_mode
 from .ui_widgets import AnsweredCard, DockedCard, style_button
-from .voice_asks import A_LIST, Ask, Given
+from .risk import LISTS
+from .voice_asks import Ask, Given
 
 log = logging.getLogger("voiceclaude.app")  # the window's logger: tests watch voiceclaude.app's log
 
@@ -449,7 +450,7 @@ class TranscriptMixin:
         self.ui_q.put(("call", lambda: self._recent_add("", f"（{'申请' if a.kind == 'approve' else '问你'}）{a.question}")))
 
     def _ask_heard(self, a: Ask, text: str) -> None:
-        said = f"听到「{text}」— {'就这么做' if a.action == 'plan' else '可以'}，还是改哪里？" if a.action in ("plan", A_LIST) else f"没听清「{text}」— 可以，还是不行？"
+        said = f"听到「{text}」— {'就这么做' if a.action == 'plan' else '可以'}，还是改哪里？" if a.action in ("plan", *LISTS) else f"没听清「{text}」— 可以，还是不行？"
         self.ui_q.put(("call", lambda: self._card_says(a, said)))
 
     def _ask_over(self, a: Ask, given: Given | None) -> None:
@@ -487,7 +488,11 @@ class TranscriptMixin:
         return f"你说：{word}" + heard_suffix(given.said, word), severity
 
     def _card_buttons(self, a: Ask) -> list[tuple]:
+        came = time.monotonic()
+
         def give(yes: bool, **how):
+            if yes and time.monotonic() - came < self.TOO_SOON:
+                return
             with self.lock:
                 if a.id in self.asks:
                     self._focus_back()  # the click moved the focus here; typing must go back into the window you heard

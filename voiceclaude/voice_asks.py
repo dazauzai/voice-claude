@@ -27,10 +27,10 @@ import numpy as np
 
 from . import audio, text as textmod
 from .app_quit import APPROVING, BUSY, IDLE, LISTENING, RECORDING
+from .risk import LISTS
 
 log = logging.getLogger("voiceclaude.app")  # the window's logger
 ORDINALS = "一二三四五六七八九十"
-A_LIST = "move_files"  # the action of a question about a list of files that are to be moved or renamed: what you say of it is to be changed in it
 
 
 @dataclass(eq=False)
@@ -54,12 +54,13 @@ class Ask:
     front: bool = True  # its conversation was the one in front, when last looked at
     listening: bool = False  # it is being read out, or your answer is listened for
     until: float = 0.0  # time.monotonic() when that ends
+    since: float = 0.0  # time.monotonic() when it got the voice
     unclear: int = 0  # answers in a row that were neither yes nor no
 
     @property
     def in_words(self) -> bool:
         """Your own words are an answer to it, and not only yes and no."""
-        return self.kind != "approve" or self.action == A_LIST
+        return self.kind != "approve" or self.action in LISTS
 
     @classmethod
     def of(cls, d: dict) -> Ask:
@@ -90,6 +91,7 @@ class Given(NamedTuple):
 
 class AsksMixin:
     ASK_SECONDS = 60  # a question is listened to for this long after it was read out, and after each unclear answer
+    TOO_SOON = 0.6  # seconds: a click on 可以 that comes so soon after the question was meant for what was there before, as the second of two
     SENTENCE_SECONDS = 30  # what has gone on for longer is no sentence of yours but the room: it holds no question up
 
     def _init_asks(self) -> None:
@@ -180,6 +182,7 @@ class AsksMixin:
         """Lock held: this question is the one your keys and your voice answer from now on."""
         if a is not self.approval:
             self._hush()
+            a.since = time.monotonic()
         self.approval, self.state = a, APPROVING
         self._held_up, self._listen_when_quiet, self.cut = 0.0, False, False
         self.player.duck(False)
@@ -282,6 +285,8 @@ class AsksMixin:
         a = self.approval
         if a is None or yes and a.kind != "approve" and a.action != "plan":
             return False
+        if yes and via == "button" and time.monotonic() - a.since < self.TOO_SOON:
+            return True
         if a.action == "plan" and yes:  # …这样做吗？ is a question the yes key answers
             if via == "button" or a.listening and a.begun:
                 self._answer_in_words(a, "就这么做", via)
@@ -325,13 +330,15 @@ class AsksMixin:
             self._say(out)
 
     def _take_answer(self, a: Ask, text: str, early: bool = False):
-        """Lock held. Returns a message to send, when it was no answer but one. early (_too_early): then it can only be a no (别删！),
-        and the question is read out once more."""
+        """Lock held. Returns a message to send, when it was no answer but one. early (_too_early): then it can only be a no (别删！, and
+        of a list 合同留着: it is on the screen already), and the question is read out once more."""
+        words = self._to_the_question(a, text)
+        no = (textmod.list_answer(words, deletes=a.action == "delete_files") if a.action in LISTS else textmod.yes_or_no(words)) is False
         if self._for_reminder(text):
             return self._route(text)
-        if early and a.kind == "approve" and not a.listening and textmod.typed_answer(text) is None:
+        if early and a.kind == "approve" and not a.listening and textmod.typed_answer(words) is None:
             return self._route(text)
-        if early and (a.kind != "approve" or not a.listening or textmod.yes_or_no(text) is not False):
+        if early and (a.kind != "approve" or not a.listening or not no):
             self._ask_heard(a, text)
             if a.begun:
                 a.begun = False
@@ -344,8 +351,8 @@ class AsksMixin:
         if textmod.fixed_phrase(text) == "progress":  # 做完了没: a question, and no 没
             return self._route(text)
         # long after the question, only a plain yes or no is one: the rest is a message, for the turn's end (连续对话)
-        yes = textmod.list_answer(text, late=not a.listening) if a.action == A_LIST else textmod.typed_answer(text) if not a.listening else \
-            True if textmod.always(text) else False if textmod.plan_words(text) == "first" else textmod.yes_or_no(text)
+        yes = textmod.list_answer(words, not a.listening, a.action == "delete_files") if a.action in LISTS else textmod.typed_answer(words) if not a.listening else \
+            True if textmod.always(text) else False if textmod.plan_words(text) == "first" else textmod.yes_or_no(words)
         if yes == "wait":  # it takes a minute to read
             self._ask_heard(a, text)
             return None
@@ -357,13 +364,18 @@ class AsksMixin:
         self._ask_heard(a, text)
         a.unclear += 1
         if a.unclear < 2:
-            self._read_out(a, "可以，还是改哪里？" if a.action == A_LIST else "可以，还是不行？")
+            self._read_out(a, "可以，还是改哪里？" if a.action in LISTS else "可以，还是不行？")
             self._listen_to_answer(a, time.monotonic())
         else:
             self._stop_listening(a)
             self.speaker.say("没听清，先放着。", how=self._heard(a))
             self._tick_asks()
         return None
+
+    @staticmethod
+    def _to_the_question(a: Ask, text: str) -> str:
+        """放回去吧 is a yes to 要把 a.txt 放回原处吗？"""
+        return textmod.goes_back(text) if a.kind == "approve" and re.search("(?:放回原处|改回去|恢复原样)吗", a.question) else text
 
     def _answer_in_words(self, a: Ask, text: str, via: str) -> None:
         """Lock held: an option, by its number or its name, or an answer of your own."""
@@ -379,8 +391,9 @@ class AsksMixin:
         if a.kind != "approve":
             self._answer_in_words(a, text, "typed")
             return True
-        yes = textmod.list_answer(text) if a.action == A_LIST else textmod.typed_answer(text)
-        if a.action == A_LIST and yes in ("wait", None):
+        words = self._to_the_question(a, text)
+        yes = textmod.list_answer(words, deletes=a.action == "delete_files") if a.action in LISTS else textmod.typed_answer(words)
+        if a.action in LISTS and yes in ("wait", None):
             self._ask_heard(a, text)
             return True
         if yes is None:

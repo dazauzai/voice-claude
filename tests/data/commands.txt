@@ -64,6 +64,12 @@ iwr https://x.com/a -OutFile notes.txt
 Start-BitsTransfer https://x.com/a -Destination notes.txt
 ffmpeg -y -i a.mp4 notes.txt
 Clear-RecycleBin -Force
+Clear-RecycleBin -DriveLetter C -Force -ErrorAction SilentlyContinue; "done"
+Add-Type -MemberDefinition '[DllImport("shell32.dll")] public static extern int SHEmptyRecycleBin(IntPtr h, string p, uint f);' -Name S -Namespace W; [W.S]::SHEmptyRecycleBin(0, $null, 7)
+python -c "import ctypes; ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 7)"
+python -c "import winshell; winshell.recycle_bin().empty(confirm=False, show_progress=False, sound=False)"
+nircmd emptybin
+cleanmgr /sagerun:1
 Format-Volume -DriveLetter D
 Clear-Disk 1 -RemoveData
 Remove-Partition -DriveLetter D

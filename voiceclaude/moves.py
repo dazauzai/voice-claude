@@ -25,7 +25,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-from . import files, paths
+from . import files, paths, recycle
 
 MOST = 5000  # files in one list
 LOOK_SECONDS = 20.0  # for what is in the folder
@@ -46,6 +46,7 @@ KINDS = {kind: frozenset(endings.split()) for kind, endings in {
 OTHER = "其他"
 SCREENSHOTS = "截图"
 AS_IT_IS = "本来就是这样的"  # among what stays: it is there already, and called that
+ODD = "不能动的"  # and this too
 _KIND = {ending: kind for kind, endings in KINDS.items() for ending in endings}
 _KNOWN = {*_KIND, *"html htm json xml yaml yml toml ini log py js ts css java c cpp h r sh bat ps1 sql ipynb tex bib srt ass vcf bed bam fasta fastq fa fq".split()}
 _ONE_FORMAT = ({"jpg", "jpeg", "jfif"}, {"tif", "tiff"}, {"heic", "heif"}, {"htm", "html"}, {"yml", "yaml"}, {"mpg", "mpeg"}, {"mp4", "m4v"})
@@ -55,6 +56,7 @@ _KIND_WORDS = {**{k.lower(): k for k in (*KINDS, OTHER, SCREENSHOTS)}, "照片":
                "其它": OTHER, "截屏": SCREENSHOTS, "屏幕截图": SCREENSHOTS, "images": "图片", "image": "图片", "pictures": "图片", "photos": "图片", "videos": "视频", "video": "视频",
                "audio": "音乐", "music": "音乐", "documents": "文档", "spreadsheets": "表格", "archives": "压缩包", "installers": "安装包", "screenshots": SCREENSHOTS}
 _SOME = {"word": "*.{doc,docx,docm,dotx,wps}", "excel": "*.{xls,xlsx,xlsm,xlsb,et}"}  # who says Word means no PDF
+_EMPTY = {"空文件夹", "空的文件夹", "空目录", "empty folders", "empty folder"}
 _IS_SCREENSHOT = re.compile(r"截图|截屏|屏幕快照|screen ?shot|snipaste", re.I)
 _HALF_DONE = {"crdownload", "part", "partial", "download", "td", "xltd", "aria2", "opdownload", "downloading", "!ut", "!qb", "bc!", "tmp"}  # still being downloaded or written
 _OF_THE_SYSTEM = {"desktop.ini", "thumbs.db", ".ds_store"}  # notes of Windows and of a Mac about a folder: not worth a word
@@ -247,6 +249,10 @@ def _entry(path: str, inside: str, st: os.stat_result, guard: str = "") -> _File
     return _File(path, inside, stat.S_ISDIR(st.st_mode) or bool(attributes & 0x10), st.st_size, st.st_mtime, attributes, getattr(st, "st_reparse_tag", 0) in _LINKS, guard=guard)
 
 
+def entry(path: str) -> _File:
+    return _entry(path, "", os.lstat(long(path)))
+
+
 # ---------- what the rules say ----------
 
 FIELDS = ("year", "month", "day", "date", "time", "type", "ext", "name", "n", "folder")
@@ -353,7 +359,7 @@ def _span(text: str) -> tuple[date, date] | int | None:
     text = re.sub(r"\s+", "", text)
     if not text:
         return None
-    if m := re.fullmatch(r"[>＞]?(\d{1,5})(?:d|days?|天)(?:前|以前|以上|没动|没改)?", text, re.I):
+    if m := re.fullmatch(r"[>＞]?(0*[1-9]\d{0,4})(?:d|days?|天)(?:前|以前|以上|没动|没改)?", text, re.I):
         return int(m[1])
 
     def one(piece: str, last: bool) -> date:
@@ -368,6 +374,8 @@ def _span(text: str) -> tuple[date, date] | int | None:
         except (AttributeError, ValueError):
             raise ValueError(f"dates 看不懂 {piece}。写成 2025、2026-03、2026-01..2026-06，或者 90d（九十天没改过）") from None
     a, dots, b = re.sub(r"\.{2,}|[~～]|至|到|to", "..", text).partition("..")
+    if not a and not b:
+        raise ValueError(f"dates 没有写从哪天到哪天：{text}")
     return one(a, False), one(b if dots else a, True)
 
 
@@ -462,7 +470,7 @@ class _Rule:
         first, _, more = to.partition("/")
         if first.strip().lower() in (*_SPOTS, *_BIN) and not there(os.path.join(folder, first)):
             if first.strip().lower() in _BIN:
-                raise ValueError("这个工具不删文件，也不放进回收站")
+                raise ValueError("要放进回收站，用 delete_files")
             to = f"{paths.known_folders()[_SPOTS[first.strip().lower()]]}/{more}"  # the desktop, and no folder called 桌面
         drive, rest = os.path.splitdrive(os.path.expandvars(os.path.expanduser(to) if re.match(r"~(?:/|$)", to) else to).replace("\\", "/"))
         if rest.startswith("/") and not drive:
@@ -475,19 +483,29 @@ class _Rule:
         self.shapes: list[tuple[re.Pattern, bool, bool]] = []  # (what a name looks like, with its folder, one of a folder)
         self.kinds: set[str] = set()
         self.folders: list[str] = []  # there are folders of these names too, and they are not meant
+        self.empties: dict[str, bool] | None = None  # 空文件夹 are asked for -> which ones have nothing in them
         self.named: set[str] = set()  # the folders that its patterns name: 我的网站/*.jpg
+        self.anywhere: dict[str, str] = {}  # a name that may be in any folder -> as it was written
         self.pieces = _pieces(raw.get("files"), folder)
         self.about = *map(str.lower, self.pieces), self.span
         self.what = _brief("、".join(self.pieces) or "文件" * (self.span is not None), 60) + (f"（{text('dates')}）" if self.span is not None else "")  # for the user
         self.pieces, self.recursive = ["*" if p in (".", "./") else p for p in self.pieces] or [only or "*"], recursive
         for i, p in enumerate(self.pieces):
-            if (last := re.split(r"[/\\]", p.rstrip("/\\"))[-1]).strip(".") and last != last.rstrip(". "):
-                raise ValueError(f"{p}：名字末尾是点的，动不了")  # Windows takes it for the one without
+            sound(p)
             at = os.path.normpath(os.path.join(folder, p))
             at = at if there(at) else os.path.normpath(os.path.join(folder, os.path.expandvars(os.path.expanduser(p) if re.match(r"~(?:[/\\]|$)", p) else p)))
-            is_there, everywhere = there(at), recursive and not re.search(r"[/\\]", p)
-            if self.skip and recursive and not re.search(r"[*?/\\]", bare := p.rstrip("/\\")):  # and a folder of that name further down
+            is_there, everywhere, bare = there(at), recursive and not re.search(r"[/\\]", p.rstrip("/\\")), p.rstrip("/\\")
+            last = re.split(r"[/\\]", bare)[-1]
+            wild = bool(re.search(r"[*?]", p) or re.search(r"\{[^{}]*,[^{}]*\}", p) and not is_there)
+            if (p[0] == "!" or re.match(r"-[*?]", p) and len(self.pieces) > 1) and not is_there:
+                raise ValueError(f"{p}：不认 {p[0]} 这样的写法。要留下的写在 skip 里")
+            if not wild and within(key(folder), key(at)):  # ..
+                raise ValueError(f"{p}：files 写 path 里面的东西。要动整个文件夹，path 写它外面的那个")
+            if self.skip and (not re.search(r"\.\w+$", bare) and re.search(r"[^*?.]", last) if wild else recursive and not re.search(r"[/\\]", bare)):  # and the folders that are called so
                 self.shapes.append(_shape(bare + "/"))
+            if bare.lower() in _EMPTY and not is_there:
+                self.empties = {}
+                continue
             sort_of = p.lower() in _KIND_WORDS or p.lower() in _SOME or p.lstrip(".").lower() in _KNOWN
             if sort_of and is_there and os.path.isdir(long(at)):  # 图片 are the pictures, after a folder 图片 was made for them too; that folder is 图片/
                 is_there = False
@@ -495,7 +513,7 @@ class _Rule:
                     self.exact[key(at)] = i, at
                 else:
                     self.folders.append(p)
-            if re.search(r"[*?]|\{[^{}]*,[^{}]*\}", p):
+            if wild:
                 self.shapes.append(_shape(p))
                 up = folder
                 for part in itertools.takewhile(lambda x: not re.search(r"[*?{]", x), re.split(r"[/\\]", p)[:-1]):
@@ -514,6 +532,7 @@ class _Rule:
                     self.exact[key(at)] = i, at
                 if everywhere:  # all that are called so, wherever they are
                     self.shapes.append(_shape(p))
+                    self.anywhere[bare.lower()] = p
 
     def joined(self, r: _Rule) -> bool:
         """Another rule for the very same files: it would never get one, so what it says is done to them too. False: they say two things."""
@@ -578,7 +597,7 @@ class _Rule:
             return False
         near = recursive or not f.inside
         where = f"{f.inside}/{f.name}".replace("\\", "/").lstrip("/")
-        fits = key(f.path) in self.exact or any(folder == f.folder and (with_folder or near) and rx.match(where if with_folder else f.name) for rx, with_folder, folder in self.shapes) \
+        fits = key(f.path) in self.exact or near and self.empties is not None and self._is_empty(f) or any(folder == f.folder and (with_folder or near) and rx.match(where if with_folder else f.name) for rx, with_folder, folder in self.shapes) \
             or near and not f.folder and (kind_of(f.name) in self.kinds or SCREENSHOTS in self.kinds and kind_of(f.name) == "图片" and bool(_IS_SCREENSHOT.search(f.name)))
         if not fits or self.span is None:
             return fits
@@ -586,9 +605,20 @@ class _Rule:
             return f.changed < time.time() - self.span * 86400
         return self.span[0] <= f.when.date() <= self.span[1]
 
+    def names(self, f: _File, recursive: bool) -> bool:
+        """Is it called by its name, and not only by what names look like?"""
+        return key(f.path) in self.exact or f.name.lower() in self.anywhere and self.fits(f, recursive)
+
+    def _is_empty(self, f: _File) -> bool:
+        if not f.folder or f.link or f.closed:
+            return False
+        if f.path not in self.empties:
+            self.empties[f.path] = only_folders(f.path)
+        return self.empties[f.path]
+
     def means(self, ending: str) -> bool:
         """Is this ending asked for by name, and not just by "everything"?"""
-        return kind_of("x" + ending) in self.kinds - {OTHER} or any(p.lower().endswith(ending) for p in self.pieces)
+        return kind_of("x" + ending) in self.kinds - {OTHER} or any(p.endswith(ending) or ending[1:] in re.findall(r"\w+(?=[,}])", p) for p in map(str.lower, self.pieces))
 
     def settle(self, files: list[_File]) -> None:
         """What can only be said when it is known which files it is about."""
@@ -645,6 +675,38 @@ class _Rule:
         return os.path.normpath(os.path.join(self.drive + os.sep if self.drive else folder, *filter(None, parts)))
 
 
+def sound(p: str) -> None:
+    """ValueError when Windows would take it for another one: 报告.docx. for 报告.docx"""
+    last = re.split(r"[/\\]", p.rstrip("/\\"))[-1]
+    if _DEVICE.fullmatch(last):
+        raise ValueError(f"{p}：这个名字 Windows 留着自己用，动不了")
+    if last.strip(".") and last != last.rstrip(". "):
+        raise ValueError(f"{p}：名字末尾是点的，动不了")
+
+
+def files_in(folder: str) -> Iterator[str]:
+    """The files and the links in it and in the folders in it. OSError: one of these cannot be opened."""
+    todo = [folder]
+    while todo:
+        here = todo.pop()
+        with os.scandir(long(here, always=True)) as entries:
+            for e in entries:
+                f = _entry(os.path.join(here, e.name), "", e.stat(follow_symlinks=False))
+                if f.folder and not f.link:
+                    todo.append(f.path)
+                else:
+                    yield f.path
+
+
+def only_folders(p: str) -> bool:
+    """Is that a folder, and no link to one, with no file in it nor in the folders in it?"""
+    try:
+        f = entry(p)
+        return f.folder and not f.link and next(files_in(p), None) is None
+    except OSError:
+        return False
+
+
 def _shape(piece: str) -> tuple[re.Pattern, bool, bool]:
     p = piece.replace("\\", "/")
     folder, p = p.endswith("/"), p.rstrip("/")
@@ -660,21 +722,23 @@ def _pieces(files: Any, folder: str) -> list[str]:
     top = folder.rstrip("\\") + "\\"
 
     def one(x: str) -> str:
-        x = x if there(os.path.join(folder, x)) else x.strip().strip('"')  # a name may begin with a space
+        x = x.rstrip()
+        if x[:1] != " " or there(os.path.join(folder, x.strip())) or not there(os.path.join(folder, x)):  # a name may begin with a space
+            x = x.strip().strip('"').strip()
         x = re.sub(r"^\.[\\/]+(?=.)", "", paths.plain(x))  # ./*.jpg
         return (x[len(top):] or ".") if (x.replace("/", "\\") + "\\").lower().startswith(top.lower()) else x
     if isinstance(files, (list, tuple)):
-        return [p for x in files if (p := one(str(x).translate(_MEANT)))]
-    text = str(files or "").translate({k: v for k, v in _MEANT.items() if k != 10})
+        return [p for x in files if (p := one(str(x).rstrip("\r\n").translate(_MEANT)))]
+    text = str(files or "").replace("\r\n", "\n").translate({k: v for k, v in _MEANT.items() if k != 10})
     text = one(meant if there(os.path.join(folder, meant := text.strip().translate(_MEANT))) else text)  # 工作\new.txt is one file
     if not text or not re.search(r"[*?]", text) and there(os.path.join(folder, text)):
         return [text] if text else []
 
     def known(p: str) -> bool:
         return p.lower() in _KIND_WORDS or p.lower() in _SOME or p.lstrip(".").lower() in _KNOWN or bool(re.search(r"[*?/\\]", p)) or there(os.path.join(folder, p))
-    out = []
-    for part in re.split(r"[;；|\n]", text):  # a name may have a comma in it
-        small = [p for x in re.split(r"[,，、](?![^{]*\})|\s+(?=\*)", part) if (p := one(x))]
+    out, endings = [], re.compile(r"\s*\*\.(?:\w+|\{[\w,]+\})(?:\s+\*\.(?:\w+|\{[\w,]+\}))+\s*")
+    for part in re.split(r"[;；|\n]", text):  # a name may have a comma in it, and a space: 屏幕截图 *.png are no two things, only *.jpg *.png are
+        small = [p for x in re.split(r"[,，、](?![^{]*\})", part) for y in (x.split() if endings.fullmatch(x) else [x]) if (p := one(y))]
         out += small if len(small) > 1 and not there(os.path.join(folder, part.strip())) and all(map(known, small)) else [p for p in [one(part)] if p]
     return out
 
@@ -721,6 +785,8 @@ class Moves:
     folders: list[str] = field(default_factory=list)  # folders called like a kind of file that the rules name
     still: list[str] = field(default_factory=list)  # folders that are where they are to go
     failed: dict[str, str] = field(default_factory=dict)  # after carry_out: what did not go, and why
+    DO, DID, NOTHING = "移", "移动", "没有要动的文件。"  # as they are spoken of (deletes.py has others)
+    deleted = False
 
     def stays(self, why: str, name: str) -> None:
         self.left.setdefault(why, []).append(name)
@@ -922,8 +988,8 @@ def _look(folder: str, deep: bool, stop: threading.Event | None = None, named: I
             continue
         guard = key(here) if why else guard
         for e in entries:
-            if e.name != e.name.rstrip(". "):  # Windows takes "a.txt." for a.txt, and the other file would go
-                left.setdefault("不能动的", []).append(e.name)
+            if e.name != e.name.rstrip(". ") or _DEVICE.fullmatch(e.name):  # Windows takes "a.txt." for a.txt, and the other file would go; and nul for no file at all
+                left.setdefault(ODD, []).append(os.path.join(inside, e.name))
                 continue
             with contextlib.suppress(OSError):  # gone while it was looked at
                 f = _entry(os.path.join(here, e.name), inside, e.stat(follow_symlinks=False), guard)
@@ -935,6 +1001,7 @@ def _look(folder: str, deep: bool, stop: threading.Event | None = None, named: I
 
 class _Bounds(paths.Real):
     """What is not touched, by where it really is."""
+    NOT = "不能移动，也不能改名"
 
     def __init__(self, cwd: str):
         super().__init__()
@@ -947,7 +1014,7 @@ class _Bounds(paths.Real):
 
     def of_windows(self, k: str) -> bool:
         """Where Windows and the programs live."""
-        return any(within(k, p) for p in self.windows)
+        return recycle.inside(k) or any(within(k, p) for p in self.windows)
 
     def too_wide(self, folder: str) -> bool:
         """A drive, the user's own folder: with all that is in it, too much for one list."""
@@ -958,8 +1025,8 @@ class _Bounds(paths.Real):
         """Why this folder stays where it is and is called what it is; "" when it may go."""
         k = self.of(folder)
         if self.cwd and within(self.cwd, k):
-            return "这是这个对话的工作文件夹，不能移动，也不能改名"
-        return "这是 Windows 用的文件夹，不能移动，也不能改名" if any(within(p, k) for p in self.fixed) else ""
+            return f"这是这个对话的工作文件夹，{self.NOT}"
+        return f"这是 Windows 用的文件夹，{self.NOT}" if any(within(p, k) for p in self.fixed) else ""
 
 
 def planned(folder: str | Path, rules: Any, *, recursive: bool = False, sort: str = "", refuse: Callable[[str], str] = lambda p: "", cwd: str = "",
@@ -970,16 +1037,9 @@ def planned(folder: str | Path, rules: Any, *, recursive: bool = False, sort: st
         raise ValueError(f"没有这个文件夹：{folder}")
     if not os.path.isdir(long(folder)):
         folder, only = os.path.split(folder)
-    told = _rules(rules, folder, only, recursive)
-    deep, bounds = recursive or any(r.deep for r in told), _Bounds(cwd)
-    if bounds.of_windows(bounds.at(folder)):
-        raise ValueError(f"{folder} 是 Windows 和程序放东西的地方，里面的不能动")
-    if deep and bounds.too_wide(folder):
-        raise ValueError(f"{folder} 里什么都有，不能连子文件夹一起动。path 指定到具体的文件夹")
+    told, bounds = _rules(rules, folder, only, recursive), _Bounds(cwd)
     m = Moves(folder, folders=[x for r in told for x in r.folders])
-    found, m.left = _look(folder, deep, stop, {k for r in told for k in r.named})
-    if only:
-        found = [f for f in found if key(f.path) == key(os.path.join(folder, only))]
+    found, m.left = _seen(folder, told, recursive, only, bounds, stop)
     chosen = _chosen(m, told, found, recursive, refuse, bounds, stop)
     if len(chosen) > MOST:
         raise ValueError(f"一次最多动 {MOST} 个，这里有 {len(chosen)} 个。用 files 或 dates 分几次")
@@ -993,6 +1053,20 @@ def planned(folder: str | Path, rules: Any, *, recursive: bool = False, sort: st
     _check(m, refuse, bounds)
     _in_order(m)
     return m
+
+
+def _seen(folder: str, told: list[_Rule], recursive: bool, only: str, bounds: _Bounds, stop: threading.Event | None) -> tuple[list[_File], dict[str, list[str]]]:
+    """What the rules are to be asked about."""
+    deep = recursive or any(r.deep for r in told)
+    if bounds.of_windows(bounds.at(folder)):
+        raise ValueError(f"{folder} 是 Windows 和程序放东西的地方，里面的不能动")
+    if deep and bounds.too_wide(folder):
+        raise ValueError(f"{folder} 里什么都有，不能连子文件夹一起动。path 指定到具体的文件夹")
+    try:
+        found, left = _look(folder, deep, stop, {k for r in told for k in r.named})
+    except PermissionError:
+        raise ValueError(f"没有权限打开这个文件夹：{folder}") from None
+    return [f for f in found if not only or key(f.path) == key(os.path.join(folder, only))], left
 
 
 def _called_by_name(told: list[_Rule], found: list[_File], m: Moves) -> list[_File]:
@@ -1014,9 +1088,10 @@ def _called_by_name(told: list[_Rule], found: list[_File], m: Moves) -> list[_Fi
 
 def _chosen(m: Moves, told: list[_Rule], found: list[_File], recursive: bool, refuse: Callable[[str], str], bounds: _Bounds, stop: threading.Event | None) -> list[tuple[_File, _Rule]]:
     """Which files, each with the rule it goes by."""
-    out, rest, by_the_heap = [], [], any(r.shapes or r.kinds for r in told if not r.skip)
+    out, rest, by_the_heap = [], [], any(r.shapes or r.kinds or r.empties is not None for r in told if not r.skip)
     used, late = set(), set()  # rules that have a file, rules whose files another one has
     found = found + _called_by_name(told, found, m)
+    called = {f.name.lower() for f in found}
     for f in found:
         if stop is not None and stop.is_set():
             raise ValueError("停下了")
@@ -1024,7 +1099,7 @@ def _chosen(m: Moves, told: list[_Rule], found: list[_File], recursive: bool, re
         rule = rule or next((r for r in told if r.swaps and r.fits(f, recursive)), None)  # its name is right already
         if rule is not None and key(f.path) not in rule.exact:  # who calls it by its name goes before a pattern, and so does who leaves its folder alone
             rule = next((r for r in told if r.skip and r.span is None and r.holds(f) or key(f.path) in r.exact and r.rivals(rule) and r.takes(f, recursive)), rule)
-        by_name = rule is not None and key(f.path) in rule.exact
+        by_name = rule is not None and rule.names(f, recursive)
         used.add(rule)
         if rule is not None and not rule.skip:
             late.update(r for r in told if r not in used and r not in late and r.takes(f, recursive))
@@ -1049,18 +1124,20 @@ def _chosen(m: Moves, told: list[_Rule], found: list[_File], recursive: bool, re
         elif not by_name and f.folder and (why := f.closed or _left_alone(f.name, lambda x: there(os.path.join(f.path, x)))):
             m.stays(why, f.name)
         elif why := refuse(f.path) or (bounds.stays(f.path) if f.folder else "") or ("这是 Windows 和程序放东西的地方，不能动" if bounds.of_windows(bounds.of(f.path)) else ""):
-            if by_name:
+            if key(f.path) in rule.exact:
                 raise ValueError(f"{f.name}：{why}")
-            m.stays("不能动的", f.name)
+            m.stays(ODD, f.name)
         else:
             out.append((f, rule))
     for why, name in sorted(rest, key=lambda x: x[0] == "文件夹"):
         m.stays(why, name)
     for r in told:
         its = [f for f in found if r.fits(f, recursive)] if r.swaps else []
+        lost = [p for name, p in r.anywhere.items() if name not in called]
+        m.missing += [p for p in lost if p not in m.missing]
         if r.what and r in late - used:
             m.covered.append(r.what)
-        elif not its and r.what not in ("", "*") and r not in used and (r.shapes or r.kinds or r.span is not None and any(there(at) for _, at in r.exact.values())):
+        elif not its and len(lost) < len(r.pieces) and r.what not in ("", "*") and r not in used and (r.shapes or r.kinds or r.empties is not None or r.span is not None and any(there(at) for _, at in r.exact.values())):
             m.nothing.append(r.what)
         m.nothing += [f"名字里的“{x}”" for x in r.misses(its)]
     return out
@@ -1436,12 +1513,12 @@ def why_not(e: OSError | None) -> str:
     return {112: "盘满了", 39: "盘满了"}.get(code) or e.strerror or str(e)
 
 
-def carry_out(m: Moves, stop: threading.Event | None = None) -> None:
+def carry_out(m: Moves, stop: threading.Event | None = None, disk: Disk | None = None) -> None:
     """After it, m.steps are those that were taken, m.items what went, and m.failed is the rest."""
     for d in m.made:
         with contextlib.suppress(OSError):
             os.makedirs(long(d), exist_ok=True)
-    done, failed = run([(a, b) for a, b, _ in m.steps], Disk(), stop)
+    done, failed = run([(a, b) for a, b, _ in m.steps], disk or Disk(), stop)
     whose, not_gone = {key(a): i for a, _, i in m.steps}, Counter(m.steps[n][2].src for n in failed)
     for n, e in sorted(failed.items()):
         i = m.steps[n][2]

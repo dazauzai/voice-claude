@@ -19,10 +19,13 @@ _SAME_TOOL = {"bash": "run_shell", "shell": "run_shell", "powershell": "run_shel
               "read": "read_file", "view": "read_file", "open_file": "read_file", "write": "write_file", "create_file": "write_file",
               "edit": "edit_file", "str_replace": "edit_file", "grep": "search_files", "ls": "list_dir", "list_files": "list_dir",
               **dict.fromkeys(("mv", "move", "rename", "move_file", "rename_file", "rename_files", "organize_files"), "move_files"),
+              **dict.fromkeys(("rm", "del", "rmdir", "delete", "remove", "unlink", "trash", "delete_file", "delete_folder", "delete_directory", "remove_file",
+                               "remove_files", "trash_file", "trash_files", "move_to_trash", "recycle"), "delete_files"),
               "webfetch": "web_fetch", "fetch_url": "web_fetch", "websearch": "web_search", "search_web": "web_search"}
 _SAME_ARGUMENT = {"path": ("file_path", "filename", "file", "filepath", "dir", "directory", "folder", "source"), "content": ("text", "contents", "file_text"),
                   "old_text": ("old_string", "old_str", "old"), "new_text": ("new_string", "new_str", "new"),
                   "command": ("cmd", "script"), "query": ("q", "keyword", "keywords"), "url": ("link", "uri")}
+_TO_DELETE = {"files": ("pattern", "patterns", "glob", "names", "name"), "skip": ("exclude", "excludes", "except", "keep", "ignore"), "dates": ("date",)}
 CUT_SHORT = "写到一半断了：一次写不了这么长，没有执行。分几次做：先把前面一段写进文件，再用 edit_file 一段一段接上。"
 TOLD = "同一步已经做了 {} 次，结果都一样。不要再重复：换一个办法，想不出就停下来，告诉用户卡在哪里。"
 TELL_AT, STOP_AT = 3, 6
@@ -162,8 +165,14 @@ def _as(value: Any, kind: str) -> Any:
 _CONTROL = str.maketrans({"\n": "\\n", "\t": "\\t", "\r": "\\r", "\b": "\\b", "\f": "\\f"})
 
 
-def arguments(raw: str, schema: dict | None) -> tuple[dict | None, str]:
-    """(the arguments, "") or (None, what is wrong with them, for the model)."""
+def not_known(args: Iterable[str], known: Iterable[str]) -> str:
+    """For a tool that would do more than was meant if it went on without this argument."""
+    known = list(known)
+    return next((f"没有 {k} 这一项，没有执行。能写的有 {'、'.join(known)}" for k in args if k not in known), "")
+
+
+def arguments(raw: str, schema: dict | None, strict: bool = False) -> tuple[dict | None, str]:
+    """(the arguments, "") or (None, what is wrong with them, for the model). strict: every one of them has to be known."""
     props, required = (schema or {}).get("properties") or {}, (schema or {}).get("required") or []
     try:
         args = _object(raw)
@@ -186,6 +195,12 @@ def arguments(raw: str, schema: dict | None) -> tuple[dict | None, str]:
     missing = [n for n in required if args.get(n) is None]
     if missing:
         return None, f"少了 {'、'.join(missing)}，没有执行。补上再来一次。"
+    if strict:
+        for name in _TO_DELETE.keys() & props.keys() - args.keys():
+            if len(others := [a for a in _TO_DELETE[name] if a in args]) == 1:
+                args[name] = args.pop(others[0])
+        if wrong := not_known(args, props):
+            return None, wrong
     out = {k: _as(v, str((props.get(k) or {}).get("type") or "")) for k, v in args.items()}
     if isinstance(out.get("path"), str):
         out["path"] = out["path"].translate(_CONTROL)  # "C:\new" written with one backslash

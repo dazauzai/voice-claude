@@ -73,6 +73,7 @@ TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已�
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
 ALLOWED_BEFORE = "用户在这个对话里说过这类都允许：直接执行。"
+STILL_IN_THE_BIN = "删掉的还在回收站里，要拿回来在那里选中，点还原。"  # the turn that knew how they get back is taken back itself
 
 
 class Answer(NamedTuple):
@@ -1536,10 +1537,11 @@ class Switchboard:
                 note = self._came_back(r) + note
             elif not note:
                 note = "文件保持现在的样子。"
-        elif docs["stuck"] or docs["lost"]:
+        elif self._tells_all(docs):
             note += docs["message"]
         if docs["changed"] and not self._tells_all(docs):
             note += f"{self._names(docs['changed'])}之后又被改过，保持现在的样子。"
+        note += STILL_IN_THE_BIN if line.store.in_the_bin(ids) else ""
         # ---- the conversation ----
         try:
             if keep is None:
@@ -1608,10 +1610,11 @@ class Switchboard:
                 note += "" if self._tells_all(dry) else later
             else:
                 note = "文件保持现在的样子。"
-        elif dry["stuck"] or dry["lost"]:
+        elif self._tells_all(dry):
             note = dry["message"]
         elif later or dry["skipped"]:
             note = later + (f"{len(dry['skipped'])} 个文件没有留底，改不回去。" if dry["skipped"] else "")
+        note += STILL_IN_THE_BIN if line.store.in_the_bin(ids) else ""
         try:
             line.session.rewind_to(None, {"turn": first["id"]})
         except Exception as e:
@@ -1631,13 +1634,13 @@ class Switchboard:
 
     def roll_back_files(self, line_id: str, turn_id: str = "", may: Callable[[str, str, dict], tuple[bool, str]] | None = None, what: str = "") -> dict:
         """Put back what one turn did to files. Without an id the latest one not put back yet: that changed files (what: "edits"),
-        that moved them ("moves"). One question first: a line's own wish goes through the permission table (`may`), the user's
-        click or words are only confirmed; not even that when all of it is files going back to where they were, of the turn that
-        was clicked or the last one that did anything to files."""
+        that moved them ("moves"); or of the latest that deleted some, only those ("deleted"). One question first: a line's own wish
+        goes through the permission table (`may`), the user's click or words are only confirmed; not even that when all of it is files
+        going back to where they were, of the turn that was clicked or the last one that did anything to files."""
         line = self.lines.get(line_id)
         if line is None:
             return {"ok": False, "message": "找不到当前线路"}
-        if may is None and line.store.moving:  # it is the wrong thing that is being done: that stops, and then all of it goes back
+        if may is None and line.store.moving and (what != "deleted" or line.store.moving == "deleted"):  # the wrong thing is being done: it stops, and all of it goes back
             line.store.halt.set()
         plan = line.store.rollback_turn(turn_id.strip() or None, dry_run=True, what=what)
         if not plan["ok"]:
@@ -1654,7 +1657,7 @@ class Switchboard:
             ok, why = bool(self.ask_frontend(line_id, "rewind_files", question, detail)), "文件没有动。" if only_moved else "文件没有改。"
         if not ok:
             return {"ok": False, "message": why}
-        res = line.store.rollback_turn(plan["turn_id"], dry_run=False)
+        res = line.store.rollback_turn(plan["turn_id"], dry_run=False, what=what if what == "deleted" else "")
         said = "\n".join(x for x in (res["message"], res["away"]) if x)  # the user hears three names, the model all of them
         if res["ok"]:
             self.emit("rolled_back", {"line": line_id, "turn": res["turn_id"]})
@@ -1695,7 +1698,7 @@ class Switchboard:
     @staticmethod
     def _tells_all(r: dict) -> bool:
         """Is more to be told than which files have their content back? Then its message says all of it."""
-        return bool(r["moved"] or r["stuck"] or r["lost"])
+        return any(r[k] for k in ("moved", "stuck", "lost", "thrown_out", "replaced"))
 
     def _files_question(self, changed: list[str], outside: list[str], deleted: list[str] = (), edited: list[str] = (), moved: str = "") -> str:
         """Short enough for the card: what changes, and what the restore also does that the user may not expect. moved: what
@@ -1711,7 +1714,7 @@ class Switchboard:
         if also:
             return f"要把 {'，'.join([*what, *([self._names(changed) + '改回去'] if changed else [])])}吗？" + "；".join(also) + "。"
         if moved:
-            return f"这几轮移动过 {moved}" + (f"，改过 {self._names(changed)}，要一起恢复原样吗？" if changed else "，要一起放回原处吗？")
+            return f"这几轮动过 {moved}" + (f"，改过 {self._names(changed)}，要一起恢复原样吗？" if changed else "，要一起放回原处吗？")
         return f"这几轮改过 {self._names(changed)}，要一起改回去吗？"
 
     def interrupt(self, line_id: str) -> dict:
@@ -1941,11 +1944,16 @@ class Switchboard:
             return False, f"用户把“{label}”设成了禁止，没有执行。不要再试，口头说一句就好。"
         changes = (facts or {}).get("changes") or []
         kind, where = risk.classify(action, question, detail, facts) if action == "native_write" else (None, "")
-        where = where if kind in (risk.AUTOSTART, risk.AWAY) else ""  # a file goes where that is asked about whatever is set
+        a_list = str((facts or {}).get("kind") or "")
+        a_list = a_list if a_list in risk.LISTS else ""  # the user may say what should be different in it
+        if a_list and (at := self.lines.get(line_id)) and at.words and at.words == self._turn_now(at):  # and may have said so already
+            return False, "用户又说了话，你还没有听到，所以这些文件先没有动。这一轮先到这里，听完再说。"
+        deletes = a_list == "delete_files"  # its question says so
+        where = where if kind in (risk.AUTOSTART, risk.AWAY) or deletes else ""  # a file goes where that is asked about whatever is set
         if policy == "allow" and not where:
             log.info("gate %s/%s: allowed by the permissions table", line_id, action)
             return True, ""
-        if action == "native_write" and self_dev.in_copy([str(c.get("path") or "") for c in changes] + [str(c["to"]) for c in changes if "to" in c]):
+        if action == "native_write" and not deletes and self_dev.in_copy([str(c.get("path") or "") for c in changes] + [str(c["to"]) for c in changes if "to" in c]):
             return True, ""
         if reach:
             question = f"{reach[1]}：{question}"
@@ -1955,18 +1963,17 @@ class Switchboard:
                 log.info("gate %s/%s: transparent mode, passed", line_id, action)
                 return True, TRANSPARENT_PASSED
             log.info("gate %s/%s: transparent mode, still asking (%s)", line_id, action, kind)
-            question = question if question.startswith(why) else f"{why}：{question}"
-        elif where:
+            question = question if question.startswith(why) or deletes else f"{why}：{question}"
+        elif where and not deletes:
             question = f"{where}：{question}"
         line = self.lines.get(line_id)
         may = allowed.offer(action, facts, line.cwd) if line and line.kind != MANAGER and not reach and not where else None
         if may and allowed.covers(line.store.allowed(), action, facts):
             log.info("gate %s/%s: allowed before in this conversation", line_id, action)
             return True, ALLOWED_BEFORE
-        a_list = (facts or {}).get("kind") == "move_files"  # the user may say what should be different in it
-        answer = self.ask_frontend(line_id, "move_files" if a_list else action, question, detail, wait=True, always=may["button"] if may else "")
+        answer = self.ask_frontend(line_id, a_list or action, question, detail, wait=True, always=may["button"] if may else "")
         if not answer:
-            return False, self._refused(answer, a_list)
+            return False, self._refused(answer, detail if a_list else "")
         if action in DESKTOP_ACTIONS and line_id != self.active_id:  # the user has gone to another conversation meanwhile
             return False, "用户同意了，但这条线已经不在前台，不能动桌面；等用户接回来再做。"
         if answer.always and may:
@@ -1975,10 +1982,12 @@ class Switchboard:
         return True, ""
 
     @staticmethod
-    def _refused(answer: "Answer", a_list: bool = False) -> str:
-        """What the model hears after a no, with what the user said to do instead."""
+    def _refused(answer: "Answer", a_list: str = "") -> str:
+        """What the model hears after a no, with what the user said to do instead. a_list: as the user has it on the screen (第三个不要)."""
         if answer.text and a_list:
-            return f"用户还没有同意这张清单，一个文件也没有动。用户说：「{answer.text}」。要改就改好再调一次；是问你的，先回答，再调一次；是不要动了，说一句没有动就好。"
+            rows = a_list.split("\n")
+            return (f"用户还没有同意这张清单，一个文件也没有动。用户说：「{answer.text}」。要改就改好再调一次；是问你的，先回答，再调一次；是不要动了，说一句没有动就好。\n"
+                    "用户看到的清单，按这个顺序：\n" + "\n".join(rows[:80]) + (f"\n…还有 {len(rows) - 80} 行" if len(rows) > 80 else ""))
         if answer.text:
             return f"用户没有同意，没有执行。用户说：「{answer.text}」。照这句话接着做；原来那一步不要再试，除非用户要你做。"
         return "用户没有同意，没有执行。不要再试，也不要换个办法做同一件事，说一句没有做就好。"
@@ -2491,8 +2500,8 @@ class Switchboard:
                                   for d in diffs)
             return {"ok": True, "message": summary, "diffs": diffs}
         if path == "rollback_diffs":
-            return self.roll_back_files(line_id, str(data.get("turn_id") or ""),
-                                        lambda question, detail, facts: self.gate(line_id, "native_write", question, detail, facts))
+            return self.roll_back_files(line_id, str(data.get("turn_id") or ""), what="deleted" if data.get("only_deleted") else "",
+                                        may=lambda question, detail, facts: self.gate(line_id, "native_write", question, detail, facts))
         if path == "self_dev_start":
             return self_dev.start(str(data.get("goal") or "self-update"))
         if path == "self_dev_diff":

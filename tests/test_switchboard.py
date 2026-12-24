@@ -8,6 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests import test_deletes
 from voiceclaude import access, config, jobs, paths, records, self_dev, switchboard
 from voiceclaude.line import WORKING
 from voiceclaude.projects import Project
@@ -573,7 +574,7 @@ class SwitchboardTests(unittest.TestCase):
         t.join(15)
         self.assertTrue(r["ok"], r)
         self.assertEqual((was, there()), ([["c.txt", "图片/a.jpg", "图片/b.jpg"]], ["a.jpg", "b.jpg", "c.txt"]))
-        self.assertEqual(asked[-1]["question"], "这几轮移动过 a.jpg、b.jpg，改过 a.jpg，要一起恢复原样吗？")
+        self.assertEqual(asked[-1]["question"], "这几轮动过 a.jpg、b.jpg，改过 a.jpg，要一起恢复原样吗？")
         self.assertIn("a.jpg、b.jpg 放回了原处。", r["message"])
         # stopped while the question is up: nothing is moved
         self.sb.say(line.id, "再来")
@@ -582,6 +583,36 @@ class SwitchboardTests(unittest.TestCase):
         self.assertFalse(self.sb.control_request(line.id, "move_files", {"path": ".", "rules": rules})["ok"])
         t.join(15)
         self.assertEqual(there(), ["a.jpg", "b.jpg", "c.txt"])
+
+    def test_deleting_files_on_a_claude_line(self):
+        """Our tool server has it for the engines with file tools of their own; a command that deletes would be the end of the file."""
+        place = test_deletes.bin_in(self, Path(self.tmp))
+        self.projects[0].session_id = ""
+        self.sb.switch_to_project("服务器")
+        line = self.sb.active()
+        there = lambda: sorted(str(p.relative_to(line.cwd)).replace("\\", "/") for p in Path(line.cwd).rglob("*") if p.is_file())  # noqa: E731
+        for n in ("a.log", "b.log", "c.txt"):
+            (Path(line.cwd) / n).write_text(n, "utf-8")
+        self.sb.cfg.transparent = True
+        self.sb.say(line.id, "清一下")
+
+        def do(yes, **data):
+            had = len([k for k, _ in self.events if k == "ask"])
+            t = threading.Thread(target=lambda: (self._wait(lambda: len([k for k, _ in self.events if k == "ask"]) > had),
+                                                 self.sb.answer([d for k, d in self.events if k == "ask"][-1]["request"], yes)), daemon=True)
+            t.start()
+            r = self.sb.control_request(line.id, "delete_files", {"path": ".", "skip": "", "dates": "", "recursive": False, "dry_run": False, **data})
+            t.join(15)
+            return r
+        self.assertFalse(do(False, files="*.log")["ok"])
+        self.assertEqual(there(), ["a.log", "b.log", "c.txt"])
+        r = do(True, files=["a.log", "b.log"])  # as a list, which the tool takes too
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((there(), len(list(place.iterdir()))), (["c.txt"], 4))
+        self.assertEqual({(d["action"], d["question"]) for k, d in self.events if k == "ask"}, {("delete_files", "要把「%s」里的 2 个文件放进回收站，可以吗？" % Path(line.cwd).name)})
+        self.assertEqual([(d["action"], d["name"]) for k, d in self.events if k == "diff"], [("move", "删除 2 个文件")])
+        self.assertTrue(self.sb.roll_back_files(line.id, what="deleted")["ok"])
+        self.assertEqual((there(), list(place.iterdir())), (["a.log", "b.log", "c.txt"], []))
 
     def test_claude_codes_own_way_back_beside_moved_files(self):
         """It goes by the path: what a file held before its first change is written where the file was then. By now another one

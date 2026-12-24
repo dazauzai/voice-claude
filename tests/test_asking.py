@@ -3,6 +3,7 @@ cover the rest of the conversation, and a question may have options."""
 from __future__ import annotations
 
 import _winapi
+import itertools
 import os
 import tempfile
 import threading
@@ -11,7 +12,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.test_conversations import Case
-from voiceclaude import allowed, paths, session_store, text
+from voiceclaude import allowed, paths, session_store, switchboard, text
 from voiceclaude.line import DEAD
 from voiceclaude.switchboard import ALLOWED_BEFORE, Answer
 
@@ -251,6 +252,29 @@ class AllowedTests(Case):
         self.gate("native_write", change(self.tmp / "other" / "new.bat", kind="outside"))
         self.assertEqual(questions[5:], [("以后每次开机都会自动运行：可以吗？", ""), ("可以吗？", "「other」里的都允许")])
 
+    def test_deleting_is_asked_about_every_time(self):
+        """Whatever is set, whatever was allowed before, in the copy of voice-claude too; and there is no 「都允许」 for it."""
+        questions = []
+        self.patch(mock.patch.object(self.sb, "ask_frontend", lambda line, action, question, detail="", **k: questions.append((action, question, k["always"])) or self.answer))
+        def goes(*names, folder=self.work):
+            return self.sb.gate(self.a, "native_write", "要把它放进回收站，可以吗？", "清单", {"kind": "delete_files", "folder": str(folder), "changes": [{"path": str(folder / n), "kind": "delete"} for n in names]})
+        self.gate("native_write", change(self.work / "a.md"))
+        self.gate("native_write", {"kind": "move_files", "folder": str(self.work), "changes": [{"path": str(self.work / "a.md"), "to": str(self.work / "b.md"), "kind": "move"}]})
+        self.assertEqual(len(self.sb.lines[self.a].store.allowed()), 2)
+        questions.clear()
+        for policy, transparent, copy in itertools.product(("ask", "allow"), (False, True), (False, True)):
+            self.sb.cfg.permissions["native_write"], self.sb.cfg.transparent = policy, transparent
+            with mock.patch.object(switchboard.self_dev, "in_copy", return_value=copy):
+                for self.answer in (Answer(True, always=True), Answer(False)):
+                    self.assertEqual(goes("a.md", "b/")[0], self.answer.yes, (policy, transparent, copy))
+        self.assertEqual(questions, [("delete_files", "要把它放进回收站，可以吗？", "")] * 16)  # and it says itself what it is
+        self.assertEqual(len(self.sb.lines[self.a].store.allowed()), 2)
+        self.answer = Answer(False, "发票不要删")
+        self.assertIn("一个文件也没有动。用户说：「发票不要删」", goes("a.md")[1])
+        self.sb.cfg.permissions["native_write"] = "deny"
+        self.assertIn("设成了禁止", goes("a.md")[1])
+        self.assertEqual(len(questions), 17)
+
     def test_it_is_kept_with_the_conversation_listed_and_taken_back(self):
         self.gate("native_write", change(self.work / "a.md"))
         self.gate("native_write", change(self.work / "a.md"))
@@ -351,10 +375,10 @@ class WhereTests(unittest.TestCase):
 
 class WordsTests(unittest.TestCase):
     def test_always(self):
-        for t in ("以后都允许", "都允许", "可以，以后都不用问了", "这类都可以", "以后别再问了", "可以，这种的都允许吧"):
+        for t in ("以后都允许", "都允许", "可以，以后都不用问了", "这类都可以", "以后别再问了", "可以，这种的都允许吧", "以后发邮件都允许"):
             self.assertTrue(text.always(t), t)
             self.assertIs(text.typed_answer(t), True, t)
-        for t in ("都可以", "都允许吗？", "不要都允许", "以后再说", "别都允许", "不是都允许", "好的", "都允许的话会怎样"):
+        for t in ("除了发邮件以后都不用问", "除了合同这些都可以", "合同以外的以后都允许", "都可以", "都允许吗？", "不要都允许", "以后再说", "别都允许", "不是都允许", "好的", "都允许的话会怎样"):
             self.assertFalse(text.always(t), t)
 
     def test_a_no_and_what_it_says_besides(self):

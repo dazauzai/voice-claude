@@ -3,6 +3,7 @@ keeps to itself; and the requests, models, rewinds and file changes that belong 
 from __future__ import annotations
 
 import json
+import shutil
 import tempfile
 import threading
 import time
@@ -10,6 +11,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from tests import test_deletes
 from voiceclaude import access, attachments, board, config, documents, jobs, memory, moves, native_api, native_files, paths, plan, projects, prompts, records, self_dev, session_store, \
     shortcuts, switchboard
 from voiceclaude.line import CLOSED, DEAD, IDLE, WORKING
@@ -98,7 +100,7 @@ class Case(unittest.TestCase):
     def of(self, kind):
         return [d for k, d in list(self.events) if k == kind]
 
-    def answered(self, yes=True):
+    def answered(self, yes=True, text=""):
         """Answers every request; the list of what was asked."""
         asked = []
 
@@ -106,7 +108,7 @@ class Case(unittest.TestCase):
             self.events.append((kind, data))
             if kind == "ask":
                 asked.append(data)
-                threading.Thread(target=self.sb.answer, args=(data["request"], yes), daemon=True).start()
+                threading.Thread(target=self.sb.answer, args=(data["request"], yes), kwargs={"text": text} if text else {}, daemon=True).start()
         self.sb.emit = emit
         return asked
 
@@ -948,7 +950,7 @@ class NativeTests(Case):
         self.assertEqual(self.there(), {"去/a.txt": "更新的", "去/b.txt": "b.txt", "d.txt": "c.txt"})
         asked = self.answered(yes=False)
         self.assertEqual(self.sb.rewind(self.line)["message"], "撤回到「再改」之前。文件保持现在的样子。")
-        self.assertEqual(asked[0]["question"], "这几轮移动过 c.txt，改过 a.txt，要一起恢复原样吗？")
+        self.assertEqual(asked[0]["question"], "这几轮动过 c.txt，改过 a.txt，要一起恢复原样吗？")
         self.assertEqual(asked[0]["detail"].splitlines()[-3:], [f"{self.work / '去' / 'a.txt'}（改回原来的内容）", f"放回 {self.work}（1 个）", "  c.txt"])
         asked = self.answered()
         r = self.sb.rewind(self.line, turn=t["id"])
@@ -1012,6 +1014,115 @@ class NativeTests(Case):
         self.assertIn(plan.REFUSED, t["tools"][1]["output"])
         self.assertFalse(self.sb.control_request(self.line, "move_files", {"path": "去", "rules": rules})["ok"])
         self.assertEqual((sorted(self.there()), len(asked)), (["去/a.txt", "启动/b.txt"], 1))
+
+    def test_files_that_were_deleted_come_back(self):
+        """把删掉的文件拿回来: those, and nothing else that the turn did."""
+        self.bin = test_deletes.bin_in(self, self.tmp)
+        asked = self.answered()
+        self.made("a.jpg", "b.tmp", "旧/c.tmp")
+        self.sb.cfg.transparent = True  # and it is asked about all the same
+        t = self.turn("整理", self.call("delete_files", path=".", files="*.tmp", recursive=True), self.call("move_files", path=".", rules=[{"files": "a.jpg;旧/", "to": "归档"}]), "好了。")
+        self.assertEqual([(a["action"], a["question"], a["always"]) for a in asked], [("delete_files", "要把「work」和子文件夹里的 2 个文件放进回收站，可以吗？", "")])
+        self.assertEqual([(d["action"], d["name"]) for d in self.of("diff")], [("move", "删除 2 个文件"), ("move", "移动 1 个文件和 1 个文件夹")])
+        self.assertEqual(self.there(), {"归档/a.jpg": "a.jpg"})
+        self.sb.cfg.transparent = False
+        r = self.sb.roll_back_files(self.line, what="deleted")  # a user's own words: nothing is lost by it, so nobody asks
+        self.assertEqual((r["ok"], r["message"], len(asked)), (True, "b.tmp、c.tmp 放回了原处。", 1))
+        self.assertEqual(self.there(), {"归档/a.jpg": "a.jpg", "归档/旧/c.tmp": "旧/c.tmp", "b.tmp": "b.tmp"})
+        listed = self.sb.control_request(self.line, "session_diffs", {})["message"]
+        self.assertIn("删除 2 个文件（后来放回去了）", listed)
+        self.assertNotIn("移动 1 个文件和 1 个文件夹（后来", listed)
+        kept = self.sb.chat_history(self.line)["turns"][-1]
+        self.assertEqual((bool(kept.get("rolled_back")), [bool(d.get("undone")) for d in kept["diffs"]]), (False, [True, False]))
+        self.assertEqual(self.sb.roll_back_files(self.line, what="deleted")["message"], "已经放回去了。")
+        self.turn("现在呢", "好。")
+        self.assertIn("用户刚才撤掉了你对文件的改动：b.tmp、c.tmp 放回了原处。", self.payloads[-1]["messages"][-1]["content"])
+        # the model can do it too: that is asked about
+        self.turn("再删", self.call("delete_files", path="b.tmp"), "删了。")
+        r = self.sb.control_request(self.line, "rollback_diffs", {"only_deleted": True})
+        self.assertEqual((r["ok"], r["message"], asked[-1]["question"]), (True, "b.tmp 放回了原处。", "要把 b.tmp 放回原处吗？"))
+        self.assertTrue(self.sb.roll_back_files(self.line, t["id"])["ok"])  # the button of the first turn: the rest of it
+        self.assertEqual(self.there(), {"a.jpg": "a.jpg", "b.tmp": "b.tmp", "旧/c.tmp": "旧/c.tmp"})
+        self.assertEqual(list(self.bin.iterdir()), [])
+
+    def test_a_deletion_is_unsaid(self):
+        """The turn that knew how they get back is gone then: 回收站 is where they are."""
+        self.bin = test_deletes.bin_in(self, self.tmp)
+        self.made("a.txt", "b.txt")
+        self.answered()
+        for n in ("a.txt", "b.txt"):
+            self.turn(f"删 {n}", self.call("delete_files", path=n), "删了。")
+        self.answered(yes=False)
+        self.assertEqual(self.sb.rewind(self.line)["message"], "撤回到「删 b.txt」之前。文件保持现在的样子。删掉的还在回收站里，要拿回来在那里选中，点还原。")
+        shutil.rmtree(self.bin)
+        self.assertEqual(self.sb.rewind(self.line)["message"], "撤回到「删 a.txt」之前。a.txt 已经不在回收站里了，拿不回来。")
+
+    def test_what_is_to_be_different_in_the_list(self):
+        """第三个不要删: the model has the list as it was shown, else it takes the third of its own."""
+        test_deletes.bin_in(self, self.tmp)
+        self.made("发票10.pdf", "发票2.pdf", "安装.exe", "b/x.txt")
+        self.answered(yes=False, text="第三个不要删")
+        self.turn("清一下", self.call("delete_files", path=".", files="*;*/"), "哪个？")
+        heard = self.payloads[-1]["messages"][-1]["content"]
+        self.assertIn("用户说：「第三个不要删」", heard)
+        self.assertEqual([x.split("（")[0] for x in heard.split("用户看到的清单，按这个顺序：\n")[1].split("\n")[2:6]], ["  b\\", "  安装.exe", "  发票2.pdf", "  发票10.pdf"])
+        self.made(*(f"{i}.log" for i in range(100)))
+        self.turn("清一下", self.call("delete_files", path=".", files="*.log"), "哪个？")
+        self.assertIn("\n…还有 23 行", self.payloads[-1]["messages"][-1]["content"])  # 100 files, the folder, how many, what stays
+
+    def test_words_that_wait_are_heard_first(self):
+        """合同别删, said while the list was still being made: no card, and nothing goes."""
+        test_deletes.bin_in(self, self.tmp)
+        self.made("a.txt", "合同.pdf")
+        asked = self.answered()
+        for name, args in (("delete_files", {"files": "*"}), ("move_files", {"rules": [{"to": "去"}]})):
+            line = self.sb.lines[self.line]
+            real = line.store.record_moves
+            with mock.patch.object(type(self.sb), "_turn_now", lambda sb, at: "t"), mock.patch.object(line, "words", "t"), mock.patch.object(line.store, "record_moves", real):
+                r = self.sb.gate(self.line, "native_write", "？", "", {"kind": name, "changes": []})
+                self.assertEqual((r[0], "用户又说了话，你还没有听到" in r[1]), (False, True))
+                self.assertTrue(self.sb.gate(self.line, "native_write", "要改 a.txt，可以吗？", "", {"kind": "file_change", "changes": [{"path": str(self.work / "a.txt"), "kind": "update"}]})[0])
+        self.assertEqual((sorted(self.there()), [a["action"] for a in asked]), (["a.txt", "合同.pdf"], ["native_write"] * 2))
+
+    def test_the_deleted_ones_back_while_files_are_moved(self):
+        """That is no word against the moving, which goes on. Against a deletion it is."""
+        test_deletes.bin_in(self, self.tmp)
+        self.made(*(f"{i}.txt" for i in range(6)), "x.tmp")
+        self.answered()
+        self.turn("删", self.call("delete_files", path=".", files="*.tmp"), "删了。")
+        for what, tool, args, want in (("moves", "move_files", {"rules": [{"files": "*.txt", "to": "去"}]}, "x.tmp 放回了原处。"), ("deleted", "delete_files", {"files": "去/*"}, "3 个文件放回了原处。")):
+            store, n, said, real = self.sb.lines[self.line].store, [], [], moves.move
+            user = threading.Thread(target=lambda: said.append(self.sb.roll_back_files(self.line, what="deleted")), daemon=True)
+
+            def move(a, b, s=None):
+                real(a, b, s)
+                n.append(a)
+                if len(n) == 3:
+                    self.assertEqual(store.moving, what)
+                    user.start()
+                    self.assertEqual(store.halt.wait(10 if what == "deleted" else 0.5), what == "deleted")
+            with mock.patch.object(moves, "move", move):
+                self.turn("做", self.call(tool, path=".", **args), "好。")
+                user.join(20)
+            self.assertEqual((said[0]["message"], store.moving), (want, ""))
+            self.assertEqual(sorted(self.there()), sorted([*(f"去/{i}.txt" for i in range(6)), "x.tmp"]))
+        self.assertEqual(self.sb.roll_back_files(self.line, self.sb.chat_history(self.line)["turns"][1]["id"], what="deleted")["message"], "这一轮没有删过文件。")
+
+    def test_deleting_when_only_looking_and_when_it_is_taken_back(self):
+        test_deletes.bin_in(self, self.tmp)
+        self.made("a.txt", "b.txt")
+        asked = self.answered()
+        self.sb.set_planning(self.line, True)
+        t = self.turn("清一下", self.call("delete_files", path=".", files="*", dry_run=True), self.call("delete_files", path=".", files="*"), "先看看。")
+        self.assertEqual([x["ok"] for x in t["tools"]], [True, False], t["tools"])
+        self.assertIn(plan.REFUSED, t["tools"][1]["output"])
+        self.assertFalse(self.sb.control_request(self.line, "delete_files", {"path": ".", "files": "*"})["ok"])
+        self.assertEqual((sorted(self.there()), asked), (["a.txt", "b.txt"], []))
+        self.sb.set_planning(self.line, False)
+        self.turn("删吧", self.call("delete_files", path=".", files="*"), "删了。")
+        self.assertEqual(self.there(), {})
+        r = self.sb.rewind(self.line)
+        self.assertEqual((asked[-1]["question"], self.there()), ("这几轮动过 a.txt、b.txt，要一起放回原处吗？", {"a.txt": "a.txt", "b.txt": "b.txt"}), r)
 
     def test_one_question_before_a_risky_command(self):
         """The program's own; the model asks only where the user has the program let such commands through."""

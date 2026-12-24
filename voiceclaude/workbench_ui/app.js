@@ -240,11 +240,12 @@ async function copyText(text, btn) {
 }
 
 // ---------- what a tool does, in words ----------
+const LISTS = ['move_files', 'delete_files']; // a whole list of files at once: what you say to it may be what is to be changed in it
 const FILE_TOOLS = /^(edit_file|write_file|edit_sheet|write_document|edit_document|edit|write|multiedit|notebookedit|file_change|apply_patch)$/i;
 const TOOLS = [
   [/^(run_shell|bash|powershell|shell|command_execution)$/i, '运行命令', 'run'], [/^(read_file|read|notebookread)$/i, '读文件', 'file'],
   [/^(edit_file|edit_sheet|edit|multiedit|notebookedit|file_change|apply_patch)$/i, '改文件', 'pen'], [/^(write_file|write)$/i, '写文件', 'pen'],
-  [/^move_files$/, '整理文件', 'folder'],
+  [/^move_files$/, '整理文件', 'folder'], [/^delete_files$/, '删除文件', 'trash'],
   [/^(search_files|grep|glob)$/i, '找文件', 'look'], [/^(list_dir|ls)$/i, '看文件夹', 'folder'], [/^(web_search|websearch)$/i, '上网搜索', 'globe'],
   [/^(web_fetch|webfetch)$/i, '读网页', 'globe'], [/^(agent|task)$/i, '派出子任务', 'tool'], [/^(todo_?write|update_plan)$/i, '列步骤', 'list'], [/^skill$/i, '看技能说明', 'file'],
   [/^summarize$/, '整理前文', 'file'],
@@ -258,7 +259,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^save_shortcut$/, '存常用语', 'quick'], [/^shortcuts$/, '看常用语', 'quick'],
   [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'],
   [/^read_document$/, '读文件', 'file'], [/^write_document$/, '写文件', 'pen'], [/^edit_(document|sheet)$/, '改文件', 'pen'], [/^move_files$/, '整理文件', 'folder'],
-  [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
+  [/^delete_files$/, '删除文件', 'trash'], [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
   [/^schedule_/, '定时任务', 'clock'], [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
   [/^usage_/, '看用量', 'tool'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],
   [/^(switch_model|switch_provider)$/, '换模型', 'tool'], [/^(switch_line|switch_to|new_chat|open_chat|new_project|list_projects)$/, '换对话', 'tool'],
@@ -338,7 +339,7 @@ class Step {
   draw() {
     const r = this.rec, w = toolWords(r.name || '');
     this.icon.replaceChildren(svg(w.icon));
-    this.name.textContent = this.moved ? r.what : r.input.dry_run && Array.isArray(r.input.rules) ? '列清单' : r.diff && r.action === 'create' ? '新建文件' : r.diff && r.action === 'delete' ? '删除文件' : w.name;
+    this.name.textContent = this.moved ? r.what : r.input.dry_run ? '列清单' : r.diff && r.action === 'create' ? '新建文件' : r.diff && r.action === 'delete' ? '删除文件' : w.name;
     this.arg.textContent = (w.extra ? w.extra + ' ' : '') + (r.path ? baseName(r.path) : toolArg(r.input)).split('\n')[0].slice(0, 200);
     if (this.todos) { this.name.textContent = r.input.now; this.arg.textContent = ''; }
     this.arg.title = r.path || '';
@@ -351,7 +352,7 @@ class Step {
     s.className = 'step-state' + (r.ok === false && !did && !this.held ? ' bad-word' : !this.over ? ' run' : '');
     const n = r.diff && !this.moved ? r.diff.split('\n').filter((l) => /^[+-](?!\+\+ |-- )/.test(l)) : [];
     const plus = n.filter((l) => l[0] === '+').length;
-    s.textContent = did ? (this.kept && this.undo.hidden ? '去掉了' : '') : r.ok === false ? (this.held ? '没有做' : this.moved ? '有的没动' : '没做成') : this.todos || this.moved ? '' : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : /__(ask_user|present_plan)$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
+    s.textContent = did ? (this.kept && this.undo.hidden ? '去掉了' : '') : this.moved && r.undone ? '放回去了' : r.ok === false ? (this.held ? '没有做' : this.moved ? '有的没动' : '没做成') : this.todos || this.moved ? '' : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : /__(ask_user|present_plan)$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
     if (this.el.classList.contains('open')) this.fill();
   }
   fill() {
@@ -477,10 +478,10 @@ class Turn {
   diff(d) {
     if (d.id && [...this.steps.values()].some((s) => s.rec.diff_id === d.id)) return;
     const moved = d.action === 'move';
-    const same = (s) => { const i = s.rec.input || {}, name = (s.rec.name || '').replace(/^mcp__.+?__/, ''); return !s.rec.diff && (moved ? name === 'move_files' && (s.rec.id === d.call || !s.over)
+    const same = (s) => { const i = s.rec.input || {}, name = (s.rec.name || '').replace(/^mcp__.+?__/, ''); return !s.rec.diff && (moved ? LISTS.includes(name) && (s.rec.id === d.call || !s.over)
       : FILE_TOOLS.test(name) && baseName(i.path || i.file_path || i.notebook_path || '') === baseName(d.path) && s.rec.ok !== false); };
-    const s = [...this.steps.values()].find(same) || this.step({ id: 'd-' + (d.id || this.steps.size), name: moved ? 'move_files' : 'edit_file', ok: true });
-    s.update({ diff: d.diff || '', diff_id: d.id, path: d.path, action: d.action, what: d.name });
+    const s = [...this.steps.values()].find(same) || this.step({ id: 'd-' + (d.id || this.steps.size), name: moved ? LISTS[+!!d.deleted] : 'edit_file', ok: true });
+    s.update({ diff: d.diff || '', diff_id: d.id, path: d.path, action: d.action, what: d.name, undone: !!d.undone });
     this.drawTail();
   }
   /** why: the reason it failed. A vendor's refusal is the answer itself; any other stands in a box. */
@@ -1084,13 +1085,16 @@ function drawVoice() {
 }
 
 // ---------- what waits for your answer ----------
-const ANSWERS = { rewind_files: ['不改', '改回去'], stop_jobs: ['不停', '停掉'], shutdown: ['不关', '关掉'], switch_to: ['不接', '接过去'] };
+const ANSWERS = { rewind_files: ['不改', '改回去'], stop_jobs: ['不停', '停掉'], shutdown: ['不关', '关掉'], switch_to: ['不接', '接过去'], delete_files: ['不删', '删除'] };
 const askCards = new Map(); // a question's id -> its card
+const TOO_SOON = 600; // ms: a click on a yes that comes so soon after the cards have moved was meant for what was there before, as the second of two
+let cardsMoved = 0, cardsShown = '';
 const isHere = (a) => !a.line || a.line === S.active;
 const frontAsk = () => S.asks.find((a) => isHere(a) && a.id === S.voice.hears) || S.asks.find(isHere);
 /** The card of a question: {el, from, hears, heard, bar}. What you write into it stays while others come and go. */
 function askCard(a) {
   const give = (d) => act('answer', { id: a.id, ...d }), detail = (a.detail || '').trim();
+  const yes = (d) => { if (Date.now() - cardsMoved > TOO_SOON) give({ yes: true, ...d }); };
   const field = (words, send) => el('input.field', { placeholder: words, 'aria-label': words, onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) send(); } });
   const btn = (word, onclick, cls = '') => el('button.btn' + cls, { onclick }, word);
   const c = { from: el('button.from', { onclick: () => openChat(a.line) }), hears: el('span.hears', {}, '在听'), heard: el('div.heard', { hidden: true }), bar: el('i.bar') };
@@ -1102,19 +1106,19 @@ function askCard(a) {
     return [first, second];
   };
   if (a.action === 'plan') {
-    kids.push(planBox(detail), ...rows('改一改', '改哪里', true, btn('算了', () => give({ yes: true, text: '算了' })), btn('就这么做', () => give({ yes: true, text: '就这么做' }), '.primary')));
+    kids.push(planBox(detail), ...rows('改一改', '改哪里', true, btn('算了', () => give({ yes: true, text: '算了' })), btn('就这么做', () => yes({ text: '就这么做' }), '.primary')));
   } else if (a.kind === 'approve') {
     const words = a.action === 'rewind_files' && !a.question.includes('改回') ? ['不动', '放回去'] : ANSWERS[a.action] || ['不允许', '允许'];
-    const [other, hint] = a.action === 'move_files' ? ['改一改', '改哪里'] : [!ANSWERS[a.action] && '换个做法', '换成怎么做'];
+    const [other, hint] = LISTS.includes(a.action) ? ['改一改', '改哪里'] : [!ANSWERS[a.action] && '换个做法', '换成怎么做'];
     kids.push(...rows(other, hint, false, btn(words[0], () => give({ yes: false })),
-      a.always && btn(a.always, () => give({ yes: true, always: true })), btn(words[1], () => give({ yes: true }), '.primary')));
+      a.always && btn(a.always, () => yes({ always: true })), btn(words[1], () => yes(), '.primary')));
   } else {
     const picked = new Set(), send = () => give({ yes: true, text: own.value, picked: [...picked] });
     const own = field(a.options.length ? '别的回答' : '回答', send);
     kids.push(...a.options.map((o, i) => {
       const [, name, more] = o.match(/^([^：:]{1,60})[：:]\s*(.+)$/s) || [o, o, ''];
       const b = el('button.option', { onclick: () => {
-        if (!a.many) { give({ yes: true, picked: [i] }); return; }
+        if (!a.many) { yes({ picked: [i] }); return; }
         if (!picked.delete(i)) picked.add(i);
         b.setAttribute('aria-pressed', String(picked.has(i)));
       } }, el('i', {}, String(i + 1)), el('span', {}, el('b', {}, name), more && el('small', {}, more)));
@@ -1131,6 +1135,8 @@ let askTimer = 0;
 function drawAsks() {
   const box2 = $('asks'), typing = box2.contains(document.activeElement) && document.activeElement;
   const list = [...S.asks].sort((a, b) => isHere(b) - isHere(a)); // the ones of the conversation in front first
+  const shown = list.map((a) => a.id).join();
+  if (shown !== cardsShown) { cardsShown = shown; cardsMoved = Date.now(); }
   for (const id of askCards.keys()) if (!list.some((a) => a.id === id)) askCards.delete(id);
   const cards = list.map((a) => {
     if (!askCards.has(a.id)) askCards.set(a.id, askCard(a));
@@ -1148,7 +1154,7 @@ function drawAsks() {
   box2.hidden = !list.length;
   const limited = list.filter((a) => a.seconds > 0), a = frontAsk();
   box2.classList.toggle('limited', limited.length > 0);
-  box.placeholder = !a ? '发消息' : a.action === 'plan' ? '就这么做，还是改哪里？' : a.action === 'move_files' ? '可以，还是改哪里？' : a.kind === 'approve' ? '可以，还是不行？' : '回答';
+  box.placeholder = !a ? '发消息' : a.action === 'plan' ? '就这么做，还是改哪里？' : LISTS.includes(a.action) ? '可以，还是改哪里？' : a.kind === 'approve' ? '可以，还是不行？' : '回答';
   clearInterval(askTimer);
   const tick = () => limited.forEach((x) => { askCards.get(x.id).bar.style.width = Math.max(0, Math.min(100, (x.until - Date.now() / 1000) / x.seconds * 100)) + '%'; });
   tick();
@@ -1440,7 +1446,7 @@ function onEvent(name, d) {
     case 'ask': S.asks = [...S.asks.filter((a) => a.id !== d.id), d]; drawAsks(); break;
     case 'ask_heard': {
       const c = askCards.get(d.id), a = S.asks.find((x) => x.id === d.id);
-      if (c) { c.heard.textContent = `${a && ['plan', 'move_files'].includes(a.action) ? '听到' : '没听清'}「${d.text}」`; c.heard.hidden = false; }
+      if (c) { c.heard.textContent = `${a && ['plan', ...LISTS].includes(a.action) ? '听到' : '没听清'}「${d.text}」`; c.heard.hidden = false; }
       break;
     }
     case 'ask_over': $('saved').textContent = ''; S.asks = S.asks.filter((a) => a.id !== d.id); if (S.answering === d.id) S.answering = ''; drawAsks(); break;

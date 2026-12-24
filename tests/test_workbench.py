@@ -16,6 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from tests import test_deletes
 from tests.test_task_runs import Clock
 from tests.test_voice_asks import Mouth
 from voiceclaude import access, alarm, config, daemon, native_api, notify, paths, session_store, testing, tts, webwindow, workbench, workbench_server
@@ -775,6 +776,35 @@ class RequestTests(Case):
         self.page("send", {"text": "把文件都放回去", "line": self.first})
         self.assertTrue(until(lambda: there() == ["a.jpg", "b.jpg", "c.pdf"]))
         self.assertIsNone(self.card)
+
+    def test_files_that_are_deleted_and_come_back(self):
+        test_deletes.bin_in(self, self.tmp)
+        for n in ("a.tmp", "b.tmp", "c.pdf"):
+            (self.work / n).write_text(n, "utf-8")
+        there = lambda: sorted(str(p.relative_to(self.work)).replace("\\", "/") for p in self.work.rglob("*") if p.is_file())  # noqa: E731
+        m, out = self.say("清一下"), []
+
+        def delete(files):
+            threading.Thread(target=lambda: out.append(self.sb.control_request(self.first, "delete_files", {"path": ".", "files": files})), daemon=True).start()
+            self.assertTrue(until(lambda: self.card or out), "no list came up")
+            return self.card
+        card = delete("*")
+        self.assertEqual((card["action"], card["kind"], card["question"], card["always"]), ("delete_files", "approve", "要把「work」里的 1 个文件放进回收站，可以吗？".replace("1 个文件", "c.pdf "), ""))
+        self.assertIn("不动：没下载完的 2 个（a.tmp、b.tmp）", card["detail"])
+        self.page("send", {"text": "PDF 不要删", "line": self.first, "answering": card["id"]})
+        self.assertTrue(until(lambda: out))
+        self.assertIn("一个文件也没有动。用户说：「PDF 不要删」", out.pop()["message"])
+        card = delete("*.tmp")
+        self.page("send", {"text": "都删了吧", "line": self.first, "answering": card["id"]})
+        self.assertTrue(until(lambda: out))
+        self.assertTrue(out.pop()["ok"])
+        self.assertEqual(there(), ["c.pdf"])
+        m.done()
+        self.voice(busy=False)
+        self.page("send", {"text": "把删掉的文件拿回来", "line": self.first})
+        self.assertTrue(until(lambda: there() == ["a.tmp", "b.tmp", "c.pdf"]))
+        self.assertTrue(until(lambda: any("a.tmp、b.tmp 放回了原处。" in d["text"] for d in self.page.of("note"))), self.page.of("note"))
+        self.assertEqual((self.card, len(m.sent)), (None, 1))
 
     def test_a_notification_while_you_look_at_something_else(self):
         self.say("第一句")

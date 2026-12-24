@@ -23,6 +23,7 @@ from . import paths
 
 DELETE = "delete"
 OVERWRITE = "overwrite"
+LISTS = ("move_files", "delete_files")  # kinds of facts that are a whole list of files: what the user says to it may be what is to be changed in it
 
 DELETE_WORDS_CJK = ("删除", "删掉", "移除", "清空", "废纸篓", "回收站", "卸载", "格式化")
 DELETE_WORDS_EN = re.compile(r"\b(delete|remove|trash|discard|erase|uninstall|format)\b", re.I)
@@ -616,8 +617,9 @@ CODE_DELETES = re.compile(
     r"\b(?:rm|unlink|rmdir)Sync\(|\b(?:fs|fsp|promises)[\"')]*\.(?:rm|unlink|rmdir)\(|"
     r"(?:^|[;&|(\n]\s*|\b(?:npx|bunx|yarn|exec|dlx)\s+(?:-\S+\s+)*)(?:rimraf|del-cli)(?:@\S+)?\s|"
     r"\]::Delete\w*\b|\.Delete\(|\bdelete(?:file|directory|subkey\w*)\(|invokeverb\(\s*[\"']delete|(?<![\w-])-delete(?![\w-])|\brsync\b[^;|&\n]*\s--del|"
-    r"clear-recyclebin|(?<![\w.-])(?:shred|sdelete|cipher)(?![\w.-])|(?<![\w.-])wsl(?:\.exe)?\s[^;|&\n]*--unregister\b|"
+    r"(?<![\w.-])(?:shred|sdelete|cipher)(?![\w.-])|(?<![\w.-])cleanmgr(?:\.exe)?\s[^;|&\n]*/(?:sagerun|verylowdisk|autoclean)|(?<![\w.-])wsl(?:\.exe)?\s[^;|&\n]*--unregister\b|"
     r"\bdocker(?:-compose)?\b[^;|&\n]*(?:\bprune\b|\bdown\b[^;|&\n]*\s(?:-v|--volumes)(?![\w-]))", re.I)
+_EMPTIES_BIN = re.compile(r"clear-recyclebin|shemptyrecyclebin|(?<![\w.-])emptybin(?![\w.-])|\brecycle_bin\(\)\.empty\(", re.I)
 _REGISTRY = re.compile(r"\b(?:hklm|hkcu|hkcr|hku|hkcc):|\bhkey_[a-z_]+|\bregistry::", re.I)
 _SETS_ITEM = re.compile(r"(?<![\w.-])(?:(?:set|new|remove|rename|clear|copy|move)-item(?:property)?|sp|rp|si|ni|clp|rnp|cpp)(?![\w.-])", re.I)
 _PIPED_INTO = re.compile(rf"\|\s*((?:ba|z|da|k)?sh|powershell|pwsh|python[\d.]*|py|node|perl|ruby|php|cmd)(?:\.exe)?(?![\w.\\/-]){_REST}", re.I)
@@ -705,10 +707,10 @@ def dangers(command: str, exists: Callable[[str], bool] | None = None, cwd: str 
     def search(rx: re.Pattern) -> list[int] | None:
         there = [m.start() + len(m.group(0)) - len(m.group(0).lstrip(" ;|&(\n{")) for m in rx.finditer(cmd)]
         return there or ([] if any(rx.search(t) for t in texts[1:]) else None)
-    for rx in (SHELL_DELETE, CODE_DELETES):
+    for rx, why in ((SHELL_DELETE, "删除"), (CODE_DELETES, "删除"), (_EMPTIES_BIN, "清空回收站")):
         where = search(rx)
         if where is not None:
-            found.append((DELETE, "删除", where))
+            found.append((DELETE, why, where))
     folders = places(cmd, cwd) or [""]
     for text in texts:
         for folder, sub, args in git_calls(text, folders):
@@ -887,7 +889,7 @@ def classify(action: str, question: str = "", detail: str = "", facts: dict | No
         text = str(facts.get("text") or "")
         if types_claude(text, str(facts.get("window") or ""), str(facts.get("program") or "")):
             return CLAUDE, f"{STARTS_CLAUDE_WHY}（输入的是启动 Claude 的命令）"
-        if _deletes(text) or _runs_typed(str(facts.get("window") or ""), str(facts.get("program") or "")) and CODE_DELETES.search(text):
+        if _deletes(text) or _runs_typed(str(facts.get("window") or ""), str(facts.get("program") or "")) and (CODE_DELETES.search(text) or _EMPTIES_BIN.search(text)):
             return DELETE, "删除（输入的是删除命令）"
         t = text.strip().strip('"')
         if PATH_LIKE.match(t) and "\n" not in t and exists(os.path.expanduser(t)) and not Path(os.path.expanduser(t)).is_dir():
@@ -918,6 +920,8 @@ def classify(action: str, question: str = "", detail: str = "", facts: dict | No
         return shell(command, exists, str(facts.get("cwd") or ""))
     if kind == "move_files":
         return _where_to(facts.get("changes") or [])
+    if kind == "delete_files":
+        return DELETE, "删除"
     if kind == "file_change" or action == "codex_edit":
         for c in facts.get("changes") or []:
             if str(c.get("kind") or "").lower() == "delete":
