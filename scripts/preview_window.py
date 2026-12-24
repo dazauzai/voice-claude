@@ -1,24 +1,27 @@
-"""Render the window with sample content into docs/ui/preview-*.png and close it. No microphone, no daemon, no
-hotkey; the window is on screen only while each picture is taken (about a second each).
+"""Render the small window with sample content into docs/ui/preview-*.png and close it. No microphone, no daemon, no
+hotkey; the window is fully transparent while its picture is taken, so nothing of it is seen.
 Run: .venv\\Scripts\\python -X utf8 scripts\\preview_window.py [scenario ...]
 Scenarios: small-listening, small-request, small-speaking, large, access, settings, permissions, menu (default: all)."""
+import ctypes
 import os
 import sys
 import tempfile
 import time
+import tkinter
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 os.environ["VOICECLAUDE_NO_HOTKEY"] = "1"
 os.environ["VOICECLAUDE_HOME"] = tempfile.mkdtemp(prefix="vc-preview-")  # the example config, not yours
 
-from PIL import ImageGrab  # noqa: E402
+from PIL import Image  # noqa: E402
 
 from voiceclaude import config  # noqa: E402
 from voiceclaude.app import APPROVING, App, BUSY, IDLE, LISTENING  # noqa: E402
 
-OUT = ROOT / "docs" / "ui"
+OUT = Path(os.environ.get("PREVIEW_OUT") or ROOT / "docs" / "ui")
 
 LINES = {
     "manager": {"line": "manager", "name": "总机", "kind": "manager", "state": "idle", "active": False, "unread": 0},
@@ -26,6 +29,17 @@ LINES = {
     "atlas": {"line": "atlas", "name": "Atlas", "kind": "project", "state": "waiting", "active": False, "unread": 0},
     "old": {"line": "old", "name": "旧项目-2024", "kind": "project", "state": "dead", "active": False, "unread": 0},
 }
+
+
+class Sharp(tkinter.Tk):
+    """Drawn as on a screen at 150 %, whatever this one is set to."""
+
+    def __init__(self):
+        super().__init__()
+        self.tk.call("tk", "scaling", 2)
+
+
+tkinter.Tk = Sharp
 
 
 def fresh(width=None, height=None) -> App:
@@ -36,8 +50,10 @@ def fresh(width=None, height=None) -> App:
     app._build_window()
     px = app.theme.px
     app.root.geometry(f"{px(width or 420)}x{px(height or 560)}+{px(40)}+{px(40)}")
-    app.root.attributes("-topmost", True)
+    app.root.attributes("-alpha", 0.0)
     app.ready = True
+    app.speaker, app.player = mock.Mock(quiet=False), mock.Mock()
+    app.endpointer, app.answer_endpointer = mock.Mock(active=False), mock.Mock(active=False)
     app.client.active = "p-1"
     app.client.info = {"ok": True, "access": {"ok": True, "method": "subscription", "message": "已登录", "account": "pro"}}
     app.ui_q.put(("lines", LINES, "p-1", "voice-claude"))
@@ -62,10 +78,29 @@ def pump(app: App, seconds: float):
 
 def capture(app: App, name: str):
     app.root.update_idletasks()
-    x, y = app.root.winfo_rootx(), app.root.winfo_rooty()
-    w, h = app.root.winfo_width(), app.root.winfo_height()
+    app.root.update()
+    hwnd, x, y = int(app.root.wm_frame(), 16), app.root.winfo_rootx(), app.root.winfo_rooty()
+    user, gdi = ctypes.WinDLL("user32"), ctypes.WinDLL("gdi32")
+    for f in (user.GetDC, gdi.CreateCompatibleDC, gdi.CreateCompatibleBitmap, gdi.SelectObject):
+        f.restype = ctypes.c_void_p
+    ptr = ctypes.c_void_p
+    box = (ctypes.c_int32 * 4)()
+    user.GetWindowRect(ptr(hwnd), box)
+    w, h = box[2] - box[0], box[3] - box[1]
+    screen = ptr(user.GetDC(None))
+    dc, bmp = ptr(gdi.CreateCompatibleDC(screen)), ptr(gdi.CreateCompatibleBitmap(screen, w, h))
+    old = ptr(gdi.SelectObject(dc, bmp))
+    user.PrintWindow(ptr(hwnd), dc, 2)  # as it is composed
+    gdi.SelectObject(dc, old)
+    head = (ctypes.c_int32 * 11)(40, w, -h, 1 | 32 << 16)  # BITMAPINFOHEADER: 32 bits, from the top
+    bits = ctypes.create_string_buffer(w * h * 4)
+    gdi.GetDIBits(dc, bmp, 0, h, bits, head, 0)
+    gdi.DeleteObject(bmp)
+    gdi.DeleteDC(dc)
+    user.ReleaseDC(None, screen)
     out = OUT / f"{name}.png"
-    ImageGrab.grab(bbox=(x, y, x + w, y + h)).save(out)
+    x, y = x - box[0], y - box[1]
+    Image.frombuffer("RGB", (w, h), bits, "raw", "BGRX", 0, 1).crop((x, y, x + app.root.winfo_width(), y + app.root.winfo_height())).save(out)
     print("saved", out)
 
 
@@ -85,14 +120,14 @@ def scenario_small_listening():
 
 def scenario_small_request():
     app = fresh()
-    app.state = APPROVING
     app.conversation = True
     app._status("等你回答")
-    app._note("（申请）我想在后台运行：python make_figures.py --dpi 300 data.csv，输出记到日志，可以吗？\n　　python make_figures.py --dpi 300 data.csv > figures.log")
+    app._on_ask({"request": "r1", "line": "p-1", "line_name": "voice-claude", "action": "background", "always": "都允许：这个对话里的这条命令",
+                 "question": "我想在后台运行：python make_figures.py --dpi 300 data.csv，输出记到日志，可以吗？",
+                 "detail": "python make_figures.py --dpi 300 data.csv > figures.log"})
+    app.state = APPROVING
     app.root.after(50, app._drain_ui)
-    pump(app, 0.7)
-    app.card_info["started"] -= 12  # show the drain bar partly spent
-    pump(app, 0.3)
+    pump(app, 1.0)
     capture(app, "preview-small-request")
     app.root.destroy()
 
