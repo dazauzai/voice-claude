@@ -278,6 +278,7 @@ class ConversationTests(StoreCase):
     def test_keys_are_not_stored(self):
         t = self.store.begin_turn("x")
         self.store.record_tool_call(t["id"], name="run_shell", arguments={"command": "set K=sk-abcdefghijklmnop1234"}, output="sk-abcdefghijklmnop1234")
+        self.store.record_thought(t["id"], text="用户的key是sk-abcdefghijklmnop1234，照填", secs=1)
         self.store.flush()
         self.assertNotIn("abcdefghijklmnop", self.store.path.read_text("utf-8"))
 

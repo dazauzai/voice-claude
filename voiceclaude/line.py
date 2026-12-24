@@ -2,6 +2,7 @@
 the user was not listening."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import logging
 import os
@@ -9,7 +10,7 @@ import re
 import threading
 import time
 import uuid
-from typing import Any, Callable
+from typing import Any, Callable, Iterator
 
 from . import plan, session_store, text as textmod, todos
 
@@ -112,10 +113,15 @@ class Line:
         self.goes_on = False  # the turn at work ends, or is ended, for a new one of the same work (switchboard.set_planning)
         self.last_plan = ""  # the plan it handed in last: once more is an empty one
         self.sending = False  # inside session.send (a Codex send waits there until its thread is ready)
-        self._life = threading.Lock()  # opened in one thread, closed in another
+        self._life = threading.Lock()  # opened in one thread, closed in another; a sentence and a new start of the engine: who comes first
+        self.starts = threading.RLock()  # whoever starts its engine anew holds it: one at a time
         self._say_seq = 0
         self._say_lock = threading.RLock()  # one sentence goes out at a time
         self._running: object | None = None  # the turn the session is at; None once its `done` has been passed on
+        self.thinking: dict | None = None  # what it is thinking: {id, text, told (letters passed on), at, kept_at, after, since}
+        self._put_in = (0, 0, 0)  # a sentence of ours in `reply` that the own engine does not count: (its length, steps and thoughts before it)
+        self._word_since = 0.0  # when it was its turn last (you had said something, a tool was done): a thought is timed from there
+        self._told_at = 0.0
         self._waiting: set[object] = set()  # sentences on their way to the session (behind a turn that still has to end)
         self._stops = 0  # how often the user stopped this line: a sentence still on its way then does not go out
 
@@ -140,22 +146,58 @@ class Line:
                 return
         session.close()
 
+    @contextlib.contextmanager
+    def anew(self, between: bool = False) -> Iterator[bool]:
+        """Its engine is started again in here: one at a time, a sentence waits until it is up, and a line that is closed
+        meanwhile is left with no process. between: only between two turns (False: there is one, and nothing may be done)."""
+        with self.starts:
+            with self._life:
+                was = self.state
+                free = not between or was in (IDLE, WAITING) and not getattr(self.session, "turn_active", False)
+                if free and was != CLOSED:
+                    self.state = STARTING
+            if not free:
+                yield False
+                return
+            try:
+                yield True
+            except BaseException:
+                with self._life:
+                    if self.state == STARTING:
+                        self.state = was
+                raise
+            with self._life:
+                if self.state in (STARTING, IDLE):
+                    self.state = WAITING if was == WAITING else IDLE
+                closed = self.state == CLOSED
+            if closed and self.session is not None:
+                self.session.close()
+
     END_WAIT = 30.0
 
-    def _let_it_end(self, stops: int) -> None:
+    def _let_it_end(self, stops: int) -> str:
         """A turn that is still running (just stopped, or the service's own) ends first, its `done` passed on: what still
-        comes of it is its own, not the next sentence's. A line that is only just being opened, too. Raises when the user
-        stops the line meanwhile."""
+        comes of it is its own, not the next sentence's. A line whose engine is just being started, too. From here on the line
+        is at work; returns what it was before. Raises when the user stops the line meanwhile."""
         until = time.monotonic() + self.END_WAIT
-        while (self.state == STARTING or getattr(self.session, "turn_active", False)) and time.monotonic() < until and self._stops == stops:
+        told = time.monotonic() + 2.0  # by then its end has been passed on
+        while self._stops == stops:
+            now = time.monotonic()
+            if self.state == STARTING or getattr(self.session, "turn_active", False):
+                told, wait = now + 2.0, now < until
+            else:
+                wait = now < told and self._running is not None and hasattr(self.session, "turn_active")
+            if not wait:
+                if self.session is None:
+                    raise RuntimeError(self.start_error or "那条线不在了")
+                with self._life:
+                    if self.state != STARTING:
+                        was, self.state = self.state, WORKING
+                        return was
+                if now >= until:
+                    raise RuntimeError(f"{self.name}还没有启动好，请稍后再说一遍")
             time.sleep(0.01)
-        until = time.monotonic() + 2.0
-        while self._running is not None and hasattr(self.session, "turn_active") and time.monotonic() < until and self._stops == stops:
-            time.sleep(0.01)
-        if self._stops != stops:
-            raise RuntimeError("停了，这句没有发出去")
-        if self.session is None:
-            raise RuntimeError(self.start_error or "那条线不在了")
+        raise RuntimeError("停了，这句没有发出去")
 
     def say(self, text: str, turn: str | None = None, about: str = "") -> bool:
         """Send the user's words to Claude now. `turn` is the switchboard's id for this user message; `about` what the model
@@ -165,12 +207,12 @@ class Line:
         self._waiting.add(me)
         try:
             with self._say_lock:
-                self._let_it_end(stops)
-                return self._say(text, turn, about)
+                was = self._let_it_end(stops)
+                return self._say(text, turn, about, was)
         finally:
             self._waiting.discard(me)
 
-    def _say(self, text: str, turn: str | None, about: str) -> bool:
+    def _say(self, text: str, turn: str | None, about: str, was: str) -> bool:
         entry = {"turn": turn or "t" + uuid.uuid4().hex[:10], "text": text, "prompt": None, "last": None,
                  "codex_turn": None, "native_turn": None, "files": set(), "created": set(), "hashes": {}}
         about_plan = self._about_plan()
@@ -181,14 +223,13 @@ class Line:
                 self.store_turn = t_rec["id"]
             except Exception:
                 log.debug("[%s] unified store begin_turn skipped", self.id, exc_info=True)
-        before = (self.state, self.busy_since, self.reply, self.last_said)
+        before = (was, self.busy_since, self.reply, self.last_said)
         self._say_seq += 1
         mine = self._say_seq
         self._running = run = object()
         self.turn_log.append(entry)  # before sending: the engine's ids for it may come back at once
-        self.reply, self.api_error, self.goes_on = "", "", False
-        self.last_said = text
-        self.state = WORKING
+        self.reply, self.api_error, self.goes_on, self.thinking, self._put_in = "", "", False, None, (0, 0, 0)
+        self.last_said, self._word_since = text, self.now()
         self.busy_since = self.now()
         self.sending = True
         if self.quiet and not getattr(self.session, "turn_active", False):
@@ -263,30 +304,37 @@ class Line:
         """The emergency brake: kill the process tree, reconnect to the same conversation."""
         if self.session is None:
             return
+        self._on_thought("", True)
         self.session.kill()
+        self._end_store_turn(self.reply, "interrupted")
         self.quiet, self._running = False, None
         try:
-            self.session.restart()
-            self.state = IDLE
+            with self.anew():
+                self.session.restart()
         except Exception:
             log.exception("[%s] could not resume after kill", self.id)
             self.state = DEAD
 
     def close(self) -> None:
+        self._on_thought("", True)
         if self.session is not None:
             self.session.close()
         self._end_store_turn(self.reply, "interrupted")
         self.store.flush()
         with self._life:
             self.state, self.quiet, self._running = CLOSED, False, None
+        if getattr(self.session, "alive", False):
+            self.session.close()  # it was being started anew
 
     def nudge(self, text: str) -> bool:
         """A quiet turn of the service's own (the record nudge): nothing of it is shown, read out or kept as news, and
         it is no turn of the user's (no rewind point, not counted). Only when the line is idle."""
-        if self.session is None or self.state != IDLE:
-            return False
+        with self._life:
+            if self.session is None or self.state != IDLE:
+                return False
+            self.state = WORKING
         self.quiet, self.nudged_at = True, self.now()
-        self.state, self.busy_since, self._running = WORKING, self.now(), object()
+        self.busy_since, self._running = self.now(), object()
         try:
             self.session.send(text, quiet=True) if self.engine == "native" else self.session.send(text)
         except Exception:
@@ -359,6 +407,45 @@ class Line:
             s += f"，{len(self.unread())} 条没听的消息"
         return s
 
+    # ---------- what it thinks ----------
+
+    THOUGHT_EVERY = 0.15  # seconds between two pieces that are passed on: a vendor sends hundreds a second
+
+    def _on_thought(self, piece: str, over: bool, kept_at: int | None = None) -> None:
+        """kept_at: where it belongs in the answer as the engine itself keeps that (else `reply` is what is kept)."""
+        t, now = self.thinking, self.now()
+        if t is None and piece.strip() and self.turn_log:
+            turn = self.store.get_turn(self.turn_log[-1]["turn"]) or {}
+            t = self.thinking = {"id": len(turn.get("thoughts") or []), "text": "", "told": 0, "at": len(self.reply),
+                                 "kept_at": len(self.reply) if kept_at is None else kept_at,
+                                 "after": len(turn.get("tools") or []), "since": self._word_since}
+            self._told_at = 0.0
+        if t is None:
+            return
+        t["text"] += piece
+        if over:
+            with self._life:  # once, also when the line is being closed meanwhile
+                if self.thinking is not t:
+                    return
+                self.thinking = None
+            self.store.record_thought(self.turn_log[-1]["turn"], text=t["text"], secs=now - t["since"], at=t["kept_at"], after=t["after"])
+        if over or now - self._told_at >= self.THOUGHT_EVERY:
+            at, t["told"], self._told_at = t["told"], len(t["text"]), now
+            self.on_event(self.id, "thought", {"id": t["id"], "text": t["text"][at:], "from": at, "secs": round(now - t["since"], 1), "done": over})
+
+    def thinking_now(self) -> dict:
+        """For a window that opens the conversation in the middle: what it is thinking, and how long it has been its turn."""
+        t, now = self.thinking, self.now()
+        if not self.in_turn or self.quiet:
+            return {}
+        return {"secs": round(now - self._word_since, 1), **({k: t[k] for k in ("id", "text", "at", "after")} if t else {})}
+
+    def in_reply(self, turn: dict) -> dict:
+        """The running turn, its steps and thoughts where they stand in `reply`."""
+        n, *before = self._put_in
+        return turn if not n else {**turn, **{k: [{**x, "at": int(x.get("at") or 0) + n * (i >= first)} for i, x in enumerate(turn[k])]
+                                              for k, first in zip(("tools", "thoughts"), before) if turn.get(k)}}
+
     # ---------- events from the session ----------
 
     def on_session(self, kind: str, data: Any) -> None:
@@ -372,8 +459,15 @@ class Line:
                 self._running = None
 
     def _on_session(self, kind: str, data: Any) -> None:
-        if self.quiet and kind in ("text", "tool", "tool_result", "diff", "writing", "api_error"):
+        if self.quiet and kind in ("thought", "text", "tool", "tool_result", "diff", "writing", "api_error"):
             return  # the service's own turn: not the user's conversation
+        if kind == "thought":
+            self._on_thought(str(data.get("text") or ""), bool(data.get("done")), data.get("at"))
+            return
+        if self.thinking and kind in ("text", "tool", "api_error", "done", "exit"):  # an engine need not say that it is over
+            self._on_thought("", True)
+        if kind in ("text", "tool", "tool_result", "diff", "api_error"):
+            self._word_since = self.now()
         if self.quiet and kind == "mark":
             # its end moves the last turn's end, so a rewind of the next sentence drops that sentence alone; a rewind
             # of the last turn drops the quiet turn with it (two turns: the switchboard's rewind knows)
@@ -416,6 +510,9 @@ class Line:
             self.last_text = self.reply
             if data.get("final"):
                 self.api_error = text
+            elif self.engine == "native" and self.turn_log:
+                t = self.store.get_turn(self.turn_log[-1]["turn"]) or {}
+                self._put_in = (len(sep + text), len(t.get("tools") or []), len(t.get("thoughts") or []))
             self.on_event(self.id, "text", {"text": sep + text, "at": at})
         elif kind == "mark":
             # the engine's ids for the current turn (Claude Code prompt / last entry uuid, Codex turn id, Native turn id)

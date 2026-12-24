@@ -133,6 +133,23 @@ class OneAfterAnotherTests(unittest.TestCase):
         self.line.say("三", "t3")
         self.assertEqual(self.line.session.sent, ["一", "三"])
 
+    def test_a_sentence_and_a_new_start_at_the_same_moment(self):
+        with self.line._life:  # the sentence is just about to go out
+            said = threading.Thread(target=self.line.say, args=("一", "t1"))
+            said.start()
+            time.sleep(0.05)
+            self.line.state = "starting"
+        time.sleep(0.05)
+        self.assertEqual((self.line.session.sent, said.is_alive()), ([], True))
+        self.line.state = "idle"
+        said.join(5)
+        self.assertEqual((self.line.session.sent, self.line.state), (["一"], "working"))
+        self.line.session.ends("")
+        self.line.END_WAIT, self.line.state = 0.05, "starting"
+        with self.assertRaisesRegex(RuntimeError, "还没有启动好"):
+            self.line.say("二", "t2")
+        self.assertEqual((self.line.session.sent, self.line.state, self.line.in_turn), (["一"], "starting", False))
+
     def test_a_turn_that_never_ends_does_not_hold_the_next_sentence_for_good(self):
         self.line.END_WAIT = 0.05
         self.line.say("一", "t1")

@@ -1,0 +1,351 @@
+"""The page's conversation (workbench_ui/app.js), run in Node with a stand-in for the browser (page_stand_in.js): what it draws
+from the service's events, from a history that comes in the middle of them, and from the finished one. Skipped where there is no Node."""
+from __future__ import annotations
+
+import json
+import random
+import re
+import shutil
+import subprocess
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from tests import test_conversations as tcv, test_switchboard as tsb
+from tests.test_plan import only_fixture
+from voiceclaude import engine_native as en, native_api as api, workbench
+from voiceclaude.switchboard import IDLE, MANAGER
+
+NODE = shutil.which("node")
+SEED, MANY = 19, 150
+HERE = Path(__file__).resolve().parent
+PAGE = (HERE / "page_stand_in.js").read_text("utf-8") + (HERE.parent / "voiceclaude" / "workbench_ui" / "app.js").read_text("utf-8")
+HELPERS = r"""
+const LINE = 'l1', out = {};
+S.active = S.shown = LINE;
+S.ready = S.loaded = true;
+const at = (secs) => { clock.ms = secs * 1000; clock.every.forEach((f) => f()); }; // so long after the beginning
+const come = (kind, d = {}) => { ON[kind]({ line: LINE, turn: 't1', ...d }); S.turns.forEach((t) => t.dirty && t.flush()); };
+const step = (s) => s.querySelector('.step-name').textContent + (S.turns.flatMap((t) => [...t.steps.values()]).find((x) => x.el === s).rec.thought ? '*' : '');
+const seen = (some) => some.filter((e) => !e.hidden);
+const kind = (e) => (e.matches('.steps') ? '[' + e.querySelectorAll('.step').map(step).join(' ') + ']' : e.matches('.thought') ? `{${seen(e.querySelector('.thought-head').children).map((x) => x.textContent).join('')}}`
+  : e.matches('.wait') ? `<${e.textContent}>` : e.textContent);
+/** The turn in one line: words, [steps] (* = with a thought in it), {a thought's line}, <what stands at its end while it works>. */
+const look = (t = S.turns[S.turns.length - 1]) => seen([...t.body.children, ...t.tail.children]).map(kind).join(' ');
+const texts = (t = S.turns[S.turns.length - 1]) => [...t.parts.filter((p) => p.thought).map((p) => p.thought.text), ...[...t.steps.values()].filter((s) => s.rec.thought).map((s) => s.rec.thought.text)].map((s) => s.trim());
+const rest = (ms = 0) => new Promise((f) => setTimeout(f, ms));
+const think = (text, from = 0, id = 0, secs = 1) => come('thought', { id, text, from, secs, done: false });
+const names = (sel) => sel.children.map((o) => o.textContent + (o.selected ? '*' : ''));
+"""
+
+
+def run(code: str, data=None, timeout: float = 60):
+    """What the code left in `out`."""
+    r = subprocess.run([NODE, "-"], input=PAGE + HELPERS + f"const DATA = {json.dumps(data)};\n(async () => {{\n{code}\n}})().then(() => {{ console.log('\\n' + JSON.stringify(out)); process.exit(0); }}, "
+                       "(e) => { console.error(e); process.exit(1); });", capture_output=True, text=True, encoding="utf-8", timeout=timeout)
+    if r.returncode:
+        raise AssertionError(r.stderr[-3000:])
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+@unittest.skipUnless(NODE, "no Node here")
+class ThoughtTests(unittest.TestCase):
+    BEGIN = "at(0); come('turn_start', { parts: ['看看'] });\n"
+
+    def test_while_it_thinks(self):
+        r = run(self.BEGIN + """
+            out.begins = look();
+            at(5); out.silent = look();
+            come('thought', { id: 0, text: '先看目录。里面有', from: 0, secs: 5, done: false }); out.first = look();
+            at(6); out.said = look();
+            come('thought', { id: 0, text: '表格。再看', from: 8, secs: 6, done: false }); at(7); out.next = look();
+            const line = S.turns[0].body.children[0]; line.children[0].click();
+            come('thought', { id: 0, text: '图片', from: 13, secs: 7, done: false });
+            out.open = [look(), line.children[1].hidden, line.children[1].textContent, S.turns[0].body.children[0] === line];
+            at(75); out.long = look(); line.children[0].click(); out.shut = look();""")
+        self.assertEqual(r, {"begins": "<思考中…>", "silent": "<思考中… 5 秒>", "first": "{思考中… 5 秒先看目录。}", "said": "{思考中… 6 秒先看目录。}", "next": "{思考中… 7 秒里面有表格。}",
+                             "open": ["{思考中… 7 秒}", False, "先看目录。里面有表格。再看图片", True], "long": "{思考中… 1 分 15 秒}", "shut": "{思考中… 1 分 15 秒里面有表格。}"})
+
+    def test_an_opened_one_goes_along(self):
+        r = run(self.BEGIN + """
+            think('一'); const t = S.turns[0].thinking, b = t.box; t.toggle();
+            Object.assign(b, { scrollHeight: 500, clientHeight: 100, scrollTop: 390 }); think('二', 1); out.along = b.scrollTop;
+            b.scrollTop = 100; think('三', 2); out.where_you_read = b.scrollTop;""")
+        self.assertEqual(r, {"along": 500, "where_you_read": 100})
+
+    def test_nothing_is_taken_away_from_under_you(self):
+        r = run(self.BEGIN + """
+            const on = () => (document.activeElement === document.body ? 'nothing' : document.activeElement.className);
+            const step = (id) => come('tool', { id, name: 'list_dir', input: {} }), over = (id) => come('tool_result', { id, name: 'list_dir', input: {}, output: '空的', ok: true });
+            think('一'); const first = S.turns[0].thinking; first.head.focus();
+            come('writing', { tool: 'write_file', chars: 4000, seconds: 4, done: false }); out.hidden = look();
+            think('还有', 1); out.back = [look(), on()];
+            step('c0'); out.step = [look(), on()]; over('c0'); // its line went into the step
+            think('二', 0, 1); S.turns[0].thinking.head.focus(); come('text', { text: '好', at: 0 }); out.words = [look(), on()];
+            think('三', 0, 2); const read = S.turns[0].thinking; read.toggle(); read.head.focus(); step('c1'); out.open = [look(), on(), read.el.isConnected];""")
+        self.assertEqual(r, {"hidden": "<正在写：写文件，4000 字>", "back": ["{思考中…}", "thought-head"], "step": ["[看文件夹*]", "step-head"], "words": ["[看文件夹*] {想了 1 秒} 好", "thought-head"],
+                             "open": ["[看文件夹*] {想了 1 秒} 好 {想了 1 秒} [看文件夹]", "thought-head", True]})
+
+    def test_words_that_do_not_go_on(self):
+        r = run(self.BEGIN + """
+            come('text', { text: '好的。', at: 0 }); at(2); out.goes_on = look(); at(3); out.silent = look(); at(64); out.long = look();
+            come('text', { text: '一共', at: 3 }); out.again = look(); at(68); come('tool', { id: 'c0', name: 'list_dir', input: {} }); at(90); out.works = look();
+            come('done', { status: 'ok' }); at(200); out.over = look();""")
+        self.assertEqual(r, {"goes_on": "好的。", "silent": "好的。 <思考中… 3 秒>", "long": "好的。 <思考中… 1 分 4 秒>", "again": "好的。一共", "works": "好的。一共 [看文件夹]", "over": "好的。一共 [看文件夹]"})
+
+    def test_its_marks_are_no_words(self):
+        r = run(self.BEGIN + """
+            let from = 0;
+            out.said = DATA.map((line, i) => {
+              const text = '\\n' + line + '\\n想';
+              come('thought', { id: 0, text, from, secs: 4 + i, done: false }); from += text.length; at(4 + i);
+              return S.turns[0].thinking.last.textContent;
+            });""", ["## 分析", "- **二月**亏 200", "> - 先 a-b", "| 搬家（一次性） | 600 | 不是每月都有。 |", "|---|:-:|", "-5 度", "if (a || b)", "**", "2. 再读", "```js", "600 + 200 = 800"])
+        self.assertEqual(r["said"], ["分析", "二月亏 200", "先 a-b", "搬家（一次性） · 600 · 不是每月都有。", "想", "-5 度", "if (a || b)", "想", "再读", "想", "想"])
+
+    def test_where_a_sentence_ends(self):
+        some = {"他说「好。」然后走了。再": "然后走了。", "（先看目录。）再": "（先看目录。）", "真的吗？！我看看……再": "真的吗？！", "是这样吗?那就看。再": "那就看。", "Look here. Then go. Now": "Then go.",
+                "它是 3.13 版。再": "它是 3.13 版。", "\"done!\" 他说完了；再": "\"done!\" 他说完了；", "只有一句": ""}
+        r = run(self.BEGIN + "out.last = DATA.map((text, i) => { S.turns[0].thinking = null; think(text, 0, i); at(9); return S.turns[0].thinking.last.textContent; });", list(some))
+        self.assertEqual(dict(zip(some, r["last"])), some)
+
+    def test_a_window_that_comes_in_the_middle(self):
+        r = run("""
+            const now = { id: 't1', user: '看看', status: 'running', assistant: '', thinking: { id: 0, text: '先看目录。里面有', secs: 5, at: 0, after: 0 } };
+            clock.ms = 9000; showHistory({ line: LINE, seq: 4, turns: [now] }); out.at_once = look();
+            const pass = (seq, text, from) => onEvent('thought', { line: LINE, turn: 't1', seq, id: 0, text, from, secs: 6, done: false });
+            pass(5, '表格。', 8); pass(6, '再看', 11); // and the history that was on its way knows only the first
+            showHistory({ line: LINE, seq: 5, turns: [{ ...now, thinking: { ...now.thinking, text: '先看目录。里面有表格。' } }] }); out.goes_on = [S.turns[0].thinking.text, look()];""")
+        self.assertEqual(r, {"at_once": "{思考中… 5 秒先看目录。}", "goes_on": ["先看目录。里面有表格。再看", "{思考中… 5 秒先看目录。}"]})
+
+    def test_what_comes_of_it(self):
+        r = run(self.BEGIN + """
+            const think = (id, secs, text = '想' + id) => come('thought', { id, text, from: 0, secs, done: true });
+            think(0, 3); come('tool', { id: 'c0', name: 'list_dir', input: { path: '.' } }); out.kept = look();
+            come('tool_result', { id: 'c0', name: 'list_dir', input: { path: '.' }, output: '空的', ok: true });
+            think(1, 14); come('tool', { id: 'c1', name: 'read_file', input: { path: 'a.txt' } }); out.long = look();
+            come('tool_result', { id: 'c1', name: 'read_file', input: { path: 'a.txt' }, output: 'x', ok: true });
+            think(2, 1); come('text', { text: '好了', at: 0 }); out.words = look();
+            think(3, 2); S.turns[0].thinking.toggle(); come('tool', { id: 'c2', name: 'read_file', input: { path: 'b.txt' } }); out.read = look();
+            come('tool_result', { id: 'c2', name: 'read_file', input: { path: 'b.txt' }, output: 'x', ok: true });
+            think(4, 2); come('done', { status: 'interrupted' }); out.stopped = look();
+            const s = [...S.turns[0].steps.values()][0]; s.toggle(); out.inside = s.body.textContent;""")
+        self.assertEqual(r, {"kept": "[看文件夹*]", "long": "[看文件夹*] {想了 14 秒} [读文件]", "words": "[看文件夹*] {想了 14 秒} [读文件] {想了 1 秒} 好了",
+                             "read": "[看文件夹*] {想了 14 秒} [读文件] {想了 1 秒} 好了 {想了 2 秒} [读文件]",
+                             "stopped": "[看文件夹*] {想了 14 秒} [读文件] {想了 1 秒} 好了 {想了 2 秒} [读文件] {想了 2 秒} 停了",
+                             "inside": "想法 · 3 秒想0参数path: .结果空的"})
+
+    def test_a_long_call_being_written(self):
+        write = "come('writing', { tool: 'write_file', chars: 4000, seconds: 4, done: false });"
+        r = run(self.BEGIN + "come('thought', { id: 0, text: '写吧', from: 0, secs: 2, done: true });" + write + """
+            out.short = look();
+            come('thought', { id: 1, text: '重新想', from: 0, secs: 12, done: false }); out.again = look();""" + write + " out.long = look();")
+        self.assertEqual(r, {"short": "<正在写：写文件，4000 字>", "again": "{想了 2 秒} {思考中…}", "long": "{想了 2 秒} {想了 12 秒} <正在写：写文件，4000 字>"})
+
+    def test_twice_or_with_a_gap(self):
+        r = run(self.BEGIN + """
+            const piece = (text, from, id = 0) => come('thought', { id, text, from, secs: 1, done: false });
+            piece('一二', 0); piece('二三', 1); piece('一', 0); out.twice = S.turns[0].thinking.text;
+            await rest(100); out.asked = asked.filter((a) => a[0] === 'history').length;
+            answers.history = { ok: true, line: LINE, turns: [{ id: 't1', user: '看看', status: 'running', assistant: '', thinking: { id: 0, text: '一二三四五', secs: 3, at: 0, after: 0 } }] };
+            piece('五六', 4); await rest(120); piece('六', 5); out.gap = S.turns[0].thinking.text;
+            come('tool', { id: 'c0', name: 'list_dir', input: {} }); piece('五', 4); out.late = look();
+            showHistory({ line: LINE, turns: [{ id: 't1', user: '看看', status: 'running', assistant: '', thinking: { secs: 1 }, thoughts: [{ id: 0, text: '很长的一段', secs: 3, at: 0, after: 0 }] }] });
+            const n = asked.length; piece('', 9000); await rest(120); out.kept = [asked.length - n, look()];""")
+        self.assertEqual(r, {"twice": "一二三", "asked": 0, "gap": "一二三四五六", "late": "[看文件夹*]", "kept": [0, "{思考中…}"]})
+
+    def test_buttons_stay_while_it_thinks(self):
+        r = run(self.BEGIN + """
+            come('thought', { id: 0, text: '一', from: 0, secs: 1, done: false });
+            const b = S.turns[0].saidActs.children[0];
+            come('thought', { id: 0, text: '二', from: 1, secs: 2, done: false });
+            out.same = !!b && S.turns[0].saidActs.children[0] === b;""")
+        self.assertEqual(r, {"same": True})
+
+    def test_how_deep_is_picked(self):
+        r = run("""
+            const c = { line: LINE, title: 'x', effort: 'low', efforts: [['off', '不思考'], ['low', '浅'], ['max', '最深']] }, sel = $('depth');
+            S.chats = [c]; drawTop(); out.some = [names(sel), sel.hidden];
+            sel.focus(); const were = sel.children; c.effort = 'off'; drawTop(); out.open = were.every((o, i) => o === sel.children[i]); // it may be open: left alone
+            sel.blur(); out.left = names(sel); c.effort = 'low';
+            const pick = async (level) => { sel.focus(); sel.value = level; await sel.dispatch('change'); return document.activeElement === sel; };
+            answers.depth = () => { drawTop(); out.meanwhile = names(sel); return { ok: true, message: '思考改成「最深」。' }; }; // (a list of the chats comes with the old one)
+            out.kept = await pick('max'); out.picked = [names(sel), asked.filter((a) => a[0] === 'depth'), $('toast').textContent];
+            answers.depth = { ok: false, message: '那条线不在了' }; await pick('low'); out.not = [names(sel), $('toast').textContent];
+            c.effort = ''; drawTop(); out.unknown = names(sel);
+            c.efforts = []; drawTop(); out.none = sel.hidden;""")
+        self.assertEqual(r, {"some": [["不思考", "思考：浅*", "思考：最深"], False], "open": True, "left": ["不思考*", "思考：浅", "思考：最深"], "kept": False, "meanwhile": ["不思考", "思考：浅", "思考：最深*"],
+                             "picked": [["不思考", "思考：浅", "思考：最深*"], [["depth", {"line": "l1", "level": "max"}]], "思考改成「最深」。"],
+                             "not": [["不思考", "思考：浅", "思考：最深*"], "那条线不在了"], "unknown": ["思考深浅*", "不思考", "思考：浅", "思考：最深"], "none": True})
+
+    def test_a_model_is_picked(self):
+        r = run("""
+            const c = { line: LINE, title: 'x', provider: 'deepseek', model: 'flash' }, sel = $('model'), shown = () => sel.querySelectorAll('option').filter((o) => o.selected).map((o) => o.value);
+            S.providers = { providers: [{ id: 'deepseek', name: 'DeepSeek', ok: true, model: 'flash', model_ids: { flash: 'flash', pro: 'pro' } }, { id: 'kimi', name: 'Kimi', ok: true, model: 'k3', model_ids: { k3: 'k3' } }] };
+            S.chats = [c]; drawTop(); out.before = shown();
+            const meanwhile = () => { drawTop(); const here = shown(); S.active = 'other'; drawTop(); out.elsewhere = shown(); S.active = LINE; return here; };
+            const pick = async (v, r) => { answers['providers/switch'] = () => { out[v] = meanwhile(); return r; }; sel.focus(); sel.value = v; await sel.dispatch('change'); return shown(); };
+            out.no = await pick('kimi|k3', { ok: false, message: '连不上' });
+            out.yes = await pick('deepseek|pro', (c.model = 'flash', { ok: true })); c.model = 'pro'; drawTop(); out.told = shown();""")
+        self.assertEqual(r, {"before": ["deepseek|flash"], "kimi|k3": ["kimi|k3"], "no": ["deepseek|flash"], "deepseek|pro": ["deepseek|pro"], "yes": ["deepseek|flash"], "told": ["deepseek|pro"], "elsewhere": [""]})
+
+
+class Same:
+    """However a turn is seen (as it happens, by a window that comes in the middle, afterwards), it looks the same. A play is
+    {turn, events: [(secs, kind, data)], cut: how many of them had come, when: at what second, middle: the history then, level: it
+    knew all that the events had told, end: the history afterwards, back: how many of the events come once more}."""
+
+    def window(self):
+        ctrl = workbench.WorkbenchController.__new__(workbench.WorkbenchController)
+        ctrl.bus, ctrl.lock, ctrl.outbox, ctrl.client = mock.Mock(seq=0), mock.MagicMock(), {}, self.sb
+        return ctrl
+
+    def history(self, line) -> dict:
+        """With its last turn only."""
+        h = json.loads(json.dumps(self.window().history(line.id)))
+        return {**h, "line": "l1", "turns": h["turns"][-1:]}
+
+    def alike(self, one: str, other: str, level: bool, p: dict) -> None:
+        """Two looks at a turn that goes on. level: they know the same words of its thought. The seconds may differ by one: the service tells tenths."""
+        if ("<思考中" in one) != ("<思考中" in other):  # behind words it is said after three seconds: only one of them has got there
+            one, other = (re.sub(r"(?<=[^\]}]) <思考中… 3 秒>$", "", s) for s in (one, other))
+        secs, rest = [], []
+        level = level and "思考中… " in one and "思考中… " in other  # (nor is a sentence shown in the first seconds)
+        for s in (one, other):
+            m = re.search(r"思考中…(?: (?:(\d+) 分)? ?(?:(\d+) 秒)?)?" + ("" if level else "[^{}<>]*(?=[}>]$)"), s)
+            secs.append(int(m[1] or 0) * 60 + int(m[2] or (0 if m[1] else 2)) if m else 0)  # (nothing is said of the first two)
+            rest.append(s[:m.start()] + s[m.end():] if m else s)
+        self.assertEqual(rest[0], rest[1], p)
+        self.assertLessEqual(abs(secs[0] - secs[1]), 1, (one, other, p))
+
+    def compare(self, plays: list[dict]) -> str:
+        """All that was to be seen of them."""
+        seen = run("""
+            const go = (p, some) => { for (const [secs, kind, d] of some) { at(secs); come(kind, d); } };
+            let gaps = 0;
+            reloadHistory = () => { gaps++; };
+            out.all = DATA.map((p) => {
+              gaps = 0;
+              const begin = () => { showHistory({ line: LINE, turns: [] }); at(0); come('turn_start', { turn: p.turn, parts: ['x'] }); };
+              begin(); go(p, p.events.slice(0, p.cut)); at(p.when); const live = look(); go(p, p.events.slice(p.cut)); const all = [look(), texts()];
+              clock.ms = p.when * 1000; showHistory(p.middle); const middle = look();
+              go(p, p.events.slice(Math.max(0, p.cut - p.back)).map(([s, k, d]) => [Math.max(s, p.when), k, d])); const on = [look(), texts()]; // some that it had already
+              showHistory(p.end); const end = [look(), texts()];
+              return { live, middle, all, on, end, gaps };
+            });""", plays)["all"]
+        letters = lambda s: [re.sub(r"\]\[|[^\w\[\]{}*]", "", re.sub(r"(DeepSeek 服务器忙|连不上 DeepSeek)，正在重试。|没有答完|代码|复制|py| |\*\*", "", s[0])), s[1]]
+        for p, s in zip(plays, seen):
+            self.alike(s["middle"], s["live"], p["level"], p)
+            self.assertEqual((s["on"], s["gaps"]), (s["all"], 0), p)
+            how = letters if "正在重试" in s["all"][0] else list  # (that is not kept; it stood between two steps, or in one line with what came next)
+            self.assertEqual(how(s["end"]), how(s["all"]), p)
+        return [s["live"] + s["all"][0] for s in seen]
+
+
+@unittest.skipUnless(NODE, "no Node here")
+class SameTests(Same, only_fixture(tsb.SwitchboardTests)):
+    def play(self, r: random.Random, n: int) -> dict:
+        """A turn as an engine tells it, at random."""
+        line = self.sb.active()
+        self.clock[0] = 1000.0
+        self.sb.say(line.id, f"第 {n} 句")
+        turn, events = line.turn_log[-1]["turn"], []
+        self.sb.emit = lambda k, d: events.append((round(self.clock[0] - 1000, 3), k, json.loads(json.dumps(d)))) if k in workbench.LINE_EVENTS else None
+        steps = []
+        for i in range(r.randint(1, 7)):
+            if r.random() < .75:
+                for _ in range(r.randint(1, 5)):
+                    steps.append((r.choice((.01, .1, .4, 3, 9)), "thought", {"text": r.choice(("想", "先看看。", "\n\n", " ", "里面有什么？再", "a. b")), "done": False}))
+                if r.random() < .6:
+                    steps.append((.01, "thought", {"text": "", "done": True}))
+            what = r.random()
+            if what < .55:
+                c = {"id": f"c{n}-{i}", "name": r.choice(("list_dir", "read_file", "run_shell")), "input": {"path": f"{i}.txt"}}
+                steps.append((.1, "tool", c))
+                if r.random() < .93:
+                    steps.append((r.choice((.1, 4)), "tool_result", {**c, "output": "x", "ok": r.random() < .8, "duration_ms": 5}))
+            elif what < .9:
+                steps += [(.05, "text", w) for w in r.sample(("好的。", "一共", "三个文件，\n", "\n", "- 甲\n- 乙\n", "再看看"), r.randint(1, 3))]
+        cut = r.randint(0, len(steps))
+        for k, (dt, kind, data) in enumerate((*steps, (.1, "done", {"status": r.choice(("ok", "ok", "interrupted")), "message": ""}))):
+            if k == cut:
+                self.clock[0] += r.choice((0, .5, 5))
+                had, when, middle, t = len(events), self.clock[0] - 1000, self.history(line), line.thinking
+                level = t is None or t["told"] == len(t["text"])  # else the history knows a few words that were not passed on yet
+            self.clock[0] += dt
+            line.on_session(kind, data)
+        for _, _, d in events:
+            d["line"] = "l1"
+        return {"turn": turn, "events": events, "cut": had, "when": when, "middle": middle, "level": level, "end": self.history(line), "back": r.randint(0, 6)}
+
+    def test_the_same_from_everywhere(self):
+        r = random.Random(SEED)
+        self.sb.switch_to_project("Atlas")
+        seen = self.compare([self.play(r, n) for n in range(MANY)])
+        kinds = {k: sum(k in s for s in seen) for k in ("{想了", "*", "停了", "{思考中", "<思考中")}
+        self.assertTrue(all(v > 5 for v in kinds.values()), kinds)  # and all of it was there to see
+
+
+@unittest.skipUnless(NODE, "no Node here")
+class OwnEngineTests(Same, only_fixture(tcv.Case)):
+    """What a vendor sends, line by line, through our own engine: thoughts, words, calls, a refusal, a connection that breaks, an answer cut for its length."""
+    WORDS = ("这个文件夹里", "一共有三个文件，", "两张表格。\n", "\n\n", "| 名 | 数 |\n|---|---|\n", "| 甲 | 1 |\n", "- 一\n- 二\n", "```py\nx = 1\n", "y = 2\n```\n", "**好**")
+    THOUGHTS = ("先看看目录。", "里面有", "什么？", "\n\n", " ", "1. 列出\n2. 再读", "好，")
+
+    def setUp(self):
+        self.now, self.script, self.calls, self.told, self.play = [1000.0], [], 0, [], {}
+        for where, name, value in ((api, "stream", self.vendor), (en, "RETRY_WAITS", (0.001,) * 3), (en._Aloud, "WRITING_AFTER", 0), (en._Aloud, "WRITING_EVERY", 0)):
+            self.patch(mock.patch.object(where, name, value))
+        self.factory = lambda line, resume: tcv.Scripted(line, resume) if line.kind == MANAGER else self.sb._claude_session(line, resume)
+        super().setUp()
+        self.line = self.sb.lines[self.sb.create_chat()["line"]]
+        self.line.now = lambda: self.now[0]
+        self.sb.emit = lambda k, d: self.told.append((round(self.now[0] - 1000, 3), k, {**json.loads(json.dumps(d)), "line": "l1"})) if k in workbench.LINE_EVENTS else None
+
+    def answer(self, r: random.Random) -> list:
+        """What it sends for one request, and before that what goes wrong."""
+        some = lambda words, *n: [r.choice(words) for _ in range(r.choice(n))]
+        think, say = some(self.THOUGHTS, 0, 1, 3, 6), some(self.WORDS, 0, 0, 1, 2)
+        whole, how = {"think": think, "say": say, "calls": r.choice((1, 1, 2))}, r.random()
+        return ["busy"] * r.choice((0,) * 7 + (1, 2, 3)) + ([{**whole, "cut": r.randint(0, len(think) + len(say))}] if how < .15 else [{**whole, "calls": 0, "finish": "length"}] if say and how < .22 else []) + [whole]
+
+    def vendor(self, url, key, payload, on_delta, stop):
+        step = self.script.pop(0)
+        if step == "busy":
+            raise api.ApiError(503, "", "busy")
+        deltas = [{"reasoning_content": w} for w in step["think"]] + [{"content": w} for w in step["say"]]
+        for i in range(step["calls"]):
+            self.calls += 1
+            args = json.dumps({"path": "." + "/" * self.r.randint(0, 40)})
+            deltas += [{"tool_calls": [{"index": i, "id": f"c{self.calls}", "function": {"name": "list_dir", "arguments": ""}}]},
+                       *({"tool_calls": [{"index": i, "function": {"arguments": args[j:j + 7]}}]} for j in range(0, len(args), 7))]
+        line = lambda **choice: b"data: " + json.dumps({"choices": [choice]}).encode()
+        lines = [line(delta=d) for d in deltas][:step.get("cut")] + ([None] if "cut" in step else [line(delta={}, finish_reason=step.get("finish") or ("tool_calls" if step["calls"] else "stop")), b"data: [DONE]"])
+
+        def get(timeout=0):
+            self.now[0] += self.r.choice((.01, .05, .3, 1.5, 4))
+            writes = self.told and self.told[-1][1] == "writing"  # (that is told again in a moment, and no history knows it)
+            if not self.play and not writes and self.r.random() < .15:  # a window comes
+                t = self.line.thinking
+                self.play = {"cut": len(self.told), "when": self.now[0] - 1000, "middle": self.history(self.line), "level": t is None or t["told"] == len(t["text"])}
+            return lines.pop(0)
+        return api.parse_stream(mock.Mock(get=get), on_delta, stop)
+
+    def test_the_same_from_everywhere(self, seed=SEED, many=60):
+        r, plays = random.Random(seed), []
+        self.r = random.Random(seed)
+        for n in range(many):
+            self.script = [s for _ in range(r.randint(1, 5)) for s in self.answer(r)] + [{"think": [r.choice(self.THOUGHTS)] * r.choice((0, 2)), "say": [r.choice(self.WORDS), "完了。"], "calls": 0}]
+            self.told, self.play, self.now[0] = [], {}, 1000.0
+            self.assertTrue(self.sb.say(self.line.id, f"第 {n} 句")["ok"])
+            self.assertTrue(tcv.until(lambda: self.told and self.told[-1][1] in ("done", "spent") and self.line.state == IDLE), self.told[-3:])
+            if self.play:
+                end, just_before = self.history(self.line), [t for t, *_ in self.told[:self.play["cut"]][-6:] if self.play["when"] - t < 1]
+                plays.append({"turn": end["turns"][0]["id"], "events": self.told, "end": end, "back": r.randint(0, len(just_before)), **self.play})
+        seen = self.compare(plays)
+        kinds = {k: sum(k in s for s in seen) for k in ("{想了", "*", "{思考中", "<思考中", "正在重试")}
+        self.assertTrue(len(plays) > many * .8 and all(v > 1 for v in kinds.values()), kinds)
+
+
+if __name__ == "__main__":
+    unittest.main()

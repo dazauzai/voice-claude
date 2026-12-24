@@ -31,7 +31,7 @@ from .workbench_server import EventBus, make_http_server
 log = logging.getLogger("voiceclaude.workbench")
 
 MANAGER = "manager"  # its line id
-LINE_EVENTS = {"text", "writing", "tool", "tool_result", "todos", "diff", "done"}  # shown in the conversation they belong to
+LINE_EVENTS = {"thought", "text", "writing", "tool", "tool_result", "todos", "diff", "done"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
 SETTINGS_PAGES = {"access": "AI 服务商", "look": "外观和通知", "listen": "麦克风和断句", "aloud": "朗读", "wake": "唤醒和值守", "persona": "人设",
                   "tasks": "定时任务", "memory": "记忆", "permissions": "权限", "search": "搜索", "usage": "用量", "about": "更新和文件"}  # as in app.js
@@ -770,7 +770,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             said, files = attachments.split(str(t.get("user") or ""))
             t = {**t, "user": said, "files": [Path(f).name for f in files]}
             if t.get("status") == "running":
-                t["assistant"] = str(r.get("reply") or "")
+                t["assistant"], t["thinking"] = str(r.get("reply") or ""), r.get("thinking") or {}
             t["used"] = usage_view.turn_line(t["used"]) if isinstance(t.get("used"), dict) else ""
             turns.append(t)
         for m in [] if earlier else out:
@@ -1136,6 +1136,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/stop": self.stop,
             "POST /api/stop_all": self.stop_all,
             "POST /api/plan": lambda d: self.client.plan(str(d.get("line") or ""), bool(d.get("on"))),
+            "POST /api/depth": lambda d: self.client.choose_depth(str(d.get("line") or ""), str(d.get("level") or "")),
             "POST /api/stop_job": lambda d: self.client.stop_job(str(d.get("id") or "")),
             "POST /api/answer": self.answer,
             "POST /api/dialog": self.answer_dialog,

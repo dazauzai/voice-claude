@@ -52,7 +52,8 @@ effort = "low"
 [claude]
 # 用 Claude 时的模型：opus / sonnet，或完整型号名。
 model = "opus"
-# 思考深度：low 回答最快（开放性问题 3 秒左右开始说，默认档要 20 秒）；让它干复杂的活时可以改成 medium 或 high。
+# 没有单独选过的对话想多深，哪一家都用它：low、medium、high、xhigh、max，那一家没有的就用最接近的。low 回答最快（开放性问题 3 秒左右开始说，
+# 默认档要 20 秒）。只改一个对话：在它右上角选，或者说"思考调深一点"。
 effort = "low"
 # 没指定文件夹的对话在哪里干活。"~" 是你的用户主目录。
 working_directory = "~"
@@ -69,7 +70,7 @@ default = "claude"
 # 模型名以 api-docs.deepseek.com 为准（2026-12：deepseek-flash 能看图，deepseek-v4-pro 只看文字）。
 model = "deepseek-flash"                                       # 线路和总机用的
 models = { flash = "deepseek-flash", pro = "deepseek-v4-pro" } # 口头"切到 pro"能认的名字
-thinking = true                                                # false = 关掉思考模式，回答更快（语音问答可以试试）
+thinking = true                                                # false = 没有单独选过的对话不思考，回答更快（语音问答可以试试）
 # 用中转站时：base_url 是它的地址，price 是它的价格（每百万 token 多少元：输入、命中缓存的输入、输出），所有模型都按它算；
 # 各个模型价格不一样，就按模型写。kimi、openai 也能写。
 # price = [1, 0.02, 4]

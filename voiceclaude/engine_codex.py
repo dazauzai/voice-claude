@@ -151,6 +151,7 @@ class CodexSession:
         self.turn_id: str | None = None
         self.interrupted = False
         self.text = ""
+        self._thinks = ("", "")  # the item it is thinking in, and what comes of it: a summary, or the text itself
         self.last_error = ""
         self.next_id = 0
         self.pending: dict[int, dict] = {}
@@ -452,6 +453,8 @@ class CodexSession:
             delta = str(p.get("delta", ""))
             self.text += delta
             self.on_event("text", delta)
+        elif method.startswith("item/reasoning/"):
+            self._on_reasoning(method.rsplit("/", 1)[1], p)
         elif method == "item/started":
             item = p.get("item") or {}
             t, iid = item.get("type"), str(item.get("id") or "")
@@ -471,6 +474,9 @@ class CodexSession:
         elif method == "item/completed":
             item = p.get("item") or {}
             t = item.get("type")
+            if t == "reasoning":
+                whole = [] if self._thinks[0] == str(item.get("id") or "") else item.get("summary") or item.get("content") or []
+                self.on_event("thought", {"text": "\n\n".join(str(x) for x in whole), "done": True})
             if t in ("commandExecution", "mcpToolCall", "fileChange", "webSearch") and item.get("id"):
                 out = str(item.get("aggregatedOutput") or "") if t == "commandExecution" else _result_text(item) if t == "mcpToolCall" else ""
                 ok = str(item.get("status") or "completed") == "completed" and not item.get("exitCode")
@@ -499,6 +505,14 @@ class CodexSession:
                 log.warning("[%s] mcp server %s: %s %s", self.line_id, p.get("name"), p.get("status"), p.get("error"))
         elif method == "account/updated":
             log.info("[%s] codex account: %s %s", self.line_id, p.get("authMode"), p.get("planType"))
+
+    def _on_reasoning(self, what: str, p: dict) -> None:
+        """What it thinks, in summaries; the text itself where Codex is set to show that. Of an item that has both, what came first."""
+        item, kind = str(p.get("itemId") or ""), "text" if what == "textDelta" else "summary"
+        if self._thinks[0] != item:
+            self._thinks = (item, kind)
+        if self._thinks[1] == kind:
+            self.on_event("thought", {"text": "\n\n" if what == "summaryPartAdded" else str(p.get("delta") or ""), "done": False})
 
     # ---------- server requests -> the spoken gate ----------
 

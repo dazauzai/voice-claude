@@ -101,6 +101,7 @@ class ClaudeSession:
         self.provider = provider or str(getattr(cfg, "provider", "") or "claude")
         self.model = model or self._default_model()
         self.effort = cfg.effort if effort is None else effort
+        self.started_with: str | None = None  # the effort this process was told: another one takes a new start
         self.servers = servers
         self.allowed = allowed
         self.extra_env = dict(extra_env or {})
@@ -134,6 +135,7 @@ class ClaudeSession:
         self._init_slot: dict | None = None  # the initialize request of the current process, until send() checks it
         self._gated: dict[str, str] = {}  # tool_use_id -> tool: allowed by the gate, its result not seen yet
         self._calls: dict[str, tuple[str, float]] = {}  # tool_use_id -> (tool, when): shown, its result not seen yet
+        self._thinking = False  # it is telling what it thinks
         self._writing: dict | None = None  # the tool call being written right now (its arguments still streaming)
 
     # ---------- arguments ----------
@@ -185,6 +187,8 @@ class ClaudeSession:
             args += ["--plugin-dir", str(skills.SKILLS_ROOT)]  # the bundled skills, straight from the repository
         if self.effort:
             args += ["--effort", self.effort]
+        if self.provider == "claude" and access.provider_for("claude", self.cfg).thinking and access.thinking_shown(exe):
+            args += access.SHOW_THINKING
         if self.resume:
             args += ["--resume", self.resume]
             if self.fork_at:
@@ -231,6 +235,7 @@ class ClaudeSession:
     def start(self):
         if testing.under_test_runner():
             raise RuntimeError(testing.REFUSAL)
+        self.started_with = self.effort
         args = self.build_args()
         log.info("[%s] starting claude in %s: %s", self.line_id, self.cwd, " ".join(args[:12]))
         env = self.build_env()
@@ -686,9 +691,16 @@ class ClaudeSession:
                                                   "duration_ms": int((time.monotonic() - t0) * 1000)})
         elif t == "stream_event":
             ev = d.get("event", {})
-            if ev.get("type") == "content_block_delta" and ev.get("delta", {}).get("type") == "text_delta":
-                self.on_event("text", ev["delta"]["text"])
+            delta = (ev.get("delta") or {}) if ev.get("type") == "content_block_delta" else {}
+            if delta.get("type") == "text_delta":
+                self.on_event("text", delta["text"])
+            elif delta.get("type") == "thinking_delta":
+                self._thinking = True
+                self.on_event("thought", {"text": str(delta.get("thinking") or ""), "done": False})
             else:
+                if self._thinking and ev.get("type") == "content_block_stop":
+                    self._thinking = False
+                    self.on_event("thought", {"text": "", "done": True})
                 self._watch_writing(ev)
         elif t == "assistant":
             if d.get("uuid"):

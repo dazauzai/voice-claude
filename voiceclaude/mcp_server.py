@@ -295,7 +295,7 @@ def schedule_change(id: str = "", what: str = "", time: str = "", day: str = "",
 
 @tool
 def get_settings() -> str:
-    """查看语音助手当前的设置：字号、麦克风、扬声器、声音、语速、模型、停顿阈值。"""
+    """查看语音助手当前的设置：字号、麦克风、扬声器、声音、语速、停顿阈值，还有这个对话用的模型和思考深浅。"""
     return call("get_settings")
 
 
@@ -480,12 +480,15 @@ def set_permission(name: str, value: str) -> str:
 
 
 @tool
-def switch_model(model: str) -> str:
-    """切换这条线的模型。在 Claude 上 model 是 opus、sonnet 或 fable（用户说"飞五""飞 five""Fable 5""飞宝"都指 fable，
+def switch_model(model: str = "", thinking: str = "") -> str:
+    """切换这条线的模型，或者调它回答前想多深；用户要改哪个就只给哪个。
+    model：在 Claude 上是 opus、sonnet 或 fable（用户说"飞五""飞 five""Fable 5""飞宝"都指 fable，
     直接传用户说的词也行）；在 DeepSeek 上是 flash 或 pro，在 Kimi 上是 k3、pro 或 fast，在 GPT 上是 sol 或 luna。这个工具会自己向用户口头申请
     （fable 还会提醒它慢且贵），用户说"可以"才会切换，所以你不需要先问用户；直接调用，然后把结果告诉用户。
-    切换在这一轮回答结束后生效，对话内容会保留。工具说"只能是…"时，把可选的名字告诉用户，不要自己换个名字再调一次。"""
-    return call("switch_model", model=model)
+    切换在这一轮回答结束后生效，对话内容会保留。工具说"只能是…"时，把可选的名字告诉用户，不要自己换个名字再调一次。
+    thinking：不思考、浅、中、深、很深、最深（每个模型只有其中几档），或者 深一点、浅一点。用户要你以后想得深些、答得快些、开关深度思考时用，不用问，直接改；
+    只管这个对话，改了就算数，不用 remember 记。用户没提就不要改。只是这一个问题要多想想，不用改，想清楚再答就行。"""
+    return call("switch_model", model=model, thinking=thinking)
 
 
 @tool

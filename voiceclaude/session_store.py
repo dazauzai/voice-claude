@@ -29,12 +29,13 @@ log = logging.getLogger(__name__)
 MAX_DIFF_BYTES = 512 * 1024  # a diff of a larger file is not worked out
 MAX_TOOL_OUTPUT_CHARS = 8000
 MAX_TOOL_INPUT_CHARS = 8000
+MAX_THOUGHT_CHARS = 8000
 MAX_STORED_TURNS = 120
 SAVE_EVERY = 2.0  # seconds: tool calls in quick succession are written together
 PAID_IN_YUAN = ("deepseek", "kimi")  # whose answers have a price (money.py)
 UNTITLED = "新对话"
 # what looks like a key in a tool's arguments or output is not kept
-_KEYS = re.compile(r"\b(sk-(?:ant-|proj-)?|ghp_|gho_|github_pat_|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{12,}")
+_KEYS = re.compile(r"\b(sk-(?:ant-|proj-)?|ghp_|gho_|github_pat_|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{12,}", re.ASCII)  # (是sk-…, too)
 
 
 def title_from(said: str) -> str:
@@ -218,11 +219,12 @@ class SessionStore:
 
     # ---------- the conversation's own facts ----------
 
-    def set_meta(self, *, title: str | None = None, cwd: str | None = None, provider: str | None = None, model: str | None = None) -> bool:
-        """model: the one chosen here, "" the vendor's usual one. False: it could not be written down."""
+    def set_meta(self, *, title: str | None = None, cwd: str | None = None, provider: str | None = None, model: str | None = None,
+                 effort: str | None = None) -> bool:
+        """model, effort: the ones chosen here, "" the usual ones. False: it could not be written down."""
         with self.lock:
             changed = False
-            for key, value in (("title", title), ("cwd", cwd), ("provider", provider), ("model", model)):
+            for key, value in (("title", title), ("cwd", cwd), ("provider", provider), ("model", model), ("effort", effort)):
                 if value is not None and self.data.get(key) != value:
                     self.data[key] = value
                     changed = True
@@ -231,7 +233,7 @@ class SessionStore:
     def meta(self) -> dict[str, Any]:
         return {"line_id": str(self.data.get("line_id") or self.line_id), "title": str(self.data.get("title") or ""),
                 "cwd": str(self.data.get("cwd") or ""), "provider": str(self.data.get("provider") or ""), "model": str(self.data.get("model") or ""),
-                "created_at": float(self.data.get("created_at") or self.data.get("updated_at") or 0),
+                "effort": str(self.data.get("effort") or ""), "created_at": float(self.data.get("created_at") or self.data.get("updated_at") or 0),
                 "updated_at": float(self.data.get("updated_at") or 0), "turn_count": len(self.turns) + self.earlier_count}
 
     def set_session(self, rec: dict | None) -> None:
@@ -383,6 +385,17 @@ class SessionStore:
                 del rec["running"]
             self.save(soon=True)
             return rec
+
+    def record_thought(self, turn_id: str, *, text: str, secs: float, at: int = 0, after: int = 0) -> None:
+        """What it thought, for whoever opens the conversation again; no part of what was said (in_words) or found. at: how
+        much of the answer had been written, after: how many tools had been called when it began."""
+        with self.lock:
+            turn = self.get_turn(turn_id)
+            if turn is not None and text.strip():
+                some = turn.setdefault("thoughts", [])
+                some.append({"id": len(some), "at": int(at), "after": int(after), "secs": round(float(secs), 1),
+                             "text": both_ends(hide_keys(text.strip()), MAX_THOUGHT_CHARS)})
+                self.save(soon=True)
 
     def finish_turn(self, turn_id: str, assistant_text: str, status: str = "ok", why: str = "", refused: bool = False,
                     goes_on: bool = False) -> None:

@@ -162,6 +162,22 @@ class ReadingTests(unittest.TestCase):
         a._drain_ui()
         self.assertEqual(a._status_raw, "思考中…")
 
+    def test_how_long_it_has_been_thinking(self):
+        a = self.app
+        with a.lock:
+            a._begin_turn()
+        a._drain_ui()
+        shown = [a.status_var.get()]
+        for secs in (12, 75):
+            a._status_at = time.monotonic() - secs
+            a._tick_ui()
+            shown.append(a.status_var.get())
+        a._on_daemon("writing", {"line": "p-1", "tool": "write_file", "chars": 1200, "seconds": 9, "done": False})
+        a._drain_ui()
+        a._status_at -= 20
+        a._tick_ui()
+        self.assertEqual([*shown, a.status_var.get()], ["思考中…", "思考中… 12 秒", "思考中… 1 分 15 秒", "正在写…（1200 字）"])
+
     def test_an_error_is_still_said(self):
         a = self.app
         with a.lock:

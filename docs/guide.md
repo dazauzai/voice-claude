@@ -23,8 +23,9 @@
 - 蓝点 = 它在做事；黄点 = 等你回答；数字 = 有几条你还没看；小钟 = [定时任务](#定时任务)的对话。切到别的对话，这边的活照样做完。
 - 右上角是深色 / 浅色和设置（Ctrl+,），列表下面是正在跑的后台任务和定时任务。
 
-**右边是正在进行的对话。** 顶上是名字、文件夹（点一下在资源管理器里打开）、白板和模型。换模型在右上角选，或者说"切到 DeepSeek"；前面说过的话会带给新模型。
+**右边是正在进行的对话。** 顶上是名字、文件夹（点一下在资源管理器里打开）、白板、模型和[思考深浅](#思考深浅)。换模型在右上角选，或者说"切到 DeepSeek"；前面说过的话会带给新模型。
 
+- 它思考时写着想了几秒、刚想到哪，点开看全部；想完收成一行「想了 12 秒」。做一步之前短短想的几句，收在那一步里。
 - 它用的每个工具是一行，点开看完整的输入和输出；改文件的那一行点开是改动对比。改过文件的回答下面有「改回文件」。
 - 要分几步做的活，它先列清单：输入框上面一条写着做到第几步，点开看全部。打字问一句"做到哪了"（连续对话里直接说也行）马上有答，不打断它。
 - 要你批准的事，在输入框上面出现一张卡片，见[它什么时候问你](#它什么时候问你)。
@@ -83,6 +84,8 @@
 | "看我剪贴板"、"把刚复制的发给它" | 剪贴板里的文件或截图附在下一句话上 |
 | "关掉朗读" / "打开朗读" | 回答只显示，或者念出来 |
 | "切到说完了模式" / "切回停顿模式" | 怎样算你说完了 |
+| "思考调深一点" / "思考调浅一点" | 这个对话以后想得深些，或者答得快些，见[思考深浅](#思考深浅) |
+| "打开深度思考" / "关掉深度思考" | 同上：深，或者不思考（不能不思考的模型换成浅） |
 | "打开通透模式" / "关闭通透模式" | 少问几句，见[通透模式](#通透模式) |
 | "再问一遍" | 等你回答的问题再念一遍 |
 | "以后还是问我" | 收回这个对话里点过的「都允许」 |
@@ -104,6 +107,21 @@
 **总机**知道你电脑上有哪些项目（从 `~/.claude/projects` 认出来的）。对它说"去 Atlas"就接到那个项目，说"新建一个叫 X 的项目"它会问放在哪个文件夹，说"有哪些项目"它报一遍。项目多、想全程用说的时候方便；不用它也行，工作台左边点就是了。
 
 其他设置随便怎么说，模型听懂了用工具改："换成深色"、"字号放大两个号"、"麦克风换成 USB 那个"、"切到 pro"、"把打开程序的权限改成允许"。换模型、换厂商、改权限会先问你。
+
+## 思考深浅
+
+模型回答之前会先想。想得深，难的事做得好，等得也久、花得也多。在右上角选，或者说"思考调深一点""以后别想那么久"。只管这个对话，说了就改，不再问。
+
+| 模型 | 能选 |
+|---|---|
+| DeepSeek | 不思考、浅、深、最深 |
+| Kimi | 浅、深、最深 |
+| Claude | 浅、中、深、很深、最深 |
+| GPT（ChatGPT 订阅） | 浅、中、深、很深 |
+
+DeepSeek、Kimi 马上生效，正在做的事也算；Claude 等这一轮回答完，GPT 从你的下一句起。没选过的对话按[配置](#配置)里的 `effort` 来，出厂是「浅」。
+
+想了什么能点开看：DeepSeek、Kimi 是原文，Claude 和 GPT 给的是摘要；很长的只存开头和结尾。这些不念出来，也不进导出的文件。
 
 ## 文件改动和撤回
 
@@ -243,7 +261,7 @@ run.bat --classic
 
 ![在听](ui/preview-small-listening.png) ![等你回答](ui/preview-small-request.png)
 
-- **状态条**的底色只回答一个问题：绿 = 麦克风开着，说话它听得见；琥珀 = 等你决定；灰 = 它在忙或闲着；粉 = 坏了。右上角写着接到了哪条线路，角标是没听的条数，点开是线路和后台任务。
+- **状态条**的底色只回答一个问题：绿 = 麦克风开着，说话它听得见；琥珀 = 等你决定；灰 = 它在忙或闲着；粉 = 坏了。它想得久时写着想了几秒。右上角写着接到了哪条线路，角标是没听的条数，点开是线路和后台任务。
 - **申请卡**停在按钮上方，答完搬进对话记录，写着你怎么回答的。顶边有细条的那种只等一分钟，细条是剩余时间。
 - **三个按钮**：说一段 / 发送 / 打断，开始 / 结束对话，静音。和快捷键是一回事。
 - 它操作桌面时窗口缩成一小条移到右下角，做完或你一碰就恢复（`[ui] aside_for_desktop`）。
@@ -479,8 +497,8 @@ python -m venv .venv
 
 - `[hotkey]`：换键。可选 `right ctrl`、`left ctrl`、`pause`、`scroll lock`、`f13`–`f24`；第二个键 `send_key` 留空就不用。Shift、Caps Lock、Insert 单独按都有副作用，所以不提供。
 - `[audio] barge_in`：用外放时改成 `false`。`min_level` / `level_ratio`：多响才算说话，噪音误触发就调大。
-- `[claude] working_directory`：新对话默认在哪个文件夹。`effort`：Claude 的思考深度，`low` 回答最快。
-- `[providers]`：各家用的模型名，和口头叫它的短名字。`[providers.deepseek] thinking = false` 关掉思考，回答更快。`price = [1, 0.02, 4]`：用中转站时它的价格，每百万 token 多少元，依次是输入、命中缓存的输入、输出；各个模型不一样时写成 `price = { flash = [1, 0.02, 4], pro = [4.5, 0.15, 13.5] }`。
+- `[claude] working_directory`：新对话默认在哪个文件夹。`effort`：没选过[思考深浅](#思考深浅)的对话想多深，哪一家都用它，`low` 回答最快。
+- `[providers]`：各家用的模型名，和口头叫它的短名字。`[providers.deepseek] thinking = false`：没选过的对话不思考。`price = [1, 0.02, 4]`：用中转站时它的价格，每百万 token 多少元，依次是输入、命中缓存的输入、输出；各个模型不一样时写成 `price = { flash = [1, 0.02, 4], pro = [4.5, 0.15, 13.5] }`。
 - `[daemon] max_lines`：同时开几个对话，超过的先收起来，点它就接回来。
 - `[desktop]`、`[desktop.apps]`：桌面控制的开关、后端，和自带桌面工具能打开的程序。
 - `[replacements]`：识别常错的词，比如 `"Cloud" = "Claude"`。
@@ -511,7 +529,7 @@ API key 不在这个文件里，在 `~/.voice-claude/auth.json`（只有你能�
 
 Claude 的对话用 `--plugin-dir` 直接加载它们（要求 Claude Code 2.0.13 以上），名字是 `voice-claude:<名字>`；其他几家的提示词里有清单和路径，需要时自己读。技能文件只在程序文件夹里，不往 `~/.claude` 写。
 
-有哪些：tts-online（在线朗读）、model-switch（换模型、换厂商）、settings-and-config（设置）、permissions-and-transparent（权限和通透模式）、background-jobs（后台任务）、scheduled-tasks（定时任务）、desktop-pitfalls（操作桌面）、web-search（上网）、file-changes（文件改动和改回去）、self-modification（让它改自己）、tidy-files（整理、删除文件）、relay-to-desktop-claude（转给别的 Claude 会话）、whiteboard（白板）、plan-and-progress（列步骤、报进度）、records-and-memory（记忆、记录、以前的对话）、shortcuts（常用语）、attachments（附件）、office-files（Word、Excel、PPT、PDF）、china-network（国内网络）、wake-and-standby（唤醒词和守卫）、update（更新）。
+有哪些：tts-online（在线朗读）、model-switch（换模型、换厂商、思考深浅）、settings-and-config（设置）、permissions-and-transparent（权限和通透模式）、background-jobs（后台任务）、scheduled-tasks（定时任务）、desktop-pitfalls（操作桌面）、web-search（上网）、file-changes（文件改动和改回去）、self-modification（让它改自己）、tidy-files（整理、删除文件）、relay-to-desktop-claude（转给别的 Claude 会话）、whiteboard（白板）、plan-and-progress（列步骤、报进度）、records-and-memory（记忆、记录、以前的对话）、shortcuts（常用语）、attachments（附件）、office-files（Word、Excel、PPT、PDF）、china-network（国内网络）、wake-and-standby（唤醒词和守卫）、update（更新）。
 
 ## 测试
 
@@ -562,6 +580,7 @@ voiceclaude/
     web_search.py              搜索和读网页
     self_dev.py                让它改自己
     access.py / gateway.py     各家的接入 / LiteLLM（可选）
+    depths.py                  思考深浅：各家有哪几档
     projects.py / managers.py  项目索引 / 不用模型的总机
     usage.py / money.py        用了多少 / 价格和余额
     jobs.py / memory.py / records.py / board.py / personas.py / update.py / relay.py

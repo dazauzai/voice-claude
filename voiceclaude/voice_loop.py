@@ -1134,7 +1134,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         if kind in ("limits", "balance", "spent"):
             self._usage_changed()
             return
-        if kind in ("memory", "goto", "shortcuts"):  # for the page: what is remembered, a sentence to stop at, the 常用语 (workbench)
+        if kind in ("thought", "memory", "goto", "shortcuts"):  # for the page: what it thinks, what is remembered, a sentence to stop at, the 常用语 (workbench)
             return
         if kind == "relay_waiting":
             self._relays_waiting.add(self._relay_key(data))

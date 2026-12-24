@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, mcp_client, money, native_api, native_calls, native_context, native_files, native_tools, ok_use_mcp, plan, risk, session_store, testing, todos
+from . import access, depths, mcp_client, money, native_api, native_calls, native_context, native_files, native_tools, ok_use_mcp, plan, risk, session_store, testing, todos
 from . import text as textmod
 from .config import Config
 from .native_tools import NO_EYES
@@ -50,6 +50,9 @@ MEANWHILE = "（用户在你做事的时候说了下面这句。前面没做完�
 UNDONE = "（清单里还有没做的：{}。{}能做就接着做；不用做了，或者要等用户决定，就把清单改对，不用再说一遍。）"
 HALT = "用户刚才要是叫你停下，就停着，清单不用动，也不用再说话。要不然，"
 LIST_WAITS = "没有执行：先看用户对上一张清单说了什么。"
+# Asked in Chinese, DeepSeek still thinks in English. This, as the last words of the prompt, holds (tried 2026-12-25: 95 of 95 thoughts, 1 of 16 without it; no slower).
+# Not while it does not think: it can take it for something to say.
+THINK_IN_CHINESE = "\n\n思考过程从头到尾都用中文写，用工具前后也一样，用户会点开看。"
 STUCK = "（先停下来，别再用工具了。用一两句话告诉用户：做到哪一步，卡在哪里，要他做什么。）"
 
 
@@ -72,8 +75,50 @@ class _Turn(native_tools.Job):
         self.telling = threading.Lock()
 
 
+class _Aloud:
+    """One answer on its way to the user: its words after the last one's, not glued to them; what it thinks; and that a long
+    call is still being written (a file: nothing else can be seen meanwhile)."""
+    WRITING_AFTER, WRITING_EVERY = 3.0, 2.0  # seconds
+
+    def __init__(self, session: "NativeSession", turn: _Turn):
+        self._session, self._turn = session, turn
+        self._begun = self._thinking = False
+        self._blank = ""  # an empty line before a call is no words
+        self._since = self._told = 0.0
+        self._last: dict[str, Any] = {}
+
+    def __call__(self, chunk: str) -> None:
+        if not self._begun:
+            self._blank += chunk
+            if not self._blank.strip():
+                return
+            chunk = self._blank
+            if self._turn.text and not self._turn.text.endswith("\n"):
+                self._session._say(self._turn, "\n")
+        self._begun = True
+        self._session._say(self._turn, chunk)
+
+    def thought(self, piece: str) -> None:
+        if piece or self._thinking:
+            self._thinking = bool(piece)
+            self._session._emit(self._turn, "thought", {"text": piece, "done": not piece, "at": len(self._turn.text)})
+
+    def writing(self, name: str, chars: int) -> None:
+        now = time.monotonic()
+        self._since = self._since or now
+        self._last = {"tool": name, "chars": chars, "seconds": round(now - self._since)}
+        if now - self._since >= self.WRITING_AFTER and now - self._told >= self.WRITING_EVERY:
+            self._told = now
+            self._session._emit(self._turn, "writing", {**self._last, "done": False})
+
+    def over(self) -> None:
+        self.thought("")
+        if self._told:
+            self._session._emit(self._turn, "writing", {**self._last, "done": True})
+
+
 class NativeSession:
-    """Events: ready, mark, text, tool, tool_result, diff, usage, api_error, done (as line.py takes them)."""
+    """Events: ready, mark, thought, text, writing, tool, tool_result, diff, usage, api_error, done (as line.py takes them)."""
 
     def __init__(self, cfg: Config, system_prompt: str, on_event: Callable[[str, Any], None], *,
                  cwd: str | None = None, line_id: str = "app", resume: str = "", model: str | None = None,
@@ -90,7 +135,7 @@ class NativeSession:
         self.line_id = line_id
         self.provider = provider or "deepseek"
         self.model = model or access.provider_for(self.provider, cfg).model
-        self.effort = cfg.effort if effort is None else effort
+        self.effort = depths.configured("native", self.provider, cfg) if effort is None else effort  # holds from the next request on
         self._gate = ask or (lambda action, question, detail="", facts=None: (False, "现在问不到用户，没有执行。"))
         self._asking_s = 0.0  # spent waiting for answers, all together: no part of what a tool took
         self.desktop_check = desktop_check or (lambda kinds: (True, ""))
@@ -385,7 +430,7 @@ class NativeSession:
         key, url, v = access.provider_key(self.provider), native_api.chat_url(self.provider, self.cfg), access.vendor(self.provider, self.cfg)
         if not key and self.llm_call is native_api.stream:
             raise native_api.ApiError(-1, f"{v} 还没填 API key：设置 → AI 服务商。")
-        tools, system = self._load_tools(), {"role": "system", "content": self._system()}
+        tools, prompt = self._load_tools(), self._system()
         offered = {t["function"]["name"]: t["function"]["parameters"] for t in tools}
 
         def busy(e: native_api.ApiError) -> None:
@@ -396,12 +441,17 @@ class NativeSession:
                 self._emit(turn, "api_error", {"status": e.status, "kind": "", "final": False, "text": text})
 
         def ask(messages: list[dict], say: Callable[[str], None]) -> dict:
-            options = native_api.request_options(self.provider, self.model, self.effort, access.provider_for(self.provider, self.cfg).thinking, self.cfg)
+            effort = self.effort
+            options = native_api.request_options(self.provider, self.model, effort, effort != "off", self.cfg)
+            thinks = options.get("thinking") != {"type": "disabled"}
+            whole = native_api.thoughts_back if thinks and self.provider == "deepseek" else list
+            thinks = thinks and (self.provider == "deepseek" or bool(depths.levels("native", self.provider, self.model, self.cfg)))
+            system = {"role": "system", "content": prompt + (THINK_IN_CHINESE if thinks else "")}
             used: dict[str, int] = {}
             began = time.time()
             try:
                 res = native_api.answer(lambda some, on_delta: self.llm_call(url, key, {
-                    "model": native_api.chat_model(self.model), "messages": [system, *some], **options, **({"tools": tools} if tools else {})},
+                    "model": native_api.chat_model(self.model), "messages": [system, *whole(some)], **options, **({"tools": tools} if tools else {})},
                     on_delta, turn.stop), messages, offered, say, turn.stop, RETRY_WAITS, busy)
                 used = res["usage"]
                 return res
@@ -416,18 +466,6 @@ class NativeSession:
                     turn.cny = turn.cny if cny is None else (turn.cny or 0.0) + cny
         return ask, offered
 
-    def _aloud(self, turn: _Turn) -> Callable[[str], None]:
-        """For one answer: its words after the last one's, not glued to them."""
-        begun = False
-
-        def say(chunk: str) -> None:
-            nonlocal begun
-            if not begun and turn.text and not turn.text.endswith("\n"):
-                self._say(turn, "\n")
-            begun = True
-            self._say(turn, chunk)
-        return say
-
     def _converse(self, turn: _Turn, ctx: native_context.Context) -> None:
         ask, offered = self._asking(turn)
         v = access.vendor(self.provider, self.cfg)
@@ -441,8 +479,9 @@ class NativeSession:
                 ctx.blind(keep=native_context.LATEST_PICTURES)
             if ctx.size() > native_context.LIMIT:
                 self._sum_up(turn, ctx, ask)
+            aloud = _Aloud(self, turn)
             try:
-                res = ask(ctx.messages, self._aloud(turn))
+                res = ask(ctx.messages, aloud)
             except native_api.ApiError as e:
                 if e.said:
                     ctx.add(turn.id, {"role": "assistant", "content": e.said, **native_context.thought(e.reasoning)})
@@ -454,6 +493,8 @@ class NativeSession:
                 elif e.refused and put_back:
                     put_back()  # it was not that
                 raise
+            finally:
+                aloud.over()
             content, calls, finish = res["content"], res["tool_calls"], res["finish"]
             if finish == "content_filter" and not content and not calls:
                 if not put_back and (put_back := ctx.withdraw(not_taken)):

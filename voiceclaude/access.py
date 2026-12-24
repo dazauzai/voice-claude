@@ -517,22 +517,28 @@ def auth_status(claude: str, timeout: float = 15.0) -> dict | None:
 # Every line loads the bundled skills (skills/ in the repository) with --plugin-dir, there since plugins shipped in
 # Claude Code 2.0.13 (October 2025). The user's own claude may be older: its lines then start without them.
 MIN_CLAUDE_VERSION = (2, 0, 13)
+SHOW_THINKING = ("--thinking-display", "summarized")  # current models hand out nothing of it unasked
 _VERSION = re.compile(r"(\d+)\.(\d+)\.(\d+)")
 _version_cache: dict[str, bool] = {}  # program path -> plugins_supported, asked once per process
+_summaries_cache: dict[str, bool] = {}  # and thinking_shown
 
 
-def claude_version(binary: str, timeout: float = 10.0) -> tuple[int, ...] | None:
-    """`<binary> --version` as (major, minor, patch); None when it fails or prints no version, and always under a
-    unit-test runner (a test must not start the machine's real Claude Code)."""
+def _claude_says(binary: str, timeout: float, *args: str) -> subprocess.CompletedProcess | None:
+    """None when it does not answer, and always under a unit-test runner (a test must not start the machine's real Claude Code)."""
     if testing.under_test_runner():
         return None
     try:
-        r = subprocess.run([binary, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                           timeout=timeout, creationflags=CREATE_NO_WINDOW)
+        return subprocess.run([binary, *args], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                              timeout=timeout, creationflags=CREATE_NO_WINDOW)
     except Exception:
-        log.debug("claude --version failed", exc_info=True)
+        log.debug("claude %s failed", args, exc_info=True)
         return None
-    m = _VERSION.search(r.stdout or "") if r.returncode == 0 else None
+
+
+def claude_version(binary: str, timeout: float = 10.0) -> tuple[int, ...] | None:
+    """`<binary> --version` as (major, minor, patch); None when it fails or prints no version."""
+    r = _claude_says(binary, timeout, "--version")
+    m = _VERSION.search(r.stdout or "") if r is not None and r.returncode == 0 else None
     return tuple(int(g) for g in m.groups()) if m else None
 
 
@@ -544,6 +550,15 @@ def plugins_supported(binary: str) -> bool:
         log.info("claude %s at %s: bundled skills %s", ".".join(map(str, v)) if v else "(version unknown)", binary,
                  "on" if _version_cache[binary] else "off")
     return _version_cache[binary]
+
+
+def thinking_shown(binary: str) -> bool:
+    """Can this Claude Code be told to hand out what Claude thinks (in summaries)? An older one does not start with that option,
+    and with --version it takes any. So it is asked for a value that is none: whoever knows the option names those that are."""
+    if binary not in _summaries_cache:
+        r = _claude_says(binary, 10.0, SHOW_THINKING[0], "?", "--version")
+        _summaries_cache[binary] = r is not None and r.returncode != 0 and SHOW_THINKING[1] in (r.stderr or "")
+    return _summaries_cache[binary]
 
 
 # ---------- the decision ----------

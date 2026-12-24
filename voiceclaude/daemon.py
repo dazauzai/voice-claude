@@ -513,6 +513,8 @@ class DaemonServer:
             return sb.words_wait(str(cmd.get("line", "")), str(cmd.get("turn") or ""))
         if name == "plan":
             return sb.set_planning(str(cmd.get("line", "")), bool(cmd.get("on")))
+        if name == "depth":
+            return sb.choose_depth(str(cmd.get("line", "")), str(cmd.get("level", "")))
         if name == "stop_job":
             return sb.stop_job(str(cmd.get("job", "")))
         if name == "usage":

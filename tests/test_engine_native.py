@@ -1170,6 +1170,15 @@ class LongTests(Case):
         for i in range(n):
             self.turn(f"第 {i} 件事，不许动 {i} 号文件", tools(call("read_file", f"c{i}", path="a.txt")), says(f"第 {i} 件办好了"))
 
+    def test_what_it_thinks_over_it_is_not_told(self):
+        def sums(say, stop):
+            api.heard(say, "thought")("他们说过的……")
+            return says("一、用户要……")
+        self.fill()
+        self.events.clear()
+        self.turn("下一件", tools(call("read_file", "c9", path="a.txt")), sums, says("好了"))
+        self.assertEqual((self.payloads[-2]["messages"][-1]["content"], self.of("thought")), (en.SUM_UP, []))
+
     def test_the_older_part_becomes_a_summary(self):
         self.fill()
         self.turn("下一件", tools(call("read_file", "c9", path="a.txt")), says("一、用户要……路径 D:\\x\\y.xlsx"), says("好了"))

@@ -323,6 +323,10 @@ class CodexSessionTests(unittest.TestCase):
         turn = next(m for m in self.fake.received if m.get("method") == "turn/start")["params"]
         self.assertEqual(turn["sandboxPolicy"]["type"], "workspaceWrite")
         self.assertEqual(turn["effort"], "low")
+        self.s.effort = "high"  # picked meanwhile
+        self.s.send("再来")
+        self.assertTrue(wait_for(lambda: len(self.dones()) == 2))
+        self.assertEqual([m["params"]["effort"] for m in self.fake.received if m.get("method") == "turn/start"], ["low", "high"])
 
     def test_its_plan_is_a_list_of_steps(self):
         self.s.start()

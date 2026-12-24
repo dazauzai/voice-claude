@@ -291,6 +291,17 @@ function took(ms) {
   const s = Math.round(ms / 1000), m = Math.round(s / 60);
   return ms < 1000 ? '' : s < 60 ? (ms / 1000).toFixed(1) + ' 秒' : s < 3600 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
 }
+/** How long it thought, or has been at it. */
+const lasted = (s) => (s < 60 ? `${Math.max(1, Math.floor(s))} 秒` : took(Math.floor(s) * 1000));
+const atIt = (s) => '思考中…' + (s < 3 ? '' : ' ' + lasted(s));
+/** A line of its Markdown in one line of words: without the marks, a table's row as its cells; '' where it has no words. */
+const inWords = (s) => {
+  const w = (/^\s*\|/.test(s) ? s.split('|').map((c) => c.trim()).filter((c) => /[^:-]/.test(c)).join(' · ')
+    : s.replace(/^\s*(?:(?:#+|[-*>]|\d+[.)])\s+)+/, '')).replaceAll('**', '').trim();
+  return /\p{L}/u.test(w) && !w.startsWith('```') ? w : '';
+};
+/** Where a sentence ends, its closing marks with it. */
+const SENTENCES = /(?<=[。！？；][。！？；!?”’」』）)\]"]*)(?![。！？；!?”’」』）)\]"])|(?<=[!?;])(?=[^\x00-\x7f”’」』）。！？；])|(?<=[^\d\s][.!?;])\s|\n/;
 /** Your answer to its question or its plan, out of what the model was told (switchboard.ask_user, present_plan). */
 function answerOf(told = '') {
   const [, picks = '', words = ''] = told.match(/^(?:用户选了：(.*?)。)?(?:用户说：「([^]*)」(?:\n（.*）)?)?$/) || [];
@@ -357,6 +368,7 @@ class Step {
   }
   fill() {
     const r = this.rec, kids = [];
+    if (r.thought) kids.push(el('h5', {}, `想法 · ${lasted(r.thought.secs)}`), el('div.thought-text', {}, r.thought.text));
     if (this.todos) kids.push(stepList(this.todos));
     else if (this.moved) {
       kids.push(el('pre', {}, r.diff));
@@ -377,6 +389,55 @@ class Step {
 
 // ---------- one turn: what you said and the answer ----------
 const chars = (s) => Array.from(s);
+/** What it thinks before a step or before its words: one line, and all of it with a click. */
+class Thought {
+  constructor(id) {
+    this.id = id;
+    this.text = '';
+    this.size = 0; // characters, as the service counts them
+    this.secs = 0;
+    this.words = el('span', {}, atIt(0));
+    this.last = el('span.thought-last');
+    this.box = el('div.thought-text', { hidden: true });
+    this.head = el('button.thought-head', { onclick: () => this.toggle(), 'aria-expanded': 'false' }, el('i'), this.words, this.last, svg('open'));
+    this.el = el('div.thought.now', { 'aria-live': 'off' }, this.head, this.box);
+  }
+  get open() { return !this.box.hidden; }
+  toggle() {
+    const now = this.el.classList.contains('now'), stick = now && following();
+    this.box.hidden = this.open;
+    this.head.setAttribute('aria-expanded', String(this.open));
+    this.last.hidden = this.open;
+    if (this.open) this.box.textContent = this.text;
+    if (now) this.box.scrollTop = this.box.scrollHeight; // what it is at
+    if (stick) toEnd();
+  }
+  /** False: something before it is missing. */
+  add(from, piece) {
+    if (from > this.size) return false;
+    const fresh = chars(piece).slice(this.size - from), words = fresh.join('');
+    this.text += words;
+    this.size += fresh.length;
+    if (words && this.open) {
+      const b = this.box, stick = b.scrollHeight - b.scrollTop - b.clientHeight < 40;
+      b.append(words);
+      if (stick) b.scrollTop = b.scrollHeight;
+    }
+    return true;
+  }
+  tick(secs) {
+    this.words.textContent = atIt(secs);
+    if (secs < 3) return;
+    const some = this.text.slice(-800).split(SENTENCES).map(inWords).filter(Boolean); // the last one is still being thought
+    this.last.textContent = some[some.length - 2] || '';
+  }
+  over() {
+    this.el.classList.remove('now');
+    this.words.textContent = `想了 ${lasted(this.secs)}`;
+    this.last.textContent = '';
+  }
+}
+const LONG_THOUGHT = 10; // seconds: a line of its own, also before a step
 const STEPS_SHOWN = 4;
 class Turn {
   constructor(rec, running) {
@@ -385,6 +446,11 @@ class Turn {
     this.text = [];
     this.steps = new Map();
     this.parts = [];
+    this.thinking = null; // what it is thinking, until something comes of it
+    this.thought = -1; // the latest one known here
+    this.since = performance.now(); // when it was its turn last
+    this.wait = el('span');
+    this.waiting = el('div.wait', { 'aria-live': 'off' }, el('i'), this.wait);
     this.running = running;
     this.rolledBack = !!rec.rolled_back;
     this.old = !!rec.old; // put away because the conversation got long: read only
@@ -408,9 +474,13 @@ class Turn {
     const text = chars(rec.assistant || ''), diffs = rec.diffs || [], placed = new Set();
     const changes = (of) => diffs.forEach((d) => { if (!placed.has(d) && of(d)) { placed.add(d); t.diff(d); } });
     let at = 0;
-    for (const c of (rec.tools || []).map((c, i) => ({ ...c, i })).sort((a, b) => (a.at || 0) - (b.at || 0) || a.i - b.i)) {
+    const things = [...(rec.tools || []).map((c, i) => ({ ...c, i })), ...(rec.thoughts || []).map((c) => ({ ...c, i: c.after - 0.5, thinks: true, whole: true }))];
+    const now = (t.running && rec.thinking) || {};
+    if (now.text) things.push({ ...now, i: now.after - 0.5, thinks: true });
+    for (const c of things.sort((a, b) => (a.at || 0) - (b.at || 0) || a.i - b.i)) {
       const to = Math.min(c.at || 0, text.length);
       if (to > at) { t.write(at, text.slice(at, to).join('')); at = to; }
+      if (c.thinks) { t.think({ id: c.id, text: c.text, from: 0, secs: c.secs, whole: c.whole }); continue; }
       const r = { ...c };
       if (c.running) delete r.ok; // no result yet, or stopped before there was one
       else r.ok = c.ok !== false;
@@ -420,7 +490,9 @@ class Turn {
     if (at < text.length) t.write(at, text.slice(at).join(''));
     changes(() => true);  // kept before calls were noted with them
     if (!t.running) t.finished(rec.status, rec.why, rec.message);
+    t.since = performance.now() - (now.secs || 0) * 1000;
     t.flush();
+    if (t.running) t.tick();
     return t;
   }
   /** at: where this piece belongs in the answer; what is already there is not put in twice. False: something is missing. */
@@ -430,6 +502,8 @@ class Turn {
     if (at > have) return false;
     const fresh = p.slice(have - at);
     if (!fresh.length) return true;
+    this.since = performance.now();
+    this.ledTo();
     let last = this.parts[this.parts.length - 1];
     if (!last || !last.md) {
       last = { md: el('div.md'), from: have };
@@ -441,6 +515,48 @@ class Turn {
     redraw(this);
     return true;
   }
+  /** A piece of what it thinks. False: something before it is missing. */
+  think(d) {
+    const fresh = !this.thinking || this.thinking.id !== d.id;
+    if (fresh) {
+      if (d.id <= this.thought) return true; // its step or its words are here already
+      if (d.from) return false;
+      this.ledTo();
+      this.thinking = new Thought(d.id);
+      this.thinking.whole = d.whole; // as it is kept: nothing more comes (it may be shorter than it was)
+      this.thought = d.id;
+      this.body.append(this.thinking.el);
+    } else if (this.thinking.whole) return true;
+    this.thinking.secs = d.secs;
+    const all = this.thinking.add(d.from, d.text || '');
+    if (fresh || this.writing) { this.writing = ''; this.tick(); this.drawTail(); } // (not with every piece: a button is no use that is a new one ten times a second)
+    return all;
+  }
+  /** Something came of what it thought: a step, which keeps it, or words, and it stands above them. So does a long one, and one you are reading. */
+  ledTo(step) {
+    const t = this.thinking;
+    if (!t) return;
+    if (this.dirty) this.flush();
+    this.thinking = null;
+    t.over();
+    t.el.hidden = false;
+    if (step && !t.open && t.secs < LONG_THOUGHT) {
+      step.rec.thought = { text: t.text, secs: t.secs };
+      step.focus = t.el.contains(document.activeElement);
+      t.el.remove();
+    } else this.parts.push({ thought: t });
+  }
+  tick() { // once a second
+    const secs = (performance.now() - this.since) / 1000;
+    this.wait.textContent = atIt(secs);
+    if (this.thinking && !this.writing) this.thinking.tick(secs);
+    if (this.still !== this.waits(secs)) this.drawTail();
+  }
+  /** It says nothing just now: before its first words and after a step at once, behind words when they do not go on. */
+  waits(secs = (performance.now() - this.since) / 1000) {
+    const last = this.parts[this.parts.length - 1];
+    return !this.writing && !this.thinking && ![...this.steps.values()].some((s) => !s.over) && (!(last && last.md) || secs >= 3);
+  }
   flush() {
     const last = this.parts[this.parts.length - 1];
     if (this.dirty && last && last.md) MD.draw(last.md, this.text.slice(last.from).join(''));
@@ -450,9 +566,11 @@ class Turn {
   step(rec) {
     const id = rec.id || 'x' + this.steps.size;
     const had = this.steps.get(id);
+    this.since = performance.now();
     if (had) { had.update(rec); return had; }
     this.flush();
     const s = new Step({ ...rec, id });
+    this.ledTo(s);
     this.steps.set(id, s);
     let last = this.parts[this.parts.length - 1];
     if (!last || !last.steps) {
@@ -465,6 +583,7 @@ class Turn {
     last.steps.push(s);
     last.el.append(s.el);
     this.fold(last);
+    if (s.focus) s.head.focus({ preventScroll: true });
     return s;
   }
   fold(p) { // a long run of steps shows its latest ones
@@ -493,6 +612,7 @@ class Turn {
     this.running = false;
     this.status = status || 'ok';
     this.message = message || '';
+    this.ledTo();
     this.steps.forEach((s) => s.end());
     this.flush();
   }
@@ -501,15 +621,17 @@ class Turn {
   drawTail() {
     const kids = [];
     if (this.running) {
-      const busy = [...this.steps.values()].some((s) => !s.over);
-      if (this.writing) kids.push(el('div.wait', {}, el('i'), this.writing));
-      else if (!busy && !(this.parts.length && this.parts[this.parts.length - 1].md)) kids.push(el('div.wait', {}, el('i'), '思考中…'));
+      if (this.thinking && this.writing && (this.thinking.open || this.thinking.secs >= LONG_THOUGHT)) this.ledTo();
+      if (this.thinking) this.thinking.el.hidden = !!this.writing;
+      this.still = this.waits();
+      if (this.writing) kids.push(el('div.wait', { 'aria-live': 'off' }, el('i'), this.writing));
+      else if (this.still) { this.wait.textContent = atIt((performance.now() - this.since) / 1000); kids.push(this.waiting); }
     } else if (this.status === 'failed') kids.push(el('div.bad', {}, this.message || '没发出去', ' ', el('button.act', { onclick: () => this.again() }, '改了再发'),
       el('button.act', { onclick: () => { api('unsent/take', { line: S.active, turn: this.id, drop: true }); this.drop(); } }, '去掉')));
     else if (this.status === 'interrupted') kids.push(el('div.cutoff', {}, '停了'));
     else if (this.status === 'error') kids.push(el('div.bad', {}, this.message || '出错了，没有答完'));
     else if (!this.text.length && !this.steps.size) kids.push(el('div.cutoff', {}, '没有回答'));
-    this.tail.replaceChildren(...kids);
+    if (kids.length !== this.tail.childNodes.length || kids.some((k, i) => k !== this.tail.childNodes[i])) this.tail.replaceChildren(...kids); // (what you have scrolled in stays there)
     const acts = [];
     if (!this.running && this.text.length) {
       const b = el('button.act', { onclick: () => copyText(this.text.join(''), b) }, svg('copy'), '复制');
@@ -708,6 +830,7 @@ const ON = {
     toEnd();
   },
   turn_failed(d) { const t = turnFor(d); if (t) t.end('failed', d.message); },
+  thought(d) { const t = turnFor(d); if (t && t.running && !t.think(d)) reloadHistory(d.line); },
   text(d) { const t = turnFor(d); if (t) { t.writing = ''; if (!t.write(d.at, d.text || '')) reloadHistory(d.line); } },
   tool(d) { if (d.action !== undefined) return; const t = turnFor(d); if (t) { t.writing = ''; t.step({ id: d.id, name: d.name, input: d.input }); t.drawTail(); } },
   tool_result(d) { const t = turnFor(d); if (t) { t.step({ id: d.id, name: d.name, input: d.input, output: d.output, ok: d.ok !== false, duration_ms: d.duration_ms }); t.drawTail(); } },
@@ -881,10 +1004,13 @@ function drawTop() {
   cwd.hidden = isManager(c) || !(c && c.cwd);
   if (c && c.cwd) { cwd.textContent = baseName(c.cwd); cwd.title = `打开文件夹：${c.cwd}`; }
   drawModels(c);
+  drawDepth(c);
   document.title = c && c.title ? `${c.title} · voice-claude` : 'voice-claude';
 }
+const picking = {}; // 'model' or 'depth' -> {line, value}: picked, and on its way
+const pickedIn = (id) => (picking[id] && picking[id].line === S.active ? picking[id].value : '');
 function drawModels(c) {
-  const sel = $('model');
+  const sel = $('model'), picked = pickedIn('model');
   if (document.activeElement === sel) return;
   sel.replaceChildren();
   sel.disabled = !S.ready;
@@ -896,13 +1022,22 @@ function drawModels(c) {
     const ids = [...new Set([...Object.values(p.model_ids || {}), now].filter(Boolean))];
     if (!ids.length) ids.push('');
     for (const id of ids) {
-      const on = !!c && c.provider === p.id && (id === now || ids.length === 1);
+      const on = picked ? picked === `${p.id}|${id}` : !!c && c.provider === p.id && (id === now || ids.length === 1);
       found = found || on;
       g.append(el('option', { value: `${p.id}|${id}`, selected: on }, id || p.name));
     }
     sel.append(g);
   }
   if (!found) sel.prepend(el('option', { value: '', selected: true, disabled: true }, '选模型'));
+}
+/** How deep it thinks here; nothing to pick where the model takes no such thing. */
+function drawDepth(c) {
+  const sel = $('depth'), some = (c && c.efforts) || [], now = pickedIn('depth') || (c && c.effort);
+  if (document.activeElement === sel) return; // it may be open; when you leave it, it is drawn again
+  sel.hidden = !some.length;
+  sel.disabled = !S.ready;
+  sel.replaceChildren(...some.map(([k, name]) => el('option', { value: k, selected: k === now }, k === 'off' ? name : `思考：${name}`)));
+  if (some.length && !some.some(([k]) => k === now)) sel.prepend(el('option', { value: '', selected: true, disabled: true }, '思考深浅'));
 }
 const byVendor = () => { const order = ['deepseek', 'kimi', 'claude', 'openai']; return [...S.providers.providers].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)); };
 
@@ -1415,7 +1550,7 @@ const tight = () => document.documentElement.classList.contains('tight'); // the
 const showList = (on) => $('app').classList.toggle(tight() ? 'peek' : 'folded', on === undefined ? undefined : tight() ? on : !on);
 
 // ---------- events ----------
-const OF_TURNS = new Set(['turn_start', 'turn_failed', 'text', 'writing', 'tool', 'tool_result', 'todos', 'diff', 'done', 'usage', 'spent']);
+const OF_TURNS = new Set(['turn_start', 'turn_failed', 'thought', 'text', 'writing', 'tool', 'tool_result', 'todos', 'diff', 'done', 'usage', 'spent']);
 let recent = []; // the latest of these: a history that is just on its way may be older than they are
 function onEvent(name, d) {
   if (!S.loaded) { early.push([name, d]); return; }
@@ -1555,13 +1690,31 @@ $('search').addEventListener('keydown', (e) => {
   if (e.key === 'Enter' && S.query.trim() && first) first.click();
   if (e.key === 'Escape') { e.stopPropagation(); if (!S.query) $('box').focus(); } // it does not stop the work
 });
-$('model').addEventListener('change', async (e) => {
-  const [provider, model] = e.target.value.split('|');
-  e.target.blur();
-  if (provider === 'access') openSettings('access');
-  else { const r = await act('providers/switch', { line: S.active, provider, model }); if (r.ok && r.message) toast(r.message); }
+for (const id of ['model', 'depth']) $(id).addEventListener('blur', drawTop);
+/** Something was picked at the top: shown from now on; `send` asks for it. */
+async function picks(sel, send) {
+  const mine = picking[sel.id] = { line: S.active, value: sel.value };
+  sel.blur();
+  const r = await send();
+  if (picking[sel.id] === mine) delete picking[sel.id];
+  if (r.ok && r.message) toast(r.message);
   drawTop();
+}
+$('model').addEventListener('change', (e) => {
+  const sel = e.target, [provider, model] = sel.value.split('|');
+  if (provider !== 'access') return picks(sel, () => act('providers/switch', { line: S.active, provider, model }));
+  sel.blur();
+  return openSettings('access');
 });
+$('depth').addEventListener('change', (e) => {
+  const sel = e.target, level = sel.value, c = chatHere();
+  return picks(sel, async () => {
+    const r = await act('depth', { line: S.active, level });
+    if (r.ok && c) c.effort = level; // the list comes in a moment
+    return r;
+  });
+});
+setInterval(() => S.turns.forEach((t) => t.running && t.tick()), 1000);
 wrap.addEventListener('scroll', () => { stuck = following(); $('toEnd').hidden = stuck; });
 addEventListener('keydown', (e) => {
   if (e.isComposing) return;

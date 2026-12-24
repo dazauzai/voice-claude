@@ -105,6 +105,10 @@ class DaemonClient:
         """先出方案 on or off, picked on the page."""
         return self._call("plan", line=line, on=on)
 
+    def choose_depth(self, line: str, level: str) -> dict:
+        """How deep it thinks in this conversation, picked on the page (depths.py)."""
+        return self._call("depth", line=line, level=level)
+
     def stop_job(self, job: str) -> dict:
         """A background job, stopped on the page."""
         return self._call("stop_job", job=job)

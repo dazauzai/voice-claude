@@ -104,11 +104,13 @@ button.jobs svg, .by-clock svg { display: block; width: 1rem; height: 1rem; }
 /* the conversation */
 .main { flex: 1; min-width: 0; display: flex; flex-direction: column; position: relative; }
 .topbar { min-height: 3.6rem; padding: 0 1rem 0 .7rem; border-bottom: 1px solid var(--line); display: flex; align-items: center; gap: .55rem; flex: none; }
-.chat-title { font-size: 1.07rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.chip { font-size: .85rem; color: var(--text-2); border: 1px solid var(--line); border-radius: 7px; padding: .1rem .55rem; max-width: 16rem; overflow: hidden;
+/* short of room, the title gives way first, then the folder, then what can be picked */
+.chat-title { flex-shrink: 1000; min-width: 3rem; font-size: 1.07rem; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chip { font-size: .85rem; color: var(--text-2); border: 1px solid var(--line); border-radius: 7px; padding: .1rem .55rem; flex-shrink: 10; max-width: min(16rem, 22%); overflow: hidden;
   text-overflow: ellipsis; white-space: nowrap; }
 .chip:hover { border-color: var(--line-2); color: var(--text); }
 .model { max-width: 17rem; }
+.model, .depth { min-width: 4.5rem; }
 .feed-wrap { flex: 1; overflow-y: auto; scrollbar-gutter: stable both-edges; padding: 1.4rem calc(1.4rem - 10px) 1.6rem; }
 .feed { max-width: 54rem; margin: 0 auto; }
 .turn { margin-bottom: 1.7rem; }
@@ -122,7 +124,18 @@ button.jobs svg, .by-clock svg { display: block; width: 1rem; height: 1rem; }
 .act:hover { background: var(--hover); color: var(--text); }
 .used { font-size: .82rem; color: var(--text-3); padding: 0 .5rem; }
 .wait { display: flex; align-items: center; gap: .5rem; color: var(--text-2); font-size: .93rem; padding: .2rem 0; }
-.wait i { width: .45rem; height: .45rem; border-radius: 50%; background: var(--accent); animation: pulse 1.3s infinite; }
+.wait i, .now > .thought-head i { flex: none; width: .45rem; height: .45rem; border-radius: 50%; background: var(--accent); animation: pulse 1.3s infinite; }
+.thought { color: var(--text-2); }
+.body > .thought + *, .body > * + .thought { margin-top: .55rem; }
+.thought-head { display: flex; align-items: center; gap: .5rem; max-width: 100%; padding: .2rem 0; font-size: .93rem; text-align: left; white-space: nowrap; }
+.thought:not(.now) i { display: none; }
+.thought-head:hover { color: var(--text); }
+.thought-head svg { flex: none; color: var(--text-3); transition: transform .15s; }
+.thought-head[aria-expanded="true"] svg { transform: rotate(180deg); }
+.thought-last:empty { display: none; }
+.thought-last { min-width: 0; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; }
+.thought-text { font-size: .93rem; line-height: 1.65; color: var(--text-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.thought > .thought-text { border-left: 2px solid var(--line-2); padding-left: .85rem; margin: .25rem 0 .5rem; max-height: 24rem; overflow: auto; }
 .bad { color: var(--red); background: var(--red-soft); border-radius: 9px; padding: .5rem .85rem; margin: .5rem 0; overflow-wrap: anywhere; }
 .cutoff { color: var(--text-3); font-size: .9rem; }
 .note { text-align: center; font-size: .86rem; color: var(--text-3); margin: .2rem auto 1.1rem; max-width: 44rem; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -173,7 +186,7 @@ button.jobs svg, .by-clock svg { display: block; width: 1rem; height: 1rem; }
 .open > .step-body { display: block; }
 .step-body h5 { font-size: .8rem; color: var(--text-3); font-weight: 600; }
 .step-body pre { font: .85rem/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
-.step-body pre + h5 { margin-top: .6rem; }
+.step-body :is(pre, .thought-text) + h5 { margin-top: .6rem; }
 .diff pre { white-space: pre; }
 .diff span { display: block; min-height: 1.4em; }
 .diff .add { color: var(--green); background: var(--green-soft); }
@@ -327,7 +340,7 @@ button.jobs svg, .by-clock svg { display: block; width: 1rem; height: 1rem; }
 .narrow .starts { grid-template-columns: 1fr; }
 .narrow .btn.quiet .word { display: none; }
 .narrow .sidebar { width: 15.5rem; }
-.tight .spent { display: none; }
+.narrow .spent { display: none; }
 .narrow .set .field { min-width: 9rem; }
 /* less still: the list of conversations slides over */
 .tight .sidebar { display: none; position: absolute; left: 0; top: 0; bottom: 0; z-index: 30; max-width: 85vw; box-shadow: var(--shadow-2); }

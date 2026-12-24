@@ -19,6 +19,7 @@ from .app_quit import (APPROVING, BUSY, IDLE, LISTENING, RECORDING, QuitMixin, a
                        standby_choice)
 from .app_requests import RequestsMixin
 from .config import Config
+from .line import for_how_long
 from .ui_settings_page import CONFIG_CAPTION, SettingsPageMixin  # noqa: F401
 from .ui_theme import (BAND_COLORS, COLORS, STATES, Theme, band_for, classify_status, fit_hint, hint_for,
                        key_name, status_display)
@@ -165,7 +166,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         self.root.minsize(self.theme.min_w, self.theme.min_h)
         self.root.configure(bg=COLORS["bg_base"])
         # window-side state
-        self._status_raw = "启动中…"
+        self._status_raw, self._status_at = "启动中…", time.monotonic()
         self._estop_until = 0.0
         self._level = 0.0
         self._band_shown: tuple = ()
@@ -612,7 +613,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
                 item = self.ui_q.get_nowait()
                 kind = item[0]
                 if kind == "status":
-                    self._status_raw = item[1]
+                    self._status_raw, self._status_at = item[1], time.monotonic()
                 elif kind == "level":
                     self._level = float(item[1])
                 elif kind == "font":
@@ -675,6 +676,8 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
             key, text = ("you_stopped", "停了，在听你说") if self.cut else ("you_talking", "你在说…")
         elif key == "waiting" and asked is not None and not asked.front:
             text = f"{asked.line_name} 在等你"
+        elif key == "thinking" and now - self._status_at >= 3:  # it may go on for minutes
+            text = f"{raw} {for_how_long(now - self._status_at)}"
         text = status_display(text, muted)
         mic_open = conv and self.cfg.barge_in and state == BUSY
         band = band_for(key, mic_open, muted)

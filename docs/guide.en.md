@@ -18,8 +18,9 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 - A blue dot means it is working, a yellow one that it waits for your answer, a number how many answers you have not seen, a small clock that it belongs to a [scheduled task](#scheduled-tasks). Work goes on while you look at another conversation.
 - Dark / light and settings (Ctrl+,) are at the top, running background jobs and the scheduled tasks at the bottom.
 
-**On the right, the current conversation.** At the top its name, its folder (click to open it), the whiteboard and the model. When you change the model, what was said goes along.
+**On the right, the current conversation.** At the top its name, its folder (click to open it), the whiteboard, the model and [how deep it thinks](#how-deep-it-thinks). When you change the model, what was said goes along.
 
+- While it thinks, a line says for how long and what it has just come to; click for all of it. Afterwards it is one line, 想了 12 秒 (thought for 12 seconds). The few words it thinks before a step are inside that step.
 - Each tool it uses is one line; open it for the full input and output. A changed file shows the difference, and an answer that changed files has 改回文件 (put the files back) under it.
 - Work in several steps starts with a list: a bar above the box says which step it is at, a click opens the whole list. Type 做到哪了 (how far are you) while it works, or say it in a continuous conversation, and the program answers at once.
 - Requests for your approval come up as a card above the box, see [when it asks](#when-it-asks).
@@ -57,6 +58,21 @@ One key (**right Ctrl** by default), and a second one (**right Alt**) for mute a
 A pause under 2 seconds does not cut you off. For pauses of any length say "切到说完了模式": then only a closing "说完了" (or "好了", "发吧") sends. Code blocks are shown, not read out. With loudspeakers set `[audio] barge_in = false`.
 
 The phrases the program handles itself, without the model, are listed in the [README](../README.en.md#usage) and, in full, in the [Chinese manual](guide.md#固定说法).
+
+## How deep it thinks
+
+A model thinks before it answers. Thinking deeper does better at hard things, and takes longer and costs more. Pick it at the top right, or say "思考调深一点" (think a little deeper), "以后别想那么久" (don't think so long from now on), "打开深度思考" or "关掉深度思考" (deep thinking on or off; with a model that always thinks, off means low). It is for this conversation only and changed without asking.
+
+| Model | Choices |
+|---|---|
+| DeepSeek | 不思考 (off), 浅 (low), 深 (high), 最深 (max) |
+| Kimi | low, high, max |
+| Claude | low, 中 (medium), high, 很深 (xhigh), max |
+| GPT (ChatGPT plan) | low, medium, high, xhigh |
+
+With DeepSeek and Kimi it holds at once, for the work it is at too; with Claude after this turn, with GPT from your next message on. A conversation for which nothing was picked goes by `effort` in the [configuration](#configuration): low, unless you change it.
+
+What it thought is there word for word with DeepSeek and Kimi, as a summary with Claude and GPT; of a very long one the beginning and the end are kept. It is never read out and not in exported files.
 
 ## File changes and going back
 
@@ -120,7 +136,7 @@ Point at an answer for the small line under it, with the tokens of that turn and
 
 ![Listening](ui/preview-small-listening.png) ![A request](ui/preview-small-request.png)
 
-The colour of its status bar answers one question: green = the microphone is open and it can hear you, amber = it waits for your decision, grey = busy or idle, pink = something is broken. It starts on the manager, who asks which project you want. Shortcuts: Esc, End, Ctrl+= / Ctrl+−, Ctrl+, Ctrl+L (lines), Ctrl+T (always on top).
+The colour of its status bar answers one question: green = the microphone is open and it can hear you, amber = it waits for your decision, grey = busy or idle, pink = something is broken; while it thinks, it counts the seconds. It starts on the manager, who asks which project you want. Shortcuts: Esc, End, Ctrl+= / Ctrl+−, Ctrl+, Ctrl+L (lines), Ctrl+T (always on top).
 
 ## Standby and the wake word
 
@@ -262,7 +278,7 @@ It loads the speech models (about 3 seconds; you can type meanwhile) and starts 
 
 ## Configuration
 
-Use the settings pages where you can. Everything is in `~/.voice-claude/config.toml` (created from [config.example.toml](../config.example.toml), every option commented); restart after editing it. Only there: `[hotkey]` (the keys), `[audio] barge_in`, `min_level` and `level_ratio`, `[claude] working_directory` (where new conversations start) and `effort`, `[providers]` (model names; `[providers.deepseek] thinking = false` answers faster; `price = [1, 0.02, 4]`, in yuan per million tokens read, read from the cache and written, for a key at another address, or `{ flash = […], pro = […] }` for one price each), `[daemon] max_lines`, `[desktop]`, `[replacements]` (words the recognition gets wrong). API keys are in `~/.voice-claude/auth.json`.
+Use the settings pages where you can. Everything is in `~/.voice-claude/config.toml` (created from [config.example.toml](../config.example.toml), every option commented); restart after editing it. Only there: `[hotkey]` (the keys), `[audio] barge_in`, `min_level` and `level_ratio`, `[claude] working_directory` (where new conversations start) and `effort` (how deep a conversation thinks for which nothing was picked, whichever vendor), `[providers]` (model names; `[providers.deepseek] thinking = false`: there, not at all; `price = [1, 0.02, 4]`, in yuan per million tokens read, read from the cache and written, for a key at another address, or `{ flash = […], pro = […] }` for one price each), `[daemon] max_lines`, `[desktop]`, `[replacements]` (words the recognition gets wrong). API keys are in `~/.voice-claude/auth.json`.
 
 ## Updating
 

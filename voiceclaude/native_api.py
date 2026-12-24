@@ -61,7 +61,7 @@ def sees_images(provider: str, model: str, cfg: Config | None = None) -> bool:
 
 
 def request_options(provider: str, model: str, effort: str, thinking: bool, cfg: Config | None = None) -> dict[str, Any]:
-    """Thinking on / off and how hard, in the vendor's own fields."""
+    """Thinking on / off and how hard (depths.py), in the vendor's own fields."""
     m, effort = chat_model(model).lower(), (effort or "").lower()
     level = {"minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "high", "max": "max"}.get(effort, "")
     out: dict[str, Any] = {}
@@ -80,6 +80,18 @@ def request_options(provider: str, model: str, effort: str, thinking: bool, cfg:
     if isinstance(over.get("extra_body"), dict):
         out.update(over["extra_body"])
     return out
+
+
+def heard(on_delta: Callable[[str], None], what: str) -> Callable[..., None]:
+    """Whoever gets the words may hear of more, by methods beside the call: thought(piece), "" = it has stopped thinking, and
+    writing(tool, characters) while a call is still being written."""
+    return getattr(on_delta, what, None) or (lambda *a: None)
+
+
+def thoughts_back(messages: list[dict]) -> list[dict]:
+    """DeepSeek refuses its own tool call when what it thought before it is missing, be it nothing: it was told not to
+    think, say, and now it is to (400)."""
+    return [m if "reasoning_content" in m or not m.get("tool_calls") else {**m, "reasoning_content": ""} for m in messages]
 
 
 class ApiError(RuntimeError):
@@ -188,7 +200,8 @@ def parse_stream(lines: queue.Queue, on_delta: Callable[[str], None], stop: thre
     reasoning: list[str] = []
     calls: dict[int, dict[str, Any]] = {}
     usage: dict[str, int] = {}
-    finish, ended = "", False
+    finish, ended, thinking = "", False, False
+    thought, writing = heard(on_delta, "thought"), heard(on_delta, "writing")
 
     def broken(e: ApiError) -> ApiError:
         e.reasoning = "".join(reasoning)
@@ -225,6 +238,11 @@ def parse_stream(lines: queue.Queue, on_delta: Callable[[str], None], stop: thre
             finish = choice.get("finish_reason") or finish
             if delta.get("reasoning_content"):
                 reasoning.append(delta["reasoning_content"])
+                thinking = True
+                thought(delta["reasoning_content"])
+            if thinking and (delta.get("content") or delta.get("tool_calls")):
+                thinking = False
+                thought("")
             if delta.get("content"):
                 text.append(delta["content"])
                 on_delta(delta["content"])
@@ -234,6 +252,7 @@ def parse_stream(lines: queue.Queue, on_delta: Callable[[str], None], stop: thre
                 fn = tc.get("function") or {}
                 slot["function"]["name"] += str(fn.get("name") or "")
                 slot["function"]["arguments"] += str(fn.get("arguments") or "")
+                writing(slot["function"]["name"], len(slot["function"]["arguments"]))
     if stop.is_set():
         finish = finish or "stopped"
     elif finish in ("insufficient_system_resource", "aborted"):
@@ -259,6 +278,8 @@ def answer(ask: Callable[[list[dict], Callable[[str], None]], dict], messages: l
             say(chunk)
         joined = native_calls.Joined(said, out) if said else None
         visible = native_calls.Visible(joined or out)
+        # (what it thinks before it goes on in the middle of a table or a sentence stays out of it)
+        visible.thought, visible.writing = heard(None if said else say, "thought"), heard(say, "writing")
         so_far = [{"role": "assistant", "content": said, **native_context.thought(reasoning)}, {"role": "user", "content": native_calls.go_on(said)}] if said else []
         res: dict[str, Any] = {}
         broke = None
@@ -289,6 +310,8 @@ def answer(ask: Callable[[list[dict], Callable[[str], None]], dict], messages: l
         if broke.status not in RETRY_STATUS or tries >= len(waits) or pieces > PIECES or access.out_of_credit(broke.status, broke.kind, broke.raw):
             broke.said, broke.reasoning, broke.usage = said, reasoning, usage
             raise broke
+        if broke.reasoning and not text:
+            visible.thought("\n\n")  # what it thinks now is thought anew
         if tries and not said:
             busy(broke)
         stop.wait(max(waits[tries], min(broke.wait, 60.0)))

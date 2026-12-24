@@ -416,6 +416,11 @@ def choice(text: str, options: list[str], many: bool = False) -> list[int]:
     return said if said and short and (many or len(said) == 1) and not re.search(r"[不别]", t) else []
 
 
+def _tuned(way: str) -> tuple[str, ...]:
+    """思考调深一点, 把思考再调深一点, 思考调得深一些, ... (not 思考深一点: 你思考深一点 may be about this one answer)"""
+    return tuple(f"{a}思考{b}{way}{c}" for a in ("", "把") for b in ("调", "再调", "调得", "调得再") for c in ("", "一点", "点", "一些"))
+
+
 # Fixed phrases the front end acts on itself (no Claude call): spoken text -> key.
 _FIXED = [
     ("back_to_manager", ("回到总机", "返回总机", "切回总机", "回到manager", "切回manager", "回总机")),
@@ -448,6 +453,13 @@ _FIXED = [
     ("read_aloud_off", ("关掉朗读", "关闭朗读", "关朗读", "把朗读关掉", "把朗读关了", "朗读关掉", "不要朗读", "不用朗读", "别朗读了", "不用念出来",
                         "不要念出来")),
     ("read_aloud_on", ("打开朗读", "开启朗读", "开朗读", "把朗读打开", "朗读打开", "恢复朗读")),
+    # (what else is said of it goes to the model, which has a tool for it)
+    ("think_deeper", _tuned("深")),
+    ("think_less", _tuned("浅")),
+    ("think_deep", ("打开深度思考", "开启深度思考", "开深度思考", "用深度思考", "深度思考打开", "把深度思考打开", "深度思考模式", "打开深度思考模式", "进入深度思考模式")),
+    ("think_on", ("打开思考", "开启思考", "思考打开", "把思考打开")),
+    ("think_off", ("关掉深度思考", "关闭深度思考", "关深度思考", "不用深度思考", "不要深度思考", "别深度思考了", "深度思考关掉", "把深度思考关掉", "把深度思考关了",
+                   "关掉思考", "关闭思考", "思考关掉", "把思考关掉", "把思考关了")),
     ("notify_off", ("关掉通知", "关闭通知", "关通知", "把通知关掉", "把通知关了", "通知关掉", "别弹通知", "别弹通知了", "不要弹通知", "不要弹通知了")),
     ("notify_on", ("打开通知", "开启通知", "开通知", "把通知打开", "通知打开", "恢复通知")),
     ("ask_again", ("再问一遍", "再问一次", "再问我一遍", "刚才问什么", "刚才问我什么", "刚才问了什么", "什么在等我", "什么在等我回答", "有什么要我回答",

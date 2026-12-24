@@ -48,13 +48,15 @@ window (pythonw -m voiceclaude)             background service (pythonw -m voice
 - `engine_codex.py` runs `codex app-server` (JSON-RPC over stdio). Codex keeps its own login in its own folder (`CODEX_HOME`, by default `~/.codex`); voice-claude only asks `codex login status` and starts `codex login` when you press the button.
 - `gateway.py` runs a LiteLLM proxy on 127.0.0.1 for a provider set to `via = "litellm"`: Claude Code then drives a vendor that speaks OpenAI's format. Nothing uses it by default.
 
+`depths.py` knows how deep each of them can think. A conversation has its own depth (`Switchboard.choose_depth`: the page, a phrase, or `switch_model` for the user; nobody is asked). The native engine reads it at every request, so it holds within a turn; Codex takes it with the next turn; Claude Code only when it starts, so it is started again after the turn, with the conversation resumed. What a model thinks arrives as `thought` events from every engine: DeepSeek's and Kimi's `reasoning_content` (in Chinese because the last words of the native engine's prompt ask for it: anywhere else in the prompt they do not hold), Codex' summaries, and Claude's, for which Claude Code has to be told `--thinking-display summarized` (asked first whether this version knows the option: an unknown one keeps it from starting). DeepSeek wants the thoughts of a turn with tool calls back, also an empty one where there was none (`native_api.thoughts_back`).
+
 Each line has its own provider; `[providers] default` is used for new lines and the manager. Keys live only in `~/.voice-claude/auth.json` (readable by the user only) and never appear in logs or events (masked to the last four characters). voice-claude never performs a vendor login itself: the button runs the vendor's own program (`claude auth login`, `codex login`).
 
 Before a line starts on a vendor, a 3-second TLS probe (`access.reachable`) tells "this network blocks it" apart from a slow model.
 
 ## A conversation on disk
 
-`session_store.py` keeps `~/.voice-claude/sessions/<line>.json`: the latest 120 turns, every tool call with its output, every file change with its diff; older turns move to `<line>.earlier.jsonl`, where the window can still read them. `<line>.context.jsonl` beside it is the native engine's: the same conversation as the model was given it, with every tool result and its thinking. What a file was before a change is kept beside it by its hash (files up to 20 MB). Every file of our own is written whole (`files.py`); a conversation that cannot be read is left alone, not started over. It is the same whichever engine answers, and four things read it:
+`session_store.py` keeps `~/.voice-claude/sessions/<line>.json`: the latest 120 turns, every tool call with its output, every file change with its diff, what it thought before each step (the beginning and the end of a long one; for the page only, never handed to a model or searched); older turns move to `<line>.earlier.jsonl`, where the window can still read them. `<line>.context.jsonl` beside it is the native engine's: the same conversation as the model was given it, with every tool result and its thinking. What a file was before a change is kept beside it by its hash (files up to 20 MB). Every file of our own is written whole (`files.py`); a conversation that cannot be read is left alone, not started over. It is the same whichever engine answers, and four things read it:
 
 - the window, to show a conversation;
 - an engine that takes over after a change of provider: the native one gets the latest turns as messages (its own conversation with that vendor goes on with all details, plus what was said elsewhere meanwhile), Claude Code and Codex get them in words;
@@ -81,6 +83,8 @@ While a task is at work by itself (`Runs.alone`), nobody may be there: nothing o
 ## Turns
 
 A line does one turn at a time, and every turn ends with exactly one `done` before the next begins (`line.py`). The window chooses the turn's id when it sends the words (`voice_loop.Sending`: the conversation, the id, the sentences, their files), the service uses it, and every event of the turn carries it. That is what keeps an answer that was stopped apart from the next one, although some of it still arrives. Words said while a line is busy wait in the window; a sentence that could not be sent stays there with its files, to be sent again or dropped.
+
+Another model or vendor, another depth for Claude Code, a rewind, the emergency brake: each starts the engine anew, one at a time (`Line.anew`), and a sentence said meanwhile waits until it is up. What was picked in the meantime is found afterwards by comparing what the engine was started with to what the conversation is to have (`_apply_pending`), not by a note somebody has to clear.
 
 ## The permission gate
 

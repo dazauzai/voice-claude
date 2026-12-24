@@ -40,7 +40,7 @@ Manual install and the details of each provider are in the [manual](docs/guide.e
 
 ## Usage
 
-On the left are your conversations. Each has its own folder, model and context and goes on where it left off; when you change the model, what was said goes along. Every tool it used and every file it changed is listed in the conversation and opens on a click; 改回文件 puts the files back.
+On the left are your conversations. Each has its own folder, model and context and goes on where it left off; when you change the model, what was said goes along. What it thought, every tool it used and every file it changed is listed in the conversation and opens on a click; 改回文件 puts the files back.
 
 | Keys | Effect |
 |---|---|
@@ -64,6 +64,7 @@ Some things are a single sentence, handled by the program itself without the mod
 | "打开白板", "白板过来" | This folder's whiteboard: it draws, you draw, 让它看 lets it look |
 | "看我剪贴板", "把刚复制的发给它" | Files or a screenshot in the clipboard go with your next sentence; files can also be dropped on the window or pasted with Ctrl+V |
 | "关掉朗读" / "打开朗读" | Answers are only shown, or read out |
+| "思考调深一点" / "关掉深度思考" | It thinks longer before it answers from now on; or not at all, and answers at once |
 | "打开通透模式" / "关闭通透模式" | Fewer questions (see below) |
 | "回到总机" | To the manager, who knows your projects: say "去 Atlas" and it puts you through |
 | "花了多少钱", "后台怎么样了" | What was spent and what is left on the account, the background jobs |
