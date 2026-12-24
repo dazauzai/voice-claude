@@ -16,7 +16,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import access, documents, files, native_files, paths, pdf, risk, session_store, todos, web_search
+from . import access, documents, files, moves, native_files, paths, pdf, risk, session_store, todos, web_search
 
 log = logging.getLogger(__name__)
 
@@ -28,6 +28,13 @@ KEEP_OUTPUTS = 60
 def _tool(name: str, description: str, required: tuple = (), **props: tuple[str, str]) -> dict[str, Any]:
     return {"type": "function", "function": {"name": name, "description": description, "parameters": {
         "type": "object", "properties": {k: {"type": t, "description": d} for k, (t, d) in props.items()}, "required": list(required)}}}
+
+
+KNOWN = ("桌面", "文档", "下载")  # paths.known_folders, those that something new is put into by that name too
+# (mcp_server.py tells the other engines the same)
+MOVE_RULES = ("从上到下，一个文件归第一条对得上的。例如 [{\"files\": \"图片\", \"to\": \"图片/{year}-{month}\"}, {\"files\": \"*.pdf\", \"to\": \"资料\"}]，"
+              "或 [{\"files\": \"*.jpg\", \"rename\": \"旅行-{n}\"}]。to 和 rename 里能用 {year} {month} {day} {date} {type} {name}（原名），rename 里还有 {n}（编号，从 5 开始写 {n+4}）。"
+              "日期：照片看拍摄时间，名字里写着日期的看名字，别的看修改时间")
 
 
 def schemas() -> list[dict[str, Any]]:
@@ -52,13 +59,29 @@ def schemas() -> list[dict[str, Any]]:
               "写不下会接着排到下一页；一页里有两三个 ### 就左右并排；“备注：”开头的一行是讲稿；最前面写一行“主题：红”选颜色（蓝、红、绿、紫、橙、灰）。",
               ("path", "content"),
               path=path, content=("string", "文件的完整内容")),
+        {"type": "function", "function": {"name": "move_files", "description":
+            "移动、改名文件，一个或一批：按类型、月份、名字放进文件夹，批量改名、编号。程序会先把整张清单给用户看，用户同意才动；已有的文件不会被盖掉，"
+            "重名的自动加 (2)；用户说一声就能全部放回原处。整理文件、改文件名都用它，不要用命令搬。", "parameters": {"type": "object", "properties": {
+                "path": {"type": "string", "description": "要整理的文件夹，或者一个文件。用户的下载、桌面、文档、图片、视频、音乐文件夹直接写名字"},
+                "rules": {"type": "array", "description": MOVE_RULES, "items": {"type": "object", "properties": {
+                    "files": {"type": "string", "description": "哪些文件：*.pdf、*合同*、文件名，或类型：截图、图片、视频、音乐、文档（Word、PDF、txt 都算）、表格、PPT、压缩包、安装包、其他。几种用分号隔开。"
+                                                               "文件夹本身写 名字/（全部写 */），里面的文件写 名字/*。不写就是这一层的所有文件"},
+                    "dates": {"type": "string", "description": "只要这段时间的：2025、2026-03、2026-01..2026-06，或 90d（九十天没改过）"},
+                    "to": {"type": "string", "description": "放进哪个文件夹：path 里面的相对路径，桌面、下载，或完整路径，没有会新建。不写就留在原来的地方"},
+                    "rename": {"type": "string", "description": "新名字，不写扩展名（改名不能转换格式）"},
+                    "find": {"type": "string", "description": "换掉名字里的这一段：原文，或正则表达式"},
+                    "replace": {"type": "string", "description": "换成什么，不写就是去掉；正则的第一组写 \\1"},
+                    "skip": {"type": "boolean", "description": "true：这些不动，写在最前面"}}}},
+                "recursive": {"type": "boolean", "description": "子文件夹里的也算，默认不算"},
+                "sort": {"type": "string", "enum": ["name", "date"], "description": "编号的先后：按名字（默认）或按日期"},
+                "dry_run": {"type": "boolean", "description": "true：只列清单，不动"}}, "required": ["path", "rules"]}}},
         _tool("list_dir", "列出一个文件夹里的文件和子文件夹。", path=("string", "文件夹路径，默认工作目录")),
         _tool("search_files", "在文件夹里（含子文件夹）找：给 pattern 就按内容找，返回 文件:行号: 内容；只给 glob 就按文件名找。Word、Excel、PPT、PDF 里的字也能找。",
               pattern=("string", "要找的文字或正则表达式，不分大小写"), glob=("string", "只看这样的文件名，例如 *.py、*合同*"),
               path=("string", "从哪个文件夹找起，默认工作目录")),
         _tool("run_shell", "在工作目录里运行一条命令，等它结束，返回退出码和输出。这台电脑是 Windows，默认用 PowerShell 5.1（没有 && 和 ||，"
               "用 ; 隔开）；要用 cmd 的写法就给 shell=\"cmd\"。删除、覆盖、结束程序、改系统、往外发东西的命令会先自动问用户，被拒绝就不要换个写法再试。"
-              "看文件和改文件用上面的工具，不要用命令。要跑超过两分钟的用 run_in_background。", ("command",),
+              "看文件、改文件、移动和改名用上面的工具，不要用命令。要跑超过两分钟的用 run_in_background。", ("command",),
               command=("string", "命令"), shell=("string", "powershell（默认）或 cmd"), timeout=("integer", "最多等多少秒，默认 120，最多 600")),
         _tool("web_search", "上网搜索（国内直连），返回标题、网址和摘要。", ("query",), query=("string", "搜什么"), limit=("integer", "几条，1 到 10，默认 5")),
         _tool("web_fetch", "读一个网页的正文。长的分几部分给，接着读下一部分用 part。", ("url",), url=("string", "http:// 或 https:// 开头的网址"),
@@ -75,7 +98,7 @@ def schemas() -> list[dict[str, Any]]:
 
 NAMES = tuple(t["function"]["name"] for t in schemas())
 # voice-claude's tool server has these for the other engines: here the built-in ones are used
-OF_THE_SERVER = {"read_document": "read_file", "write_document": "write_file", "edit_document": "edit_file", "edit_sheet": "edit_sheet"}
+OF_THE_SERVER = {"read_document": "read_file", "write_document": "write_file", "edit_document": "edit_file", "edit_sheet": "edit_sheet", "move_files": "move_files"}
 BUILT_IN_TOO = {"web_search", "web_fetch", *OF_THE_SERVER}
 NO_EYES = ("这个模型看不了图，图没有给你，不要编图里的样子。告诉用户你看不了图，要看得换一个能看图的模型；"
            "这个对话里之前看过图、写在回答里的，可以照着说，说明是之前看到的。")
@@ -107,6 +130,7 @@ class Job:
         self.id = turn_id
         self.stop = threading.Event()
         self.approved: set[str] = set()  # files the user already said yes to in this turn, or that it made itself
+        self.made: set[str] = set()  # those it made itself
         self.todos: dict[str, Any] = {}  # the list of steps it wrote last (todos.py)
 
 
@@ -123,10 +147,10 @@ class Toolbox:
         return r if len(r) == 3 else (*r, [])
 
     def run_for_server(self, job: Job, name: str, args: dict[str, Any]) -> tuple[bool, str]:
-        """The same work for an engine with file tools of its own: documents only."""
+        """The same work for an engine with file tools of its own: documents, and moving files."""
         try:
             p = self._path(args.get("path"))
-            if p.suffix.lower() not in documents.SUFFIXES:
+            if name != "move_files" and p.suffix.lower() not in documents.SUFFIXES:
                 return False, f"{p.name} 不是 Word、Excel、PPT、PDF 文件，用你自己读写文件的工具。"
             ok, out, _ = self.run(job, OF_THE_SERVER[name], args)
         except (OSError, TypeError, ValueError) as e:
@@ -138,6 +162,9 @@ class Toolbox:
         if not text:
             raise ValueError("要给 path")
         p = Path(os.path.expandvars(os.path.expanduser(text)))
+        known = paths.known_folders().get(p.parts[0]) if p.parts else None  # 下载, as the user says it
+        if known and not (Path(self.cwd) / p.parts[0]).exists() and (p.parts[0] in KNOWN or known.joinpath(*p.parts[1:]).exists()):
+            p = known.joinpath(*p.parts[1:])
         return (p if p.is_absolute() else Path(self.cwd) / p).resolve()
 
     # ---------- reading ----------
@@ -317,11 +344,62 @@ class Toolbox:
                 raise ValueError(f"{p.name} 正开着，写不进去。请用户在 Word、Excel 或 WPS 里关掉它再说一声") from e
             raise
         job.approved.add(os.path.normcase(str(p)))
+        if not existed:
+            job.made.add(os.path.normcase(str(p)))
         return self._noted(job, p, rec)
 
     def _noted(self, job: Job, p: Path, rec: dict[str, Any]) -> str:
-        self.emit(job, "diff", {"id": rec["id"], "turn_id": job.id, "path": str(p), "action": rec["action"], "diff": rec["diff"]})
+        self.emit(job, "diff", {"id": rec["id"], "turn_id": job.id, "path": str(p), "action": rec["action"], "diff": rec["diff"], "name": rec.get("name", "")})
         return rec["diff"]
+
+    def _move_files(self, job: Job, args: dict) -> tuple:
+        deep, dry = (str(args.get(k) or "").strip().lower() for k in ("recursive", "dry_run"))
+        m = moves.planned(self._path(args.get("path")), args.get("rules"), recursive=deep in ("true", "1"), sort=str(args.get("sort") or ""),
+                          refuse=native_files.refuse_move, cwd=self.cwd, stop=job.stop)
+        if not m.items:
+            return moves.AS_IT_IS in m.left and not m.missing and not m.still, "\n".join(["没有要动的文件。", *m.staying(), *m.hints()])
+        if dry not in ("", "false", "0"):  # in doubt nothing is moved
+            return True, f"还没有动，清单是这样（{m.title}）：\n{m.listing()}"
+        why = self._approve_moves(job, m)
+        if why:
+            return False, why
+        if job.stop.is_set():
+            return False, "（被用户打断了，没有动）"
+        meant = len(m.items)
+        with self.store.carrying(job.stop) as stop:
+            rec = self.store.record_moves(job.id, m)
+            if rec is None:
+                return False, "没能记下这些文件原来在哪，所以没有动。可能是硬盘满了。"
+            moves.carry_out(m, stop)
+            if m.items:
+                self.store.moves_made(rec, m)
+            else:
+                self.store.forget_file_diff(job.id, rec["id"])
+            wanted_back = self.store.halt.is_set()
+        failed = [f"{Path(p).name}：{why}" for p, why in m.failed.items()]
+        said = "没动成：\n" + "\n".join(failed[:20] + ([f"…还有 {len(failed) - 20} 个"] if len(failed) > 20 else [])) if failed else ""
+        said += "\n请用户把正开着的关掉，再调一次，files 只写这几个文件" if any("开着" in why for why in m.failed.values()) else ""
+        if not m.items:
+            return False, "一个也没有动。" + said
+        self._noted(job, Path(m.folder), rec)
+        if wanted_back:
+            return False, f"移到一半，用户说要放回原处：已经移动的 {len(m.items)} 个正在放回去。先别再移，听用户说。"
+        now, taken = moves.places([(a, b) for a, b, _ in m.steps]), {moves.key(i.dst) for i in m.items} - {moves.key(i.src) for i in m.items}
+        for some in (job.approved, job.made):  # a yes goes with its file, and is none for another one that is there now
+            went = {p: moves.key(now(p)) for p in some}
+            some.clear()
+            some.update(q for p, q in went.items() if q != p or p not in taken)
+        return not failed, "\n".join(x for x in (f"{'做了一部分' if failed else '好了'}：{m.title}{f'，原来要动 {meant} 个' if failed else ''}。", m.listing(60), said, *m.hints()) if x)
+
+    def _approve_moves(self, job: Job, m: moves.Moves) -> str:
+        """The yes to the whole list, every time: a yes to change a file is none to put it elsewhere. Not asked about: files this
+        turn made itself, moved within its own work. "" = go ahead."""
+        facts = {"kind": "move_files", "folder": m.folder, "changes": [{"path": i.src, "to": i.dst, "kind": "move"} for i in m.items]}
+        why = risk.classify("native_write", "", "", facts)[1]
+        if not why and all(moves.key(i.src) in job.made for i in m.items) and not any(native_files.outside(d, self.cwd) for d in {os.path.dirname(i.dst) for i in m.items}):
+            return ""
+        ok, no = self.ask("native_write", m.question(), m.listing(moves.MOST), facts)  # all of it: what is not named there, nobody has said yes to
+        return "" if ok else no or "用户没有同意，没有动。"
 
     @staticmethod
     def _diff(p: Path, before: bytes | None, after: bytes) -> str:
@@ -383,7 +461,7 @@ class Toolbox:
         existed, before = session_store.snapshot(p)
         if not existed:
             if native_files.outside(p, self.cwd):
-                why = self._approve(job, p, f"要在 {p.parent} 里新建 {p.name}，可以吗？", content[:1500], "update")
+                why = self._approve(job, p, f"要在 {p.parent} 里新建 {p.name}，可以吗？", content[:1500], "outside")
                 if why:
                     return False, why
                 if p.exists():

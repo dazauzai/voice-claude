@@ -19,6 +19,8 @@ import zipfile
 from pathlib import Path
 from typing import Callable
 
+from . import paths
+
 DELETE = "delete"
 OVERWRITE = "overwrite"
 
@@ -44,6 +46,10 @@ OVERWRITES = "会覆盖已有文件"
 # A second Claude Code started by a command has none of voice-claude's gates: its SendMessage reaches the user's
 # other sessions unasked. A command that starts one is asked like sending to another session, in 通透模式 too.
 CLAUDE = "claude"
+AUTOSTART = "autostart"
+AUTOSTART_WHY = "以后每次开机都会自动运行"
+AWAY = "away"
+AWAY_WHY = "会放到别的电脑上"
 # The broad rule (the user's choice): the word claude on its own anywhere in a command line, or in text typed as a
 # command, is asked like a message to another session. No shell parsing: a commit message or a search that mentions
 # Claude may be asked too, and that is accepted. Not counted: a folder (claude\ or claude/), part of a longer name
@@ -664,6 +670,8 @@ _DANGERS: tuple[tuple[str, re.Pattern], ...] = (
         r"(?:^|[;&|(]\s*|\bcmd(?:\.exe)?\s+/[ck]\s+[\"']?)(?:start|start-process|saps|invoke-item|ii|explorer|notepad)(?:\.exe)?(?![\w.-])", re.I)),
 )
 ONLINE = "把东西发到网上"
+_STARTUP = re.compile(r"\bstart ?menu[\\/]+programs[\\/]+startup(?![\w-])|\bshell:(?:common )?startup\b|\b(?:getfolderpath|specialfolders?)\b[^\w\n]{0,6}(?:common|allusers)?startup\b", re.I)
+_PUTS = (_OUT_VERB, _COPY_VERB, _DOWNLOADS, _UNPACKS, _WRITES_FIRST, _WRITES_SECOND, _OPENS_TO_WRITE, re.compile(r"(?<![\w.-])(?:mklink|createshortcut)(?![\w.-])", re.I))
 
 
 def _runs_what_is_piped(text: str) -> list[int]:
@@ -722,6 +730,9 @@ def dangers(command: str, exists: Callable[[str], bool] | None = None, cwd: str 
     if depth < 4:
         for inner in _decoded(cmd) or []:
             found += [(k, w, []) for k, w, _ in dangers(inner, exists, cwd, depth + 1)]
+    where = search(_STARTUP)
+    if where is not None and (any(rx.search(t) for rx in _PUTS for t in texts) or any(_clean(m.group(2)).lower() not in _NOWHERE for m in _REDIRECT.finditer(cmd))):
+        found.append((AUTOSTART, AUTOSTART_WHY, where))
     if _REGISTRY.search(texts[-1]) and _SETS_ITEM.search(cmd):
         found.append((None, "改系统设置", [m.start() for m in _SETS_ITEM.finditer(cmd)]))
     for label, rx in _DANGERS:
@@ -732,7 +743,7 @@ def dangers(command: str, exists: Callable[[str], bool] | None = None, cwd: str 
         where = look(cmd)
         if where or any(look(t) for t in texts[1:]):
             found.append((None, label, where))
-    rank = (CLAUDE, DELETE, OVERWRITE, None)
+    rank = (CLAUDE, DELETE, OVERWRITE, AUTOSTART, None)
     out: dict[str, tuple[str | None, str, list[int]]] = {}
     for kind, why, where in sorted(found, key=lambda f: rank.index(f[0])):
         if why in out:
@@ -837,15 +848,26 @@ def _typed_name_exists(facts: dict, text: str, exists: Callable[[str], bool]) ->
     return name if exists(os.path.join(folder, name)) else ""
 
 
+def _where_to(changes: list[dict]) -> tuple[str | None, str]:
+    """For files that are moved or new: nothing is written over, and all of it can be taken back. What is left is where they go."""
+    real = paths.Real()
+    ends = [(real.of(str(c.get("path") or c.get("to") or "")), real.of(str(c.get("to") or c.get("path") or ""))) for c in changes]
+    share = lambda p: os.path.splitdrive(p)[0] if p.startswith("\\\\") else ""  # noqa: E731
+    if any(share(to) not in ("", share(was)) for was, to in ends):
+        return AWAY, AWAY_WHY
+    starts = [real.at(p) for p in paths.startup_folders()]
+    return (AUTOSTART, AUTOSTART_WHY) if any((to + os.sep).startswith(s + os.sep) for _, to in ends for s in starts) else (None, "")
+
+
 def classify(action: str, question: str = "", detail: str = "", facts: dict | None = None,
              exists: Callable[[str], bool] | None = None) -> tuple[str | None, str]:
-    """(DELETE | OVERWRITE | None, the reason to say first). Facts win; otherwise the texts are scanned."""
+    """(DELETE | OVERWRITE | … | None, the reason to say first). Facts win; otherwise the texts are scanned."""
     exists = exists or os.path.exists
     facts = facts or {}
     kind = str(facts.get("kind") or "")
     if kind == "steps":  # several steps behind one question: the worst of them
         found = [r for r in (classify(action, "", "", f, exists) for f in facts.get("steps") or []) if r[0]]
-        rank = (SEND, CLAUDE, DELETE, OVERWRITE)
+        rank = (SEND, CLAUDE, DELETE, OVERWRITE, AUTOSTART, AWAY)
         return min(found, key=lambda r: rank.index(r[0]), default=(None, ""))
     if kind in ("job_stop", "kill_process", "foreground"):  # nothing deleted or overwritten, whatever the words are
         return None, ""
@@ -894,6 +916,8 @@ def classify(action: str, question: str = "", detail: str = "", facts: dict | No
     if kind == "shell" or action in ("background_job", "codex_shell"):
         command = str(facts.get("command") or detail or question)
         return shell(command, exists, str(facts.get("cwd") or ""))
+    if kind == "move_files":
+        return _where_to(facts.get("changes") or [])
     if kind == "file_change" or action == "codex_edit":
         for c in facts.get("changes") or []:
             if str(c.get("kind") or "").lower() == "delete":
@@ -905,7 +929,8 @@ def classify(action: str, question: str = "", detail: str = "", facts: dict | No
                 return OVERWRITE, f"会覆盖已有文件 {Path(p).name or p}"
         if not facts.get("changes"):
             return OVERWRITE, "可能覆盖已有文件"  # a file change we know nothing about: ask
-        return None, ""
+        found = _where_to(facts["changes"])
+        return (OVERWRITE, "不在这个对话的文件夹里") if not found[0] and any(c.get("kind") == "outside" for c in facts["changes"]) else found
     if kind == "permissions":
         return None, ""
     # no facts: the texts
@@ -935,7 +960,7 @@ def classify_steps(actions: list[str], facts: list[dict] | None, detail: str,
 
 def batch_reason(risky: list[tuple[int, str, str]]) -> str:
     """One short reason for a batch question, said once: "删除" / "会覆盖已有文件 test.txt" / "删除，并会覆盖已有文件"."""
-    for kind, why in ((SEND, SENDS_WHY), (CLAUDE, STARTS_CLAUDE_WHY)):
+    for kind, why in ((SEND, SENDS_WHY), (CLAUDE, STARTS_CLAUDE_WHY), (AUTOSTART, AUTOSTART_WHY)):
         if any(k == kind for _, k, _ in risky):
             rest = [r for r in risky if r[1] != kind]
             return why + (f"，并{batch_reason(rest)}" if rest else "")

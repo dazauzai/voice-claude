@@ -42,7 +42,7 @@ def missing_note(name: str) -> str:
 NEW_CHAT = "新对话"
 GO_ON = "（接着做）"  # said for you when you took back the words it had stopped for
 ABOUT_ANYTHING = ("progress", "money", "usage_status")  # fixed phrases that are as well a question about your files ...
-EVERYDAY = (*ABOUT_ANYTHING, "stop", "hush", "got_it")  # ... or a part of what you dictate
+EVERYDAY = (*ABOUT_ANYTHING, "stop", "hush", "got_it", "put_back_files")  # ... or a part of what you dictate
 
 
 class Sending(NamedTuple):
@@ -843,9 +843,10 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             if not self.turn_open:
                 self._after_turn()
             return None
-        if key in ("new_chat", "rollback_files"):
+        if key in ("new_chat", "rollback_files", "put_back_files"):
             self._line("你", text)
-            threading.Thread(target=self._new_chat if key == "new_chat" else self._rollback_files, daemon=True).start()
+            work = {"new_chat": self._new_chat, "rollback_files": lambda: self._rollback_files("edits"), "put_back_files": lambda: self._rollback_files("moves")}
+            threading.Thread(target=work[key], daemon=True).start()
             if not self.turn_open:
                 self._after_turn()
             return None
@@ -1033,10 +1034,11 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             r = {"ok": False, "message": str(e)}
         self._say_back("新对话开好了。" if r.get("ok") else str(r.get("message") or "新对话没有开成。"))
 
-    def _rollback_files(self) -> None:
-        """改回文件: what this conversation changed last goes back to what it was; the service asks first."""
+    def _rollback_files(self, what: str) -> None:
+        """改回文件 (what: edits), 放回原处 (moves): the last of it in this conversation goes back to what it was; the service asks
+        first where that takes something away, or where something else was done since."""
         try:
-            r = self.client.rollback_diffs(self.client.active)
+            r = self.client.rollback_diffs(self.client.active, what=what)
         except Exception as e:
             r = {"message": str(e)}
         self._say_back(str(r.get("message") or "文件改回去了。"))

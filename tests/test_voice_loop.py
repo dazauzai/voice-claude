@@ -96,15 +96,15 @@ class EverydayWordsTests(WordsCase):
     def test_in_the_middle_of_what_you_dictate(self):
         w = self.w
         w.cfg.end_by = "phrase"
-        pieces = ["帮我写封邮件给小王", "做完了吗", "花了多少钱", "停一下", "用量怎么样"]
+        pieces = ["帮我写封邮件给小王", "做完了吗", "花了多少钱", "停一下", "用量怎么样", "工具用完", "放回原处"]
         for at_work in (False, True):
             w.turn_open = at_work
-            self.assertEqual([w._collect(p) for p in pieces], [None] * 5)
+            self.assertEqual([w._collect(p) for p in pieces], [None] * 7)
             self.assertEqual(w._collect("就这些，说完了"), "\n".join([*pieces, "就这些"]))
         w.turn_open = False
         self.assertIsNone(w._collect("做完了吗"))  # nothing is being done: the beginning of something
         w.held.clear()
-        self.assertEqual(w._collect("花了多少钱"), "花了多少钱")
+        self.assertEqual([w._collect(t) for t in ("花了多少钱", "放回原处")], ["花了多少钱", "放回原处"])
         w.turn_open = True
         self.assertEqual([w._collect(t) for t in ("做完了吗", "停一下")], ["做完了吗", "停一下"])
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 import ctypes
 import functools
 import os
+import re
 import tempfile
 import uuid
 from pathlib import Path
@@ -50,10 +51,11 @@ CLAUDE_PROJECTS_DIR = Path(os.environ.get("CLAUDE_CONFIG_DIR") or (Path.home() /
 
 @functools.lru_cache(maxsize=1)
 def known_folders() -> dict[str, Path]:
-    """桌面, 文档, 下载, where Windows has them: OneDrive or the user may have moved them."""
+    """桌面, 文档, 下载, 图片, 视频, 音乐, where Windows has them: OneDrive or the user may have moved them."""
     out = {}
     for name, guid, plain in (("桌面", "B4BFCC3A-DB2C-424C-B029-7FE99A87C641", "Desktop"), ("文档", "FDD39AD0-238F-46AF-ADB4-6C85480369C7", "Documents"),
-                              ("下载", "374DE290-123F-4565-9164-39C4925E467B", "Downloads")):
+                              ("下载", "374DE290-123F-4565-9164-39C4925E467B", "Downloads"), ("图片", "33E28130-4E1E-4676-835A-98395C3BC3BB", "Pictures"),
+                              ("视频", "18989B1D-99B5-455B-841C-AB7C74E4DDFC", "Videos"), ("音乐", "4BD8D571-6D19-48D3-BE97-422220080E43", "Music")):
         found = ""
         if os.name == "nt":
             got = ctypes.c_wchar_p()
@@ -62,6 +64,46 @@ def known_folders() -> dict[str, Path]:
             ctypes.windll.ole32.CoTaskMemFree(got)
         out[name] = Path(found) if found else Path.home() / plain
     return out
+
+
+def plain(path: str | Path) -> str:
+    """One spelling for one place: \\\\?\\C:\\x, //?/C:/x and \\\\localhost\\C$\\x are C:\\x."""
+    s = str(path)
+    if not re.match(r"[\\/]{2}", s):
+        return s
+    s = re.sub(r"^\\\\[?.]\\(UNC\\)?", lambda m: "\\\\" if m[1] else "", s.replace("/", "\\"), flags=re.I)
+    here = "|".join(re.escape(n) for n in ("localhost", "127.0.0.1", "--1.ipv6-literal.net", os.environ.get("COMPUTERNAME")) if n)
+    return re.sub(rf"^\\\\(?:{here})\\([a-z])\$(?=\\|$)", r"\1:", s, flags=re.I)
+
+
+class Real:
+    """One key for one place: a junction, a short name (PROGRA~1), a drive that stands for a folder and the spellings of plain()
+    lead elsewhere than they say. Every folder is looked up once."""
+
+    def __init__(self) -> None:
+        self._keys: dict[str, str] = {}
+
+    def at(self, place: str | Path) -> str:
+        """Of a folder, or of a file: of what a link leads to."""
+        p = str(place)
+        if p not in self._keys:
+            self._keys[p] = os.path.normcase(plain(os.path.realpath(plain(os.path.expanduser(p)))))
+        return self._keys[p]
+
+    def of(self, path: str | Path) -> str:
+        """Of something in a folder: of a link itself, and not of what it leads to."""
+        p = os.path.abspath(plain(os.path.expanduser(path)))
+        up = os.path.dirname(p)
+        return os.path.normcase(p) if up == p else os.path.join(self.at(up), os.path.normcase(os.path.basename(p)))
+
+
+def real(path: str | Path) -> str:
+    return Real().at(path)
+
+
+def startup_folders() -> list[str]:
+    """What lies in these runs after every login."""
+    return [os.path.join(os.environ[v], "Microsoft", "Windows", "Start Menu", "Programs", "Startup") for v in ("APPDATA", "ProgramData") if os.environ.get(v)]
 
 
 def repair_hint() -> str:

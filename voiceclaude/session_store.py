@@ -8,6 +8,7 @@ switches models, and what a rollback puts back. A rollback never touches a file 
 """
 from __future__ import annotations
 
+import contextlib
 import difflib
 import hashlib
 import json
@@ -18,13 +19,13 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable, Iterator
 
-from . import attachments, files, paths, shortcuts, todos
+from . import attachments, files, moves, paths, shortcuts, todos, undo
+from .undo import MAX_SNAPSHOT_BYTES, snapshot
 
 log = logging.getLogger(__name__)
 
-MAX_SNAPSHOT_BYTES = 20 * 1024 * 1024  # a larger file is changed without a copy: it cannot be rolled back (and says so)
 MAX_DIFF_BYTES = 512 * 1024  # a diff of a larger file is not worked out
 MAX_TOOL_OUTPUT_CHARS = 8000
 MAX_TOOL_INPUT_CHARS = 8000
@@ -116,28 +117,6 @@ def make_unified_diff(path: str, before: str | None, after: str | None, max_line
     return "".join(diff)
 
 
-def snapshot(path: str | Path) -> tuple[bool, bytes | None]:
-    """(the file is there, its bytes); (True, None) for one too large to keep or not readable."""
-    p = Path(path)
-    if not p.is_file():
-        return False, None
-    try:
-        return True, p.read_bytes() if p.stat().st_size <= MAX_SNAPSHOT_BYTES else None
-    except OSError:
-        return True, None
-
-
-def fingerprint(path: Path) -> str:
-    """Of what is in the file now; "" when there is none, "?" when what is there cannot be read."""
-    try:
-        with open(path, "rb") as f:
-            return hashlib.file_digest(f, "sha256").hexdigest()
-    except FileNotFoundError:
-        return ""
-    except OSError:
-        return "?"
-
-
 def kept_apart(raw: bytes, here: set[str]) -> list[dict[str, Any]]:
     """The turns in an .earlier.jsonl, oldest first, without those that are still `here`."""
     out: dict[str, dict] = {}
@@ -151,6 +130,24 @@ def kept_apart(raw: bytes, here: set[str]) -> list[dict[str, Any]]:
     return list(out.values())
 
 
+class _Either:
+    """Set as soon as one of these events is."""
+
+    def __init__(self, *events: threading.Event):
+        self.events = events
+
+    def is_set(self) -> bool:
+        return any(e.is_set() for e in self.events)
+
+    def wait(self, timeout: float) -> bool:
+        return self.events[0].wait(timeout) or self.is_set()
+
+
+def standing(turn: dict[str, Any]) -> list[dict[str, Any]]:
+    """What this turn did to files and what has not been put back."""
+    return [d for d in turn.get("diffs") or [] if not d.get("undone", turn.get("rolled_back"))]
+
+
 class SessionStore:
     """The record of one line. Safe to use from several threads."""
 
@@ -158,6 +155,10 @@ class SessionStore:
         self.line_id = line_id
         self.path = path or session_file(line_id)
         self.lock = threading.RLock()
+        self.undoing = threading.RLock()  # files are moved, or changes taken back: one at a time
+        self.halt = threading.Event()  # ends that between two files
+        self.moving = False  # it is files that are moved
+        self.on_moved: Callable[[Callable[[str], str]], None] = lambda now: None  # files went elsewhere, or home again: where one is by now
         self._written = 0.0
         self._dirty = False
         self._hands_off = False  # deleted, or there but not readable: not written (again)
@@ -490,101 +491,150 @@ class SessionStore:
                    "after_hash": hashlib.sha256(a).hexdigest() if a is not None else "",
                    "diff": hide_keys(make_unified_diff(path, old if existed else None, new if a is not None else None)) if readable
                    else "（不是文本，或者太大，不显示改动）", "timestamp": time.time()}
-            turn["diffs"].append(rec)
+            self._one_more(turn, rec)
             self.save()
             return rec
+
+    @staticmethod
+    def _one_more(turn: dict[str, Any], rec: dict[str, Any]) -> None:
+        if turn.get("rolled_back"):  # what it did before was put back; this was not
+            for d in turn["diffs"]:
+                d.setdefault("undone", True)
+            turn["rolled_back"], rec["undone"] = False, False
+        turn["diffs"].append(rec)
+
+    @contextlib.contextmanager
+    def carrying(self, stop: threading.Event) -> Iterator[_Either]:
+        """While files are moved nothing is taken back. What is given ends it: stop, or halt, set by one who wants it back already."""
+        with self.undoing:
+            self.halt.clear()
+            self.moving = True
+            try:
+                yield _Either(stop, self.halt)
+            finally:
+                self.moving = False
+
+    def record_moves(self, turn_id: str, m: moves.Moves) -> dict[str, Any] | None:
+        """The moves this turn is about to make, on disk before the first of them: they can be taken back even when the
+        program ends in the middle. None: that could not be written down, so nothing may be moved."""
+        with self.lock:
+            turn = self.get_turn(turn_id) or self.latest_turn() or self.begin_turn("")
+            sha = self._keep(m.kept(over=False))
+            if not sha:
+                return None
+            rec = {"id": "d" + uuid.uuid4().hex[:8], "path": m.folder, "name": m.title, "call": turn["tools"][-1]["id"] if turn.get("tools") else "",
+                   "action": "move", "before_file": sha, "after_file": "", "after_hash": "", "diff": hide_keys(m.listing()), "files": [], "timestamp": time.time()}
+            self._one_more(turn, rec)
+            self.save()
+            self.flush()
+            if self._dirty:
+                self.forget_file_diff(turn["id"], rec["id"])
+                return None
+            return rec
+
+    def moves_made(self, rec: dict[str, Any], m: moves.Moves) -> None:
+        """What has become of them."""
+        with self.lock:
+            rec.update(name=m.title, diff=hide_keys(m.listing()), before_file=self._keep(m.kept(over=True)) or rec["before_file"],
+                       files=[hide_keys(i.dst) for i in m.items[:200]])
+            self._save_and_tidy()
+        self.on_moved(moves.places([(a, b) for a, b, _ in m.steps]))
+
+    def _save_and_tidy(self) -> None:
+        """What was put by goes when the record that does not name it any more is on the disk."""
+        self.save()
+        self.flush()
+        if not self._dirty:
+            self._drop_unused_files()
 
     def forget_file_diff(self, turn_id: str, diff_id: str) -> None:
         """The change was not made after all."""
         with self.lock:
             for t in self.turns:
-                t["diffs"] = [d for d in t.get("diffs") or [] if d["id"] != diff_id or t["id"] != turn_id]
-            self._drop_unused_files()
-            self.save()
+                if t["id"] == turn_id:
+                    t["diffs"] = [d for d in t.get("diffs") or [] if d["id"] != diff_id]
+                    t["rolled_back"] = bool(t["diffs"]) and not standing(t)
+            self._save_and_tidy()
 
-    def rollback(self, turn_ids: list[str], *, dry_run: bool = False) -> dict[str, Any]:
-        """Put every file these turns changed back to what it was before the first of them. Left alone (skipped): a
-        file changed by anyone since, and one whose old content was not kept."""
+    def _steps(self, d: dict[str, Any]) -> list[tuple[str, str]]:
+        """What a list of moves did: from where to where."""
+        return [(s[0], s[1]) for s in (undo.kept_steps(self._kept(d.get("before_file", ""))) or {"steps": []})["steps"]]
+
+    def rollback(self, turn_ids: list[str], *, dry_run: bool = False, stop: threading.Event | None = None) -> dict[str, Any]:
+        """Take back what these turns did to files (undo.py), but for what is taken back already."""
+        with self.undoing:
+            with self.lock:
+                those = [t["id"] in turn_ids for t in self.turns]
+                records = [d for t, one in zip(self.turns, those) if one for d in standing(t)]
+                since = self.turns[len(those) - those[::-1].index(True):] if records else []
+                moved_since = [d for t in since for d in standing(t) if d["action"] == "move"]
+            for now in [moves.places(self._steps(d)) for d in moved_since]:  # a file whose content is to come back may be somewhere else by now
+                records = [d if d["action"] == "move" else {**d, "path": now(d["path"])} for d in records]
+            r, done = undo.put_back(records, self._kept, dry_run, stop)
+            if done and not dry_run:
+                self._taken_back(done)
+                for now in filter(None, (now for *_, now in done)):
+                    self.on_moved(now)
+        return r
+
+    def _taken_back(self, done: list[tuple]) -> None:
         with self.lock:
-            turns = [t for t in self.turns if t["id"] in set(turn_ids)]
-            changes: dict[str, list[dict]] = {}  # file -> what these turns did to it, but for what is put back already
-            for t in turns:
-                for d in t.get("diffs") or []:
-                    if not d.get("undone", t.get("rolled_back")):
-                        changes.setdefault(os.path.normcase(d["path"]), []).append(d)
-            restored, deleted, changed, skipped, undone = [], [], [], [], []
-            for some in changes.values():
-                d, last = some[0], some[-1]
-                p, target = Path(d["path"]), None
-                now_hash = fingerprint(p)
-                created = d["action"] == "create"
-                if not created:
-                    target = self._kept(d.get("before_file", ""))
-                    if target is None and isinstance(d.get("before"), str):
-                        target = d["before"].encode("utf-8")  # a record from the first version of this file
-                    if target is None:
-                        skipped.append(str(p))
-                        continue
-                was = last.get("after_hash")
-                if was is None and isinstance(last.get("after"), str):
-                    was = hashlib.sha256(last["after"].encode("utf-8")).hexdigest()
-                if now_hash == ("" if created else hashlib.sha256(target).hexdigest()):  # already as it was
-                    undone += [] if dry_run else some
+            every = [d for t in self.turns for d in t.get("diffs") or []]
+            at = {d["id"]: n for n, d in enumerate(every)}
+            for d, left, now in done:
+                if (n := at.get(d["id"])) is None:
                     continue
-                if now_hash != (was or ""):
-                    changed.append(str(p))
-                    continue
-                if not dry_run:
-                    try:
-                        if created:
-                            p.unlink()
-                        else:
-                            p.parent.mkdir(parents=True, exist_ok=True)
-                            files.overwrite(p, target, snapshot(p)[1])
-                        undone += some
-                    except OSError as e:
-                        log.warning("rollback failed for %s: %s", p, e)
-                        skipped.append(str(p))
-                        continue
-                (deleted if created else restored).append(str(p))
-            if undone:
-                for d in undone:
-                    d["undone"] = True
-                self.save()
+                if left:
+                    every[n]["before_file"] = self._keep(json.dumps(left, ensure_ascii=False).encode("utf-8", "surrogatepass")) or every[n]["before_file"]
+                else:
+                    every[n]["undone"] = True
+                for later in every[n + 1:] if now else ():  # what was changed after the moves is somewhere else now
+                    if later["action"] != "move":
+                        later["path"] = now(later["path"])
+            self._save_and_tidy()
 
-        def names(some: list[str]) -> str:
-            return "、".join(Path(x).name for x in some) if len(some) <= 2 else f"{len(some)} 个文件"
-        parts = [("恢复 " if dry_run else "恢复了 ") + names(restored)] if restored else []
-        if deleted:
-            parts.append(("删除新建的 " if dry_run else "删掉了新建的 ") + names(deleted))
-        if changed:
-            parts.append(f"{names(changed)} 后来又被改过，不动")
-        if skipped:
-            parts.append(f"{len(skipped)} 个文件没有留底，恢复不了")
-        return {"ok": bool(restored or deleted), "restored": restored, "deleted": deleted, "changed": changed, "skipped": skipped,
-                "message": "，".join(parts) + "。" if parts else "没有要恢复的文件改动。"}
+    def rollback_turn(self, turn_id: str | None = None, *, dry_run: bool = False, what: str = "") -> dict[str, Any]:
+        """The same for one turn. Without an id the latest one that is not put back yet; what: "edits": that changed a content,
+        if there is one, "moves": the latest that moved anything, and no older one when that has been put back."""
+        with self.undoing:
+            self.halt.clear()
+            with self.lock:
+                left = [(t, {d["action"] == "move" for d in standing(t)}) for t in reversed(self.turns) if not t.get("rolled_back")]
+                if turn_id:
+                    turn = self.get_turn(turn_id)
+                elif what == "moves":
+                    turn = next((t for t in reversed(self.turns) if any(d["action"] == "move" for d in t.get("diffs") or [])), None)
+                else:
+                    turn = what == "edits" and next((t for t, moved in left if False in moved), None) or next((t for t, moved in left if moved), None)
+            stands = [d["action"] for d in standing(turn)] if turn else []
+            why = ("这个对话里没有移动过文件。" if what == "moves" else "没有要改回去的文件。") if turn is None else \
+                "已经放回去了。" if what == "moves" and (turn.get("rolled_back") or "move" not in stands) else \
+                "这一轮的文件已经是原来的样子了。" if not stands else \
+                "后来又移动过这些文件，先把后面那一次放回原处。" if self._moved_on(turn) else ""
+            if why:
+                return {**self.rollback([], dry_run=True), "message": why, "turn_id": turn["id"] if turn else ""}
+            r = self.rollback([turn["id"]], dry_run=dry_run, stop=self.halt)
+            if not dry_run and (r["ok"] or not standing(turn)):
+                with self.lock:
+                    for d in turn["diffs"]:
+                        d.setdefault("undone", False)  # one that was changed since: a rewind further back still counts it
+                    turn["rolled_back"] = not r["stuck"]  # what could not go back can be tried again
+                    self.save()
+        return {**r, "turn_id": turn["id"], "latest": turn is next((t for t, moved in left if moved), None)}
 
-    def rollback_turn(self, turn_id: str | None = None, *, dry_run: bool = False) -> dict[str, Any]:
-        """The same for one turn; without an id, the latest one whose changes are not put back yet."""
+    def _moved_on(self, turn: dict[str, Any]) -> bool:
+        """Has a later list moved on what this turn has moved, or put something into a folder that it has moved?"""
         with self.lock:
-            if turn_id:
-                turn = self.get_turn(turn_id)
-            else:
-                turn = next((t for t in reversed(self.turns) if t.get("diffs") and not t.get("rolled_back")), None)
-            if turn is None or not turn.get("diffs"):
-                return {"ok": False, "restored": [], "deleted": [], "changed": [], "skipped": [], "message": "没有可以回滚的文件改动。"}
-            r = self.rollback([turn["id"]], dry_run=dry_run)
-            if r["ok"] and not dry_run:
-                for d in turn["diffs"]:
-                    d.setdefault("undone", False)  # one that was changed since: a rewind further back still counts it
-                turn["rolled_back"] = True
-                self.save()
-            return {**r, "turn_id": turn["id"]}
+            since = next((n for n, t in enumerate(self.turns, 1) if t is turn), len(self.turns))
+            mine, later = ([s for t in some for d in standing(t) if d["action"] == "move" for s in self._steps(d)] for some in ([turn], self.turns[since:]))
+        places = {moves.key(b) for _, b in mine}
+        around = {up for p in places for up in moves.upward(p)}
+        return any(moves.key(a) in around or any(up in places for p in (a, b) for up in moves.upward(moves.key(p))) for a, b in later)
 
     def list_diffs(self, limit: int = 10) -> list[dict[str, Any]]:
         with self.lock:
-            out = [{"turn_id": t["id"], "diff_id": d["id"], "path": d["path"], "action": d["action"], "diff": d["diff"],
-                    "rolled_back": bool(d.get("undone", t.get("rolled_back"))), "timestamp": d.get("timestamp", t.get("timestamp", 0))}
+            out = [{"turn_id": t["id"], "diff_id": d["id"], "path": d["path"], "action": d["action"], "name": d.get("name", ""), "diff": d["diff"],
+                    "rolled_back": d not in standing(t), "timestamp": d.get("timestamp", t.get("timestamp", 0))}
                    for t in reversed(self.turns) for d in reversed(t.get("diffs") or [])]
         return out[:limit]
 
@@ -614,7 +664,8 @@ class SessionStore:
             u, a = str(t.get("user") or "").strip(), str(t.get("assistant") or "").strip()
             if not u and not a:
                 continue
-            diffs = t.get("diffs") or []
+            diffs = [d for d in t.get("diffs") or [] if d["action"] != "move"]
+            moved = [f"{d.get('name')}（{d['path']}）{'，后来放回去了' if d.get('undone') else ''}" for d in t.get("diffs") or [] if d["action"] == "move"]
             changed = "、".join(dict.fromkeys(d["path"] for d in diffs))
             undone = "、".join(dict.fromkeys(d["path"] for d in diffs if d.get("undone")))
             if t.get("goes_on"):
@@ -623,6 +674,8 @@ class SessionStore:
                 a = (a + "\n" if a else "") + ("（这一句没有答完：被打断了）" if t.get("status") != "error" else "（这一句没有答成）")
             if changed:
                 a += f"\n（这一轮改了文件：{changed}" + (f"；后来改回去了：{undone}" if undone else "") + "）"
+            if moved:
+                a += f"\n（这一轮{'；'.join(moved)}）"
             total += len(u) + len(a)
             if total > max_chars and out:
                 break

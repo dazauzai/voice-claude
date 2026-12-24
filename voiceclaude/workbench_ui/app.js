@@ -244,6 +244,7 @@ const FILE_TOOLS = /^(edit_file|write_file|edit_sheet|write_document|edit_docume
 const TOOLS = [
   [/^(run_shell|bash|powershell|shell|command_execution)$/i, '运行命令', 'run'], [/^(read_file|read|notebookread)$/i, '读文件', 'file'],
   [/^(edit_file|edit_sheet|edit|multiedit|notebookedit|file_change|apply_patch)$/i, '改文件', 'pen'], [/^(write_file|write)$/i, '写文件', 'pen'],
+  [/^move_files$/, '整理文件', 'folder'],
   [/^(search_files|grep|glob)$/i, '找文件', 'look'], [/^(list_dir|ls)$/i, '看文件夹', 'folder'], [/^(web_search|websearch)$/i, '上网搜索', 'globe'],
   [/^(web_fetch|webfetch)$/i, '读网页', 'globe'], [/^(agent|task)$/i, '派出子任务', 'tool'], [/^(todo_?write|update_plan)$/i, '列步骤', 'list'], [/^skill$/i, '看技能说明', 'file'],
   [/^summarize$/, '整理前文', 'file'],
@@ -256,7 +257,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^search_chats$/, '找以前的对话', 'look'], [/^read_chat$/, '看以前的对话', 'look'], [/^export_chat$/, '导出对话', 'save'],
   [/^save_shortcut$/, '存常用语', 'quick'], [/^shortcuts$/, '看常用语', 'quick'],
   [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'],
-  [/^read_document$/, '读文件', 'file'], [/^write_document$/, '写文件', 'pen'], [/^edit_(document|sheet)$/, '改文件', 'pen'],
+  [/^read_document$/, '读文件', 'file'], [/^write_document$/, '写文件', 'pen'], [/^edit_(document|sheet)$/, '改文件', 'pen'], [/^move_files$/, '整理文件', 'folder'],
   [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
   [/^schedule_/, '定时任务', 'clock'], [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
   [/^usage_/, '看用量', 'tool'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],
@@ -279,6 +280,7 @@ function toolArg(input) {
   if (path) return baseName(path);
   if (DO[input.do]) return DO[input.do];
   if (Array.isArray(input.files)) return input.files.map(baseName).join('、');
+  if (Array.isArray(input.rules)) return '';
   if (input.chat) return (S.chats.find((c) => c.line === input.chat) || {}).title || '';
   const v = input.command || input.query || input.pattern || input.url || input.title || input.content || input.description || input.name || input.target || input.text
     || Object.values(input).find((x) => typeof x === 'string');
@@ -329,13 +331,14 @@ class Step {
   }
   get over() { return 'ok' in this.rec || !!this.stopped; }
   get plan() { return /__present_plan$/.test(this.rec.name) && this.rec.input.plan; }
+  get moved() { return this.rec.action === 'move' && !!this.rec.diff; }
   get held() { return this.rec.ok === false && /^先出方案：/.test(this.rec.output || ''); } // not let through (plan.py)
   get todos() { const i = this.rec.input; return i && i.now && Array.isArray(i.todos) ? i.todos : null; }
   end() { if (!this.over) { this.stopped = true; this.draw(); } }
   draw() {
     const r = this.rec, w = toolWords(r.name || '');
     this.icon.replaceChildren(svg(w.icon));
-    this.name.textContent = r.diff && r.action === 'create' ? '新建文件' : r.diff && r.action === 'delete' ? '删除文件' : w.name;
+    this.name.textContent = this.moved ? r.what : r.input.dry_run && Array.isArray(r.input.rules) ? '列清单' : r.diff && r.action === 'create' ? '新建文件' : r.diff && r.action === 'delete' ? '删除文件' : w.name;
     this.arg.textContent = (w.extra ? w.extra + ' ' : '') + (r.path ? baseName(r.path) : toolArg(r.input)).split('\n')[0].slice(0, 200);
     if (this.todos) { this.name.textContent = r.input.now; this.arg.textContent = ''; }
     this.arg.title = r.path || '';
@@ -346,15 +349,18 @@ class Step {
     this.undo.hidden = !S.remembered.includes(this.kept);
     const s = this.state;
     s.className = 'step-state' + (r.ok === false && !did && !this.held ? ' bad-word' : !this.over ? ' run' : '');
-    const n = r.diff ? r.diff.split('\n').filter((l) => /^[+-](?!\+\+ |-- )/.test(l)) : [];
+    const n = r.diff && !this.moved ? r.diff.split('\n').filter((l) => /^[+-](?!\+\+ |-- )/.test(l)) : [];
     const plus = n.filter((l) => l[0] === '+').length;
-    s.textContent = did ? (this.kept && this.undo.hidden ? '去掉了' : '') : r.ok === false ? (this.held ? '没有做' : '没做成') : this.todos ? '' : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : /__(ask_user|present_plan)$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
+    s.textContent = did ? (this.kept && this.undo.hidden ? '去掉了' : '') : r.ok === false ? (this.held ? '没有做' : this.moved ? '有的没动' : '没做成') : this.todos || this.moved ? '' : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : /__(ask_user|present_plan)$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
     if (this.el.classList.contains('open')) this.fill();
   }
   fill() {
     const r = this.rec, kids = [];
     if (this.todos) kids.push(stepList(this.todos));
-    else if (r.diff) {
+    else if (this.moved) {
+      kids.push(el('pre', {}, r.diff));
+      if (r.ok === false && r.output) kids.push(el('h5', {}, '结果'), el('pre', {}, r.output));
+    } else if (r.diff) {
       if (r.path) kids.push(el('h5', {}, r.path));
       kids.push(diffLines(r.diff));
       if (r.ok === false && r.output) kids.push(el('h5', {}, '结果'), el('pre', {}, r.output));
@@ -470,10 +476,11 @@ class Turn {
   }
   diff(d) {
     if (d.id && [...this.steps.values()].some((s) => s.rec.diff_id === d.id)) return;
-    const same = (s) => { const i = s.rec.input || {}; return FILE_TOOLS.test((s.rec.name || '').replace(/^mcp__.+?__/, '')) && !s.rec.diff
-      && baseName(i.path || i.file_path || i.notebook_path || '') === baseName(d.path) && s.rec.ok !== false; };
-    const s = [...this.steps.values()].find(same) || this.step({ id: 'd-' + (d.id || this.steps.size), name: 'edit_file', ok: true });
-    s.update({ diff: d.diff || '', diff_id: d.id, path: d.path, action: d.action });
+    const moved = d.action === 'move';
+    const same = (s) => { const i = s.rec.input || {}, name = (s.rec.name || '').replace(/^mcp__.+?__/, ''); return !s.rec.diff && (moved ? name === 'move_files' && (s.rec.id === d.call || !s.over)
+      : FILE_TOOLS.test(name) && baseName(i.path || i.file_path || i.notebook_path || '') === baseName(d.path) && s.rec.ok !== false); };
+    const s = [...this.steps.values()].find(same) || this.step({ id: 'd-' + (d.id || this.steps.size), name: moved ? 'move_files' : 'edit_file', ok: true });
+    s.update({ diff: d.diff || '', diff_id: d.id, path: d.path, action: d.action, what: d.name });
     this.drawTail();
   }
   /** why: the reason it failed. A vendor's refusal is the answer itself; any other stands in a box. */
@@ -489,6 +496,7 @@ class Turn {
     this.flush();
   }
   get hasDiffs() { return [...this.steps.values()].some((s) => s.rec.diff); }
+  get onlyMoved() { return [...this.steps.values()].every((s) => !s.rec.diff || s.moved); }
   drawTail() {
     const kids = [];
     if (this.running) {
@@ -507,7 +515,8 @@ class Turn {
       acts.push(b);
     }
     if (!this.running && this.hasDiffs && !this.old) {
-      acts.push(this.rolledBack ? el('span.used', {}, '文件已改回') : el('button.act', { onclick: () => this.rollBack() }, svg('back'), '改回文件'));
+      const [did, will] = this.onlyMoved ? ['已放回原处', '放回原处'] : ['文件已改回', '改回文件'];
+      acts.push(this.asked && this.onlyMoved ? el('span.used', {}, '正在放回…') : this.rolledBack ? el('span.used', {}, did) : el('button.act.put-back', { onclick: () => this.rollBack() }, svg('back'), will));
     }
     this.acts.replaceChildren(...acts, this.used);
     const mine = [];
@@ -527,12 +536,14 @@ class Turn {
     const a = await ask({ title: '撤回重说', text: after > 0 ? `这一句和后面 ${after} 轮都会撤回。` : '这一句和它的回答会撤回。', buttons: [['no', '取消'], ['yes', '撤回']] });
     if (a && a.button === 'yes') act('rewind', { line: S.active, turn: this.id, text: this.said });
   }
-  /** The service asks, on the card above the box, and names the files. */
+  /** The service asks, on the card above the box, and names the files; not about files that only go back to their places. */
   async rollBack() {
     if (this.asked) return;
-    this.asked = true;
+    this.asked = true; // films that went to another drive take a while
+    this.drawTail();
     const r = await act('rollback', { line: S.active, turn: this.id });
     this.asked = false;
+    this.drawTail();
     if (r.ok) toast(r.message || '改回了');
   }
 }
@@ -1093,8 +1104,9 @@ function askCard(a) {
   if (a.action === 'plan') {
     kids.push(planBox(detail), ...rows('改一改', '改哪里', true, btn('算了', () => give({ yes: true, text: '算了' })), btn('就这么做', () => give({ yes: true, text: '就这么做' }), '.primary')));
   } else if (a.kind === 'approve') {
-    const words = ANSWERS[a.action] || ['不允许', '允许'];
-    kids.push(...rows(!ANSWERS[a.action] && '换个做法', '换成怎么做', false, btn(words[0], () => give({ yes: false })),
+    const words = a.action === 'rewind_files' && !a.question.includes('改回') ? ['不动', '放回去'] : ANSWERS[a.action] || ['不允许', '允许'];
+    const [other, hint] = a.action === 'move_files' ? ['改一改', '改哪里'] : [!ANSWERS[a.action] && '换个做法', '换成怎么做'];
+    kids.push(...rows(other, hint, false, btn(words[0], () => give({ yes: false })),
       a.always && btn(a.always, () => give({ yes: true, always: true })), btn(words[1], () => give({ yes: true }), '.primary')));
   } else {
     const picked = new Set(), send = () => give({ yes: true, text: own.value, picked: [...picked] });
@@ -1136,7 +1148,7 @@ function drawAsks() {
   box2.hidden = !list.length;
   const limited = list.filter((a) => a.seconds > 0), a = frontAsk();
   box2.classList.toggle('limited', limited.length > 0);
-  box.placeholder = !a ? '发消息' : a.action === 'plan' ? '就这么做，还是改哪里？' : a.kind === 'approve' ? '可以，还是不行？' : '回答';
+  box.placeholder = !a ? '发消息' : a.action === 'plan' ? '就这么做，还是改哪里？' : a.action === 'move_files' ? '可以，还是改哪里？' : a.kind === 'approve' ? '可以，还是不行？' : '回答';
   clearInterval(askTimer);
   const tick = () => limited.forEach((x) => { askCards.get(x.id).bar.style.width = Math.max(0, Math.min(100, (x.until - Date.now() / 1000) / x.seconds * 100)) + '%'; });
   tick();
@@ -1428,7 +1440,7 @@ function onEvent(name, d) {
     case 'ask': S.asks = [...S.asks.filter((a) => a.id !== d.id), d]; drawAsks(); break;
     case 'ask_heard': {
       const c = askCards.get(d.id), a = S.asks.find((x) => x.id === d.id);
-      if (c) { c.heard.textContent = `${a && a.action === 'plan' ? '听到' : '没听清'}「${d.text}」`; c.heard.hidden = false; }
+      if (c) { c.heard.textContent = `${a && ['plan', 'move_files'].includes(a.action) ? '听到' : '没听清'}「${d.text}」`; c.heard.hidden = false; }
       break;
     }
     case 'ask_over': $('saved').textContent = ''; S.asks = S.asks.filter((a) => a.id !== d.id); if (S.answering === d.id) S.answering = ''; drawAsks(); break;

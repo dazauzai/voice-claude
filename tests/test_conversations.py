@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import access, attachments, board, config, documents, jobs, memory, native_api, native_files, paths, projects, prompts, records, self_dev, session_store, \
+from voiceclaude import access, attachments, board, config, documents, jobs, memory, moves, native_api, native_files, paths, plan, projects, prompts, records, self_dev, session_store, \
     shortcuts, switchboard
 from voiceclaude.line import CLOSED, DEAD, IDLE, WORKING
 from voiceclaude.projects import Project
@@ -431,6 +431,20 @@ class PastTests(Case):
         self.assertIn("回答：做好了：工资表.xlsx", self.ask("read_chat", chat=self.old.id, turn=turn)["message"])
         self.assertFalse(self.ask("read_chat", chat="nope")["ok"])
 
+    def test_found_by_a_file_that_was_moved(self):
+        """它把发票放哪了: the list of what was moved is part of what was said."""
+        store = self.old.store
+        (self.work / "三月发票.pdf").write_text("x")
+        m = moves.planned(self.work, [{"files": "*.pdf", "to": "票据"}])
+        rec = store.record_moves(store.turns[0]["id"], m)
+        moves.carry_out(m)
+        store.moves_made(rec, m)
+        found = self.ask("search_chats", words="三月发票")["message"]
+        self.assertIn(f"chat={self.old.id}", found)
+        self.assertIn(str(self.work / "票据" / "三月发票.pdf"), self.ask("read_chat", chat=self.old.id, turn=store.turns[0]["id"])["message"])
+        self.assertTrue(self.sb.roll_back_files(self.old.id)["ok"])
+        self.assertIn("没有找到", self.ask("search_chats", words="三月发票")["message"])
+
     def test_the_same_ones_as_in_the_list(self):
         self.sb.lines[MANAGER].store.begin_turn("工资表在哪个项目")
         self.sb._ensure_scratch()
@@ -804,9 +818,13 @@ class NativeTests(Case):
             step = {"content": step, "tool_calls": [], "finish": "stop"}
         return {"usage": {"input": 5, "output": 2, "cache_read": 0, "cache_write": 0}, **step}
 
+    def call(self, tool, **args):
+        self.calls = getattr(self, "calls", 0) + 1
+        return {"content": "", "finish": "tool_calls", "tool_calls": [{"id": f"c{self.calls}", "type": "function", "function": {
+            "name": tool, "arguments": json.dumps(args)}}]}
+
     def write(self, name, content):
-        return {"content": "", "finish": "tool_calls", "tool_calls": [{"id": f"c-{name}-{len(self.payloads)}", "type": "function", "function": {
-            "name": "write_file", "arguments": json.dumps({"path": name, "content": content})}}]}
+        return self.call("write_file", path=name, content=content)
 
     def turn(self, text, *script, line=""):
         self.script += script
@@ -892,6 +910,108 @@ class NativeTests(Case):
         self.turn("再看看", "好。")
         self.assertIn("刚才撤掉了你对文件的改动：恢复了 a.txt", said())
         self.assertEqual([m["role"] for m in self.payloads[-1]["messages"][1:5]], ["user", "assistant", "tool", "assistant"])  # word for word
+
+    def made(self, *names):
+        for n in names:
+            (self.work / n).parent.mkdir(parents=True, exist_ok=True)
+            (self.work / n).write_text(n, "utf-8")
+
+    def there(self):
+        return {str(p.relative_to(self.work)).replace("\\", "/"): p.read_text("utf-8") for p in self.work.rglob("*") if p.is_file()}
+
+    def test_files_that_were_moved_go_back_to_their_places(self):
+        asked = self.answered()
+        self.made("a.jpg", "b.jpg")
+        t = self.turn("整理", self.call("move_files", path=".", rules=[{"files": "图片", "to": "图片"}]), "好了。")
+        self.assertEqual([(a["action"], a["question"], a["always"]) for a in asked], [("move_files", "要把「work」里的 2 个文件移到里面的「图片」，可以吗？", "整理「work」都允许")])
+        self.assertEqual([(d["action"], d["name"]) for d in self.of("diff")], [("move", "移动 2 个文件")])
+        listed = lambda: self.sb.control_request(self.line, "session_diffs", {})["message"]  # noqa: E731
+        self.assertTrue(listed().startswith(f"[{t['id']}] 移动 2 个文件\n{self.work}\n→ 图片（新建，2 个）\n"), listed())
+        asked = self.answered(yes=False)
+        self.assertFalse(self.sb.control_request(self.line, "rollback_diffs", {})["ok"])  # the model's wish is asked about
+        self.assertEqual((asked[0]["question"], asked[0]["detail"], asked[0]["always"]), ("要把 a.jpg、b.jpg 放回原处吗？", f"放回 {self.work}（2 个）\n  a.jpg\n  b.jpg", ""))
+        self.assertEqual(self.there(), {"图片/a.jpg": "a.jpg", "图片/b.jpg": "b.jpg"})
+        r = self.sb.roll_back_files(self.line, t["id"])  # yours is not: nothing is lost by it
+        self.assertEqual((r["ok"], r["message"], len(asked)), (True, "a.jpg、b.jpg 放回了原处。", 1))
+        self.assertEqual((self.there(), (self.work / "图片").exists()), ({"a.jpg": "a.jpg", "b.jpg": "b.jpg"}, False))
+        self.assertIn("移动 2 个文件（后来放回去了）", listed())
+        self.assertTrue(self.sb.chat_history(self.line)["turns"][0]["rolled_back"])
+        self.turn("现在呢", "原来那样。")
+        self.assertIn("用户刚才撤掉了你对文件的改动：a.jpg、b.jpg 放回了原处。", self.payloads[-1]["messages"][-1]["content"])
+
+    def test_back_to_before_files_were_moved_and_changed(self):
+        self.made("a.txt", "b.txt", "c.txt")
+        self.answered()
+        self.turn("第一句", "一。")
+        t = self.turn("改", self.write("a.txt", "新的"), self.call("move_files", path=".", rules=[{"files": ["a.txt", "b.txt"], "to": "去"}]), "好了。")
+        self.turn("再改", self.write("去/a.txt", "更新的"), self.call("move_files", path="c.txt", rules=[{"rename": "d"}]), "好了。")
+        self.assertEqual(self.there(), {"去/a.txt": "更新的", "去/b.txt": "b.txt", "d.txt": "c.txt"})
+        asked = self.answered(yes=False)
+        self.assertEqual(self.sb.rewind(self.line)["message"], "撤回到「再改」之前。文件保持现在的样子。")
+        self.assertEqual(asked[0]["question"], "这几轮移动过 c.txt，改过 a.txt，要一起恢复原样吗？")
+        self.assertEqual(asked[0]["detail"].splitlines()[-3:], [f"{self.work / '去' / 'a.txt'}（改回原来的内容）", f"放回 {self.work}（1 个）", "  c.txt"])
+        asked = self.answered()
+        r = self.sb.rewind(self.line, turn=t["id"])
+        self.assertEqual((r["ok"], len(asked)), (True, 1), r)
+        # what the turn that is gone did to a.txt is no longer known: somebody changed it, so its content stays; its place does not
+        self.assertEqual(self.there(), {"a.txt": "更新的", "b.txt": "b.txt", "d.txt": "c.txt"})
+        self.assertEqual(r["message"], "撤回到「改」之前。a.txt、b.txt 放回了原处，a.txt 后来改过的内容留着。")
+
+    def test_the_place_is_taken(self):
+        self.made("a.txt")
+        self.answered()
+        t = self.turn("移", self.call("move_files", path="a.txt", rules=[{"to": "去"}]), "好了。")
+        self.made("a.txt")
+        r = self.sb.roll_back_files(self.line, t["id"])
+        self.assertEqual((r["ok"], r["message"]), (False, "a.txt 放不回去（原来的位置已经有别的文件）。"))
+        r = self.sb.control_request(self.line, "rollback_diffs", {})  # the model is told the whole path
+        self.assertEqual(r["message"], f"a.txt 放不回去（原来的位置已经有别的文件）。\n{self.work / 'a.txt'}：原来的位置已经有别的文件")
+        r = self.sb.rewind(self.line)
+        self.assertEqual((r["ok"], r["message"]), (True, "撤回到「移」之前。a.txt 放不回去（原来的位置已经有别的文件）。"))
+
+    def test_put_back_while_they_are_still_being_moved(self):
+        """You see the wrong thing happen and say so: it stops, all of it goes back, and the model does not move on."""
+        self.made(*(f"{i}.txt" for i in range(8)))
+        self.answered()
+        before, said, real, n = self.there(), [], moves.move, []
+        store = self.sb.lines[self.line].store
+        user = threading.Thread(target=lambda: said.append(self.sb.roll_back_files(self.line)), daemon=True)
+
+        def move(a, b, s=None):
+            real(a, b, s)
+            n.append(a)
+            if len(n) == 3:
+                user.start()
+                self.assertTrue(store.halt.wait(10))
+        with mock.patch.object(moves, "move", move):
+            self.turn("整理", self.call("move_files", path=".", rules=[{"to": "去"}]), "好，先不动。")
+            user.join(20)
+        self.assertEqual((said[0]["message"], self.there()), ("3 个文件放回了原处。", before))
+        self.assertIn("移到一半，用户说要放回原处：已经移动的 3 个正在放回去。", self.payloads[-1]["messages"][-1]["content"])
+        self.assertTrue(self.sb.chat_history(self.line)["turns"][0]["rolled_back"])
+
+    def test_moving_when_nothing_is_asked_and_when_only_looking(self):
+        self.made("a.txt", "b.txt")
+        asked = self.answered()
+        self.sb.cfg.transparent = True  # nothing is written over, and all of it can go back
+        self.turn("移", self.call("move_files", path="a.txt", rules=[{"to": "去"}]), "好了。")
+        self.assertEqual((sorted(self.there()), asked), (["b.txt", "去/a.txt"], []))
+        with mock.patch.object(paths, "startup_folders", lambda: [str(self.work / "启动")]):
+            self.turn("移", self.call("move_files", path="b.txt", rules=[{"to": "启动"}]), "好了。")
+            self.assertEqual([a["question"] for a in asked], ["以后每次开机都会自动运行：要把 b.txt 移到「启动」，可以吗？"])
+            # taken out of there without a question, and put back there by the model: that is one again
+            self.turn("拿出来", self.call("move_files", path="启动/b.txt", rules=[{"to": str(self.work)}]), "好了。")
+            self.assertEqual((sorted(self.there()), len(asked)), (["b.txt", "去/a.txt"], 1))
+            self.assertTrue(self.sb.control_request(self.line, "rollback_diffs", {})["ok"])
+            self.assertEqual(asked.pop()["question"], "以后每次开机都会自动运行：要把 b.txt 放回原处吗？")
+        self.sb.set_planning(self.line, True)
+        rules = [{"files": "*.txt", "to": "."}]
+        t = self.turn("放一起", self.call("move_files", path="去", rules=[{"to": ".."}], dry_run=True), self.call("move_files", path="去", rules=[{"to": ".."}]), "先看看。")
+        self.assertEqual([x["ok"] for x in t["tools"]], [True, False], t["tools"])
+        self.assertIn("还没有动，清单是这样", t["tools"][0]["output"])
+        self.assertIn(plan.REFUSED, t["tools"][1]["output"])
+        self.assertFalse(self.sb.control_request(self.line, "move_files", {"path": "去", "rules": rules})["ok"])
+        self.assertEqual((sorted(self.there()), len(asked)), (["去/a.txt", "启动/b.txt"], 1))
 
     def test_one_question_before_a_risky_command(self):
         """The program's own; the model asks only where the user has the program let such commands through."""

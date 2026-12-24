@@ -122,11 +122,13 @@ class DaemonClient:
         """The window read this much of a conversation aloud with a voice that costs money."""
         return self._call("spoke", line=line, provider=provider, chars=chars, cny=cny)
 
+    TAKES = 86400.0  # a question may be up, and films that were put on another drive are copied back
+
     def rewind(self, line: str = "", turn: str | None = None, steps: int = 1) -> dict:
         """Back to just before a sentence: `turn` (from say's reply) and everything after it, or the last `steps`
         user turns. May ask out loud whether to put changed files back, so it can take a while: call it off the UI
         thread. Reply: ok, message (spoken), text (the first dropped sentence), files_restored."""
-        return self._call("rewind", timeout=120.0, line=line, turn=turn, steps=steps)
+        return self._call("rewind", timeout=self.TAKES, line=line, turn=turn, steps=steps)
 
     def stop_all(self) -> dict:
         return self._call("stop_all")
@@ -148,8 +150,8 @@ class DaemonClient:
     def session_diffs(self, line: str = "", limit: int = 10) -> dict:
         return self._call("session_diffs", line=line, limit=limit)
 
-    def rollback_diffs(self, line: str = "", turn_id: str = "") -> dict:
-        return self._call("rollback_diffs", timeout=120.0, line=line, turn_id=turn_id)
+    def rollback_diffs(self, line: str = "", turn_id: str = "", what: str = "") -> dict:
+        return self._call("rollback_diffs", timeout=self.TAKES, line=line, turn_id=turn_id, what=what)
 
     def tasks(self) -> dict:
         """定时任务: ok, tasks, closed, startup (docs/protocol.md)."""

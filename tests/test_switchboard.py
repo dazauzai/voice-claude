@@ -527,6 +527,117 @@ class SwitchboardTests(unittest.TestCase):
         self.assertTrue(results["r"]["ok"], results)
         self.assertEqual((f.read_bytes(), results["r"]["files_restored"]), (was, 1))
 
+    def test_moving_files_on_a_claude_line(self):
+        """Claude Code's Bash moves files so that nobody knows where they were: our tool server has move_files for it too."""
+        self.projects[0].session_id = ""
+        self.sb.switch_to_project("服务器")
+        line = self.sb.active()
+        there = lambda: sorted(str(p.relative_to(line.cwd)).replace("\\", "/") for p in Path(line.cwd).rglob("*") if p.is_file())  # noqa: E731
+        for n in ("a.jpg", "b.jpg", "c.txt"):
+            (Path(line.cwd) / n).write_text(n, "utf-8")
+        asked = []
+
+        def answering(yes=True):
+            self.assertTrue(self._wait(lambda: len([k for k, _ in self.events if k == "ask"]) > len(asked)))
+            asked.append([d for k, d in self.events if k == "ask"][-1])
+            self.sb.answer(asked[-1]["request"], yes)
+
+        def do(path, data, yes=True):
+            t = threading.Thread(target=answering, args=(yes,), daemon=True)
+            t.start()
+            r = self.sb.control_request(line.id, path, data)
+            t.join(15)
+            return r
+        self.sb.say(line.id, "整理一下")
+        rules = [{"files": "图片", "to": "图片"}]
+        self.assertIn("还没有动", self.sb.control_request(line.id, "move_files", {"path": ".", "rules": rules, "dry_run": True})["message"])
+        self.assertFalse(do("move_files", {"path": ".", "rules": rules}, yes=False)["ok"])
+        self.assertEqual(there(), ["a.jpg", "b.jpg", "c.txt"])
+        r = do("move_files", {"path": ".", "rules": rules, "recursive": False, "sort": "name", "dry_run": False})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(there(), ["c.txt", "图片/a.jpg", "图片/b.jpg"])
+        self.assertEqual([(a["action"], a["question"]) for a in asked], [("move_files", "要把「%s」里的 2 个文件移到里面的「图片」，可以吗？" % Path(line.cwd).name)] * 2)
+        self.assertEqual([(d["action"], d["name"]) for k, d in self.events if k == "diff"], [("move", "移动 2 个文件")])
+        # Claude Code changes one of them where it is now, and the sentence is taken back: first its content, then its place
+        a = os.path.join(line.cwd, "图片", "a.jpg")
+        line.on_session("mark", {"prompt": "p1", "last": "p1"})
+        line.on_session("tool", {"name": "Edit", "input": {"file_path": a}})
+        line.on_session("mark", {"last": "a1"})
+        line.on_session("done", {"status": "ok", "message": "好了"})
+        line.session.dry_files, was = [a], []
+        real = line.session.rewind_files
+        line.session.rewind_files = lambda p, dry_run=False: (None if dry_run else was.append(there()), real(p, dry_run))[1]
+        t = threading.Thread(target=answering, daemon=True)
+        t.start()
+        r = self.sb.rewind(line.id)
+        t.join(15)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual((was, there()), ([["c.txt", "图片/a.jpg", "图片/b.jpg"]], ["a.jpg", "b.jpg", "c.txt"]))
+        self.assertEqual(asked[-1]["question"], "这几轮移动过 a.jpg、b.jpg，改过 a.jpg，要一起恢复原样吗？")
+        self.assertIn("a.jpg、b.jpg 放回了原处。", r["message"])
+        # stopped while the question is up: nothing is moved
+        self.sb.say(line.id, "再来")
+        t = threading.Thread(target=lambda: (self._wait(lambda: len([k for k, _ in self.events if k == "ask"]) > len(asked)), self.sb.interrupt(line.id)), daemon=True)
+        t.start()
+        self.assertFalse(self.sb.control_request(line.id, "move_files", {"path": ".", "rules": rules})["ok"])
+        t.join(15)
+        self.assertEqual(there(), ["a.jpg", "b.jpg", "c.txt"])
+
+    def test_claude_codes_own_way_back_beside_moved_files(self):
+        """It goes by the path: what a file held before its first change is written where the file was then. By now another one
+        may be there, one of yours that was given its old name back."""
+        self.projects[0].session_id = ""
+        self.sb.switch_to_project("服务器")
+        line = self.sb.active()
+        top = Path(line.cwd)
+        self.sb.cfg.transparent = True
+        there = lambda: {str(p.relative_to(top)).replace("\\", "/"): p.read_text("utf-8") for p in top.rglob("*") if p.is_file()}  # noqa: E731
+        held = {}  # what Claude Code keeps: path -> what was there before it first wrote there
+
+        def rewind_files(prompt, dry_run=False):
+            now = {p: p.read_text("utf-8") if p.is_file() else None for p in held}
+            for p, was in held.items() if not dry_run else ():
+                p.unlink(missing_ok=True) if was is None else p.write_text(was, "utf-8")
+            return {"ok": True, "error": "", "files": [str(p) for p in held if now[p] != held[p]], "skipped": 0}
+        line.session.rewind_files = rewind_files
+
+        def edit(name, text):
+            held.setdefault(top / name, (top / name).read_text("utf-8") if (top / name).is_file() else None)
+            line.on_session("tool", {"name": "Edit", "input": {"file_path": str(top / name)}})
+            (top / name).write_text(text, "utf-8")
+
+        def move(*rules):
+            r = self.sb.control_request(line.id, "move_files", {"path": ".", "rules": list(rules)})
+            self.assertTrue(r["ok"], r)
+
+        def rename(a, b):
+            return {"files": a, "rename": b}
+        old, new = {"files": "报告.txt", "to": "归档"}, "归档/报告.txt"
+        cases = {
+            "the draft takes the report's name": lambda: (move(rename("报告.txt", "报告-旧"), rename("草稿.txt", "报告")), edit("报告.txt", "改了标题")),
+            "changed, then put into a folder": lambda: (edit("报告.txt", "改过"), move({"files": "报告.txt", "to": "去"})),
+            "changed at two places": lambda: (edit("报告.txt", "一"), move({"files": "报告.txt", "to": "去"}), edit("去/报告.txt", "二")),
+            "a new one where the old one was": lambda: (move(old), edit("报告.txt", "全新的"), edit("草稿.txt", "改过")),
+            "and gone again": lambda: (move(old), edit("报告.txt", "全新的"), (top / "报告.txt").unlink(), edit("草稿.txt", "改过")),
+            "changed in a folder that was renamed": lambda: (move(old), edit(new, "改过"), move({"files": "归档", "rename": "旧的"})),
+        }
+        for n, (what, work) in enumerate(cases.items()):
+            for back_first in (False, True):
+                with self.subTest(what, back_first=back_first):
+                    held.clear()
+                    for name in ("报告.txt", "草稿.txt"):
+                        (top / name).write_text(f"用户的{name}", "utf-8")
+                    before = there()
+                    self.sb.say(line.id, what)
+                    line.on_session("mark", {"prompt": f"p{n}{back_first}", "last": "a"})
+                    work()
+                    line.on_session("done", {"status": "ok", "message": "好了"})
+                    if back_first and "gone again" not in what:
+                        self.sb.roll_back_files(line.id)
+                    threading.Thread(target=lambda: (self._wait(lambda: self.sb.pending), self.sb.answer(next(iter(self.sb.pending)), True)), daemon=True).start()
+                    self.assertTrue(self.sb.rewind(line.id)["ok"])
+                    self.assertEqual({k: v for k, v in there().items() if v}, before)
+
     def test_rewind_waits_while_a_line_is_answering(self):
         self.sb.switch_to_project("Atlas")
         line = self.sb.active()

@@ -60,6 +60,7 @@ Some things are a single sentence, handled by the program itself without the mod
 | "撤回上一句" | The conversation goes back before that sentence, which lands in the box to edit |
 | "停一下", "别念了" | Stops what it is doing; stops only the voice while the work goes on |
 | "把文件改回去" | The files it changed last are put back, after asking |
+| "放回原处" | The files it just moved or renamed go back where they were |
 | "打开白板", "白板过来" | This folder's whiteboard: it draws, you draw, 让它看 lets it look |
 | "看我剪贴板", "把刚复制的发给它" | Files or a screenshot in the clipboard go with your next sentence; files can also be dropped on the window or pasted with Ctrl+V |
 | "关掉朗读" / "打开朗读" | Answers are only shown, or read out |
@@ -94,7 +95,7 @@ For a small window in a corner of the screen, run `run.bat --classic` in the pro
 
 Reading files, the web, ordinary commands and new files it simply does. It asks before:
 
-- changing an existing file, deleting, overwriting;
+- changing, moving or renaming an existing file, deleting, overwriting;
 - risky commands: ending programs, changing system settings, installing software, sending things out;
 - taking over your mouse and keyboard;
 - switching model or provider, background jobs, updating the program, messaging another Claude session.

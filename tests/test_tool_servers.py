@@ -5,7 +5,12 @@ from unittest import mock
 from voiceclaude import manager_server, mcp_server
 from voiceclaude.control import ControlServer
 
-SAMPLE = {"string": "x", "integer": 12, "number": 1.0, "boolean": True, "array": ["a"], "object": {"B3": "1"}}
+SAMPLE = {"string": "x", "integer": 12, "number": 1.0, "boolean": True, "object": {"B3": "1"}}
+
+
+def sample(prop: dict):
+    kind = prop.get("type", "string")
+    return [sample(prop.get("items", {}))] if kind == "array" else SAMPLE[kind]
 
 
 class ToolArgumentsTests(unittest.TestCase):
@@ -23,7 +28,7 @@ class ToolArgumentsTests(unittest.TestCase):
                     self.assertTrue(tools)
                     for tool in tools:
                         props = tool.parameters.get("properties", {})
-                        args = {k: SAMPLE[p.get("type", "string")] for k, p in props.items()}
+                        args = {k: sample(p) for k, p in props.items()}
                         seen.clear()
                         out = asyncio.run(tool.run(args, context=None))
                         self.assertEqual(out, "好", tool.name)

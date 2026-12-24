@@ -632,8 +632,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 return {"ok": False, "message": "正在录音"}
             log.info("you (typed): %s", text)
             asked = self.asks.get(str(d.get("answering") or ""))
-            if asked is not None and (asked.kind != "approve" or not self.attachments):
-                if self._type_answer(asked, self._with_files(text) if asked.kind != "approve" else text):
+            if asked is not None and (asked.in_words or not self.attachments):
+                if self._type_answer(asked, self._with_files(text) if asked.in_words else text):
                     return {"ok": True}
             out = self._route(text, typed=True)
             self.endpointer.reset()  # a sound picked up while you typed must not hold back the turn's requests

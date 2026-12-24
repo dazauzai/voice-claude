@@ -1054,19 +1054,38 @@ class NativeTests(Case):
         self.factory = lambda line, resume: tc.Scripted(line, resume) if line.kind == "manager" else self.sb._claude_session(line, resume)
         super().setUp()
 
-    llm, write = tc.NativeTests.llm, tc.NativeTests.write
+    llm, call, write = tc.NativeTests.llm, tc.NativeTests.call, tc.NativeTests.write
 
     def ended(self, n):
         self.assertTrue(until(lambda: len(self.of("task_over")) >= n), "it did not end")
         return self.of("task_over")[-1]
 
-    def test_two_weeks_of_a_weekly_report(self):
+    def allows_all(self):
         def emit(kind, data):
             self.events.append((kind, data))
             if kind == "ask":
                 self.asked.append(data)
                 threading.Thread(target=self.sb.answer, args=(data["request"], True, "", True), daemon=True).start()  # 都允许
         self.sb.emit = emit
+
+    def test_a_folder_that_is_tidied_every_week(self):
+        """One 都允许 on the first list, and the weeks after that nobody has to be there."""
+        self.allows_all()
+        self.set("把这个文件夹按类型分好", time="20:00", day="每周日", title="整理")
+        there = lambda: sorted(str(p.relative_to(self.work)).replace("\\", "/") for p in self.work.rglob("*") if p.is_file())  # noqa: E731
+        for week, day in enumerate(("2027-03-07 20:00", "2027-03-14 20:00"), 1):
+            for n in (f"{week}.jpg", f"{week}.pdf"):
+                (self.work / n).write_text(n, "utf-8")
+            self.script += [self.call("move_files", path=".", rules=[{"files": "图片", "to": "图片"}, {"files": "文档", "to": "文档"}]), "分好了。"]
+            self.tick(day)
+            self.ended(week)
+        self.assertEqual([(a["action"], a["always"]) for a in self.asked], [("schedule", ""), ("move_files", "整理「work」都允许")])
+        self.assertEqual(there(), ["图片/1.jpg", "图片/2.jpg", "文档/1.pdf", "文档/2.pdf"])
+        self.assertTrue(self.sb.roll_back_files(self.task().chat)["ok"])  # the last week's, and nothing of the one before
+        self.assertEqual(there(), ["2.jpg", "2.pdf", "图片/1.jpg", "文档/1.pdf"])
+
+    def test_two_weeks_of_a_weekly_report(self):
+        self.allows_all()
         self.set("把这个文件夹里的日报合成周报", time="16:00", day="每周五", title="周报")
         (self.work / "汇总.txt").write_text("旧的", "utf-8")
         self.script += [self.write("周报1.txt", "第一周"), self.write("汇总.txt", "第一周"), "周报写好了。"]

@@ -64,7 +64,11 @@ The phrases the program handles itself, without the model, are listed in the [RE
 
 It keeps the old contents of every file it changes (up to 20 MB). 改回文件 under an answer, or "把文件改回去" for the latest one, puts them back; a file somebody changed since is left alone and named. A file it created is deleted. Changes made by commands are recognised for the common cases (delete, move, overwrite).
 
-"撤回上一句" goes back in the conversation: that sentence and its answer no longer count. If those turns changed files, it asks whether to put them back too.
+"撤回上一句" goes back in the conversation: that sentence and its answer no longer count. If those turns changed or moved files, it asks whether to put them back too.
+
+## Tidying files
+
+"把下载文件夹按类型分好" (sort my Downloads by kind), "照片按月份分开" (photos by month), "这些照片改名叫旅行，按拍的先后编号" (call these photos 旅行 and number them by the day they were taken): it first shows the whole list, every file with its new place or name and what stays, and moves nothing before you say yes; say or type what should be different ("PDF 不要动", leave the PDFs alone) and it shows the list again. "工作那个文件夹别动" leaves a folder alone with all that is in it. No file is ever written over, a name that is taken gets (2). 放回原处 under the answer, or saying it, puts everything back where it was and as it was called; where another file has taken the place meanwhile, that one stays and is named. The day of a photo is when it was taken, else the date in the name, else when the file was changed. Unfinished downloads, shortcuts, hidden files, code projects and the folders in which WeChat and QQ keep their things stay unless you name them, and it does not touch the folders of Windows and of programs. A file that is open cannot be moved: it says which one, and takes the rest up once it is closed. Up to 5000 files at a time, to another drive too. It deletes no files, and converts none: a png renamed to jpg is still a png.
 
 ## Earlier conversations
 
@@ -87,7 +91,7 @@ There can be 50 of them, in `~/.voice-claude/shortcuts.json`. Passwords and keys
 It does something at a time you name (定时任务), or just reminds you. Say it: "每天早上九点告诉我上海的天气和三条新闻" (every morning at nine, the weather in Shanghai and three news items), "每周五下午四点，把这个文件夹里的日报合成周报" (Fridays at four, make the weekly report from the daily ones in this folder), "明天下午三点提醒我交表" (remind me tomorrow at three to hand in the form), "半小时以后叫我" (call me in half an hour). It asks for the hour when you gave none. Work for it is shown to you first, with the next time, and set after your yes; a reminder is set at once.
 
 - **When it is time**: each task has a conversation of its own, with a small clock in the list. The result is there and is read out. It starts afresh every time and knows only what came out last time; to change something, say it in that conversation ("以后只要国内的新闻": only domestic news from now on; "改成八点": at eight). A reminder is a card, read out once; 知道了 (got it), clicked or said, puts it away.
-- **While you are away** it works all the same. Changing an existing file or running a risky command still waits for you: click 现在做 (do it now) once after setting it, and 都允许 on the card, and it will not ask about that kind again. It cannot click, type or press keys for you.
+- **While you are away** it works all the same. Changing or moving an existing file or running a risky command still waits for you: click 现在做 (do it now) once after setting it, and 都允许 on the card, and it will not ask about that kind again. It cannot click, type or press keys for you.
 - **See, pause, delete**: 定时任务 below the list of conversations, or say it. What did not work says why.
 
   ![Scheduled tasks](ui/workbench-tasks.png)
@@ -124,7 +128,7 @@ Reading files, listing folders, the web, ordinary commands and new files it simp
 
 | Item | Covers | Default |
 |---|---|---|
-| 修改已有文件 | conversations on DeepSeek, Kimi or an OpenAI key changing a file that exists; whoever answers, changing an existing Word, Excel or PowerPoint file | ask |
+| 修改已有文件 | conversations on DeepSeek, Kimi or an OpenAI key changing a file that exists; whoever answers, changing an existing Word, Excel or PowerPoint file, and moving or renaming files ([tidying](#tidying-files)) | ask |
 | 运行高危系统命令 | the same: commands that delete, overwrite, end programs, shut down, change system settings, install software, send things out, open programs or run downloaded code | ask |
 | ok-use 运行系统命令 / 结束进程 / 删除或覆盖文件 | the desktop steps that can do damage | ask |
 | 占用鼠标键盘 | ok-use taking your real mouse and keyboard; one yes lasts 2 minutes | ask |
@@ -145,7 +149,7 @@ Say 可以 or 不行, press right Alt or right Ctrl, use the buttons, or type th
 
 It waits until you answer, and the card stays. It listens for a minute after asking (an unclear answer is asked for once more); after that the buttons and a plain 可以 or 不行 still answer it, and right Alt reads the question out again. When something else was read out after the question, a spoken 可以 does not count: the question is read once more, and then it listens. Only what you have just asked for yourself (going back, stopping a job, transparent mode, shutting down the service) waits a minute and then counts as no. A conversation in the background asks in the same way; its card says which one it is.
 
-**都允许 (allow all of these)**: some cards have a third button, such as 「周报」里的都允许 (every change in this folder) or 这条命令都允许 (this command). It then stops asking about that kind in this conversation; saying "可以，以后都不用问" does the same. Deleting, changing system settings and sending things out never have it. "以后还是问我", or 收回 on the 权限 page, takes it back.
+**都允许 (allow all of these)**: some cards have a third button, such as 「周报」里的都允许 (every change in this folder), 整理「下载」都允许 (tidying this folder) or 这条命令都允许 (this command). It then stops asking about that kind in this conversation; saying "可以，以后都不用问" does the same. Deleting, changing system settings and sending things out never have it. "以后还是问我", or 收回 on the 权限 page, takes it back.
 
 **Questions with options**: when it cannot decide something that changes what it does next, it asks and offers a few options. Click one, say its number ("第二个") or its name, or answer in your own words. 跳过 skips it.
 
@@ -155,7 +159,7 @@ It waits until you answer, and the card stays. It listens for a minute after ask
 
 What a script file does, or what another program deletes for it, cannot be seen from the command. Keep a backup of what you let it work on.
 
-**Transparent mode (通透模式)**: everything set to ask just runs, except deleting something and changing or overwriting an existing file, which are still asked with the reason first. Updating the program, starting another Claude and the three items marked above are asked too; deny stays deny. It judges the action itself (keys, typed text, commands, files; for a click, the button's name) and does not recognise every way of deleting something.
+**Transparent mode (通透模式)**: everything set to ask just runs, except deleting something and changing or overwriting an existing file, which are still asked with the reason first (moving and renaming are not: 放回原处 takes all of it back; putting something into the Startup folder, from which it would run at every logon, or moving it onto another computer is, also where the table says allow). Updating the program, starting another Claude and the three items marked above are asked too; deny stays deny. It judges the action itself (keys, typed text, commands, files; for a click, the button's name) and does not recognise every way of deleting something.
 
 **Claude and ChatGPT subscriptions** use the vendors' own programs, which look after files and commands themselves: Claude Code in its auto mode, with common delete commands and opening programs from the shell denied by prefix; Codex in its workspace sandbox, with everything outside it asked here. voice-claude's own tools (desktop, background jobs, switching models) go through the table whoever answers.
 

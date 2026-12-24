@@ -14,7 +14,7 @@ from pathlib import Path
 from . import overlay as overlaymod, text as textmod
 from .ui_theme import JOB_WORDS, ask_title, heard_suffix, is_ascii, key_name, parse_job_note, truncate_to_width, wrap_mode
 from .ui_widgets import AnsweredCard, DockedCard, style_button
-from .voice_asks import Ask, Given
+from .voice_asks import A_LIST, Ask, Given
 
 log = logging.getLogger("voiceclaude.app")  # the window's logger: tests watch voiceclaude.app's log
 
@@ -226,9 +226,10 @@ class TranscriptMixin:
         diffs[did] = dict(data)
         fname = Path(str(data.get("path") or "")).name or str(data.get("path") or "")
         action_word = {"create": "新建", "edit": "修改", "delete": "删除"}.get(str(data.get("action") or "edit"), "修改")
+        moved = data.get("action") == "move"  # a whole list of files
         tag = f"diff_item:{did}"
         follow = self._begin_insert()
-        self.textbox.insert("end", f"± {action_word} {fname}  [查看 Diff / 回滚]", ("tool", tag))
+        self.textbox.insert("end", f"± {data.get('name')}  [清单 / 放回原处]" if moved else f"± {action_word} {fname}  [查看 Diff / 回滚]", ("tool", tag))
         self.textbox.tag_config(tag, underline=True)
         self.textbox.tag_bind(tag, "<Button-1>", lambda e, k=did: self._show_diff_viewer(k))
         self._end_insert(follow)
@@ -238,8 +239,8 @@ class TranscriptMixin:
         if not rec:
             return
         win = tk.Toplevel(self.root)
-        fname = Path(str(rec.get("path") or "")).name
-        win.title(f"文件改动 Diff · {fname}")
+        fname, moved = Path(str(rec.get("path") or "")).name, rec.get("action") == "move"
+        win.title(str(rec.get("name")) if moved else f"文件改动 Diff · {fname}")
         win.geometry("700x520")
         top = tk.Frame(win, padx=10, pady=6)
         top.pack(fill="x")
@@ -250,19 +251,20 @@ class TranscriptMixin:
             fn = getattr(self.client, "rollback_diffs", None)
             if fn is None:
                 return
-            btn.configure(state="disabled", text="正在回滚…")
+            btn.configure(state="disabled", text="正在放回…" if moved else "正在回滚…")
 
             def _go():
                 try:
                     r = fn(line=self.client.active, turn_id=turn_id)
                 except Exception as exc:
-                    r = {"ok": False, "message": f"回滚失败：{exc}"}
-                self.ui_q.put(("call", lambda: self._note(f"（回滚：{r.get('message', '')}）")))
-                self.ui_q.put(("call", lambda: btn.configure(state="normal", text="已回滚" if r.get("ok") else "回滚失败")))
+                    r = {"ok": False, "message": f"{'没有放回' if moved else '回滚失败'}：{exc}"}
+                self.ui_q.put(("call", lambda: self._note(f"（{r.get('message', '')}）" if moved else f"（回滚：{r.get('message', '')}）")))
+                words = ("已放回", "没有放回") if moved else ("已回滚", "回滚失败")
+                self.ui_q.put(("call", lambda: btn.configure(state="normal", text=words[not r.get("ok")])))
 
             threading.Thread(target=_go, daemon=True, name="rollback-diff").start()
 
-        btn = tk.Button(top, text="回滚此轮文件改动", command=_do_rollback)
+        btn = tk.Button(top, text="放回原处" if moved else "回滚此轮文件改动", command=_do_rollback)
         btn.pack(side="right")
 
         txt = tk.Text(win, wrap="none", font=self.theme.font("code"), padx=10, pady=8)
@@ -271,7 +273,7 @@ class TranscriptMixin:
         txt.tag_config("hunk", foreground="#0a58ca")
         txt.pack(fill="both", expand=True)
         for line in (str(rec.get("diff") or "（无文本差异）")).splitlines(keepends=True):
-            t = "hunk" if line.startswith("@@") else ("add" if line.startswith("+") and not line.startswith("+++") else ("del" if line.startswith("-") and not line.startswith("---") else None))
+            t = None if moved else "hunk" if line.startswith("@@") else ("add" if line.startswith("+") and not line.startswith("+++") else ("del" if line.startswith("-") and not line.startswith("---") else None))
             txt.insert("end", line, t if t else ())
         txt.configure(state="disabled")
 
@@ -447,7 +449,7 @@ class TranscriptMixin:
         self.ui_q.put(("call", lambda: self._recent_add("", f"（{'申请' if a.kind == 'approve' else '问你'}）{a.question}")))
 
     def _ask_heard(self, a: Ask, text: str) -> None:
-        said = f"听到「{text}」— 就这么做，还是改哪里？" if a.action == "plan" else f"没听清「{text}」— 可以，还是不行？"
+        said = f"听到「{text}」— {'就这么做' if a.action == 'plan' else '可以'}，还是改哪里？" if a.action in ("plan", A_LIST) else f"没听清「{text}」— 可以，还是不行？"
         self.ui_q.put(("call", lambda: self._card_says(a, said)))
 
     def _ask_over(self, a: Ask, given: Given | None) -> None:

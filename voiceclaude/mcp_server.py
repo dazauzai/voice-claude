@@ -6,6 +6,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from typing import Any
 
 from mcp.server.mcpserver import MCPServer
 
@@ -197,8 +198,8 @@ def ask_user(question: str, options: list[str] = [], many: bool = False) -> str:
 if LINE != "manager":
     @tool
     def present_plan(summary: str, plan: str = "") -> str:
-        """把方案交给用户，停在这里等用户点头。用户要先看方案再动手时用（"先给我个方案""你先说说打算怎么弄""别急着改"）；要改很多文件、批量改名、整理文件夹、不容易还原的事，
-        没说也先交。先看清楚再交，同意了才动手；小事直接做。
+        """把方案交给用户，停在这里等用户点头。用户要先看方案再动手时用（"先给我个方案""你先说说打算怎么弄""别急着改"）；要改很多文件、不容易还原的事，
+        没说也先交；只是移动、改名文件不用交，move_files 会把清单给用户看。先看清楚再交，同意了才动手；小事直接做。
         summary：一句话说清做什么、动多少东西，会念出来。plan：Markdown，按先后写步骤，写明动哪些文件、改成什么样、哪些不动；改名、移动用表格列原名和新名，太多就写规则、举几个例子。
         用户要改的，改好再交一次；方案没变就只写 summary。"""
         return call("present_plan", summary=summary, plan=plan)
@@ -561,14 +562,28 @@ def edit_sheet(path: str, cells: dict[str, str]) -> str:
 
 
 @tool
+def move_files(path: str, rules: list[dict[str, Any]], recursive: bool = False, sort: str = "name", dry_run: bool = False) -> str:
+    """移动、改名文件，一个或一批：按类型、月份、名字放进文件夹，批量改名、编号。程序会先把整张清单给用户看，用户同意才动，你不用先问，也不用先交方案；
+    已有的文件不会被盖掉，重名的自动加 (2)；用户说一声就能全部放回原处（rollback_diffs）。整理文件、改文件名都用它，不要用命令搬；代码仓库里的用 git mv。
+    path：要整理的文件夹，或者一个文件；用户的下载、桌面、文档、图片、视频、音乐文件夹直接写名字。
+    rules：从上到下，一个文件归第一条对得上的。例如 [{"files": "图片", "to": "图片/{year}-{month}"}, {"files": "*.pdf", "to": "资料"}]，或 [{"files": "*.jpg", "rename": "旅行-{n}"}]。每条能写：
+    files 哪些文件：*.pdf、*合同*、文件名，或类型（截图、图片、视频、音乐、文档（Word、PDF、txt 都算）、表格、PPT、压缩包、安装包、其他），几种用分号隔开；文件夹本身写 名字/（全部写 */），里面的文件写 名字/*；不写就是这一层的所有文件。
+    dates 只要这段时间的：2025、2026-03、2026-01..2026-06，或 90d（九十天没改过）。to 放进哪个文件夹：path 里面的相对路径，桌面、下载，或完整路径，没有会新建；不写就留在原来的地方。
+    rename 新名字，不写扩展名（改名不能转换格式）。find、replace 换掉名字里的一段：原文或正则表达式，正则的第一组在 replace 里写 \\1。skip=true 这些不动，写在最前面。
+    to 和 rename 里能用 {year} {month} {day} {date} {type} {name}（原名），rename 里还有 {n}（编号，从 5 开始写 {n+4}）。日期：照片看拍摄时间，名字里写着日期的看名字，别的看修改时间。
+    recursive：子文件夹里的也算。sort：编号的先后，"name" 按名字，"date" 按日期。dry_run=true 只列清单，不动。"""
+    return call("move_files", path=path, rules=rules, recursive=recursive, sort=sort, dry_run=dry_run)
+
+
+@tool
 def session_diffs(limit: int = 5) -> str:
-    """查看当前线路最近的文件改动 unified diff 列表。"""
+    """查看当前线路最近的文件改动：改了什么（unified diff），移动、改名了哪些。"""
     return call("session_diffs", limit=limit)
 
 
 @tool
 def rollback_diffs(turn_id: str = "") -> str:
-    """把当前线路最近一轮（或指定 turn_id）改过的文件恢复原样；之后又改过的文件不动。程序会先问用户。"""
+    """把当前线路最近一轮（或指定 turn_id）改过的文件恢复原样、移动和改名的放回原处；之后又改过的文件不动。程序会先问用户。"""
     return call("rollback_diffs", turn_id=turn_id)
 
 

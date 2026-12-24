@@ -199,10 +199,24 @@ def refuse_write(path: Path | str) -> str:
     return ""
 
 
+def refuse_move(path: Path | str) -> str:
+    """The same for what is moved, renamed, or in the place it would go to: a folder with any of it inside stays too."""
+    real = os.path.join(os.path.realpath(os.path.dirname(path)), os.path.basename(path))
+    why = refuse_write(real)
+    if why or not os.path.isdir(real):
+        return why
+    p, claude = _norm(real), os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude"
+    if any(_inside(_norm(Path(paths.REPO_DIR) / x), p) for x in self_dev.PROTECTED_PATHS):
+        return CORE
+    if _inside(_norm(paths.HOME_DIR), p):
+        return OWN_DATA
+    return "这个文件夹里有密钥或登录信息，不能动。" if any(_inside(f, p) for f in (*_secret_folders(), _norm(claude))) else ""
+
+
 def outside(path: Path | str, cwd: str) -> bool:
     """A new file here is not part of the line's work: not under its folder, the temp folder or the self_dev copy."""
-    p = _norm(path)
-    return not any(_inside(p, d) for d in (cwd, tempfile.gettempdir(), self_dev.self_dev_dir() / "worktree", paths.SCRATCH_DIR))
+    p = paths.real(path)
+    return not any(_inside(p, paths.real(d)) for d in (cwd, tempfile.gettempdir(), self_dev.self_dev_dir() / "worktree", paths.SCRATCH_DIR))
 
 
 # the same files named in a command line (the shell could read them without the file tools)

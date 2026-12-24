@@ -273,7 +273,8 @@ def plan_words(text: str) -> str:
 
 _PLAN_YES = re.compile(r"(?:我)?(?:看起来|看上去|感觉|觉得|看)?(?:这个|这样|你的|你这个|这)?(?:方案|计划)?(?:都|也|就|还|挺|很|是)*"
                        r"(?:可以|行|好|不错|没问题|没有问题|没意见|没毛病|同意|批准|通过|对|ok)(?:的|了|吧|啊|呀)*|"
-                       r"(?:去|来)?(?:[做弄干搞整来]|执行)吧|执行|开干吧?|动手|就(?:这样|这么)(?:定)?(?:了|吧)*|"
+                       r"(?:去|来)?(?:[做弄干搞整来]|执行)吧|执行|开干吧?|动手|走起|安排(?:上|吧)?|就(?:这样|这么)(?:定)?(?:了|吧)*|"
+                       rf"[就都]?(?:[动移搬挪分放]|整理|移动|收拾)吧|{_BY_IT}(?:这个|清单|方案|计划)(?:吧|了)?|"
                        rf"{_BY_IT}?你(?:的意思|说的)(?:[做办来弄])?(?:吧|就行|就好)?|(?:都)?听你的|你(?:看着办|定)(?:吧|就行|就好)?")
 _PLAN_WAIT = re.compile(r"先?稍?等(?:一下|一等|等|会儿?|下|片刻)?[啊哈]?|先?[等让容]?我先?再?(?:[看想瞧]{1,2}|[看想瞧]一?[下眼想看])[啊吧]?|"
                         r"知道了|看到了|收到|明白了?|了解了?")
@@ -303,6 +304,15 @@ def plan_answer(text: str, late: bool = False) -> str:
     if "drop" in kinds:
         return "drop"
     return "wait" if late and typed_answer(text) is None else "go"
+
+
+def list_answer(text: str, late: bool = False) -> bool | str | None:
+    """What the answer to a list of files to be moved (…，可以吗？) comes to: True; False, and what beyond_no() leaves of it is for whoever made
+    the list (PDF 不要动 / 按年份分就行); "wait": the card stays (等一下，我看看); None: cannot tell."""
+    means = "go" if always(text) else plan_answer(text, late)
+    if means in ("go", "wait"):
+        return means == "go" or means
+    return False if means == "drop" or beyond_no(text) or yes_or_no(text) is False else None
 
 
 _ONLY_NO = re.compile("|".join(sorted({*_ZH_NO, "不行", "不可以", "不要", "不用", "不同意", "不允许", "不能", "先别", "别做", "先不要", "停下", "等一下", "等下",
@@ -365,6 +375,10 @@ _FIXED = [
     ("new_chat", ("新对话", "新的对话", "新建对话", "开新对话", "开个新对话", "开一个新对话", "开一个新的对话", "开始新对话", "新开一个对话",
                   "另开一个对话", "另起一个对话", "换个新对话")),
     ("rollback_files", ("改回文件", "把文件改回去", "把文件改回来", "文件改回去", "文件改回来", "撤销文件改动", "撤回文件改动", "撤掉文件改动")),
+    # (not 放回去 alone: that may be about anything; the model has a tool for it)
+    ("put_back_files", ("放回原处", "文件放回原处", "把文件放回原处", "把文件都放回原处", "都放回原处", "全部放回原处", "放回原来的地方", "把文件放回原来的地方", "把文件放回去", "文件放回去",
+                        "把文件都放回去", "把文件放回来", "把文件移回去", "把文件移回来", "把文件挪回去", "把文件挪回来", "把文件搬回去", "把文件搬回来", "把文件名改回去", "把文件名改回来",
+                        "文件名改回去", "撤销移动文件", "撤回移动文件", "撤销整理文件")),
     ("read_aloud_off", ("关掉朗读", "关闭朗读", "关朗读", "把朗读关掉", "把朗读关了", "朗读关掉", "不要朗读", "不用朗读", "别朗读了", "不用念出来",
                         "不要念出来")),
     ("read_aloud_on", ("打开朗读", "开启朗读", "开朗读", "把朗读打开", "朗读打开", "恢复朗读")),

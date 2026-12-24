@@ -279,6 +279,171 @@ class DocumentTests(Case):
         self.assertEqual(self.result()["output"], "合同.docx:2: 押金三千元。")
 
 
+class MoveTests(Case):
+    """move_files: the whole list is shown, nothing moves without a yes, and all of it comes back."""
+    SORT = [{"files": "图片", "to": "图片/{year}-{month}"}, {"files": "*.pdf", "to": "资料"}]
+
+    def made(self, *names):
+        for n in names:
+            p = self.tmp / n
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(n, "utf-8")
+
+    def there(self):
+        return sorted(str(p.relative_to(self.tmp)).replace("\\", "/") for p in self.tmp.rglob("*") if p.is_file())
+
+    def move(self, *rules, path=".", **more):
+        self.turn("整理", tools(call("move_files", path=path, rules=list(rules), **more)), says("好了"))
+        return self.result()
+
+    def test_the_whole_list_is_asked_about(self):
+        self.made("IMG_20260312.jpg", "合同.pdf", "a.txt")
+        r = self.move(*self.SORT)
+        action, question, detail, facts = self.asked[0]
+        self.assertEqual((action, question), ("native_write", "要把「work」里的 2 个文件分进 2 个文件夹，可以吗？"))
+        for x in ("→ 图片\\2026-03（新建，1 个）", "  IMG_20260312.jpg", "→ 资料（新建，1 个）", "不动：其余的文件 1 个"):
+            self.assertIn(x, detail)
+        self.assertEqual((facts["kind"], facts["folder"], [(Path(c["path"]).name, Path(c["to"]).parent.name) for c in facts["changes"]]),
+                         ("move_files", str(self.tmp), [("IMG_20260312.jpg", "2026-03"), ("合同.pdf", "资料")]))
+        self.assertTrue(r["ok"], r["output"])
+        self.assertTrue(r["output"].startswith("好了：移动 2 个文件。\n"))
+        self.assertEqual(self.there(), ["a.txt", "图片/2026-03/IMG_20260312.jpg", "资料/合同.pdf"])
+        d = self.of("diff")[0]
+        self.assertEqual((d["action"], d["name"], d["path"], d["diff"]), ("move", "移动 2 个文件", str(self.tmp), detail))
+        self.assertEqual(self.store.rollback_turn()["message"], "IMG_20260312.jpg、合同.pdf 放回了原处。")
+        self.assertEqual(self.there(), ["IMG_20260312.jpg", "a.txt", "合同.pdf"])
+
+    def test_a_no_moves_nothing(self):
+        self.made("a.jpg")
+        self.answer = False
+        r = self.move(*self.SORT)
+        self.assertEqual((r["ok"], r["output"], self.there(), self.of("diff"), self.store.turns[-1]["diffs"]), (False, "用户没有同意", ["a.jpg"], [], []))
+
+    def test_only_the_list(self):
+        self.made("a.jpg", "b.pdf")
+        for dry in (True, "true", "yes"):
+            r = self.move(*self.SORT, dry_run=dry)
+            self.assertTrue(r["ok"])
+            self.assertTrue(r["output"].startswith("还没有动，清单是这样（移动 2 个文件）：\n"), r["output"])
+        self.assertEqual((self.asked, self.there()), ([], ["a.jpg", "b.pdf"]))
+        self.assertIn("移动 2 个文件", self.move(*self.SORT, dry_run="false")["output"])
+        self.assertEqual(len(self.asked), 1)
+
+    def test_a_yes_to_change_a_file_is_none_to_move_it(self):
+        self.made("a.txt")
+        self.turn("改", tools(call("edit_file", path="a.txt", old_text="a", new_text="b")), tools(call("move_files", path="a.txt", rules=[{"rename": "c"}])),
+                  tools(call("edit_file", path="c.txt", old_text="b", new_text="d")), says("好"))
+        self.assertEqual([a[1] for a in self.asked], ["要修改 a.txt，可以吗？", "要把 a.txt 改名成 c.txt，可以吗？"])  # the yes to change it went along
+        self.assertEqual((self.tmp / "c.txt").read_text("utf-8"), "d.txt")
+        self.assertEqual(self.store.rollback_turn()["message"], "a.txt 放回了原处，恢复了 a.txt。")
+        self.assertEqual((self.there(), (self.tmp / "a.txt").read_text("utf-8")), (["a.txt"], "a.txt"))
+
+    def test_the_yes_does_not_stay_behind(self):
+        """What lies there now is another file: it is asked about, whatever was said about the one before it."""
+        self.made("a.txt", "b.txt")
+        edit = lambda name, old: tools(call("edit_file", path=name, old_text=old, new_text="x"))  # noqa: E731
+        swap = tools(call("move_files", path=".", rules=[{"files": "a.txt", "rename": "b"}, {"files": "b.txt", "rename": "a"}]))
+        self.turn("改", edit("a.txt", "a"), swap, edit("b.txt", "."), edit("a.txt", "b"), says("好"))
+        self.assertEqual([a[1] for a in self.asked], ["要修改 a.txt，可以吗？", "要给「work」里的 2 个文件改名，可以吗？", "要修改 a.txt，可以吗？"])
+        self.assertEqual([(self.tmp / n).read_text("utf-8") for n in ("a.txt", "b.txt")], ["x.txt", "xxtxt"])
+        # one that it made itself, moved away; and a file of yours that gets its name
+        self.asked.clear()
+        self.turn("做", tools(call("write_file", path="稿.txt", content="x")), tools(call("move_files", path="稿.txt", rules=[{"to": "旧"}])),
+                  tools(call("move_files", path="a.txt", rules=[{"rename": "稿"}])), tools(call("move_files", path="稿.txt", rules=[{"to": "去"}])), says("好"))
+        self.assertEqual([a[1] for a in self.asked], ["要把 a.txt 改名成 稿.txt，可以吗？", "要把 稿.txt 移到「去」，可以吗？"])
+        # only in capitals: it is the same file
+        self.asked.clear()
+        self.turn("改", edit("b.txt", "xxt"), tools(call("move_files", path="b.txt", rules=[{"rename": "B"}])), edit("B.txt", "xxt"), says("好"))
+        self.assertEqual((self.tmp / "B.txt").read_text("utf-8"), "x")
+        self.assertEqual([a[1] for a in self.asked], ["要修改 b.txt，可以吗？", "要把 b.txt 改名成 B.txt，可以吗？"])
+
+    def test_what_the_turn_made_itself(self):
+        self.turn("做", tools(call("write_file", path="a.txt", content="x")), tools(call("move_files", path="a.txt", rules=[{"to": "稿"}])), says("好"))
+        self.assertEqual((self.asked, self.there()), ([], ["稿/a.txt"]))
+        r = self.store.rollback_turn()
+        self.assertEqual((r["message"], self.there(), (self.tmp / "稿").exists()), ("删掉了新建的 a.txt。", [], False))
+        with mock.patch.object(en.native_files, "outside", lambda p, cwd: "稿" in str(p)):
+            self.turn("做", tools(call("write_file", path="a.txt", content="x")), tools(call("move_files", path="a.txt", rules=[{"to": "稿"}])), says("好"))
+        self.assertEqual(len(self.asked), 1)  # not out of the folder of this work
+
+    def test_into_the_folder_whose_programs_start_with_windows(self):
+        up = self.tmp / "Microsoft/Windows/Start Menu/Programs/Startup"
+        up.mkdir(parents=True)
+        with mock.patch.dict("os.environ", {"APPDATA": str(self.tmp)}):
+            self.turn("放", tools(call("write_file", path="a.bat", content="x")), tools(call("move_files", path="a.bat", rules=[{"to": str(up)}])), says("好"))
+        self.assertEqual([a[1] for a in self.asked], ["要把 a.bat 移到「…\\Start Menu\\Programs\\Startup」，可以吗？"])  # though it made it itself; the gate says why (test_asking)
+
+    def test_what_did_not_go(self):
+        self.made("a.jpg", "b.jpg")
+        with open(self.tmp / "a.jpg", "rb"):
+            r = self.move(*self.SORT)
+        self.assertFalse(r["ok"])
+        self.assertTrue(r["output"].startswith("做了一部分：移动 b.jpg，原来要动 2 个。\n"), r["output"])
+        self.assertTrue(r["output"].endswith("没动成：\na.jpg：正开着，或者没有权限\n请用户把正开着的关掉，再调一次，files 只写这几个文件"), r["output"])
+        self.assertEqual(self.of("diff")[-1]["name"], "移动 b.jpg")
+        with open(self.tmp / "a.jpg", "rb"):
+            r = self.move({"files": "a.jpg", "to": "别处"})
+        self.assertEqual((r["ok"], r["output"]), (False, "一个也没有动。没动成：\na.jpg：正开着，或者没有权限\n请用户把正开着的关掉，再调一次，files 只写这几个文件"))
+        self.assertEqual((self.store.turns[-1]["diffs"], len(self.of("diff"))), ([], 1))
+
+    def test_nothing_to_do(self):
+        self.made("旅行-01.jpg", "图/b.jpg")
+        r = self.move({"files": "图片", "rename": "旅行-{n}"})
+        self.assertEqual((r["ok"], r["output"].split("\n")[0]), (True, "没有要动的文件。"))
+        r = self.move({"files": "没有的.txt", "to": "去"})
+        self.assertEqual((r["ok"], r["output"].split("\n")[-1]), (False, "没找到：没有的.txt"))
+        for rules, why in (([], "rules 要写成一个列表"), ([{"files": "*"}], "每条规则要写 to"), ([{"to": "x", "dest": "y"}], "没有 dest 这一项")):
+            r = self.move(*rules)
+            self.assertFalse(r["ok"])
+            self.assertIn(why, r["output"])
+        self.assertEqual(self.asked, [])
+
+    def test_stopped_while_the_question_is_up(self):
+        self.made("a.jpg")
+        self.s._gate = lambda *a: (self.s.interrupt(), (True, ""))[1]
+        self.turn("整理", tools(call("move_files", path=".", rules=self.SORT)), says("好了"))
+        self.assertEqual((self.there(), self.store.turns[-1]["diffs"]), (["a.jpg"], []))
+
+    def test_not_written_down_not_moved(self):
+        self.made("a.jpg")
+        with mock.patch.object(self.store, "_keep", return_value=""):
+            r = self.move(*self.SORT)
+        self.assertFalse(r["ok"])
+        self.assertIn("没能记下", r["output"])
+        self.assertEqual(self.there(), ["a.jpg"])
+
+    def test_keys_and_our_own_files_stay(self):
+        self.made("a.txt", ".voice-claude/auth.json", ".ssh/id_rsa", "x/.ssh/id_rsa")
+        home = self.tmp / ".voice-claude"
+        with mock.patch.object(en.native_files.paths, "HOME_DIR", home), mock.patch.object(en.native_files.Path, "home", return_value=self.tmp):
+            for path, rule in ((str(home / "auth.json"), {"rename": "b"}), (str(self.tmp), {"files": ".voice-claude", "rename": "b"}), (str(self.tmp / ".ssh"), {"files": "id_rsa", "to": ".."}),
+                               (str(self.tmp / "a.txt"), {"to": ".ssh"}), (str(self.tmp / "a.txt"), {"to": str(home)}), (str(self.tmp), {"files": ".ssh", "to": "x"})):
+                r = self.move(rule, path=path)
+                self.assertFalse(r["ok"], (path, rule, r["output"]))
+        self.assertEqual((self.asked, len(self.there())), ([], 4))
+
+    def test_the_folders_people_name(self):
+        known = {"桌面": self.tmp / "Desktop", "文档": self.tmp / "Documents", "下载": self.tmp / "Downloads", "图片": self.tmp / "Pictures"}
+        self.made("Downloads/a.jpg", "Downloads/旧/b.jpg", "Desktop/c.jpg", "Pictures/IMG_20260203_101112.jpg")
+        with mock.patch.object(en.native_tools.paths, "known_folders", return_value=known):
+            self.assertTrue(self.move({"files": "图片", "to": "图片"}, path="下载")["ok"])
+            self.assertTrue(self.move({"files": "图片", "to": "."}, path="下载/旧", recursive="false")["ok"])  # all there already
+            self.made("桌面/d.jpg")  # one of this name in the folder of the work comes first
+            self.assertTrue(self.move({"files": "图片", "to": "图"}, path="桌面")["ok"])
+            self.assertTrue(self.move({"files": "图片", "to": "{year}-{month}"}, path="图片")["ok"])
+            self.assertEqual(self.asked[-1][1], "要把 IMG_20260203_101112.jpg 移到「2026-02」，可以吗？")
+            self.turn("画", tools(call("write_file", path="图片/画.svg", content="<svg/>")), says("好"))  # a new folder here, that is
+            self.assertIn("要动的是这个名字的文件夹，就写 Pictures/", self.move({"files": "Pictures", "to": "旧"}, path=str(self.tmp))["output"])
+            self.assertIn("这是 Windows 用的文件夹", self.move({"files": "Pictures/", "to": "旧"}, path=str(self.tmp))["output"])
+        self.assertEqual(self.asked[0][1], "要把 a.jpg 移到「下载」里的「图片」，可以吗？")  # and not to the one that Windows has
+        self.assertEqual(self.there(), ["Desktop/c.jpg", "Downloads/图片/a.jpg", "Downloads/旧/b.jpg", "Pictures/2026-02/IMG_20260203_101112.jpg", "图片/画.svg", "桌面/图/d.jpg"])
+
+    def test_called_another_way(self):
+        self.made("a.jpg")
+        self.turn("改名", tools({"id": "c1", "type": "function", "function": {"name": "rename_file", "arguments": '{"file": "a.jpg", "rules": "[{\\"rename\\": \\"b\\"}]"}'}}), says("好"))
+        self.assertEqual((self.result()["ok"], self.there()), (True, ["b.jpg"]))
+
+
 class LookingTests(Case):
     def test_the_end_of_a_long_output_is_kept_and_all_of_it_is_in_a_file(self):
         cmd = "1..6000 | % { \"line $_ of the build\" }; Write-Output 'error: the last line says why'; exit 3"

@@ -246,10 +246,9 @@ class NativeSession:
             self.context.cut(gone)
 
     def rewind_files(self, turns: list[str] | str, dry_run: bool = False) -> dict[str, Any]:
-        """Put back what these turns changed: {ok, error, files, changed, skipped}."""
+        """Put back what these turns changed and moved: what undo.put_back says, and {error, files}."""
         r = self.store.rollback([turns] if isinstance(turns, str) else list(turns), dry_run=dry_run)
-        return {"ok": r["ok"], "error": "" if r["ok"] else r["message"], "files": r["restored"] + r["deleted"],
-                "deleted": r["deleted"], "changed": r["changed"], "skipped": len(r["skipped"]), "message": r["message"]}
+        return {**r, "error": "" if r["ok"] else r["message"], "files": r["restored"] + r["deleted"]}
 
     # ---------- the tool servers ----------
 

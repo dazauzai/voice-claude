@@ -47,9 +47,9 @@ def _turns(main: bytes, old: bytes) -> list[dict[str, Any]]:
 
 
 def _parts(t: dict) -> tuple[str, str, list[str]]:
-    """What you said, the answer, the files: those you gave it and those it changed."""
+    """What you said, the answer, the files: those you gave it and those it changed or put somewhere."""
     said, given = attachments.split(str(t.get("user") or ""))
-    changed = [str(d["path"]) for d in t.get("diffs") or [] if d.get("path") and not d.get("undone", t.get("rolled_back"))]
+    changed = [str(p) for d in session_store.standing(t) if d.get("path") for p in d.get("files") or [d["path"]]]
     return said, str(t.get("assistant") or ""), list(dict.fromkeys([*given, *changed]))
 
 

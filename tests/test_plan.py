@@ -468,9 +468,10 @@ class WordsTests(unittest.TestCase):
     def test_what_they_come_to(self):
         rows, how, want = 0, None, ""
         for row in (Path(__file__).parent / "data" / "plan_words.txt").read_text("utf-8").splitlines():
-            heading = re.fullmatch(r"\[(said|to the plan): (\w+)\]", row)
+            heading = re.fullmatch(r"\[(said|to the plan|to a list): (\w+)\]", row)
             if heading:
-                how, want = text.plan_words if heading[1] == "said" else text.plan_answer, heading[2].replace("nothing", "")
+                how = {"said": text.plan_words, "to the plan": text.plan_answer, "to a list": text.list_answer}[heading[1]]
+                want = {"yes": True, "no": False, "unclear": None}.get(heading[2], heading[2].replace("nothing", ""))
             elif row and not row.startswith("#"):
                 rows += 1
                 words = re.sub(r"\\(.)", lambda m: {"n": "\n"}.get(m[1], m[1]), row.replace("(empty)", ""))
@@ -487,7 +488,7 @@ class WordsTests(unittest.TestCase):
 
 class ListTests(unittest.TestCase):
     def test_every_tool_is_sorted(self):
-        changes = {"export_chat", "edit_file", "edit_sheet", "write_file", "run_shell", "board_clear", "board_page_delete", "update", "run_in_background",
+        changes = {"export_chat", "edit_file", "edit_sheet", "write_file", "move_files", "run_shell", "board_clear", "board_page_delete", "update", "run_in_background",
                    "persona_delete", "write_document", "edit_document", "rollback_diffs", "self_dev_start", "self_dev_verify", "self_dev_apply",
                    "self_dev_rollback", "schedule_create", "schedule_change"}
         src = (Path(ok_use_mcp.__file__).parent / "mcp_server.py").read_text("utf-8")

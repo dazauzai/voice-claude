@@ -335,6 +335,38 @@ class AnswerTests(Case):
         self.assertEqual((w.speaker.said[-1], w.approval.listening, list(w.asks)), ("没听清，先放着。", False, ["r1"]))
         self.assertFalse(w.client.answer.called)
 
+    def test_a_list_of_files(self):
+        """What you say of it is to be changed in it; and it takes a minute to read."""
+        w = self.w
+        ask = lambda n: self.ask(f"r{n}", "要把 37 个文件分进 5 个文件夹，可以吗？", action="move_files")  # noqa: E731
+        self.in_a_turn()
+        ask(1)
+        self.hears("等一下，我看看。")
+        self.hears("可以吗")
+        self.assertEqual((w.shown[-1], w.speaker.said[-1], w.approval.listening), (("heard", "r1", "可以吗"), "可以，还是改哪里？", True))
+        self.assertFalse(w.client.answer.called)
+        self.hears("按年份分就行")
+        ask(2)
+        self.later()  # long after the question: in 连续对话 as well
+        self.hears("对对对")  # to somebody else
+        self.hears("合同单独放")
+        ask(3)
+        self.hears("行，动吧")
+        ask(4)
+        self.hears("不用了")
+        ask(5)
+        self.hears("可以，以后都不用问")
+        self.assertEqual(self.answers(5), [("r1", False, "按年份分就行", False, []), ("r2", False, "合同单独放", False, []), ("r3", True, "", False, []),
+                                           ("r4", False, "", False, []), ("r5", True, "", False, [])])
+        self.assertEqual(w.queued, [])
+        ask(6)
+        self.assertTrue(w._type_answer(w.approval, "我先看看"))
+        self.assertIn("r6", w.asks)
+        self.assertTrue(w._type_answer(w.approval, "PDF 不要动"))
+        self.assertEqual(self.answers(6)[-1], ("r6", False, "PDF 不要动", False, []))
+        self.assertTrue(Ask.of({"kind": "approve", "action": "move_files"}).in_words)
+        self.assertFalse(Ask.of({"kind": "approve", "action": "native_write"}).in_words)
+
     def test_a_thinking_sound_is_nothing(self):
         self.ask()
         self.hears("嗯")

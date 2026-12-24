@@ -2,6 +2,7 @@
 cover the rest of the conversation, and a question may have options."""
 from __future__ import annotations
 
+import _winapi
 import os
 import tempfile
 import threading
@@ -10,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from tests.test_conversations import Case
-from voiceclaude import allowed, session_store, text
+from voiceclaude import allowed, paths, session_store, text
 from voiceclaude.line import DEAD
 from voiceclaude.switchboard import ALLOWED_BEFORE, Answer
 
@@ -171,6 +172,85 @@ class AllowedTests(Case):
         b = self.sb.create_chat(cwd=str(self.work))["line"]  # another conversation asks for itself
         self.assertFalse(self.sb.gate(b, "native_write", "？", "", change(self.work / "a.md"))[0])
 
+    def test_one_yes_for_tidying_a_folder(self):
+        def moved(*pairs, folder=self.work):
+            return {"kind": "move_files", "folder": str(folder), "changes": [{"path": str(folder / a), "to": str(folder / b), "kind": "move"} for a, b in pairs]}
+        first = moved(("a.jpg", "图/a.jpg"))
+        self.assertTrue(self.gate("native_write", first)[0])
+        self.assertEqual(self.asked, ["整理「work」都允许"])
+        for again in (first, moved(("b.jpg", "c.jpg")), moved(("里/b.jpg", "b.jpg")), moved(("b.jpg", "c.jpg"), folder=self.work / "里")):
+            self.assertEqual(self.gate("native_write", again), (True, ALLOWED_BEFORE), again)
+        self.answer, had = Answer(False), len(self.asked)
+        for facts, offered in ((moved(("a.jpg", "../a.jpg")), ""), (moved(("a.jpg", "b.jpg"), folder=self.tmp / "other"), "整理「other」都允许"),
+                               (change(self.work / "a.md"), "「work」里的都允许"), (moved(), ""), ({"kind": "move_files"}, "")):
+            self.assertFalse(self.gate("native_write", facts)[0], facts)
+            self.assertEqual(self.asked[-1], offered)
+        self.assertEqual(len(self.asked), had + 5)
+        self.sb.lines[self.a].store.disallow()
+        self.answer = Answer(True, always=True)
+        self.gate("native_write", change(self.work / "a.md"))
+        self.answer = Answer(False)
+        self.assertFalse(self.gate("native_write", first)[0])  # nor the other way round
+
+    def test_tidying_a_folder_that_holds_everything(self):
+        """What lies openly in 下载 may be tidied with one yes; what is in the folders in it is asked about."""
+        down = Path.home() / "Downloads"
+        facts = lambda a, b: {"kind": "move_files", "folder": str(down), "changes": [{"path": str(down / a), "to": str(down / b), "kind": "move"}]}  # noqa: E731
+        with mock.patch.object(allowed, "_wide", lambda p: p == paths.real(down)):
+            self.assertEqual(allowed.offer("native_write", facts("a.jpg", "图/a.jpg"), str(self.work))["button"], "整理「下载」都允许")
+            self.assertIsNone(allowed.offer("native_write", facts("论文/a.jpg", "a.jpg"), str(self.work)))
+            given = [allowed.offer("native_write", facts("a.jpg", "图/a.jpg"), str(self.work))]
+            self.assertTrue(allowed.covers(given, "native_write", facts("b.jpg", "图/b.jpg")))
+            self.assertFalse(allowed.covers(given, "native_write", facts("论文/a.jpg", "a.jpg")))
+            deeper = {"kind": "move_files", "folder": str(down / "论文"), "changes": [{"path": str(down / "论文/a"), "to": str(down / "论文/b"), "kind": "move"}]}
+            self.assertFalse(allowed.covers(given, "native_write", deeper))
+        for folder in (Path.home(), Path(Path.home().anchor)):
+            one = {"kind": "move_files", "folder": str(folder), "changes": [{"path": str(folder / "a"), "to": str(folder / "b"), "kind": "move"}]}
+            self.assertIsNone(allowed.offer("native_write", one, str(self.work)))
+
+    def test_it_goes_by_where_things_really_are(self):
+        """A junction in the folder leads out of it, and \\\\?\\C:\\x is C:\\x."""
+        outside = self.tmp / "别处"
+        for d in (self.work / "里", outside):
+            d.mkdir(parents=True, exist_ok=True)
+        _winapi.CreateJunction(str(outside), str(self.work / "链接"))
+        long = lambda p: "\\\\?\\" + str(p)  # noqa: E731
+
+        def moved(a, b, folder=self.work):
+            return {"kind": "move_files", "folder": str(folder), "changes": [{"path": f"{folder}\\{a}", "to": f"{folder}\\{b}", "kind": "move"}]}
+        self.gate("native_write", moved("a.jpg", "图\\a.jpg"))
+        self.gate("native_write", change(self.work / "a.md"))
+        self.assertEqual(self.asked, ["整理「work」都允许", "「work」里的都允许"])
+        for facts in (moved("a.jpg", "里\\a.jpg", long(self.work)), change(long(self.work / "里" / "b.md"))):
+            self.assertEqual(self.gate("native_write", facts), (True, ALLOWED_BEFORE), facts)
+        self.answer = Answer(False)
+        for facts in (moved("a.jpg", "链接\\a.jpg"), moved("链接\\a.jpg", "a.jpg"), change(self.work / "链接" / "b.md")):
+            self.assertFalse(self.gate("native_write", facts)[0], facts)
+        self.assertEqual(self.asked[2:], ["", "", "「链接」里的都允许"])
+        self.assertIsNone(allowed.offer("native_write", moved("a.jpg", "图\\a.jpg", long(Path.home())), str(self.work)))
+
+    def test_where_it_is_asked_whatever_is_set(self):
+        """修改已有文件 set to 不用问: not for what would run at every login from now on, nor for another computer."""
+        questions, up = [], self.tmp / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup"
+        self.patch(mock.patch.object(self.sb, "ask_frontend", lambda line, action, question, detail="", **k: questions.append((question, k["always"])) or Answer(False)))
+        self.patch(mock.patch.dict("os.environ", {"APPDATA": str(self.tmp)}))
+        goes = lambda to: self.gate("native_write", {"kind": "move_files", "folder": str(self.work), "changes": [{"path": str(self.work / "a.bat"), "to": str(to), "kind": "move"}]})[0]  # noqa: E731
+        for transparent in (False, True):
+            self.sb.cfg.permissions["native_write"], self.sb.cfg.transparent = "allow", transparent
+            self.assertTrue(goes(self.work / "b.bat"))
+            self.assertFalse(goes(up / "a.bat"))
+            self.assertFalse(self.gate("native_write", change(up / "new.bat", kind="outside"))[0])
+            self.assertTrue(self.gate("native_write", change(self.tmp / "other" / "new.bat", kind="outside"))[0])
+        with mock.patch.object(paths.Real, "of", lambda self, p: str(p).lower()):
+            self.assertFalse(goes(r"\\nas\share\a.bat"))
+        self.sb.cfg.permissions["native_write"] = "deny"
+        self.assertFalse(goes(up / "a.bat"))
+        self.assertEqual(questions, [("以后每次开机都会自动运行：可以吗？", "")] * 4 + [("会放到别的电脑上：可以吗？", "")])
+        self.sb.cfg.permissions["native_write"], self.sb.cfg.transparent = "ask", False  # and never 「都允许」 for all that goes in there
+        self.gate("native_write", change(up / "new.bat", kind="outside"))
+        self.gate("native_write", change(self.tmp / "other" / "new.bat", kind="outside"))
+        self.assertEqual(questions[5:], [("以后每次开机都会自动运行：可以吗？", ""), ("可以吗？", "「other」里的都允许")])
+
     def test_it_is_kept_with_the_conversation_listed_and_taken_back(self):
         self.gate("native_write", change(self.work / "a.md"))
         self.gate("native_write", change(self.work / "a.md"))
@@ -240,7 +320,7 @@ class WhereTests(unittest.TestCase):
     def test_a_folder_that_holds_everything_is_not_covered_with_all_that_is_in_it(self):
         home = Path.home()
         docs = home / "Documents"
-        norm = allowed._norm
+        norm = paths.real
         self.assertEqual(self.offered(docs / "a.md", home), ("folder", norm(str(docs))))
         self.assertEqual(self.offered(docs / "a.md", docs), ("folder", norm(str(docs))))
         self.assertEqual(self.offered(docs / "论文" / "a.md", docs / "论文"), ("tree", norm(str(docs / "论文"))))
@@ -259,7 +339,6 @@ class WhereTests(unittest.TestCase):
             self.assertEqual(self.offered(Path(t) / "a.md", t)[0], "tree")
 
     def test_not_for_voice_claude_itself(self):
-        from voiceclaude import paths
         self.assertIsNone(self.offered(paths.REPO_DIR / "voiceclaude" / "text.py", paths.REPO_DIR))
         self.assertIsNone(self.offered(paths.HOME_DIR / "config.toml", paths.HOME_DIR))
         self.assertEqual(self.offered(paths.SCRATCH_DIR / "a.md", paths.SCRATCH_DIR)[0], "tree")

@@ -18,8 +18,9 @@ _PARAMETER = re.compile(r'<｜DSML｜parameter\s+name="([^"]+)"(?:\s+string="(tr
 _SAME_TOOL = {"bash": "run_shell", "shell": "run_shell", "powershell": "run_shell", "run_command": "run_shell", "execute_command": "run_shell",
               "read": "read_file", "view": "read_file", "open_file": "read_file", "write": "write_file", "create_file": "write_file",
               "edit": "edit_file", "str_replace": "edit_file", "grep": "search_files", "ls": "list_dir", "list_files": "list_dir",
+              **dict.fromkeys(("mv", "move", "rename", "move_file", "rename_file", "rename_files", "organize_files"), "move_files"),
               "webfetch": "web_fetch", "fetch_url": "web_fetch", "websearch": "web_search", "search_web": "web_search"}
-_SAME_ARGUMENT = {"path": ("file_path", "filename", "file", "filepath", "dir", "directory"), "content": ("text", "contents", "file_text"),
+_SAME_ARGUMENT = {"path": ("file_path", "filename", "file", "filepath", "dir", "directory", "folder", "source"), "content": ("text", "contents", "file_text"),
                   "old_text": ("old_string", "old_str", "old"), "new_text": ("new_string", "new_str", "new"),
                   "command": ("cmd", "script"), "query": ("q", "keyword", "keywords"), "url": ("link", "uri")}
 CUT_SHORT = "写到一半断了：一次写不了这么长，没有执行。分几次做：先把前面一段写进文件，再用 edit_file 一段一段接上。"

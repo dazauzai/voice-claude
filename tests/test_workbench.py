@@ -715,6 +715,67 @@ class RequestTests(Case):
         self.page("answer", {"id": self.card["id"], "yes": False})
         self.assertTrue(until(lambda: got))
 
+    def test_a_list_of_files_and_the_way_back(self):
+        """What you say of the list is to be changed in it. 放回原处 is about what was moved last, 把文件改回去 about what was changed last."""
+        for n in ("a.jpg", "b.jpg", "c.pdf"):
+            (self.work / n).write_text(n, "utf-8")
+        there = lambda: sorted(str(p.relative_to(self.work)).replace("\\", "/") for p in self.work.rglob("*") if p.is_file())  # noqa: E731
+        m, out = self.say("整理一下"), []
+
+        def tidy(**rules):
+            n = len(out)
+            rules = {"files": "*.jpg", "to": "图片", **rules}
+            threading.Thread(target=lambda: out.append(self.sb.control_request(self.first, "move_files", {"path": ".", "rules": [rules]})), daemon=True).start()
+            self.assertTrue(until(lambda: self.card or len(out) > n), "no list came up")
+            return self.card
+        for said in ("PDF 不要动", "按年份分就行", "可以，但是 b 不要动", "图片放哪了？"):
+            card = tidy()
+            self.assertEqual((card["action"], card["kind"], card["question"]), ("move_files", "approve", "要把「work」里的 2 个文件移到里面的「图片」，可以吗？"))
+            self.assertTrue(self.page("send", {"text": said, "line": self.first, "answering": card["id"]})["ok"])
+            self.assertTrue(until(lambda: len(out) == 1), said)
+            self.assertFalse(out[0]["ok"])
+            self.assertIn(f"没有同意这张清单，一个文件也没有动。用户说：「{said}」", out.pop()["message"])
+        card = tidy()
+        for n, said in enumerate(("等一下，我看看", "可以吗？"), 1):  # neither: the card stays
+            self.page("send", {"text": said, "line": self.first, "answering": card["id"]})
+            self.assertEqual((self.page.got("ask_heard", n)["text"], self.card["id"]), (said, card["id"]))
+        self.assertEqual((there(), self.ctrl.voice()["queue"], len(m.sent)), (["a.jpg", "b.jpg", "c.pdf"], [], 1))
+        self.page("send", {"text": "好的", "line": self.first, "answering": card["id"]})
+        self.assertTrue(until(lambda: out))
+        self.assertTrue(out.pop()["ok"])
+        self.assertEqual(there(), ["c.pdf", "图片/a.jpg", "图片/b.jpg"])
+        m.done()
+        # the next turn changes a file
+        m = self.say("改一下 c.pdf")
+        store = self.sb.lines[self.first].store
+        store.record_file_diff(store.turns[-1]["id"], str(self.work / "c.pdf"), b"c.pdf", b"new", existed=True)
+        (self.work / "c.pdf").write_bytes(b"new")
+        m.done()
+        self.voice(busy=False)
+        text = lambda: (self.work / "c.pdf").read_text("utf-8")  # noqa: E731
+        self.page("send", {"text": "放回原处", "line": self.first})
+        self.assertTrue(until(lambda: self.card))  # it is not the last thing that was done to files
+        self.assertEqual((self.card["action"], self.card["question"]), ("rewind_files", "要把 a.jpg、b.jpg 放回原处吗？"))
+        self.page("answer", {"id": self.card["id"], "yes": True})
+        self.assertTrue(until(lambda: there() == ["a.jpg", "b.jpg", "c.pdf"]))
+        self.assertEqual(text(), "new")
+        self.page("send", {"text": "放回原处", "line": self.first})  # said once more: nothing older goes back
+        self.assertTrue(until(lambda: any("已经放回去了" in d["text"] for d in self.page.of("note"))), self.page.of("note"))
+        self.page("send", {"text": "把文件改回去", "line": self.first})
+        self.assertTrue(until(lambda: self.card))
+        self.assertEqual(self.card["question"], "要把文件改回去吗？恢复 c.pdf。")
+        self.page("answer", {"id": self.card["id"], "yes": True})
+        self.assertTrue(until(lambda: text() == "c.pdf"))
+        # what was moved last goes back at once
+        m = self.say("再来")
+        self.page("answer", {"id": tidy()["id"], "yes": True})
+        self.assertTrue(until(lambda: out))
+        m.done()
+        self.voice(busy=False)
+        self.page("send", {"text": "把文件都放回去", "line": self.first})
+        self.assertTrue(until(lambda: there() == ["a.jpg", "b.jpg", "c.pdf"]))
+        self.assertIsNone(self.card)
+
     def test_a_notification_while_you_look_at_something_else(self):
         self.say("第一句")
         self.page("chats/new", {})

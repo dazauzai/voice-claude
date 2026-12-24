@@ -117,7 +117,7 @@ button.jobs svg, .by-clock svg { display: block; width: 1rem; height: 1rem; }
 .said .cut { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 8; overflow: hidden; }
 .said .with { font-size: .85rem; color: var(--text-2); margin-top: .25rem; display: flex; align-items: center; gap: .3rem; }
 .acts { display: flex; gap: .1rem; opacity: 0; transition: opacity .12s; min-height: 1.9rem; align-items: center; }
-.turn:hover .acts, .acts:focus-within { opacity: 1; }
+.turn:hover .acts, .acts:focus-within, .turn:last-child > .acts:has(.put-back) { opacity: 1; }
 .act { font-size: .85rem; color: var(--text-3); padding: .15rem .5rem; border-radius: 6px; display: inline-flex; align-items: center; gap: .3rem; }
 .act:hover { background: var(--hover); color: var(--text); }
 .used { font-size: .82rem; color: var(--text-3); padding: 0 .5rem; }
@@ -227,7 +227,7 @@ button.jobs svg, .by-clock svg { display: block; width: 1rem; height: 1rem; }
 .plan { max-height: 44vh; overflow-y: auto; }
 .ask:has(> .plan) { display: flex; flex-direction: column; max-height: 55vh; } /* a long plan scrolls, its buttons stay */
 .ask > .plan { margin-top: .4rem; min-height: 4rem; max-height: none; }
-.ask pre { font: .88rem/1.5 var(--mono); color: var(--text-2); max-height: 11rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .4rem; }
+.ask pre { font: .88rem/1.5 var(--mono); color: var(--text-2); max-height: min(18rem, 34vh); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .4rem; }
 .ask .diff { margin-top: .4rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); overflow: hidden; }
 .ask .diff pre { margin: 0; padding: .3rem .6rem; max-height: 14rem; }
 .ask .row { display: flex; gap: .5rem; margin-top: .7rem; align-items: center; }

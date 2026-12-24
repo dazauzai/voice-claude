@@ -38,4 +38,6 @@ def looks(tool: str, args: dict | None = None) -> bool:
     name, args = re.sub(r"^mcp__(?:voiceclaude|desktop)__", "", tool), args or {}
     if name == "Skill":  # ours are manuals; loading one of the user's own may run commands
         return str(args.get("skill") or "").startswith("voice-claude:")
+    if name == "move_files":  # only the list
+        return str(args.get("dry_run") or "").lower() in ("true", "1")
     return name in LOOKS and not args.get("isolation")  # a subagent of Claude Code's in a copy of the project: that makes one

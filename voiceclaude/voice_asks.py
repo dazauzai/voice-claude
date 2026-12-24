@@ -30,6 +30,7 @@ from .app_quit import APPROVING, BUSY, IDLE, LISTENING, RECORDING
 
 log = logging.getLogger("voiceclaude.app")  # the window's logger
 ORDINALS = "一二三四五六七八九十"
+A_LIST = "move_files"  # the action of a question about a list of files that are to be moved or renamed: what you say of it is to be changed in it
 
 
 @dataclass(eq=False)
@@ -54,6 +55,11 @@ class Ask:
     listening: bool = False  # it is being read out, or your answer is listened for
     until: float = 0.0  # time.monotonic() when that ends
     unclear: int = 0  # answers in a row that were neither yes nor no
+
+    @property
+    def in_words(self) -> bool:
+        """Your own words are an answer to it, and not only yes and no."""
+        return self.kind != "approve" or self.action == A_LIST
 
     @classmethod
     def of(cls, d: dict) -> Ask:
@@ -338,8 +344,11 @@ class AsksMixin:
         if textmod.fixed_phrase(text) == "progress":  # 做完了没: a question, and no 没
             return self._route(text)
         # long after the question, only a plain yes or no is one: the rest is a message, for the turn's end (连续对话)
-        yes = textmod.typed_answer(text) if not a.listening else True if textmod.always(text) else \
-            False if textmod.plan_words(text) == "first" else textmod.yes_or_no(text)
+        yes = textmod.list_answer(text, late=not a.listening) if a.action == A_LIST else textmod.typed_answer(text) if not a.listening else \
+            True if textmod.always(text) else False if textmod.plan_words(text) == "first" else textmod.yes_or_no(text)
+        if yes == "wait":  # it takes a minute to read
+            self._ask_heard(a, text)
+            return None
         if yes is not None:
             self._settle(a, yes, "" if yes else textmod.beyond_no(text), always=yes and textmod.always(text), said=text)
             return None
@@ -348,7 +357,7 @@ class AsksMixin:
         self._ask_heard(a, text)
         a.unclear += 1
         if a.unclear < 2:
-            self._read_out(a, "可以，还是不行？")
+            self._read_out(a, "可以，还是改哪里？" if a.action == A_LIST else "可以，还是不行？")
             self._listen_to_answer(a, time.monotonic())
         else:
             self._stop_listening(a)
@@ -370,7 +379,10 @@ class AsksMixin:
         if a.kind != "approve":
             self._answer_in_words(a, text, "typed")
             return True
-        yes = textmod.typed_answer(text)
+        yes = textmod.list_answer(text) if a.action == A_LIST else textmod.typed_answer(text)
+        if a.action == A_LIST and yes in ("wait", None):
+            self._ask_heard(a, text)
+            return True
         if yes is None:
             return False
         self._settle(a, yes, "" if yes else textmod.beyond_no(text), always=yes and textmod.always(text), via="typed", said=text)

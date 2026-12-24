@@ -1,6 +1,7 @@
 """native_files.py: files come back byte for byte, keys are never touched, commands can be stopped."""
 from __future__ import annotations
 
+import _winapi
 import base64
 import io
 import os
@@ -127,6 +128,19 @@ class SecretTests(unittest.TestCase):
             (h / ".voice-claude" / n).write_text("x", "utf-8")
         return h
 
+    def test_what_is_not_moved(self):
+        """Nor a folder that has any of it inside: a program that looks for its keys would not find them any more."""
+        h = self.home()
+        for n in ("论文", "归档/2025"):
+            (h / n).mkdir(parents=True)
+        for p in (".ssh/id_work", ".ssh", ".aws", ".codex", ".voice-claude", ".voice-claude/state.json", ".claude.json", "."):
+            self.assertTrue(nf.refuse_move(h / p), p)
+        for p in ("notes.txt", "论文", "归档", "归档/2025", "还没有的", "daemon.log"):
+            self.assertEqual(nf.refuse_move(h / p), "", p)
+        self.assertEqual(nf.refuse_move(Path(paths.REPO_DIR)), nf.CORE)
+        self.assertEqual(nf.refuse_move(Path(paths.REPO_DIR).parent), nf.CORE)
+        self.assertEqual(nf.refuse_move(Path(paths.REPO_DIR) / "docs"), "")
+
     def test_a_command_does_not_get_at_the_keys(self):
         self.home()
         for c in ("gc ~\\.aws\\credentials", "type %USERPROFILE%\\.npmrc", "gc $env:USERPROFILE\\.docker\\config.json", "cat ~/.netrc", "gc ~\\.pgpass", "gc $HOME\\.pypirc",
@@ -154,6 +168,11 @@ class SecretTests(unittest.TestCase):
     def test_outside(self):
         with tempfile.TemporaryDirectory() as d:
             self.assertFalse(nf.outside(Path(d) / "x" / "a.txt", d))
+            for sub in ("work", "elsewhere"):
+                (Path(d) / sub).mkdir()
+            _winapi.CreateJunction(str(Path(d) / "elsewhere"), str(Path(d) / "work" / "link"))
+            with mock.patch("tempfile.gettempdir", lambda: r"C:\nowhere"):
+                self.assertEqual([nf.outside(f"{p}\\work\\{x}", f"{d}\\work") for p in (d, "\\\\?\\" + d) for x in ("a.txt", "new\\a.txt", "link\\a.txt")], [False, False, True] * 2)
         self.assertTrue(nf.outside(Path.home() / "Desktop" / "a.txt", r"C:\proj"))
 
 

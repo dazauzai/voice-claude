@@ -90,6 +90,7 @@ class Line:
         self.engine = "claude"  # "claude" (Claude Code), "codex" (ChatGPT plan), or "native" (DeepSeek/Kimi/OpenAI Key)
         self.tool_job: Any = None  # the turn voice-claude's own file tools work for, on another engine (native_tools.Job)
         self.store = session_store.SessionStore(id)  # unified cross-model history, tool logs, and file diff snapshots
+        self.store.on_moved = self._files_moved
         self.store_turn = ""
         self.pending_model: str | None = None  # applied once the current turn is over
         self.pending_provider: str | None = None
@@ -243,9 +244,18 @@ class Line:
             self.goes_on = True
             self.session.interrupt()
 
+    def _files_moved(self, now: Callable[[str], str]) -> None:
+        """Where the files are by now that the engine's own tools changed."""
+        for e in self.turn_log:
+            for f, p in list(e.get("at", {}).items()):
+                e["at"][f] = now(p)
+
     def interrupt(self) -> None:
         self._stops += 1
         self.goes_on = False
+        self.store.halt.set()
+        if self.tool_job is not None:
+            self.tool_job.stop.set()
         if self.session is not None:
             self.session.interrupt()
 
@@ -427,6 +437,7 @@ class Line:
                     if f not in e["files"] and not os.path.exists(full):
                         e.setdefault("created", set()).add(f)  # the tool call comes before it runs: a new file
                     e["files"].add(f)
+                    e.setdefault("at", {}).setdefault(f, full)
             detail = inp.get("command") or inp.get("file_path") or inp.get("path") or inp.get("query") or inp.get("pattern") \
                 or inp.get("description") or inp.get("name") or inp.get("target") or inp.get("text") or inp.get("now") or ""
             tool_id = str(data.get("id") or "")

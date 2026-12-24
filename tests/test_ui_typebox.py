@@ -97,8 +97,32 @@ class TypeBoxTests(unittest.TestCase):
         self.assertTrue(self.wait_for(lambda: a.client.create_chat.called))
         self.type_and_enter("把文件改回去")
         self.assertTrue(self.wait_for(lambda: a.client.rollback_diffs.called))
-        a.client.rollback_diffs.assert_called_with("p-1")
+        a.client.rollback_diffs.assert_called_with("p-1", what="edits")
         self.assertTrue(self.wait_for(lambda: mock.call("恢复 1 个文件。") in a.speaker.say.call_args_list))
+        self.assertFalse(a.client.say.called)
+
+    def test_files_that_were_moved(self):
+        a = self.app
+        a.turn_open, a._turn_id = True, "t-1"
+        a._on_daemon("diff", {"line": "p-1", "turn": "t-1", "turn_id": "t-1", "id": "d-1", "path": r"C:\x\下载", "action": "move", "name": "移动 37 个文件", "diff": "C:\\x\\下载\n→ 图片（新建，37 个）\n  - a.jpg"})
+        self.pump()
+        self.assertIn("± 移动 37 个文件  [清单 / 放回原处]", a.textbox.get("1.0", "end"))
+        a.turn_open = False
+        a._show_diff_viewer("diff_1")
+        win = next(w for w in a.root.winfo_children() if isinstance(w, tk.Toplevel) and w.title() == "移动 37 个文件")
+        parts = [w for f in win.winfo_children() for w in (f, *f.winfo_children())]
+        text, button = next(w for w in parts if isinstance(w, tk.Text)), next(w for w in parts if isinstance(w, tk.Button))
+        self.assertEqual((button.cget("text"), text.tag_ranges("del")), ("放回原处", ()))
+        a.client.rollback_diffs.return_value = {"ok": True, "message": "37 个文件放回了原处。"}
+        button.invoke()
+        self.assertTrue(self.wait_for(lambda: (self.pump(), button.cget("text") == "已放回")[1]))
+        a.client.rollback_diffs.assert_called_with(line="p-1", turn_id="t-1")
+        win.destroy()
+        a.client.rollback_diffs.reset_mock()
+        self.type_and_enter("放回原处")
+        self.assertTrue(self.wait_for(lambda: a.client.rollback_diffs.called))
+        a.client.rollback_diffs.assert_called_with("p-1", what="moves")
+        self.assertTrue(self.wait_for(lambda: mock.call("37 个文件放回了原处。") in a.speaker.say.call_args_list))
         self.assertFalse(a.client.say.called)
 
     def ask(self, kind="approve", **more):
