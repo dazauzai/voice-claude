@@ -92,7 +92,8 @@ It does something at a time you name (定时任务), or just reminds you. Say it
 
   ![Scheduled tasks](ui/workbench-tasks.png)
 
-- It works only while voice-claude is open, and does not wake the computer. What was missed is made up for once: the same day for what is done daily or on working days, within three days for the rest, a reminder however late.
+- **While voice-claude is closed** nothing is done, unless you switch on voice-claude 关着的时候也做 (also while it is closed) below the tasks, or say so ("关着的时候也要做"); you are asked once, too, when you first quit with a task set. It then opens its window by itself a little before the time: minimised, without taking the keyboard, and with the microphone off until you come to it (unless standby is listening). For this it puts an entry in the Startup folder; switching it off takes it out again.
+- The computer has to be on and you logged in; it is not woken up. What was missed is made up for once: the same day for what is done daily or on working days, within three days for the rest, a reminder however late.
 - One at a time; without a network it waits for it; while you are talking in its conversation it waits until you have been quiet for ten minutes.
 - Days: every day, working days (Monday to Friday, holidays not considered), weekends, days of the week or of the month, the last day of the month, one date; several times a day too. Not every other day or week.
 - Up to 20 at a time, work up to 12 times a day, reminders 24 times. They are in `~/.voice-claude/tasks.json`.
@@ -133,7 +134,7 @@ Reading files, listing folders, the web, ordinary commands and new files it simp
 | Codex 在沙箱外运行命令, 改工作区外的文件 | a ChatGPT plan: Codex leaving its sandbox | ask |
 | 发消息给别的 Claude 会话 | see [below](#messages-to-other-claude-sessions) | ask, in transparent mode too |
 | 自我修改并重启 | see [changing itself](#changing-itself) | ask, in transparent mode too |
-| 定时任务 | setting or changing a scheduled task; reminders are not asked about, but deny holds for them too | ask, in transparent mode too |
+| 定时任务 | setting or changing a scheduled task, or having them done while voice-claude is closed (asked about even when set to allow); reminders are not asked about, but deny holds for them too | ask, in transparent mode too |
 | 更新 voice-claude | replacing the program files | ask |
 | 一次批准一串步骤 | "open Notepad and type hello" is one question instead of two | allow |
 | 账号里的其他连接器 | whether Claude conversations get your account's Docs, Drive and Chrome connectors, which do not go through this table | deny |
@@ -266,7 +267,7 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 - Screenshots the model takes go to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 to deny if you don't want it.
 - Searches go to Bing China or Baidu, or to Bocha if you entered a key.
 - The manager's prompt includes the project index from `~/.claude/projects`: paths, last use, aliases and the first lines of each `MEMORY.md`.
-- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `shortcuts.json`, `tasks.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
+- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `shortcuts.json`, `tasks.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `alarm.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
 
 ## Bundled skills
 

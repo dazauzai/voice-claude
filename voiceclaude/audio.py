@@ -104,6 +104,25 @@ def current_devices(output: bool) -> list[str]:
         return list_devices(output)
 
 
+class _Recorder(ctypes.Structure):  # WAVEINCAPSW
+    _fields_ = [("maker", ctypes.c_ushort), ("product", ctypes.c_ushort), ("driver", ctypes.c_uint), ("name", ctypes.c_wchar * 32),
+                ("formats", ctypes.c_uint), ("channels", ctypes.c_ushort), ("reserved", ctypes.c_ushort)]
+
+
+def microphones() -> list[str]:
+    """Those that Windows has at this moment, in its order. Asked in no time, unlike current_devices(); when it is no longer what it was as
+    PortAudio started, PortAudio's numbers stand for other devices."""
+    try:
+        winmm, out = ctypes.WinDLL("winmm"), []
+        for i in range(winmm.waveInGetNumDevs()):
+            caps = _Recorder()
+            if winmm.waveInGetDevCapsW(ctypes.c_size_t(i), ctypes.byref(caps), ctypes.sizeof(caps)) == 0:
+                out.append(caps.name)
+        return out
+    except (AttributeError, OSError):
+        return []
+
+
 def restart_portaudio() -> None:
     """Start PortAudio again so it sees the devices there are now. Every stream must be closed first: terminate would
     free them behind sounddevice's back."""

@@ -6,12 +6,14 @@ idle minutes and standby listens again. While any voice-claude window is open, s
 """
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import logging
 import os
 import queue
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -51,6 +53,12 @@ def hold_mutex(name: str, exclusive: bool = False):
     return h
 
 
+def let_go(held) -> None:
+    """Give up what hold_mutex() has returned; it goes by itself as the process ends."""
+    if os.name == "nt" and held:
+        _k32().CloseHandle(held)
+
+
 def mutex_exists(name: str) -> bool:
     if os.name != "nt":
         return False
@@ -72,8 +80,8 @@ def _pythonw() -> str:
     return str(w if w.exists() else Path(sys.executable))
 
 
-def window_command() -> list[str]:
-    return [_pythonw(), "-X", "utf8", "-m", "voiceclaude", "--woken", "--standby"]
+def window_command(*how: str) -> list[str]:
+    return [_pythonw(), "-X", "utf8", "-m", "voiceclaude", *(how or ("--woken", "--standby"))]
 
 
 def standby_command() -> list[str]:
@@ -108,45 +116,72 @@ def start_standby() -> None:
     _spawn(standby_command())
 
 
-# ---------- the Startup folder ----------
-def startup_link() -> Path:
+# ---------- the Startup folder: standby's entry, and the one of alarm.py ----------
+def startup_link(name: str = STARTUP_LINK) -> Path:
     return Path(os.environ.get("APPDATA", str(Path.home() / "AppData" / "Roaming"))) / "Microsoft" / "Windows" / \
-        "Start Menu" / "Programs" / "Startup" / STARTUP_LINK
+        "Start Menu" / "Programs" / "Startup" / name
+
+
+def _shortcut(link: Path):
+    import pythoncom  # pywin32, a voice-claude dependency
+    import win32com.client
+    with contextlib.suppress(pythoncom.com_error):  # each thread needs it; one that has it in another way already is told so
+        pythoncom.CoInitialize()
+    return win32com.client.Dispatch("WScript.Shell").CreateShortcut(str(link))
 
 
 def _link_target(link: Path) -> tuple[str, str]:
-    import win32com.client
-    sc = win32com.client.Dispatch("WScript.Shell").CreateShortcut(str(link))
+    sc = _shortcut(link)
     return str(sc.TargetPath), str(sc.WorkingDirectory)
 
 
-def autostart_enabled() -> bool:
-    """On only when the shortcut starts this copy of voice-claude (a moved folder leaves a dead link behind)."""
-    link = startup_link()
+def switched_off(name: str) -> bool:
+    """The entry is there, and was switched off in Windows' own list (任务管理器 → 启动应用): the shell leaves it alone then."""
+    try:
+        import winreg
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder") as k:
+            return bool(winreg.QueryValueEx(k, name)[0][0] & 1)
+    except (ImportError, OSError, TypeError, IndexError):  # not on the list: it is on
+        return False
+
+
+def autostart_enabled(name: str = STARTUP_LINK, any_copy: bool = False) -> bool:
+    """On only when the shortcut starts this copy of voice-claude (a moved folder leaves a dead link behind); any_copy: one that is there."""
+    link = startup_link(name)
     if not link.exists():
         return False
     try:
         target, workdir = _link_target(link)
     except Exception:
         return False
-    return Path(target).exists() and Path(workdir).resolve() == config.ROOT.resolve()
+    if not target or not workdir or not Path(target).exists():
+        return False
+    return Path(workdir).is_dir() if any_copy else Path(workdir).resolve() == config.ROOT.resolve()
 
 
-def set_autostart(on: bool) -> None:
-    """Put a shortcut to standby in the user's Startup folder, or take it out. Nothing else on the system changes."""
+def set_autostart(on: bool, name: str = STARTUP_LINK, cmd: list[str] | None = None, about: str = "voice-claude：听唤醒词，听到后打开窗口") -> None:
+    """Put a shortcut (to standby, unless told otherwise) in the user's Startup folder, or take it out. Nothing else on the system
+    changes."""
     if testing.under_test_runner():
         raise RuntimeError(testing.REFUSAL)
-    link = startup_link()
+    link = startup_link(name)
+    if Path(tempfile.gettempdir()).resolve() in paths.HOME_DIR.resolve().parents:  # a trial: it is gone tomorrow, and an entry is another copy's
+        if on:
+            raise OSError("voice-claude 的数据放在临时文件夹里，没有加开机启动项")
+        return
     if not on:
         link.unlink(missing_ok=True)
         return
     link.parent.mkdir(parents=True, exist_ok=True)
-    cmd = standby_command()
-    import win32com.client  # pywin32, a voice-claude dependency
-    sc = win32com.client.Dispatch("WScript.Shell").CreateShortcut(str(link))
-    sc.TargetPath, sc.Arguments = cmd[0], " ".join(cmd[1:])
-    sc.WorkingDirectory, sc.Description = str(config.ROOT), "voice-claude：听唤醒词，听到后打开窗口"
-    sc.Save()
+    cmd = cmd or standby_command()
+    try:
+        sc = _shortcut(link)
+        sc.TargetPath, sc.Arguments = cmd[0], " ".join(cmd[1:])
+        sc.WorkingDirectory, sc.Description = str(config.ROOT), about
+        sc.Save()
+    except Exception as e:  # COM's own kind is a tuple of numbers, with what Windows says somewhere in it
+        info = getattr(e, "excepinfo", None)
+        raise OSError(str(info[2]).strip() if info and info[2] else str(e)) from e
 
 
 # ---------- the listener ----------

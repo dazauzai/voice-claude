@@ -2,10 +2,13 @@
 import threading
 import time
 import unittest
+from unittest import mock
 
 import numpy as np
 
 from tests.test_voice_asks import Case, Window
+from voiceclaude import config, voice_loop
+from voiceclaude.app_attachments import AttachmentsMixin
 from voiceclaude.app_quit import BUSY, IDLE, LISTENING
 from voiceclaude.text import SentenceSplitter
 
@@ -145,6 +148,134 @@ class WaitingTests(WordsCase):
         self.w._on_daemon("usage", {**used, "turn": None})
         self.w._on_daemon("usage", {**used, "turn": "t1"})
         self.assertEqual(notes, ["· 本轮用量：输入 5 · 输出 1"])
+
+
+class AlarmWindowTests(unittest.TestCase):
+    """The window that the alarm has opened for a 定时任务 (alarm.py), minimised: what it leaves alone until you come to it."""
+
+    def setUp(self):
+        self.mics, self.keys, self.restarted, self.notes, self.there = [], [], [], [], ["麦克风"]
+
+        def made(into):
+            return lambda *a, **k: into.append(mock.Mock()) or into[-1]
+        audio, Listener = voice_loop.audio, made(self.keys)
+        for p in (mock.patch.object(voice_loop, "missing_models", lambda: []), mock.patch.object(audio, "Player", made([])), mock.patch.object(audio, "OUTPUT_DEVICE", None),
+                  mock.patch.object(voice_loop, "Speaker", made([])), mock.patch.object(voice_loop, "Recognizer", made([])), mock.patch.object(audio, "Microphone", made(self.mics)), mock.patch.object(audio, "Endpointer", made([])),
+                  mock.patch.object(audio, "tone", lambda *a, **k: None), mock.patch.object(voice_loop.VoiceLoop, "_load_spotter", lambda self: None),
+                  mock.patch.object(audio, "microphones", lambda: list(self.there)),
+                  mock.patch.object(voice_loop, "HotkeyListener", Listener), mock.patch.dict("os.environ")):
+            p.start()
+            self.addCleanup(p.stop)
+        voice_loop.os.environ.pop("VOICECLAUDE_NO_HOTKEY", None)
+
+    def made(self, service=None, **kw):
+        test = self
+
+        class Opened(voice_loop.VoiceLoop, AttachmentsMixin):
+            quit = _refresh_lines = _unfold = lambda self, *a: None
+
+            def _note(self, text):
+                test.notes.append(text)
+
+            def _restart_audio(self, mic, speaker):
+                test.restarted.append((mic, speaker))
+                self.mic = mock.Mock()
+
+            def _connect(self):
+                if service is not None:
+                    raise service
+                return {}
+
+        w = Opened(config.Config(), **kw)
+        w.speaker = mock.Mock()
+        return w
+
+    def open(self, **kw):
+        w = self.made(**kw)
+        w._load()
+        self.assertTrue(w.ready)
+        return w
+
+    def calls(self, w) -> list:
+        return [data for kind, *data in list(w.ui_q.queue) if kind == "call"]
+
+    def test_an_ordinary_window_listens_at_once(self):
+        w = self.open()
+        self.assertEqual((len(self.mics), len(self.keys) > 0, w.mic), (1, True, self.mics[0]))
+        w.speaker.say.assert_called_with("准备好了。")
+
+    def test_neither_microphone_nor_talk_key_until_you_look_at_it(self):
+        w = self.open(by_alarm=True)
+        time.sleep(0.05)
+        self.assertEqual((self.mics, self.keys, w.by_alarm, w.mic.name, w.client.by_alarm), ([], [], True, "", True))
+        w.speaker.say.assert_not_called()  # nobody has asked for it: no greeting
+        w._looked_at()
+        self.assertTrue(until(lambda: self.mics and self.keys))
+        w._looked_at()
+        time.sleep(0.05)
+        self.assertEqual((len(self.mics), self.mics[0].start.call_count, w.mic, w.by_alarm, self.restarted), (1, 1, self.mics[0], False, []))
+
+    def test_you_talk_to_it(self):
+        w = self.open(by_alarm=True, from_standby=True)  # the wake word is heard while it is minimised
+        with w.lock:
+            w._route("今天天气怎么样")
+        self.assertFalse(w.by_alarm)
+
+    def test_another_microphone_was_chosen_meanwhile(self):
+        w = self.open(by_alarm=True)
+        w.mic = chosen = mock.Mock()
+        w._looked_at()
+        self.assertTrue(until(lambda: w.mic is not chosen))
+        self.assertTrue(until(lambda: chosen.stop.called))  # never two at a time
+
+    def test_the_microphones_are_others_by_now(self):
+        """A headset has come or gone in the hours since then: the sound system's numbers would open another one."""
+        w = self.open(by_alarm=True)
+        self.there.append("耳机")
+        w._looked_at()
+        self.assertTrue(until(lambda: self.keys))  # the talk key after the microphone, or it would record silence
+        self.assertEqual((self.mics, self.restarted), ([], [(w.cfg.microphone, w.cfg.speaker)]))
+
+    def test_no_microphone_by_now(self):
+        w = self.open(by_alarm=True)
+        with mock.patch.object(voice_loop.audio, "Microphone", side_effect=RuntimeError("没有可用的麦克风")), self.assertLogs("voiceclaude", "ERROR"):
+            w._looked_at()
+            self.assertTrue(until(lambda: self.notes and "麦克风打不开" in self.notes[-1]))
+        self.assertEqual((self.notes[-1], self.keys, w.ready), ("（麦克风打不开：没有可用的麦克风）", [], True))
+
+    def test_standby_has_left_the_wake_word_to_it(self):
+        w = self.open(by_alarm=True, from_standby=True)
+        self.assertEqual((len(self.mics), w.by_alarm), (1, True))
+        w.spotter = mock.Mock(**{"feed.return_value": True})
+        with w.lock:
+            w._idle_chunk(b"")
+        self.assertEqual((w.by_alarm, self.calls(w).count([w._unfold])), (False, 1))  # up it comes, as the window that standby opens
+        with w.lock:
+            w.state = "idle"
+            w._idle_chunk(b"")
+        self.assertEqual(self.calls(w).count([w._unfold]), 1)
+
+    def test_it_cannot_start(self):
+        """Nobody is there to read why: it goes, and leaves an alarm for the next one behind. Yours stays and says so."""
+        for by_alarm in (True, False):
+            self.notes.clear()
+            w = self.made(ConnectionError("后台服务起不来"), by_alarm=by_alarm)
+            with self.subTest(by_alarm=by_alarm), self.assertLogs("voiceclaude", "ERROR"):
+                w._load()
+                self.assertEqual((w.ready, self.calls(w) == [[w.quit]], any("启动失败" in n for n in self.notes)), (False, by_alarm, not by_alarm))
+
+    def test_without_its_service_it_goes(self):
+        """Also when you have opened another window: that one has the service now."""
+        for data in ({"reason": "另一个语音端连上来了"}, {"reason": "后台服务的连接断了"}):
+            w = self.open(by_alarm=True)
+            before = time.time()
+            w._on_daemon("bye", data)
+            self.assertIn(("call", w.quit), list(w.ui_q.queue))
+            self.assertGreaterEqual(w.served_until, before)
+        w = self.open()
+        w._on_daemon("bye", {"reason": "后台服务已关闭", "done_until": 77.5})
+        self.assertNotIn(("call", w.quit), list(w.ui_q.queue))
+        self.assertEqual(w.served_until, 77.5)
 
 
 if __name__ == "__main__":

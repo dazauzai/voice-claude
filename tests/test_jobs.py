@@ -1,3 +1,6 @@
+import os
+import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -13,6 +16,17 @@ def wait_for(pred, timeout=20.0):
             return True
         time.sleep(0.05)
     return False
+
+
+class BornTests(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "Windows processes")
+    def test_two_with_the_same_number_are_told_apart(self):
+        me = jobs.born(os.getpid())
+        self.assertEqual((me > 0, jobs.born(os.getpid())), (True, me))
+        self.assertEqual(jobs.born(0), 0)
+        p = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+        self.addCleanup(p.communicate, b"\n")
+        self.assertGreater(jobs.born(p.pid), me)
 
 
 class JobsTests(unittest.TestCase):

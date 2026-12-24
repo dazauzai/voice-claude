@@ -21,6 +21,7 @@ class DaemonClient:
     def __init__(self, on_event: Callable[[str, dict], None]):
         self.on_event = on_event
         self.markdown = False  # the window draws Markdown and reads nothing out (answer_style)
+        self.by_alarm = False  # opened for a 定时任务: it does not take the service from a window of yours
         self.sock: socket.socket | None = None
         self.wfile = None
         self.lock = threading.Lock()
@@ -57,7 +58,7 @@ class DaemonClient:
         self.sock = sock
         self.wfile = sock.makefile("w", encoding="utf-8", errors="replace", newline="\n")
         rfile = sock.makefile("r", encoding="utf-8")
-        self._send({"hello": token, "role": "frontend", "pid": os.getpid(), "markdown": self.markdown})
+        self._send({"hello": token, "role": "frontend", "pid": os.getpid(), "markdown": self.markdown, "by_alarm": self.by_alarm})
         reply = json.loads(rfile.readline() or "{}")
         if not reply.get("ok"):
             sock.close()
@@ -151,11 +152,11 @@ class DaemonClient:
         return self._call("rollback_diffs", timeout=120.0, line=line, turn_id=turn_id)
 
     def tasks(self) -> dict:
-        """定时任务: ok, tasks (docs/protocol.md)."""
+        """定时任务: ok, tasks, closed, startup (docs/protocol.md)."""
         return self._call("tasks")
 
     def task(self, task: str, do: str) -> dict:
-        """do: on / off / now / delete, or seen (知道了)."""
+        """do: on / off / now / delete, or seen (知道了); closed_on / closed_off, for all of them (task "")."""
         return self._call("task", task=task, do=do)
 
     def list_chats(self) -> dict:

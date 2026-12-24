@@ -9,7 +9,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import access, config, daemon, paths
+from types import SimpleNamespace
+
+from voiceclaude import access, alarm, config, daemon, jobs, paths, standby
 from voiceclaude.client import DaemonClient
 from voiceclaude.projects import Project
 
@@ -206,6 +208,84 @@ class TickerTests(unittest.TestCase):
             with self.subTest(name), mock.patch.object(daemon, "time", mock.Mock(time=lambda: t["real"], monotonic=lambda: t["steady"])):
                 daemon.ticker(sb, stopped)
                 self.assertEqual([k for k in range(30) if k not in ticks], held)
+
+
+class OnlyOneTests(unittest.TestCase):
+    """One service for a data folder: with two of them every 定时任务 would be done twice."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix="vct-", ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        self.info: dict | None = None
+        for p in (mock.patch.object(paths, "HOME_DIR", Path(tmp.name)), mock.patch.object(paths, "DAEMON_INFO", Path(tmp.name) / "daemon.json")):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def later(self, fn, seconds: float = 0.15) -> None:
+        t = threading.Timer(seconds, fn)
+        t.start()
+        self.addCleanup(t.join)
+
+    @unittest.skipUnless(os.name == "nt", "Windows mutexes")
+    def test_the_second_one_leaves(self):
+        alone, me = daemon.only_one()
+        self.assertTrue(alone and me)
+        with mock.patch.object(daemon, "read_info", lambda: self.info):
+            self.later(lambda: setattr(self, "info", {"port": 1}))  # the first one is up
+            self.assertEqual(daemon.only_one(poll=0.01), (False, None))
+            self.info = None
+            self.later(lambda: standby.let_go(me))  # it is ending (you quit, and open the window again at once): this one takes over
+            alone, me2 = daemon.only_one(poll=0.01)
+            self.assertTrue(alone and me2)
+            with self.assertLogs(daemon.log, "WARNING"):  # it neither comes up nor goes: better two than none
+                self.assertEqual(daemon.only_one(wait=0.05, poll=0.01), (True, None))
+            standby.let_go(me2)
+            self.info = {"port": 1}  # one of an older version, which knows nothing of this
+            self.assertEqual(daemon.only_one(), (False, None))
+            self.info = None
+            alone, me = daemon.only_one(wait=0)  # and nothing was left held by that
+            self.assertTrue(alone and me)
+            standby.let_go(me)
+
+    @unittest.skipUnless(os.name == "nt", "Windows processes")
+    def test_a_file_that_was_left_behind(self):
+        """Windows shuts down without a word to the service, and its number is given to another program after the next login."""
+        me, server = os.getpid(), SimpleNamespace(port=5, token="t", sb=None)
+        daemon.write_info(server, 6)
+        info = json.loads(paths.DAEMON_INFO.read_text("utf-8"))
+        self.assertEqual((info["pid"], info["born"], daemon.read_info()), (me, jobs.born(me), info))
+        for born, there in ((info["born"] + 10_000_000, False), (0, True), (None, True)):  # another one with our number; not known; an older version
+            paths.DAEMON_INFO.write_text(json.dumps({**info, "born": born}), "utf-8")
+            self.assertEqual(daemon.read_info() is not None, there, born)
+        paths.DAEMON_INFO.write_text(json.dumps(info), "utf-8")
+        with mock.patch.object(daemon, "born", return_value=0):  # Windows does not say
+            self.assertIsNotNone(daemon.read_info())
+
+    def main(self, only_one, **kw):
+        """The service's own process, with everything it does taken away."""
+        server = SimpleNamespace(port=1, token="", stopped=threading.Event(), serve_forever=lambda: None, on_lost=None)
+        server.stopped.set()
+        with mock.patch.object(paths, "ensure"), mock.patch.object(daemon.logging, "FileHandler"), mock.patch.object(daemon.logging, "basicConfig"), \
+                mock.patch.object(daemon, "read_info", lambda: None), mock.patch.object(daemon, "in_host_job", lambda: False), mock.patch.object(daemon, "describe_job", lambda **k: ""), \
+                mock.patch.object(daemon, "only_one", return_value=only_one), mock.patch.object(standby, "let_go") as let_go, mock.patch.object(config, "load", config.Config), \
+                mock.patch.object(daemon, "write_info"), mock.patch.object(daemon, "wait_finished"), \
+                mock.patch.object(daemon, "build", return_value=(server, mock.Mock(), None, SimpleNamespace(port=2)), **kw) as build:
+            try:
+                return daemon.main([]), build.called, server, let_go
+            finally:
+                self.let_go = let_go.call_args_list
+
+    def test_its_process(self):
+        code, built, server, let_go = self.main((True, 77))
+        self.assertEqual((code, built, let_go.call_args_list), (0, True, [mock.call(77)]))
+        with mock.patch.object(alarm, "start") as start:
+            server.on_lost()  # the window has crashed
+        self.assertAlmostEqual(start.call_args.args[0], time.time(), delta=5)
+        with self.assertLogs(daemon.log, "WARNING"):
+            self.assertEqual(self.main((False, None))[:2], (1, False))
+        with self.assertRaises(RuntimeError):
+            self.main((True, 78), side_effect=RuntimeError("no port"))
+        self.assertEqual(self.let_go, [mock.call(78)])
 
 
 class DaemonTests(unittest.TestCase):
@@ -415,6 +495,77 @@ class DaemonTests(unittest.TestCase):
         with self.assertRaises((ConnectionError, TimeoutError)):
             c1.status()
         c2.close()
+
+    def test_a_window_that_is_lost_leaves_an_alarm(self):
+        """A 定时任务 needs a window for what it says: only when the last one is gone while the service goes on."""
+        self.server.on_lost = lost = mock.Mock()
+        c1 = self.client()
+        c2 = self.client()  # takes over
+        self.assertTrue(wait_for(lambda: any(k == "bye" for k, d in self.events)))
+        time.sleep(0.1)
+        lost.assert_not_called()
+        c2.close()  # it crashed
+        self.assertTrue(wait_for(lambda: lost.called))
+        self.client()
+        self.server.shutdown()
+        self.assertTrue(self.server.finished.wait(15))
+        time.sleep(0.1)
+        lost.assert_called_once_with()
+        c1.close()
+
+    def test_a_window_that_goes_after_the_service(self):
+        """It leaves the alarm behind itself, with what the service has told it; a second one from here would win over that."""
+        self.server.on_lost = lost = mock.Mock()
+        c = self.client()
+        self.server.shutdown()
+        self.assertTrue(self.server.finished.wait(15))
+        c.close()
+        self.assertTrue(wait_for(lambda: self.server.frontend is None), "the service has not seen it go")
+        time.sleep(0.05)
+        lost.assert_not_called()
+
+    def test_the_alarms_window_leaves_the_service_to_yours(self):
+        """You open one while the alarm's is still loading its models: it must not throw yours out."""
+        mine = self.client()
+        its = DaemonClient(lambda k, d: None)
+        its.by_alarm = True
+        with self.assertRaisesRegex(ConnectionError, "已经开着一个窗口了"):
+            its.connect()
+        self.assertTrue(mine.status()["ok"])
+        self.assertEqual([k for k, d in self.events if k == "bye"], [])
+        mine.close()
+        self.assertTrue(wait_for(lambda: self.server.frontend is None))
+        its.connect()  # nobody is there: it has it
+        self.assertTrue(its.status()["ok"])
+        self.client()  # and yours takes it over
+        self.assertTrue(wait_for(lambda: not its.connected))
+        its.close()
+
+    def test_the_window_takes_over_where_the_service_ended(self):
+        """Told at once: the records that are written at the end take longer than a window waits."""
+        c = self.client()
+        with mock.patch.object(self.sb.tasks, "end", lambda: 1234.5), mock.patch.object(self.sb, "SHUTDOWN_RECORD_WAIT", 0):
+            r = c.shutdown(jobs="keep")
+            self.assertEqual((r["ok"], r["done_until"]), (True, 1234.5))
+            self.assertTrue(wait_for(lambda: any(k == "bye" for k, d in self.events)))
+        self.assertEqual([d.get("done_until") for k, d in self.events if k == "bye"], [1234.5])
+
+    def test_a_shutdown_that_asks_first_ends_nothing(self):
+        c = self.client()
+        with mock.patch.object(self.sb, "request_shutdown", return_value={"ok": True, "shutdown": False, "spoken": "先问一下"}):
+            r = c.shutdown(jobs="ask")
+        self.assertEqual((r["ok"], "done_until" in r, self.sb.tasks.ending), (True, False, False))
+        c.close()
+
+    def test_the_switch_of_the_tasks(self):
+        c = self.client()
+        with mock.patch.object(alarm, "register") as register, mock.patch.object(alarm, "not_registered", lambda: "开机启动项不在了"):
+            self.assertEqual({k: c.tasks()[k] for k in ("tasks", "closed", "startup")}, {"tasks": [], "closed": False, "startup": ""})
+            self.assertTrue(c.task("", "closed_on")["ok"])
+            register.assert_called_once_with(True)
+            self.assertEqual((c.tasks()["closed"], c.tasks()["startup"]), (True, "开机启动项不在了。电脑重启以后，要先打开一次 voice-claude 才会做。"))
+            self.assertTrue(wait_for(lambda: [d["closed"] for k, d in self.events if k == "tasks_changed"][-1:] == [True]))
+        c.close()
 
     def test_phrase_and_shutdown(self):
         c = self.client()

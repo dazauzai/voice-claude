@@ -18,7 +18,7 @@ from unittest import mock
 
 from tests.test_task_runs import Clock
 from tests.test_voice_asks import Mouth
-from voiceclaude import access, config, daemon, native_api, notify, paths, session_store, testing, tts, webwindow, workbench, workbench_server
+from voiceclaude import access, alarm, config, daemon, native_api, notify, paths, session_store, testing, tts, webwindow, workbench, workbench_server
 from voiceclaude.switchboard import MANAGER
 
 KEY = "sk-test-0123456789abcdef0123456789abcd"
@@ -1168,7 +1168,8 @@ class TaskTests(Case):
         m.done()
         self.assertTrue(until(lambda: self.read() == "天气：晴，28 度。"), self.ctrl.speaker.said)
         self.assertTrue(until(lambda: self.chat(t).get("unread") == 1))
-        self.assertEqual((self.chat(t)["task"], self.page("state")["tasks"], self.page("state")["active"]), ("1", {"all": 1, "on": 1, "bad": 0}, self.first))
+        self.assertEqual((self.chat(t)["task"], self.page("state")["tasks"], self.page("state")["active"]),
+                         ("1", {"all": 1, "on": 1, "bad": 0, "closed": 0, "ask_closed": True}, self.first))
         self.page("chats/select", {"line": t.chat})
         self.assertTrue(until(lambda: self.chat(t)["unread"] == 0))
 
@@ -1214,7 +1215,8 @@ class TaskTests(Case):
                          {"title": "天气", "when": "每天上午9点", "next": "明天（3月4日 周四）上午9点", "state": "", "last": "", "on": True, "running": False, "remind": False, "once": False})
         do = lambda what: self.page("tasks", {"task": "1", "do": what})  # noqa: E731
         self.assertTrue(do("off")["ok"])
-        self.assertTrue(until(lambda: self.page.of("tasks")[-1] | {"seq": 0} == {"all": 1, "on": 0, "bad": 0, "seq": 0}))  # still in the sidebar
+        told = lambda: tuple(self.page.of("tasks")[-1][k] for k in ("all", "on", "bad"))  # noqa: E731
+        self.assertTrue(until(lambda: told() == (1, 0, 0)))  # still in the sidebar
         self.assertTrue(do("on")["ok"])
         self.assertTrue(do("now")["ok"])
         self.assertTrue(until(lambda: self.page("tasks")["tasks"][0]["state"] == "正在做"))
@@ -1230,7 +1232,44 @@ class TaskTests(Case):
             self.assertTrue(self.page("tasks", {"task": "2", "do": "now"})["ok"])
             self.assertTrue(until(lambda: self.page.of("tasks")[-1]["bad"] == 1))  # nothing of it is in a conversation
         self.assertEqual(self.page("tasks")["tasks"][0]["last"], "今天晚上8点10分没做成：连不上")
-        self.assertTrue(until(lambda: self.page.of("tasks")[-1] | {"seq": 0} == {"all": 1, "on": 1, "bad": 0, "seq": 0}))
+        self.assertTrue(until(lambda: told() == (1, 1, 0)))
+
+    def test_the_switch_for_the_closed_state(self):
+        entry = []
+        self.patch(mock.patch.object(alarm, "register", entry.append))
+        self.patch(mock.patch.object(alarm, "not_registered", lambda: "" if entry[-1:] == [True] else "开机启动项不在了"))
+        self.set(title="天气")
+        self.assertEqual({k: self.page("tasks")[k] for k in ("closed", "startup")}, {"closed": False, "startup": ""})
+        self.assertTrue(self.page("tasks", {"task": "", "do": "closed_on"})["ok"])
+        self.assertTrue(until(lambda: self.page.of("tasks")[-1]["closed"]))
+        self.assertEqual({k: self.page("tasks")[k] for k in ("closed", "startup")}, {"closed": True, "startup": ""})
+        entry.append(None)  # somebody has tidied up that folder
+        self.assertEqual(self.page("tasks")["startup"], "开机启动项不在了。电脑重启以后，要先打开一次 voice-claude 才会做。")
+        self.assertTrue(self.page("tasks", {"task": "", "do": "closed_off"})["ok"])
+        self.assertEqual((entry, self.page("tasks")["closed"]), ([True, None, False], False))
+
+    def test_quitting_asks_once_about_the_closed_state(self):
+        entry = []
+        self.patch(mock.patch.object(alarm, "register", entry.append))
+        self.patch(mock.patch.object(alarm, "not_registered", lambda: ""))
+        self.set(title="天气")
+        self.assertTrue(until(lambda: self.ctrl.tasks["ask_closed"]))
+        up = mock.Mock()
+        self.patch(mock.patch.object(workbench.notify, "unfold", up))
+        self.page("action", {"name": "quit"})
+        self.assertTrue(until(lambda: self.page.of("dialog")))
+        d = self.page.of("dialog")[0]
+        self.assertEqual((d["text"], [b["label"] for b in d["buttons"]]),
+                         ("有 1 个定时任务。voice-claude 关着的时候，到点也自己打开来做吗？\n会加一个开机启动项。", ["关着也做", "关着就不做"]))
+        self.page("dialog", {"id": d["id"]})  # closed: it stays, and is asked again
+        self.assertTrue(until(lambda: self.page.of("dialog_over")))
+        self.page("action", {"name": "quit"})
+        self.assertTrue(until(lambda: len(self.page.of("dialog")) == 2))
+        self.assertEqual((entry, self.ctrl.closing, up.call_count), ([], False, 2))  # not behind a minimised window
+        self.page("dialog", {"id": self.page.of("dialog")[1]["id"], "button": "on"})
+        self.assertTrue(until(lambda: self.ctrl.closing, 15), "it did not quit")
+        self.assertEqual((entry, self.sb.tasks.table.when_closed, len(self.page.of("dialog"))), ([True], True, 2))
+        self.assertEqual(self.ctrl.served_until, self.sb.tasks.looked)
 
     def test_the_window_does_not_open_in_a_task(self):
         t = self.set()
@@ -1282,6 +1321,7 @@ class WindowTests(Case):
         self.assertFalse(self.ctrl.request_close())
         self.assertTrue(until(lambda: window.destroy.called))
         self.assertTrue(self.server.finished.wait(15))  # and the service goes with it
+        self.assertEqual(self.ctrl.served_until, self.sb.tasks.looked)
 
     def test_quitting_asks_about_what_still_runs(self):
         self.say("慢慢来")
@@ -1365,20 +1405,66 @@ class WindowTests(Case):
 
     def test_which_window_opens(self):
         from voiceclaude import __main__ as entry
-        opened, said = [], []
+        opened, said, left, crash = [], [], [], [None]
 
         def window(name):
-            return lambda cfg, woken, from_standby: SimpleNamespace(run=lambda: opened.append((name, woken, from_standby)), _note=said.append)
-        for args, why, want in (([], "", ("workbench", False, False)), ([], "没有 WebView2", ("classic", False, False)),
-                                (["--classic"], "", ("classic", False, False)), (["--woken", "--standby"], "", ("classic", True, True))):
+            def run(*how):
+                opened.append((name, *how))
+                if crash[0]:
+                    raise crash[0]
+            return lambda cfg, woken, from_standby, by_alarm: SimpleNamespace(run=lambda: run(woken, from_standby, by_alarm), _note=said.append, served_until=5.0 * len(opened))
+
+        def start(args, why="", standby_there=False, mutex=1):
             with mock.patch.object(workbench, "unavailable", return_value=why), mock.patch.object(workbench, "WorkbenchApp", window("workbench")), \
-                    mock.patch("voiceclaude.app.App", window("classic")), mock.patch.object(entry, "end_soon"), \
-                    mock.patch("voiceclaude.standby.hold_mutex"), mock.patch.object(entry.logging, "FileHandler", lambda *a, **k: mock.Mock()), \
+                    mock.patch("voiceclaude.app.App", window("classic")), mock.patch.object(entry, "end_soon"), mock.patch.object(alarm, "start", left.append), \
+                    mock.patch("voiceclaude.standby.hold_mutex", return_value=mutex) as held, mock.patch("voiceclaude.standby.standby_running", return_value=standby_there), \
+                    mock.patch.object(entry.logging, "FileHandler", lambda *a, **k: mock.Mock()), mock.patch.object(entry, "tell") as told, \
                     mock.patch.object(entry.logging, "basicConfig", lambda **k: None), mock.patch.object(entry.config, "load", config.Config), \
                     mock.patch("sys.argv", ["voiceclaude", *args]):
-                entry.main()
+                try:
+                    entry.main()
+                finally:
+                    self.assertEqual(held.call_args.kwargs, {"exclusive": "--alarm" in args})
+                    self.told = told.call_count
+        for args, why, there, want in (([], "", True, ("workbench", False, False, False)), ([], "没有 WebView2", False, ("classic", False, False, False)),
+                                       (["--classic"], "", False, ("classic", False, False, False)), (["--woken", "--standby"], "", True, ("classic", True, True, False)),
+                                       (["--alarm"], "", False, ("workbench", False, False, True)), (["--alarm"], "", True, ("workbench", False, True, True))):
+            start(args, why, there)
             self.assertEqual(opened[-1], want, args)
         self.assertEqual(said, ["没有 WebView2"])  # by the small window, where the other one was wanted
+        self.assertEqual(left[1:], [5.0, 10.0, 15.0, 20.0, 25.0])  # each leaves an alarm behind, which goes on where its service ended
+        self.assertAlmostEqual(left[0], time.time(), delta=5)  # (nothing is known of that)
+        opened.clear()
+        start(["--alarm"])
+        self.assertAlmostEqual(left.pop() - alarm.AHEAD, time.time(), delta=5)  # its service never came up: not once more for the same time
+        opened.extend([("workbench",)] * 5)
+
+        start(["--alarm"], mutex=None)  # you have opened one in this very moment
+        start([], mutex=None)  # but never nothing at all when you start it yourself
+        self.assertEqual(len(opened), 7)
+        crash[0] = RuntimeError("no page")
+        for args, told in ((["--alarm"], 0), ([], 1)):  # nobody is there to close a box of the alarm's
+            with self.assertRaises(RuntimeError), mock.patch.object(entry.logging, "exception"):
+                start(args)
+            self.assertEqual((self.told, len(left)), (told, 8 + told))
+
+    def test_it_does_not_even_get_that_far(self):
+        """A broken file of settings, or a library that is missing: said in a box, unless the alarm has opened it, and the alarm waits on in either
+        case (the box holds the window's place, and the one before has ended by then)."""
+        from voiceclaude import __main__ as entry
+        left, order = [], []
+        for args, broken in ((["--alarm"], "config"), ([], "config"), (["--alarm"], "app"), ([], "app")):
+            left.clear(), order.clear()
+            with self.subTest(args=args, broken=broken), mock.patch.object(workbench, "unavailable", return_value="没有 WebView2"), \
+                    mock.patch.dict("sys.modules", {"voiceclaude.app": None} if broken == "app" else {}), mock.patch.object(entry, "end_soon"), \
+                    mock.patch.object(alarm, "start", lambda since: (left.append(since), order.append("alarm"))), mock.patch.object(entry, "tell", lambda text: order.append("box")), \
+                    mock.patch("voiceclaude.standby.hold_mutex", return_value=1), mock.patch("voiceclaude.standby.standby_running", return_value=False), \
+                    mock.patch.object(entry.logging, "FileHandler", lambda *a, **k: mock.Mock()), mock.patch.object(entry.logging, "basicConfig", lambda **k: None), \
+                    mock.patch.object(entry.config, "load", side_effect=ValueError("第 3 行") if broken == "config" else config.Config), mock.patch("sys.argv", ["voiceclaude", *args]), \
+                    self.assertLogs(level="ERROR"), self.assertRaises(SystemExit) as gone:
+                entry.main()
+            self.assertEqual((order, gone.exception.code), (["alarm"] if args else ["box", "alarm"], 1))
+            self.assertAlmostEqual(left[0], time.time() + (alarm.AHEAD if args else 0), delta=5)
 
     def test_why_it_cannot_open(self):
         class Blocked:  # Windows does not let .NET load files that came in a zip from another computer
@@ -1391,6 +1477,84 @@ class WindowTests(Case):
                 self.assertEqual((bool(said), why in said, "修复安装" in said), (bool(why), True, bool(why)), said)
             missing.return_value = "电脑上没有 Edge WebView2"
             self.assertEqual(workbench.unavailable(), "工作台打不开：电脑上没有 Edge WebView2。")
+
+
+class AlarmTests(unittest.TestCase):
+    """The page's window as the alarm opens it (more in test_voice_loop.py)."""
+
+    def test_minimised_and_the_keyboard_stays_where_it_was(self):
+        for by_alarm in (True, False):
+            webview = mock.MagicMock()
+            win = webview.create_window.return_value
+            win.events = SimpleNamespace(closing=Event(), loaded=Event(), shown=Event())
+            with mock.patch.object(testing, "under_test_runner", return_value=False), mock.patch.dict("sys.modules", {"webview": webview}), \
+                    mock.patch.object(workbench, "make_http_server"), mock.patch.object(workbench.WorkbenchController, "start"), mock.patch.object(workbench.WorkbenchController, "quit"), \
+                    mock.patch.object(workbench.notify, "hands_off") as hands, mock.patch.object(workbench.threading, "Timer") as later, mock.patch.object(workbench.webwindow, "start", lambda *a, **k: [f() for f in win.events.shown.calls]):
+                app = workbench.WorkbenchApp(config.Config(), by_alarm=by_alarm)
+                app.ctrl.served_until = 3.5
+                app.run()
+            self.assertEqual((webview.create_window.call_args.kwargs["minimized"], hands.called, app.served_until), (by_alarm, by_alarm, 3.5))
+            self.assertEqual([c.args for c in later.call_args_list], [(0.5, hands.return_value)] * by_alarm)
+
+    def test_gone_again_before_it_is_there(self):
+        """No service: it has quit before the window was made, and one that is started then could not be closed any more."""
+        webview = mock.MagicMock()
+
+        def start(ctrl):
+            ctrl._closing = True
+        with mock.patch.object(testing, "under_test_runner", return_value=False), mock.patch.dict("sys.modules", {"webview": webview}), mock.patch.object(workbench, "make_http_server"), \
+                mock.patch.object(workbench.WorkbenchController, "start", start), mock.patch.object(workbench.WorkbenchController, "quit"), mock.patch.object(workbench.notify, "hands_off"), \
+                mock.patch.object(workbench.webwindow, "start") as shown:
+            workbench.WorkbenchApp(config.Config(), by_alarm=True).run()
+        shown.assert_not_called()
+
+    def controller(self, **kw):
+        c = workbench.WorkbenchController(config.Config(), **kw)
+        self.addCleanup(c.client.close)
+        return c
+
+    def test_no_talk_key_until_you_look_at_it(self):
+        """The workbench starts its sound in a way of its own (_start_sound), not by VoiceLoop._load."""
+        c = self.controller(by_alarm=True)
+        with mock.patch.object(c, "_open_sound"), mock.patch.object(c, "_open_microphone") as mic, mock.patch.object(c, "_start_hotkeys") as keys:
+            c._start_sound()
+            self.assertTrue(c.voice_ready)
+            keys.assert_not_called()
+            c._looked_at()
+            self.assertTrue(until(lambda: keys.called))
+            mic.assert_called_once_with()
+
+    def test_no_microphone_when_you_look_at_it(self):
+        c = self.controller(by_alarm=True)
+        with mock.patch.object(c, "_open_sound"), mock.patch.object(c, "_open_microphone", side_effect=RuntimeError("没有可用的麦克风")), mock.patch.object(c, "_start_hotkeys") as keys, \
+                self.assertLogs("voiceclaude", "ERROR"):
+            c._start_sound()
+            c._looked_at()
+            self.assertTrue(until(lambda: c.voice_problem))
+        self.assertEqual((c.voice_ready, c.voice_problem, keys.called), (False, "没有可用的麦克风", False))
+
+    def test_it_stays_once_you_have_looked_at_it(self):
+        """Opened while standby was listening, it takes the wake word over; but it does not close under you with what you have typed."""
+        c = self.controller(by_alarm=True, from_standby=True)
+        self.assertTrue(c.from_standby)
+        c._looked_at()
+        self.assertEqual((c.from_standby, c.by_alarm), (False, False))
+
+    def test_without_a_service_it_goes(self):
+        for by_alarm in (True, False):
+            c = self.controller(by_alarm=by_alarm)
+            with mock.patch.object(c, "_connect", side_effect=ConnectionError("后台服务起不来")), self.assertLogs("voiceclaude", "ERROR"):
+                c._start()
+            self.assertEqual((("call", c.quit) in list(c.ui_q.queue), c.problem), (by_alarm, "" if by_alarm else "后台服务起不来"))
+
+
+class Event:
+    def __init__(self):
+        self.calls = []
+
+    def __iadd__(self, f):
+        self.calls.append(f)
+        return self
 
 
 class DeepSeekTests(Case):

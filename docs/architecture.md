@@ -72,9 +72,9 @@ A task (定时任务) is a time and a sentence. `schedule.py` is the timetable: 
 - a reminder needs no model: a card that stays until 知道了, spoken once;
 - work for the model is an ordinary turn of a conversation of its own, so everything a conversation has (history, file changes, 改回文件, cost, the questions that wait for you) is there. Before each run the model's own memory of it is emptied (`SessionStore.start_over`; the turns before stay to be read, `known()` are those since); the note in front of the task's words gives it the last result. One task works at a time, and none begins in a conversation you are talking in.
 
-While a task is at work by itself (`Runs.alone`), nobody may be there: nothing on the desktop, no switching of conversations, no setting or changing of tasks, and 先出方案 does not wait for a yes; the permission gate asks as always, and the run waits. What went wrong before the first word is in no conversation, so the button in the sidebar counts it until the list is opened. The window's part is `voice_tasks.py`: a reminder waits for the end of your sentence only, a result also for the turn, the open question and the voice.
+**With voice-claude closed** nothing is done, and what was missed is made up for once when it opens (`schedule.of_use_until` says how long that makes sense), unless you have switched 关着的时候也做 on (`when_closed` in `tasks.json`). Then `alarm.py` waits: a small process without microphone, model or window, which reads `tasks.json` every five seconds and never writes it. The window leaves it behind as it closes, with the time up to which the service has dealt with what was due (`done_until`, in the answer to `shutdown` and in the `bye`: from then on nothing begins any more); a service whose window has crashed starts one, too; and an entry in the Startup folder does after a login. About twenty seconds before something is due it opens the window with `--alarm`, and ends as soon as one is open: what is due is judged by the same rules as in the service (`schedule.wanted`), but done only there. A window opened that way stays minimised and does not take the keyboard (`notify.hands_off`), and it has neither microphone nor talk key until you come to it (but it takes the wake word over from standby, when that was listening). It leaves the service to a window of yours, and it goes when it cannot start: each due time is tried once. Two windows that open in the same moment start a service each; the second one leaves (`daemon.only_one`), or everything would be done twice.
 
-It all lives in the service and ends with it: while voice-claude is closed nothing is done, and what was missed is made up for once when it opens (`schedule.of_use_until` says how long that makes sense).
+While a task is at work by itself (`Runs.alone`), nobody may be there: nothing on the desktop, no switching of conversations, no setting or changing of tasks, and 先出方案 does not wait for a yes; the permission gate asks as always, and the run waits. What went wrong before the first word is in no conversation, so the button in the sidebar counts it until the list is opened. The window's part is `voice_tasks.py`: a reminder waits for the end of your sentence only, a result also for the turn, the open question and the voice.
 
 ## Turns
 
@@ -117,7 +117,7 @@ Both:
 - Fixed phrases (`text.fixed_phrase`: back to the manager, new conversation, put the files back, …) are handled without a model.
 - The status colour answers one question, "can it hear me now?" (green = the microphone is open; amber = it waits for your decision). UI text names the function, its state and the action, nothing more.
 
-**Standby** (`standby.py`, `wake.py`): a small process of its own that listens only for the wake word and opens the small window; a window opened that way goes back to standby after `[wake] idle_minutes`.
+**Standby** (`standby.py`, `wake.py`): a small process of its own that listens only for the wake word and opens the small window; a window opened that way goes back to standby after `[wake] idle_minutes`. A workbench stays until you close it, also the one that the alarm has opened while standby was listening.
 
 ## Changing its own program
 
@@ -125,7 +125,7 @@ Both:
 
 ## Files
 
-- `~/.voice-claude/`: `config.toml` (the user's settings, created from `config.example.toml`), `auth.json` (keys), `daemon.json` (port and token of the running service), `daemon.log`, `standby.log`, `sessions/` (conversations and the old contents of changed files), `memory.json` (what is remembered about you), `records/` (project records), `boards/` (whiteboards), `lines.json`, `projects.toml`, `personas/`, `jobs/`, `clips/` (pasted pictures), `usage.json`, `self-dev/`, `manager/` (the manager's working folder and log), `scratch/`, `manager-prompt.md` (optional: your own prompt for the manager).
+- `~/.voice-claude/`: `config.toml` (the user's settings, created from `config.example.toml`), `auth.json` (keys), `daemon.json` (port and token of the running service), `daemon.log`, `standby.log`, `alarm.log`, `sessions/` (conversations and the old contents of changed files), `memory.json` (what is remembered about you), `records/` (project records), `boards/` (whiteboards), `lines.json`, `projects.toml`, `personas/`, `jobs/`, `clips/` (pasted pictures), `usage.json`, `self-dev/`, `manager/` (the manager's working folder and log), `scratch/`, `manager-prompt.md` (optional: your own prompt for the manager).
 - The program's folder: `voice-claude.log` (the window's log), `models/` (downloaded speech models), `.venv/`.
 
 ## Tests

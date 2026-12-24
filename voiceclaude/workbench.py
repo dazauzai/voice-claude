@@ -17,10 +17,10 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from . import __version__, access, attachments, audio, board_window, config, money, past, paths, personas, shortcuts, standby, testing, \
+from . import __version__, access, attachments, audio, board_window, config, money, notify, past, paths, personas, shortcuts, standby, testing, \
     text as textmod, tts, update, usage_view, voices, web_search, webwindow
 from .app_attachments import AttachmentsMixin
-from .app_quit import APPROVING, BUSY, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin
+from .app_quit import APPROVING, BUSY, CLOSED_TOO, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin, closed_question
 from .app_requests import RequestsMixin
 from .settings_ops import SettingsOps
 from .ui_theme import classify_status, key_name, status_display
@@ -44,9 +44,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     TICK = 0.1
     DIALOG_SECONDS = 300
 
-    def __init__(self, cfg: config.Config, *, woken: bool = False, from_standby: bool = False,
+    def __init__(self, cfg: config.Config, *, woken: bool = False, from_standby: bool = False, by_alarm: bool = False,
                  client_factory=None, enable_voice: bool = True):
-        super().__init__(cfg, woken=woken, from_standby=from_standby)
+        super().__init__(cfg, woken=woken, from_standby=from_standby, by_alarm=by_alarm)
         if client_factory is not None:
             self.client = client_factory(self._on_event)
         self.client.markdown = not cfg.read_aloud
@@ -86,6 +86,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             self._status("空闲")
         except Exception as e:
             log.exception("the service cannot be reached")
+            if self._gone_again():
+                return
             self.problem = str(e)
             self._status("启动失败")
             self.bus.publish("reload")
@@ -98,15 +100,25 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self.voice_loading = True
         try:
             self._open_sound()
-            self._start_hotkeys()
             self.voice_ready, self.voice_problem = True, ""
+            self._start_listening()
             self._greet()
         except Exception as e:
             log.exception("no sound")
-            self.voice_problem = str(e)
-            self._note(f"（语音没有加载：{e}）")
+            self._no_microphone(e)
         finally:
             self.voice_loading = False
+
+    def _no_microphone(self, e: Exception) -> None:
+        self.voice_ready, self.voice_problem = False, str(e)
+        self._note(f"（语音没有加载：{e}）")
+
+    def _looked_at(self) -> None:
+        super()._looked_at()
+        self.from_standby = False  # what you type is on the page, unseen here: only you close this window
+
+    def _unfold(self) -> None:
+        notify.unfold()
 
     def _greet(self) -> None:
         if self.woken:
@@ -140,7 +152,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self._quit_requested = True
         try:
             if getattr(self.client, "connected", False):
-                self.client.shutdown(jobs="keep", lines_confirmed=True)
+                self._end_service(jobs="keep", lines_confirmed=True)
         except Exception as e:
             log.warning("shutdown: %s", e)
         self.quit()
@@ -366,6 +378,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         the one that goes on."""
         if not self.bus.listeners:
             return None
+        self._unfold()
         d = {"id": uuid.uuid4().hex[:8], "title": title, "text": text, "check": check,
              "buttons": [{"id": i, "label": w} for i, w in buttons]}
         done, out = threading.Event(), []
@@ -392,6 +405,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def _ask_standby(self) -> tuple[str, bool] | None:
         return self._dialog("退出 voice-claude", "守卫（听唤醒词的那个）还在。退出后保留它吗？",
                             [("stop", "关掉守卫"), ("keep", "保留守卫")], check="记住，以后不再问")
+
+    def _ask_closed(self, n: int) -> tuple[str, bool] | None:
+        return self._dialog("退出 voice-claude", closed_question(n), CLOSED_TOO)
 
     def _off_ui(self, fn) -> None:
         """A question waits for you: not on the thread that keeps the page up to date."""
@@ -1171,9 +1187,13 @@ def unavailable() -> str:
 
 
 class WorkbenchApp:
-    def __init__(self, cfg: config.Config, *, woken: bool = False, from_standby: bool = False):
+    def __init__(self, cfg: config.Config, *, woken: bool = False, from_standby: bool = False, by_alarm: bool = False):
         self.cfg = cfg
-        self.ctrl = WorkbenchController(cfg, woken=woken, from_standby=from_standby)
+        self.ctrl = WorkbenchController(cfg, woken=woken, from_standby=from_standby, by_alarm=by_alarm)
+
+    @property
+    def served_until(self) -> float:
+        return self.ctrl.served_until
 
     def run(self) -> None:
         if testing.under_test_runner():
@@ -1184,13 +1204,17 @@ class WorkbenchApp:
         threading.Thread(target=srv.serve_forever, daemon=True, name="wb-http").start()
         ctrl.start()
         win = webview.create_window("voice-claude", f"http://127.0.0.1:{srv.server_address[1]}/?token={ctrl.token}",
-                                    width=1160, height=780, min_size=(720, 520), text_select=True,
+                                    width=1160, height=780, min_size=(720, 520), text_select=True, minimized=ctrl.by_alarm,
                                     background_color=webwindow.background(self.cfg.theme))
         ctrl.window = win
+        if ctrl.by_alarm:
+            there = notify.hands_off()
+            win.events.shown += lambda: threading.Timer(0.5, there).start()
         win.events.closing += lambda: ctrl.request_close()  # False keeps it open
         win.events.loaded += lambda: self._accept_drops(win)
         try:
-            webwindow.start(webview, win, gui="edgechromium", icon=str(config.ICON))
+            if not ctrl.closing:  # (the alarm's, without a service: gone again before it is there)
+                webwindow.start(webview, win, gui="edgechromium", icon=str(config.ICON))
         finally:
             ctrl.quit()
             srv.shutdown()

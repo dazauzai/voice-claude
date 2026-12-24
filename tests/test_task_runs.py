@@ -12,7 +12,7 @@ from unittest import mock
 
 from tests import test_conversations as tc
 from tests.test_conversations import KEY, Case as Conv, until
-from voiceclaude import access, files, native_api, paths, plan, session_store, task_runs, text
+from voiceclaude import access, alarm, files, native_api, paths, plan, schedule, session_store, task_runs, text
 from voiceclaude.line import CLOSED, DEAD, IDLE, WAITING, WORKING
 
 
@@ -660,7 +660,7 @@ class SetTests(Case):
         self.assertTrue(self.tool("schedule_change", id="1", time="17:00")["ok"])
         n = len(self.asked)
         self.assertIn("关掉了", self.tool("schedule_change", id="1", do="off")["message"])
-        self.assertEqual(self.sb.tasks.words(), "有 1 个定时任务。\n1. 周报，每周五下午5点，关着。")
+        self.assertEqual(self.sb.tasks.words(), "有 1 个定时任务。\n1. 周报，每周五下午5点，停着。")
         self.clock.to("2027-03-05 18:00")
         self.assertTrue(self.tool("schedule_change", id="1", do="on")["ok"])
         self.tick()
@@ -691,7 +691,7 @@ class SetTests(Case):
         self.assertIn("跳过明天", self.tool("schedule_change", id="1", do="skip")["message"])
         self.assertIn("下一次是明天", self.tool("schedule_change", id="1", do="on")["message"])  # it is wanted after all
         self.tool("schedule_change", id="1", do="off")
-        self.assertIn("它关着", self.tool("schedule_change", id="1", do="skip")["message"])
+        self.assertIn("它停着", self.tool("schedule_change", id="1", do="skip")["message"])
         self.set("交表", time="09:00", day="周五", remind_only=True)
         self.assertIn("不要了就用 delete", self.tool("schedule_change", id="交表", do="skip")["message"])
         self.assertEqual(self.asked, [])
@@ -713,7 +713,7 @@ class SetTests(Case):
         self.tick("2027-03-04 09:00")
         self.assertEqual((self.row()["state"], self.sb.tasks.state()["next"]), (task_runs.NO_NET, self.clock()))
         self.assertTrue(self.tool("schedule_change", id="1", do="off")["ok"])
-        self.assertEqual((self.row()["state"], self.of("tasks_changed")[-1]), ("", {"all": 1, "on": 0, "bad": 0, "next": 0}))
+        self.assertEqual((self.row()["state"], self.of("tasks_changed")[-1]), ("", {"all": 1, "on": 0, "bad": 0, "closed": False, "ask_closed": False, "next": 0}))
 
     def test_change_it_and_do_it_now(self):
         self.set("查天气", time="21:00", day="今天", title="天气")
@@ -880,7 +880,169 @@ class SetTests(Case):
         self.assertTrue(page("2", "delete")["ok"])  # while its card is up
         self.assertEqual(len(self.asked), n)
         self.assertEqual((self.of("remind_over"), page("2", "on")["message"]), ([{"task": "2"}], "这个任务已经不在了"))
-        self.assertEqual(self.of("tasks_changed")[-1], {"all": 1, "on": 1, "bad": 0, "next": self.clock()})
+        self.assertEqual(self.of("tasks_changed")[-1], {"all": 1, "on": 1, "bad": 0, "closed": False, "ask_closed": True, "next": self.clock()})
+
+
+class ClosedTests(Case):
+    """voice-claude 关着的时候也做: the switch, and what is left to the alarm. The entry in the Startup folder is a stand-in."""
+
+    def setUp(self):
+        super().setUp()
+        self.entry, self.why = [], ""
+        self.patch(mock.patch.object(alarm, "register", self.entry.append))
+        self.patch(mock.patch.object(alarm, "not_registered", lambda: self.why if self.entry and self.entry[-1] else "开机启动项不在了"))
+
+    def state(self):
+        s = self.sb.tasks.state()
+        return s["closed"], s["ask_closed"]
+
+    def test_off_until_you_say_so(self):
+        self.assertEqual(self.state(), (False, False))  # nothing to be asked about
+        self.assertIn("还有 voice-claude 要开着才会做。", self.set())
+        self.assertEqual((self.state(), self.entry), ((False, True), []))
+        self.assertIn("\nvoice-claude 关着的时候不做。", self.tool("schedule_list")["message"])
+        self.assertEqual(self.sb.tasks.page({"task": "", "do": "closed_on"}), {"ok": True, "problem": False, "message": ""})
+        self.assertEqual((self.state(), self.entry, self.sb.tasks.startup(), len(self.asked)), ((True, False), [True], "", 1))  # your own click: no question
+        self.assertEqual((self.of("tasks_changed")[-1]["closed"], json.loads(Path(paths.TASKS_FILE).read_text("utf-8"))["when_closed"]), (True, True))
+        self.assertNotIn("要开着", self.set("二"))
+        self.assertIn("\nvoice-claude 关着的时候也做。", self.tool("schedule_list")["message"])
+        self.sb = self.service()
+        self.assertEqual(self.state(), (True, False))
+        self.assertTrue(self.sb.tasks.page({"task": "", "do": "closed_off"})["ok"])
+        self.assertEqual((self.state(), self.entry), ((False, False), [True, False]))  # decided: not asked again when quitting
+
+    def test_nothing_is_asked_about_tasks_that_are_off(self):
+        self.set()
+        self.tool("schedule_change", id="1", do="off")
+        self.assertEqual(self.state(), (False, False))
+
+    def test_by_the_model(self):
+        """An entry in the Startup folder is always asked about, whatever 权限 and 通透模式 say; to take it out again is not."""
+        self.set("喝水", remind_only=True)
+        self.asked = self.answered(yes=False)
+        self.sb.cfg.permissions["schedule"], self.sb.cfg.transparent = "allow", True
+        r = self.tool("schedule_change", do="closed_on")
+        self.assertEqual((r["ok"], self.asked[0]["question"], self.entry, self.state()),
+                         (False, "voice-claude 关着的时候，定时任务到点也自己打开来做，要加一个开机启动项，可以吗？", [], (False, True)))
+        self.asked = self.answered()
+        self.assertEqual(self.tool("schedule_change", do="closed_on")["message"], "好了：voice-claude 关着的时候，定时任务到点前自己打开窗口来做，窗口最小化着，做完留着等用户看。电脑要开着、登录着，睡着时不做。")
+        self.assertTrue(self.tool("schedule_change", do="closed_on")["ok"])  # it is on already
+        self.assertEqual((len(self.asked), self.state()), (1, (True, False)))
+        self.why = "开机启动项在 Windows 的「启动应用」里被关掉了"
+        self.assertTrue(self.tool("schedule_change", do="closed_on")["ok"])
+        self.assertEqual(len(self.asked), 2)
+        self.assertTrue(self.tool("schedule_change", do="closed_off")["ok"])
+        self.assertEqual((len(self.asked), self.state(), self.entry[-1]), (2, (False, False), False))
+        self.sb.cfg.permissions["schedule"], n = "deny", len(self.entry)
+        for do in ("closed_on", "closed_off"):
+            self.assertIn("禁止", self.tool("schedule_change", do=do)["message"])
+        self.assertEqual((len(self.asked), len(self.entry)), (2, n))
+
+    def test_the_question_of_the_model_waits_for_you(self):
+        """As a step of its own work: a minute of silence is not a no."""
+        self.set()
+        with mock.patch.object(self.sb, "ask_frontend", return_value=mock.MagicMock(__bool__=lambda s: True)) as ask:
+            self.assertTrue(self.tool("schedule_change", do="closed_on")["ok"])
+        self.assertTrue(ask.call_args.kwargs.get("wait"))
+
+    def test_not_by_a_task_itself(self):
+        self.set()
+        self.tick("2027-03-04 09:00")
+        n = len(self.asked)
+        self.assertFalse(self.tool("schedule_change", line=self.at_work().id, do="closed_on")["ok"])
+        self.assertEqual((self.entry, len(self.asked), self.state()), ([], n, (False, True)))
+
+    def test_windows_does_not_take_the_entry(self):
+        self.set()
+        with mock.patch.object(alarm, "register", side_effect=OSError("拒绝访问")), self.assertLogs("voiceclaude.task_runs"):
+            r = self.sb.tasks.page({"do": "closed_on"})
+        self.assertEqual((r["ok"], r["problem"], self.state()), (True, True, (True, False)))  # from this window's end on it is done all the same
+        self.assertEqual(r["message"], "开机启动项没有加上（拒绝访问）。电脑重启以后，要先打开一次 voice-claude 才会做。")
+        self.assertEqual(self.sb.tasks.startup(), "开机启动项不在了。电脑重启以后，要先打开一次 voice-claude 才会做。")
+        self.why = "开机启动项在 Windows 的「启动应用」里被关掉了"
+        r = self.sb.tasks.page({"do": "closed_on"})  # as you had left it there
+        self.assertEqual((r["problem"], self.why in r["message"], self.why in self.sb.tasks.startup()), (True, True, True))
+        with mock.patch.object(alarm, "register", side_effect=OSError("拒绝访问")), self.assertLogs("voiceclaude.task_runs"):
+            r = self.sb.tasks.page({"do": "closed_off"})
+        self.assertEqual((r["ok"], r["problem"], r["message"], self.sb.tasks.startup()), (True, True, "开机启动项没有去掉（拒绝访问）。", ""))  # nothing about a restart: it is off
+
+    def test_what_is_not_written_down_does_not_count(self):
+        self.set()
+        with mock.patch.object(files, "write_json", side_effect=OSError(28, "full")), self.assertLogs("voiceclaude.schedule"):
+            self.assertFalse(self.sb.tasks.page({"do": "closed_on"})["ok"])
+        self.assertEqual((self.entry, self.state()), ([], (False, True)))
+        self.sb.tasks.table.held = True
+        self.assertEqual([self.sb.tasks.page({"do": "closed_on"}), self.tool("schedule_change", do="closed_on"), self.state()],
+                         [{"ok": False, "message": task_runs.HELD}] * 2 + [(False, False)])
+        self.assertEqual(self.entry, [])
+
+    def test_where_the_alarm_goes_on(self):
+        """What the service had not got round to is the alarm's; what it has begun or told is not done once more."""
+        self.set()
+        self.set("喝水", time="09:00", remind_only=True)
+        self.tick("2027-03-04 08:59")
+        self.clock.t += 45
+        self.assertEqual(self.done_until(), self.clock() - 45)
+        self.sb.reach = lambda p, cfg=None: (False, "连不上")
+        self.tick("2027-03-04 09:00")
+        nine = self.clock()
+        self.assertEqual((self.row()["state"], self.done_until()), (task_runs.NO_NET, nine - 1))
+        self.sb.reach = lambda p, cfg=None: (True, "")
+        self.tick("2027-03-04 09:02")
+        self.assertIsNotNone(self.at_work())
+        self.assertEqual(self.done_until(), self.clock())
+        self.sb.shutdown()  # (by whatever way it comes: nothing begins from here on)
+        self.assertTrue(self.sb.tasks.ending)
+        done = self.sb.tasks.end()
+        table = schedule.Timetable(Path(paths.TASKS_FILE))
+        table.load()
+        self.assertFalse(schedule.wanted([t for t in table.all() if t.on], done, self.clock() + 60, 20))
+
+    def done_until(self) -> float:
+        """What end() says, and the service goes on (as when quitting was turned down before that)."""
+        until, self.sb.tasks.ending = self.sb.tasks.end(), False
+        return until
+
+    def test_nothing_begins_after_the_end(self):
+        """The window that is closing has been told how far the service has got: what falls due then is the alarm's, or it would be done twice."""
+        self.set()
+        self.set("喝水", time="09:00", remind_only=True)
+        self.tick("2027-03-04 08:59")
+        done = self.sb.tasks.end()
+        self.tick("2027-03-04 09:00")
+        self.assertEqual((self.at_work(), self.of("remind"), self.sb.tasks.end()), (None, [], done))
+        self.sb.shutdown()
+        table = schedule.Timetable(Path(paths.TASKS_FILE))
+        table.load()
+        self.assertTrue(schedule.wanted(table.all(), done, self.clock()))
+        self.assertEqual(len(table.due(self.clock())), 2)
+
+    def test_one_that_was_just_beginning(self):
+        """It asks for the network first, for seconds: when the end comes meanwhile, it does not begin, and is left to the alarm."""
+        self.set()
+        there, go = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def reach(p, cfg=None):
+            there.set()
+            return go.wait(10), ""
+        self.sb.reach = reach
+        self.clock.to("2027-03-04 09:00")
+        self.sb.tasks.tick()
+        self.assertTrue(there.wait(10))
+        self.assertEqual(self.sb.tasks.end(), self.clock() - 1)
+        go.set()
+        self.assertTrue(until(lambda: not self.sb.tasks.starting))
+        self.assertEqual((self.at_work(), self.of("task_over"), self.sb.tasks.table.all()[0].seen < self.clock()), (None, [], True))
+
+    def test_its_next_time_comes_while_it_still_waits(self):
+        """Two times a day, and the first one has waited for the network since: both are still to be done."""
+        self.set(time="09:00,10:00")
+        self.sb.reach = lambda p, cfg=None: (False, "连不上")
+        self.tick("2027-03-04 09:00")
+        self.tick("2027-03-04 10:00")
+        self.assertLess(self.sb.tasks.end(), self.clock())
+        self.assertEqual((self.at_work(), self.sb.tasks.table.all()[0].seen < self.clock() - 3600), (None, True))
 
 
 class NativeTests(Case):

@@ -27,7 +27,7 @@ class Window(notify.NotifyMixin):
     def __init__(self):
         self.cfg, self.client = Config(), mock.Mock(active="a")
         self.lines = {"a": {"name": "周报"}, "b": {"name": "改图"}}
-        self.aloud, self.opened = False, []
+        self.aloud, self.opened, self.by_alarm = False, [], False
         self._init_notify()
 
     def _heard_aloud(self):
@@ -171,6 +171,49 @@ class TaskTests(NotifyTests):
         self.w.aloud = True
         self.w._tell("remind", remind)
         self.assertEqual((len(self.shown), self.tones), (1, ["listen"]))
+
+
+@unittest.skipUnless(notify.os.name == "nt", "Windows")
+class InFrontTests(unittest.TestCase):
+    """Which window is in front, by a user32 of our own: 7 is this program's, 100 another one's."""
+
+    def setUp(self):
+        self.front, self.minimised = 100, False
+        self.u = mock.Mock(GetForegroundWindow=lambda: self.front, IsIconic=lambda h: self.minimised, IsWindowVisible=lambda h: True, GetWindowLongW=lambda h, n: 0)
+        for p in (mock.patch.object(notify.testing, "under_test_runner", return_value=False), mock.patch.object(notify, "_user32", lambda: self.u),
+                  mock.patch.object(notify, "_ours", lambda u, h: h == 7), mock.patch.object(notify, "main_window", lambda: 7)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    def test_a_minimised_window_is_not_seen_even_when_it_has_the_keyboard(self):
+        for front, minimised, want in ((100, False, (0, False)), (7, False, (7, True)), (7, True, (0, False)), (0, False, (0, False))):
+            self.front, self.minimised = front, minimised
+            self.assertEqual((notify.in_front(), notify.in_sight()), want)
+
+    def test_the_alarms_window_is_yours_when_you_come_to_it(self):
+        w = Window()
+        w.by_alarm, w._looked_at = True, mock.Mock()
+        w._tick_notify()
+        self.front, self.minimised = 7, True
+        w._tick_notify()
+        w._looked_at.assert_not_called()
+        self.minimised = False
+        w._tick_notify()
+        w._looked_at.assert_called_once()
+
+    def test_a_new_window_gets_nothing_until_it_is_there(self):
+        there = notify.hands_off()
+        self.assertEqual(self.u.LockSetForegroundWindow.call_args_list, [mock.call(1)])
+        there()
+        self.assertEqual(self.u.LockSetForegroundWindow.call_args_list, [mock.call(1), mock.call(2)])
+
+    def test_a_question_brings_a_minimised_window_up(self):
+        with mock.patch.object(notify, "bring_forward") as up:
+            notify.unfold()
+            up.assert_not_called()  # it is somewhere on the screen
+            self.minimised = True
+            notify.unfold()
+            up.assert_called_once_with(7)
 
 
 class FitTests(unittest.TestCase):

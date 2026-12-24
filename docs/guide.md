@@ -162,7 +162,9 @@ DeepSeek 的 `deepseek-v4-pro` 只看文字：给它图片，它拿到的是电�
 
 ![定时任务](ui/workbench-tasks.png)
 
-- voice-claude 开着才会做，电脑睡着时不会叫醒它。错过的，打开以后补一次：每天、每个工作日做的过了当天就不补，别的三天以内补，提醒多晚都补。
+**voice-claude 关着的时候**，平常不做。关着也要做的，在「定时任务」最下面打开「voice-claude 关着的时候也做」，或者说"关着的时候也要做"；第一次带着任务退出时也会问你一句。打开以后，它在到点前自己开窗口：最小化着，不抢你正在用的窗口，做完照样弹通知；你点开它之前不开麦克风（守卫在听的除外）。它会在「启动」文件夹里放一个开机启动项，关掉开关就拿走。
+
+- 电脑要开着、登录着；睡着时不会叫醒它。错过的以后补一次：每天、每个工作日做的过了当天就不补，别的三天以内补，提醒多晚都补。
 - 一个一个做，前一个没做完，后面的等着；没有网络就等连上；你正在它的对话里说话，就等你停下十分钟。
 - 能说的日子：每天、工作日、每周末、每周几、每月几号、每月最后一天、某一天，一天几次也行。隔天、每两周的做不了。工作日是周一到周五，不管节假日和调休。
 - 同时最多 20 个。要它做事的一天最多 12 次，提醒 24 次。
@@ -235,7 +237,7 @@ run.bat --classic
 | Codex 在沙箱外运行命令、改工作区外的文件 | 用 ChatGPT 订阅时，Codex 要出它的沙箱 | 询问 |
 | 发消息给别的 Claude 会话 | 见[下面](#发给别的-claude-会话) | 询问，通透模式也问 |
 | 自我修改并重启 | 见[让它改自己](#让它改自己) | 询问，通透模式也问 |
-| 定时任务 | 定下、改动一个到点自己做的任务；只是提醒的不问，设成禁止时也不行 | 询问，通透模式也问 |
+| 定时任务 | 定下、改动一个到点自己做的任务，或者要 voice-claude 关着时也做（设成允许也问）；只是提醒的不问，设成禁止时也不行 | 询问，通透模式也问 |
 | 更新 voice-claude | 换程序文件 | 询问 |
 | 一次批准一串步骤 | "打开记事本并输入 hello"问一次还是每步问 | 允许 |
 | 账号里的其他连接器 | Claude 的对话挂不挂 Docs、Drive、Chrome 插件；它们动起来不经过这张表 | 禁止 |
@@ -432,7 +434,7 @@ python -m venv .venv
 
 从嵌在别的程序里的终端（比如 IDE 的终端面板）启动时，后台服务会经 Windows 任务计划程序启动，免得那个程序关掉时它跟着停；这会留下一个名为 `voice-claude-daemon` 的计划任务。
 
-日志：程序文件夹里的 `voice-claude.log`（窗口），`~/.voice-claude/daemon.log`（后台）。
+日志：程序文件夹里的 `voice-claude.log`（窗口），`~/.voice-claude/daemon.log`（后台）、`alarm.log`（关着时等定时任务的）。
 
 ## 配置
 
@@ -463,7 +465,7 @@ API key 不在这个文件里，在 `~/.voice-claude/auth.json`（只有你能�
 - 模型看屏幕时，截图发给那一家。装了 ok-use 时看窗口不先问；不想让它看，把「看屏幕」设成禁止。
 - 搜索词发给 Bing 中国、百度，或你填了 key 的博查。
 - 总机为了听懂"去哪个项目"，提示词里带着项目索引：`~/.claude/projects` 里每个项目的路径、最近使用时间、别名和 `MEMORY.md` 的前几行。
-- 留在本机、可以随时删的（`~/.voice-claude/` 里）：`sessions/` 对话、工具的输出、看过的图、它改过的文件的旧内容；`memory.json` 记忆；`shortcuts.json` 常用语；`tasks.json` 定时任务；`records/` 记录；`boards/` 白板；`clips/` 粘贴的截图；`daemon.log`、`manager/log/`、`jobs/`、`gateway.log`、`lines/`；程序文件夹里的 `voice-claude.log`、`desktop.log`。
+- 留在本机、可以随时删的（`~/.voice-claude/` 里）：`sessions/` 对话、工具的输出、看过的图、它改过的文件的旧内容；`memory.json` 记忆；`shortcuts.json` 常用语；`tasks.json` 定时任务；`records/` 记录；`boards/` 白板；`clips/` 粘贴的截图；`daemon.log`、`alarm.log`、`manager/log/`、`jobs/`、`gateway.log`、`lines/`；程序文件夹里的 `voice-claude.log`、`desktop.log`。
 - key 不进日志和窗口；对话里出现的像 key 的内容，存下来时会抹掉。
 
 ## 自带技能
@@ -506,7 +508,7 @@ voiceclaude/
   后台服务（独立进程）
     daemon.py / switchboard.py 服务本体 / 线路、总机、权限门、信箱
     line.py                    一条线路 = 一个对话
-    schedule.py / task_runs.py 定时任务：时间表 / 到点开始、收尾
+    schedule.py / task_runs.py / alarm.py   定时任务：时间表 / 到点开始、收尾 / 关着时到点前打开窗口
     engine_native.py           DeepSeek、Kimi、OpenAI key：自己的引擎（一轮对话怎么走）
     native_api.py              问服务商：流式回答、断线重试、接着写
     native_context.py          给过模型的原文：存盘、太长时换成摘要
@@ -537,7 +539,7 @@ scripts/     安装、下载模型、看门狗（自我修改后重启）、测�
 
 ## 卸载
 
-删掉程序文件夹（启动器装的：exe 所在的整个文件夹；手动装的：里面有 `.venv` 和 `models`）和 `~/.voice-claude`。开过「开机自动运行守卫」的，先在设置里关掉，或删掉「启动」文件夹（Win+R 输入 `shell:startup`）里的 `voice-claude 值守.lnk`。后台服务曾经经任务计划程序启动过的，再运行 `schtasks /delete /tn voice-claude-daemon /f`。ok-use、Codex、Claude Code 是你自己装的，各自卸载。
+删掉程序文件夹（启动器装的：exe 所在的整个文件夹；手动装的：里面有 `.venv` 和 `models`）和 `~/.voice-claude`。开过「开机自动运行守卫」或「voice-claude 关着的时候也做」的，先在设置里关掉；已经打不开的，删掉「启动」文件夹（Win+R 输入 `shell:startup`）里的 `voice-claude 值守.lnk`、`voice-claude 定时任务.lnk`，重启电脑再删。后台服务曾经经任务计划程序启动过的，再运行 `schtasks /delete /tn voice-claude-daemon /f`。ok-use、Codex、Claude Code 是你自己装的，各自卸载。
 
 ## 许可证
 

@@ -254,7 +254,7 @@ def job_cancel(id: str) -> str:
 
 @tool
 def schedule_create(what: str, time: str = "", day: str = "", in_minutes: int = 0, remind_only: bool = False, title: str = "") -> str:
-    """定一件到点才做的事。用户说"每天早上九点……""每周五下午……""明天三点提醒我……""半小时以后叫我"时用。到点时 voice-claude 要开着；关着时错过的，打开后补一次。
+    """定一件到点才做的事。用户说"每天早上九点……""每周五下午……""明天三点提醒我……""半小时以后叫我"时用。
     what：到时候要做的事。那时看不到现在的对话，所以写完整：文件和文件夹写全路径，要什么结果写清楚。只是提醒就写那句话本身，到点原样念给用户（"交表"；没说什么事写"时间到了"）。
     time：几点，24 小时制，下午三点写 15:00；一天几次用逗号隔开，09:00,18:00。用户没说几点就先问他。
     day：哪天，照用户的说法写：每天、工作日、每周末、每周五、每周一三五、每月1号、每月最后一天、明天、后天、周五、下周三、12月31日。不写就是下一次到这个钟点。不要自己算日期。
@@ -274,6 +274,7 @@ def schedule_list() -> str:
 def schedule_change(id: str = "", what: str = "", time: str = "", day: str = "", in_minutes: int = 0, title: str = "", do: str = "") -> str:
     """改一个定时任务，只写要改的几项，写法和 schedule_create 一样。id 是编号或名字；不写就是这个对话的那个任务。
     do：off 先停着，on 再打开，now 现在就做一次，skip 跳过下一次（以后照常），delete 删掉（它做过的对话留着）。
+    用户要 voice-claude 关着的时候也做：do=closed_on，关着就不用做了 closed_off，对所有的都算，不写 id。平常要开着才做，关着时错过的打开后补一次。
     只是这一次换个时间（"明天改到十点"）：do=skip，再用 schedule_create 另定一个一次的。"""
     return call("schedule_change", id=id, what=what, time=time, day=day, in_minutes=in_minutes, title=title, do=do)
 

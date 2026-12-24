@@ -3188,6 +3188,7 @@ class Switchboard:
     def shutdown(self) -> None:
         """Close every line and the translation gateway. Background jobs keep running. Project lines with a topic not
         yet recorded write it first (SHUTDOWN_RECORD_WAIT at most)."""
+        self.tasks.end()
         writing = [l for l in list(self.lines.values()) if self._nudge_record(l)]
         until = time.monotonic() + self.SHUTDOWN_RECORD_WAIT
         while writing and any(l.quiet for l in writing) and time.monotonic() < until:

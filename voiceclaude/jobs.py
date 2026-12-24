@@ -77,6 +77,22 @@ def pid_running(pid: int) -> bool:
         return False
 
 
+def born(pid: int) -> int:
+    """When Windows started the process with this number, in its own count; 0: it does not say. The number of one that has ended is given
+    to another program sooner or later, this is not."""
+    try:
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not h:
+            return 0
+        times = [ctypes.c_ulonglong() for _ in range(4)]  # started, ended, in the kernel, in the program
+        ok = k32.GetProcessTimes(h, *map(ctypes.byref, times))
+        k32.CloseHandle(h)
+        return times[0].value if ok else 0
+    except Exception:
+        return 0
+
+
 class Jobs:
     def __init__(self, dir: Path, file: Path, on_change: Callable[[Job], None], poll_seconds: float = 2.0):
         self.dir, self.file, self.on_change = dir, file, on_change

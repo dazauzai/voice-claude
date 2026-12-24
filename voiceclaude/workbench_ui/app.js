@@ -270,12 +270,14 @@ function toolWords(name) {
   const hit = TOOLS.find(([re]) => re.test(short)) || (short !== name && TOOLS.find(([re]) => re.test(name)));
   return hit ? { name: hit[1], icon: hit[2], extra: /^mcp__/.test(name) && !/web_|self_dev/.test(short) ? short : '' } : { name: short || '工具', icon: 'tool', extra: '' };
 }
+const DO = { on: '打开', off: '停着', now: '现在做', skip: '跳过一次', delete: '删除', closed_on: '关着的时候也做', closed_off: '关着的时候不做' }; // schedule_change
 const baseName = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
 function toolArg(input) {
   if (input === null || typeof input !== 'object') return String(input ?? '');
   let path = input.file_path || input.path || input.notebook_path;
   if (path === '.' && S.chat && S.chat.cwd) path = S.chat.cwd;
   if (path) return baseName(path);
+  if (DO[input.do]) return DO[input.do];
   if (Array.isArray(input.files)) return input.files.map(baseName).join('、');
   if (input.chat) return (S.chats.find((c) => c.line === input.chat) || {}).title || '';
   const v = input.command || input.query || input.pattern || input.url || input.title || input.content || input.description || input.name || input.target || input.text
@@ -1240,7 +1242,8 @@ async function change(name, value, field) {
   return r;
 }
 const row = (what, how, small, bad) => el('div.set', {}, el('div.what', {}, what, small ? el('small' + (bad ? '.bad-word' : ''), {}, small) : null), el('div.how', {}, how));
-const toggle = (on, name, label) => el('button.switch', { role: 'switch', 'aria-checked': String(!!on), 'aria-label': label, onclick: (e) => { e.currentTarget.setAttribute('aria-checked', String(!on)); change(name, !on); } });
+const flip = (on, label, go) => el('button.switch', { role: 'switch', 'aria-checked': String(!!on), 'aria-label': label, onclick: (e) => { e.currentTarget.setAttribute('aria-checked', String(!on)); go(); } });
+const toggle = (on, name, label) => flip(on, label, () => change(name, !on));
 const seg = (now, options, go) => el('div.seg', {}, options.map(([v, w]) => el('button', { 'aria-pressed': String(v === now), onclick: () => go(v) }, w)));
 const pick = (now, options, go, label) => el('select.field', { 'aria-label': label, onchange: (e) => go(e.target.value) },
   options.some((o) => o.id === now) ? null : el('option', { value: '', selected: true, disabled: true }, now || '选一个'), options.map((o) => el('option', { value: o.id, selected: o.id === now }, o.name)));
@@ -1265,15 +1268,16 @@ function memoryRow(m) {
   }), iconBtn('trash', '删除', () => change('forget', m.text))], [m.folder && `只在「${baseName(m.folder)}」`, m.at && new Date(m.at * 1000).toLocaleDateString('zh-CN')].filter(Boolean).join(' · '));
   return line;
 }
+const taskDo = async (task, what) => { const r = await act('tasks', { task, do: what }); if (r.problem) toast(r.message); drawPage(false); };
 function taskRow(t) {
-  const go = async (what) => { await act('tasks', { task: t.task, do: what }); drawPage(false); };
+  const go = (what) => taskDo(t.task, what);
   const drop = async () => { const a = await ask({ title: `删除「${t.title}」`, text: '', buttons: [['no', '取消'], ['yes', '删除']] }); if (a && a.button === 'yes') go('delete'); };
   const words = (...w) => w.filter(Boolean).join(' · ');
   return el('div.set', {}, el('div.what', { title: t.what }, t.title, el('small', {}, words(t.remind && '提醒', t.when, !t.once && t.next && `下次${t.next}`)),
     t.state ? el('small', {}, t.state) : t.last && el('small' + (t.bad ? '.bad-word' : ''), {}, words(`上次${t.last}`, t.cny >= 0.005 && `约 ¥${t.cny.toFixed(2)}`))),
   el('div.how', {}, S.chats.some((c) => c.line === t.line) && el('button.btn', { onclick: () => { closeSettings(); openChat(t.line); } }, '看结果'),
     !t.remind && el('button.btn', { disabled: t.running, onclick: (e) => { e.currentTarget.disabled = true; go('now'); } }, '现在做'),
-    el('button.switch', { role: 'switch', 'aria-checked': String(t.on), 'aria-label': t.title, onclick: (e) => { e.currentTarget.setAttribute('aria-checked', String(!t.on)); go(t.on ? 'off' : 'on'); } }),
+    flip(t.on, t.title, () => go(t.on ? 'off' : 'on')),
     iconBtn('trash', '删除', drop)));
 }
 const action = async (name, more = {}) => { const r = await act('action', { name, ...more }); return r; };
@@ -1342,8 +1346,10 @@ const DRAW = {
   },
   persona: () => [!set.personas.length ? row('人设', null, '还没有') : row('人设', pick(set.persona, set.personas.map((n) => ({ id: n, name: n })), (v) => change('persona', v), '人设'))],
   async tasks() {
-    const r = await api('tasks'), add = () => { closeSettings(); setBox('每天早上9点，'); };
-    return [r.ok === false && row(r.message, null, '', true), ...(r.tasks || []).map(taskRow), r.more && row(r.more, null, '', true), el('div.set.stack', {}, el('div.how', {}, el('button.btn', { onclick: add }, '加一个')))];
+    const r = await api('tasks'), add = () => { closeSettings(); setBox('每天早上9点，'); }, too = 'voice-claude 关着的时候也做';
+    return [r.ok === false && row(r.message, null, '', true), ...(r.tasks || []).map(taskRow), r.more && row(r.more, null, '', true),
+      (r.closed || (r.tasks || []).length > 0) && row(too, flip(r.closed, too, () => taskDo('', r.closed ? 'closed_off' : 'closed_on')), r.closed ? r.startup : '会加一个开机启动项', r.closed),
+      el('div.set.stack', {}, el('div.how', {}, el('button.btn', { onclick: add }, '加一个')))];
   },
   memory() {
     const m = set.memory, f = el('input.field', { maxlength: 200, placeholder: '比如：报告用宋体小四', 'aria-label': '要记住的' });

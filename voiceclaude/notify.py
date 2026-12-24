@@ -98,13 +98,20 @@ def main_window() -> int:
     return found[0] if found else 0
 
 
+def in_front() -> int:
+    """The window that has the keyboard, when it is one of ours and can be seen (Windows gives it to a minimised one, too); else 0."""
+    if os.name != "nt" or testing.under_test_runner():
+        return 0
+    u = _user32()
+    hwnd = u.GetForegroundWindow()
+    return hwnd if hwnd and _ours(u, hwnd) and u.IsWindowVisible(hwnd) and not u.IsIconic(hwnd) else 0
+
+
 def in_sight() -> bool:
     """Whether the window is before your eyes: you are working in it, or it is kept on top of the others (the small one)."""
-    if os.name != "nt" or testing.under_test_runner():
+    if os.name != "nt" or testing.under_test_runner() or in_front():
         return True
     u = _user32()
-    if _ours(u, u.GetForegroundWindow()):
-        return True
     hwnd = main_window()
     return bool(hwnd and u.GetWindowLongW(hwnd, -20) & 8 and not u.IsIconic(hwnd))  # GWL_EXSTYLE, WS_EX_TOPMOST
 
@@ -122,6 +129,23 @@ def bring_forward(hwnd: int) -> None:
             u.ShowWindow(hwnd, 9)  # SW_RESTORE
         if not u.SetForegroundWindow(hwnd):
             flash(hwnd)
+
+
+def unfold() -> None:
+    """You are asked something, or have called: not from a minimised window."""
+    hwnd = main_window()
+    if hwnd and _user32().IsIconic(hwnd):
+        bring_forward(hwnd)
+
+
+def hands_off() -> Callable[[], None]:
+    """A window that opens by itself must not take the keyboard from the one you are working in, and Windows gives it to a new window when nothing was
+    typed for some minutes (a film, slides). It does not until what this returns is called, or our process ends; your own clicks always count."""
+    if os.name != "nt" or testing.under_test_runner():
+        return lambda: None
+    u = _user32()
+    u.LockSetForegroundWindow(1)  # LSFW_LOCK; refused when something was typed just now, and then a new window gets nothing anyway
+    return lambda: u.LockSetForegroundWindow(2) and None
 
 
 def _fit(s: str, units: int) -> str:
@@ -279,6 +303,8 @@ class NotifyMixin:
         return "", ""
 
     def _tick_notify(self) -> None:
+        if self.by_alarm and in_front():
+            self._looked_at()
         if self._notice is not None and in_sight():
             self._notice = None
             self.notifier.clear()

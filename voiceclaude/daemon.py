@@ -21,9 +21,9 @@ import uuid
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import config, files, memory, past, paths, schedule, testing, webwindow
+from . import alarm, config, files, memory, past, paths, schedule, standby, testing, webwindow
 from .control import ControlServer
-from .jobs import Jobs
+from .jobs import Jobs, born, pid_running
 from .switchboard import Switchboard
 
 log = logging.getLogger(__name__)
@@ -39,13 +39,15 @@ FORWARD_TIMEOUTS = {"check_update": 40.0, "update": 240.0}
 
 
 def read_info() -> dict | None:
-    """daemon.json if a daemon with that pid is still running."""
+    """daemon.json if the daemon that wrote it is still running. The file stays behind when Windows shuts down, and after the next login
+    another program may have the same pid."""
     try:
         info = json.loads(files.read_text(paths.DAEMON_INFO))
     except (OSError, json.JSONDecodeError):
         return None
-    from .jobs import pid_running
     if not isinstance(info, dict) or not pid_running(int(info.get("pid", 0))):
+        return None
+    if info.get("born") and born(info["pid"]) not in (0, info["born"]):
         return None
     return info
 
@@ -380,6 +382,7 @@ class DaemonServer:
         self.stopped = threading.Event()
         self.finished = threading.Event()  # shutdown() ran to its end (lines closed, files written, hook done)
         self.on_shutdown: Callable[[], None] | None = None
+        self.on_lost: Callable[[], None] = lambda: None  # the window is gone without a word (it crashed), and we are still here
 
     # ---------- what the switchboard needs ----------
 
@@ -425,7 +428,13 @@ class DaemonServer:
             fe.close()
             return
         with self.lock:
-            old, self.frontend = self.frontend, fe
+            taken = self.frontend is not None and bool(hello.get("by_alarm"))
+            if not taken:
+                old, self.frontend = self.frontend, fe
+        if taken:  # you have opened one yourself: the alarm's was on its way
+            fe.send({"ok": False, "message": "已经开着一个窗口了"})
+            fe.close()
+            return
         if self.sb is not None:
             self.sb.frontend_pid = int(hello.get("pid") or 0)  # the desktop tools never type into the window's process
             self.sb.set_answer_style(bool(hello.get("markdown")))
@@ -467,6 +476,8 @@ class DaemonServer:
             if gone and self.sb:
                 for l in list(self.sb.lines.values()):
                     l.words_wait("")  # nobody is left to say them: the work goes on
+                if not self.stopped.is_set():
+                    self.on_lost()
             fe.close()
             log.info("frontend disconnected")
 
@@ -590,7 +601,8 @@ class DaemonServer:
         if name == "drop_shortcut":
             return sb.drop_shortcut(str(cmd.get("name", "") or ""))
         if name == "tasks":
-            return {"ok": True, "tasks": sb.tasks.look(), "more": sb.tasks.unreadable()}
+            return {"ok": True, "tasks": sb.tasks.look(), "more": sb.tasks.unreadable(), "closed": bool(sb.tasks.table.when_closed),
+                    "startup": sb.tasks.startup()}
         if name == "task":
             return sb.tasks.page(cmd)
         if name == "board_of":
@@ -605,9 +617,11 @@ class DaemonServer:
                                     lines_confirmed=bool(cmd.get("lines_confirmed")))  # the window asked about busy lines
             if not r.get("ok"):
                 return {"ok": False, "message": str(r.get("spoken", ""))}
-            if r.get("shutdown"):
-                threading.Thread(target=self.shutdown, daemon=True).start()
-            return {"ok": True, "message": (r.get("spoken") or "后台服务正在关闭") if r.get("shutdown") else "先问一下后台任务要不要停"}
+            if not r.get("shutdown"):
+                return {"ok": True, "message": "先问一下后台任务要不要停"}
+            until = sb.tasks.end()
+            threading.Thread(target=self.shutdown, daemon=True).start()
+            return {"ok": True, "message": r.get("spoken") or "后台服务正在关闭", "done_until": until}
         return {"ok": False, "message": f"不认识的命令 {name}"}
 
     def shutdown(self, restart: bool = False) -> None:
@@ -621,7 +635,8 @@ class DaemonServer:
                 self.sb.shutdown()
             fe = self.frontend
             if fe:
-                fe.send({"event": "bye", "reason": "正在重启" if restart else "后台服务已关闭", "restart": restart})
+                fe.send({"event": "bye", "reason": "正在重启" if restart else "后台服务已关闭", "restart": restart,
+                         "done_until": self.sb.tasks.end() if self.sb else 0.0})
                 fe.close()
             try:
                 self.srv.close()
@@ -646,8 +661,30 @@ def wait_finished(server: DaemonServer, timeout: float = 30.0) -> bool:
 def write_info(server: DaemonServer, control_port: int) -> None:
     paths.ensure()
     board_token = server.sb.boards.token if server.sb else ""  # the whiteboard page's key to /board/api
-    files.write_json(paths.DAEMON_INFO, {"port": server.port, "pid": os.getpid(), "token": server.token, "control_port": control_port,
-                                         "board_token": board_token, "protocol": PROTOCOL, "started": time.strftime("%Y-%m-%d %H:%M:%S")})
+    files.write_json(paths.DAEMON_INFO, {"port": server.port, "pid": os.getpid(), "born": born(os.getpid()), "token": server.token,
+                                         "control_port": control_port, "board_token": board_token, "protocol": PROTOCOL,
+                                         "started": time.strftime("%Y-%m-%d %H:%M:%S")})
+
+
+ONLY_ONE_WAIT = 45.0  # seconds; the window that has started us gives up after 60
+
+
+def only_one(wait: float = ONLY_ONE_WAIT, poll: float = 0.2) -> tuple[bool, object]:
+    """Two windows that open in the same moment start a service each, and with both of them every 定时任务 would be done twice. (May this
+    one go on, what it holds until it has shut down.) One that is just ending is waited for; one that neither comes up nor goes
+    is not, in the end."""
+    name, until = "Local\\" + task_name(), time.monotonic() + wait
+    while not (me := standby.hold_mutex(name, exclusive=True)):
+        if read_info():
+            return False, None
+        if time.monotonic() > until:
+            log.warning("another service has been starting for %.0f s; going on without it", wait)
+            return True, None
+        time.sleep(poll)
+    if read_info():  # one of an older version, which holds nothing
+        standby.let_go(me)
+        return False, None
+    return True, me
 
 
 def build(cfg: config.Config, *, port: int = 0, session_factory=None, scan_projects=None, ask_timeout: float = 60.0,
@@ -700,17 +737,10 @@ IDLE_EVERY = 29.0  # seconds between two looks at what is idle
 
 def ticker(sb, stopped, wait: float = 5.0) -> None:
     """The service's clock: 定时任务 to the second, and what is idle about twice a minute. It begins when the window that has started
-    us is connected; whatever goes wrong in one tick, the next one comes. The computer's clock moved by more than a day (somebody
-    tries something, a battery is empty) is believed when it has stayed so for ten minutes: until then no task is due by it."""
-    last = time.monotonic()
-    right, wrong_since = time.time() - last, 0.0
+    us is connected; whatever goes wrong in one tick, the next one comes."""
+    last, clock = time.monotonic(), schedule.Steady(time.time, time.monotonic)
     while not stopped.wait(wait):
-        ago = time.monotonic()
-        if abs(time.time() - ago - right) < schedule.DAY or wrong_since and ago - wrong_since > 600:
-            right, wrong_since = time.time() - ago, 0.0
-        else:
-            wrong_since = wrong_since or ago
-        ticks, wait = [] if wrong_since else [sb.tasks.tick], 30.0
+        ticks, wait = [sb.tasks.tick] if clock.believed() else [], 30.0
         if time.monotonic() - last >= IDLE_EVERY:
             ticks.append(sb.tick)
             last = time.monotonic()
@@ -748,6 +778,17 @@ def main(argv: list[str] | None = None) -> int:
         # Task Scheduler (outside every job) and let that copy be the real daemon.
         log.warning("started inside the launching app's job object; relaunching through the Task Scheduler")
         return 0 if spawn_via_schtasks(["--no-relaunch"] + (["--port", str(args.port)] if args.port is not None else [])) else 1
+    alone, me = only_one()
+    if not alone:
+        log.warning("another daemon has started in the same moment; exiting")
+        return 1
+    try:
+        return serve(args)
+    finally:
+        standby.let_go(me)
+
+
+def serve(args) -> int:
     log.info("daemon pid %d, %s", os.getpid(), describe_job(relaunched=args.no_relaunch))
     cfg = config.load()
     port = args.port if args.port is not None else int(getattr(cfg, "daemon_port", 0) or 0)
@@ -756,6 +797,7 @@ def main(argv: list[str] | None = None) -> int:
     write_info(server, control.port)
     log.info("daemon pid %d listening on %d (control %d)", os.getpid(), server.port, control.port)
     threading.Thread(target=server.serve_forever, daemon=True, name="accept").start()
+    server.on_lost = lambda: alarm.start(time.time())  # a window for the next 定时任务: a reminder needs one
     threading.Thread(target=ticker, args=(sb, server.stopped), daemon=True, name="tick").start()
     try:
         server.stopped.wait()

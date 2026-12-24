@@ -6,10 +6,10 @@
 
 ## 1. 怎么连
 
-- 后台服务启动后把 `{"port", "pid", "token", "control_port", "board_token", "protocol", "started"}` 写进 `~/.voice-claude/daemon.json`。
-- `DaemonClient.connect(start_if_missing=True)`：读这个文件，连 `127.0.0.1:port`，第一行发 `{"hello": token, "role": "frontend", "pid": 窗口的进程号, "markdown": bool}`。文件不存在或连不上，就脱离启动后台服务（`pythonw -m voiceclaude.daemon`，没有终端、独立进程组），等它写好文件再连。
+- 后台服务启动后把 `{"port", "pid", "born", "token", "control_port", "board_token", "protocol", "started"}` 写进 `~/.voice-claude/daemon.json`。`born` 是 Windows 记的进程启动时刻：Windows 关机时文件会留下，下次登录后同一个 `pid` 可能是别的程序，对不上就当没有。同一个数据文件夹只跑一个后台服务，后来的自己退出。
+- `DaemonClient.connect(start_if_missing=True)`：读这个文件，连 `127.0.0.1:port`，第一行发 `{"hello": token, "role": "frontend", "pid": 窗口的进程号, "markdown": bool, "by_alarm": bool}`。文件不存在或连不上，就脱离启动后台服务（`pythonw -m voiceclaude.daemon`，没有终端、独立进程组），等它写好文件再连。
 - `markdown`：真 = 回答写给人看（列表、表格、代码块），假 = 写给人听（短句，不用符号）。以后改用 `answer_style`。
-- 同一时间只允许一个窗口连着；新连接会把旧的挤掉（旧的收到 `bye`）。
+- 同一时间只允许一个窗口连着；新连接会把旧的挤掉（旧的收到 `bye`）。`by_alarm` 为真（定时任务到点前自己开的窗口）时不挤：已经有窗口连着，就回 `{"ok": false}`，它自己关掉。
 - 连接是一条 TCP 长连接，UTF-8，一行一个 JSON。窗口发**命令**（带 `id`，后台一定回一行同 `id` 的应答），后台随时推**事件**（带 `event`，没有 `id`）。
 
 ## 2. `DaemonClient`（窗口用的全部命令）
@@ -59,8 +59,8 @@ client.remember(text, instead_of="")     # 设置页里添一条记忆，或改�
 client.forget(what)                      # 去掉一条：原话，或其中几个字
 client.set_memory(on)
 client.set_permission(name, value)       # 在窗口里点的，不再问
-client.tasks()                           # 定时任务：{"more": "还有 1 个这一版读不懂……"（没有就空）, "tasks": [{"task": 编号, "title", "what", "when": "每天上午9点", "next": 下一次的说法, "at": 它的时间（0 = 没有了）, "state": 正在做 / 等你回答 / 为什么还没开始, "last": 上次怎样, "bad": 上次没成, "cny": 上次花的钱, "on", "running", "remind": 只是提醒, "once": 只做一次, "line": 它的对话（空 = 还没做过）, "unseen"}]}，看过就不再算没看过的失败
-client.task(task, do)                    # do：on / off / now / skip（跳过下一次）/ delete；提醒的「知道了」是 seen
+client.tasks()                           # 定时任务：{"more": "还有 1 个这一版读不懂……"（没有就空）, "closed": voice-claude 关着的时候也做, "startup": 开机启动项有什么问题（没有就空）, "tasks": [{"task": 编号, "title", "what", "when": "每天上午9点", "next": 下一次的说法, "at": 它的时间（0 = 没有了）, "state": 正在做 / 等你回答 / 为什么还没开始, "last": 上次怎样, "bad": 上次没成, "cny": 上次花的钱, "on", "running", "remind": 只是提醒, "once": 只做一次, "line": 它的对话（空 = 还没做过）, "unseen"}]}，看过就不再算没看过的失败
+client.task(task, do)                    # do：on / off / now / skip（跳过下一次）/ delete；提醒的「知道了」是 seen；task 写 ""，closed_on / closed_off = 关着的时候也做 / 不做，应答里 "problem" 为真 = 改了，但开机启动项有问题（见 message）
 client.forget_allowed(what="", line="")  # 收回「都允许」：what = 其中一项的 what，空 = 全部
 client.set_search_provider(provider)     # auto / bing_cn / baidu / bocha
 client.answer_style(markdown)            # 回答写给人看还是写给人听；开着的线路从下一句起照新的来
@@ -94,7 +94,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `usage`、`spent`、`limits`、`balance` | 见 5c | 用量 |
 | `memory` | `{"on": bool, "texts": […]}` | 记着的事变了：现在有这些。模型记下一条时，对话里那次 `remember` 的结果是 `记住了：……`；它的原话不在 `texts` 里，就是去掉了 |
 | `shortcuts` | `{"list": [{"name", "text", "at"}]}` | 常用语变了：现在有这些，新的在前。名字由窗口换成全文再 `say`，后台收到的就是全文 |
-| `tasks_changed` | `{"all": 一共几个（连这一版读不懂的）, "on": 开着几个, "bad": 没做成、你还没看的几个, "next": 下一次的时间，0 = 没有}` | 定时任务变了；刚连上时也发一次。`bad` 只算对话里看不到的（错过了、一开始就没成） |
+| `tasks_changed` | `{"all": 一共几个（连这一版读不懂的）, "on": 开着几个, "bad": 没做成、你还没看的几个, "closed": 关着的时候也做, "ask_closed": 有任务开着，这一条还没问过用户, "next": 下一次的时间，0 = 没有}` | 定时任务变了；刚连上时也发一次。`bad` 只算对话里看不到的（错过了、一开始就没成） |
 | `remind` | `{"task", "text", "time"}` | 到点的提醒：出卡片、念一遍，直到用户说知道了（`client.task(task, "seen")`）。刚连上时，还没说知道了的重新发一遍 |
 | `remind_over` | `{"task"}` | 那张提醒卡片收起来 |
 | `task_over` | `{"task", "line", "line_name", "turn", "how": "ok"/"asks"/"failed"/"stopped", "why", "text"}` | 一个定时任务做完了一次：`text` 是它的回答，`asks` = 它以问句结束。`turn` 为空 = 一轮也没开始。窗口有空时念出来；那一轮正在前面、已经边答边念过的就不再念 |
@@ -105,7 +105,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `board` | `{"line", "want": "look"}` | 模型往白板上画了东西，窗口可以打开它 |
 | `relay_waiting`、`relay_reply`、`relay_done` | 见 5d | 发给别的 Claude 会话的消息 |
 | `request` | `{"request", "path", "data"}` | 只有窗口能做的事（第 4 节）；做完 `client.reply(request, {...})` |
-| `bye` | `{"reason", "restart": bool}` | 后台服务关闭，或被另一个窗口挤掉。`restart` 为真 = 新版本马上起来，窗口也跟着关 |
+| `bye` | `{"reason", "restart": bool, "done_until": 时间}` | 后台服务关闭，或被另一个窗口挤掉。`restart` 为真 = 新版本马上起来，窗口也跟着关。`done_until`（只有关闭时有）：到这时为止该做的定时任务都管过了，以后的归闹钟（`alarm.py`） |
 
 **谁先念。** 用户接着说的"好的"，是对最后听到的那句说的，所以这几样不挨着念：提醒等用户这句话说完，正有问题在听回答时最多等一分钟，念完提醒把问题再念一遍；任务的结果等对话和问题都停下；任务的话念完，过两秒再问问题。一个问题念完以后又念了别的，再说"可以"不算，问题再念一遍。
 
@@ -202,7 +202,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 ## 6a. 关掉后台服务（窗口的退出按钮）
 
-`client.shutdown(jobs="ask")`：`"ask"`（默认）= 有线路在忙或有后台任务在跑就先问（随后来 `ask` 事件，答完才关）；`"stop"` = 先停掉所有运行中的任务再关；`"keep"` = 不问、不停任务直接关。`lines_confirmed=True` = 窗口已经问过正在忙的线路。返回 `{"ok", "message"}`。窗口用自己的对话框问过了就传 `"stop"` 或 `"keep"`。关闭前，有新内容的项目线路先把记录写完（最多等几秒）。关闭时后台发一个 `bye`（"后台服务已关闭"）再断连接；客户端收到过 `bye` 就不再自己补"连接断了"的 `bye`。"keep" 的前提是任务进程真的脱离了后台：从 run.bat 起的后台是普通脱离进程，任务不随它停；经任务计划程序起的后台，任务可能随计划任务结束被一起停掉，不保证保留。
+`client.shutdown(jobs="ask")`：`"ask"`（默认）= 有线路在忙或有后台任务在跑就先问（随后来 `ask` 事件，答完才关）；`"stop"` = 先停掉所有运行中的任务再关；`"keep"` = 不问、不停任务直接关。`lines_confirmed=True` = 窗口已经问过正在忙的线路。返回 `{"ok", "message"}`，马上就关时还有 `"done_until"`：定时任务处理到了什么时候，和 `bye` 里的一样，窗口不等 `bye` 就关掉时用它。窗口用自己的对话框问过了就传 `"stop"` 或 `"keep"`。关闭前，有新内容的项目线路先把记录写完（最多等几秒）。关闭时后台发一个 `bye`（"后台服务已关闭"）再断连接；客户端收到过 `bye` 就不再自己补"连接断了"的 `bye`。"keep" 的前提是任务进程真的脱离了后台：从 run.bat 起的后台是普通脱离进程，任务不随它停；经任务计划程序起的后台，任务可能随计划任务结束被一起停掉，不保证保留。
 
 ## 7. 窗口启动顺序
 

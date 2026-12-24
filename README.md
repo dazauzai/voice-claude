@@ -79,7 +79,7 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 - [白板](docs/guide.md#白板)：每个文件夹一块 Excalidraw 画布，鼠标、触屏、笔都能画。
 - [以前的对话](docs/guide.md#以前的对话)：说过的每一句都搜得到，也可以直接问"上周那个表格放哪了"；一整个对话能导出成 Word。
 - [常用语](docs/guide.md#常用语)：反复要做的事存一次，以后说"周报"两个字，或者在输入框里打 `/`，就照着做。
-- [定时任务](docs/guide.md#定时任务)："每天早上九点告诉我天气和新闻"，到点它自己做；"半小时以后叫我"，到点提醒你。
+- [定时任务](docs/guide.md#定时任务)："每天早上九点告诉我天气和新闻"，到点它自己做，打开一个开关后，voice-claude 关着也做；"半小时以后叫我"，到点提醒你。
 - [记忆](docs/guide.md#记忆)：说一次"以后报告都用宋体小四"，每个对话都照着做；它记着什么，在设置里看、改、删。
 - [记录](docs/guide.md#记录)：每个文件夹一份，一个话题告一段落时记下做了什么、为什么、结果如何，下次开口它还记得。
 - [值守和唤醒词](docs/guide.md#值守和唤醒词)：双击 `standby.bat`，说"hi chat"就打开一个小窗口开始听。
@@ -138,7 +138,7 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 
 ## 卸载
 
-删掉程序文件夹（启动器装的：exe 所在的整个文件夹；手动装的：里面有 `.venv` 和 `models`）和 `~/.voice-claude`。开过「开机自动运行守卫」的，先在设置里关掉它，或删掉「启动」文件夹（Win+R 输入 `shell:startup`）里的 `voice-claude 值守.lnk`。如果在别的程序的内置终端里启动过后台服务，再运行 `schtasks /delete /tn voice-claude-daemon /f` 删掉留下的计划任务。
+删掉程序文件夹（启动器装的：exe 所在的整个文件夹；手动装的：里面有 `.venv` 和 `models`）和 `~/.voice-claude`。开过「开机自动运行守卫」或「voice-claude 关着的时候也做」的，先在设置里关掉；已经打不开的，删掉「启动」文件夹（Win+R 输入 `shell:startup`）里的 `voice-claude 值守.lnk`、`voice-claude 定时任务.lnk`，重启电脑再删。如果在别的程序的内置终端里启动过后台服务，再运行 `schtasks /delete /tn voice-claude-daemon /f` 删掉留下的计划任务。
 
 ## 文档和参与
 

@@ -7,7 +7,7 @@ import tkinter as tk
 import unittest
 from unittest import mock
 
-from voiceclaude import app as appmod, config
+from voiceclaude import app as appmod, app_quit, config
 
 
 class FakeClient:
@@ -306,6 +306,105 @@ class SettingsTests(SettingsWindow):
         self.assertTrue(self.wait(lambda: client.shutdowns))
         self.assertEqual(client.shutdowns, ["ask"])  # jobs the window has not seen are asked about by the service
 
+    def test_the_question_about_the_closed_state(self):
+        def press(what):
+            win = next(w for w in self.app.root.winfo_children() if isinstance(w, tk.Toplevel) and w.title() == "退出 voice-claude")
+            found, todo = {}, [win]
+            while todo:
+                w = todo.pop()
+                todo += w.winfo_children()
+                if "text" in w.keys():
+                    found[w.cget("text")] = w
+            self.assertIn("有 3 个定时任务。voice-claude 关着的时候，到点也自己打开来做吗？\n会加一个开机启动项。", found)
+            what(win, found)
+        for what, want in ((lambda win, found: found["关着也做"].invoke(), ("on", False)), (lambda win, found: found["关着就不做"].invoke(), ("off", False)),
+                           (lambda win, found: win.destroy(), None)):
+            self.app.root.after(50, press, what)
+            self.assertEqual(app_quit.ask_closed(self.app.root, self.app.theme, 3), want)
+
+    def test_quit_asks_once_whether_tasks_are_done_while_it_is_closed(self):
+        a, client = self.app, FakeClient()
+        self.ready_with(client)
+        a._on_daemon("tasks_changed", {"all": 2, "on": 2, "ask_closed": True})
+        client.task = mock.Mock(return_value={"ok": True, "problem": False, "message": "好了"})
+        with mock.patch.object(appmod, "ask_closed", return_value=None) as asked:
+            a._request_quit()
+        self.assertEqual((asked.call_args.args[2], client.task.called, a._quit_requested), (2, False, False))  # closed without an answer: it stays
+        for answer, want in (("on", "closed_on"), ("off", "closed_off")):
+            a._quit_requested = False
+            with mock.patch.object(appmod, "ask_closed", return_value=(answer, False)):
+                a._request_quit()
+            self.assertEqual((client.task.call_args.args, a._quit_requested), (("", want), True))
+        a._quit_requested, client.task.return_value = False, {"ok": True, "problem": True, "message": "开机启动项没有加上"}
+        with mock.patch.object(appmod, "ask_closed", return_value=("on", False)), mock.patch.object(appmod, "ask_ok", return_value=False) as ok:
+            a._request_quit()
+        self.assertEqual((ok.call_args.args[2], a._quit_requested), ("开机启动项没有加上\n仍要退出吗？", False))
+        a._on_daemon("tasks_changed", {"all": 2, "on": 2, "closed": True})
+        with mock.patch.object(appmod, "ask_closed", side_effect=AssertionError):
+            a._request_quit()
+        self.assertTrue(a._quit_requested)
+
+    def test_a_second_click_on_the_cross_asks_nothing_more(self):
+        a, client, asked = self.app, FakeClient(), []
+        self.ready_with(client, {"p-1": {"line": "p-1", "name": "Atlas", "state": "working"}})
+
+        def ask(*_):
+            asked.append(1)
+            a._request_quit()  # (the first question is still up)
+            return False
+        with mock.patch.object(appmod, "ask_ok", ask):
+            a._request_quit()
+            self.assertEqual((len(asked), a._quit_requested), (1, False))
+            a._request_quit()
+        self.assertEqual(len(asked), 2)  # answered with no: the next click asks again
+
+    def test_standby_goes_only_when_you_do(self):
+        """关掉守卫 was picked, and then the window stays after all: nobody would listen for the wake word any more."""
+        a, client = self.app, FakeClient()
+        self.ready_with(client, {"p-1": {"line": "p-1", "name": "Atlas", "state": "working"}})
+        with mock.patch.object(app_quit.testing, "under_test_runner", return_value=False), mock.patch.object(app_quit.standby, "standby_running", return_value=True), \
+                mock.patch.object(app_quit.standby, "stop_standby") as stop, mock.patch.object(appmod, "ask_standby", return_value=("stop", False)):
+            for yes in (False, True):
+                with mock.patch.object(appmod, "ask_ok", return_value=yes):
+                    a._request_quit()
+                self.assertEqual((stop.called, a._quit_requested), (yes, yes))
+
+    def test_the_service_goes_while_you_are_asked(self):
+        a, client = self.app, FakeClient()
+        closed = self.ready_with(client, {"p-1": {"line": "p-1", "name": "Atlas", "state": "working"}})
+
+        def ask(*_):
+            a.daemon_gone = "后台服务的连接断了"
+            return True
+        with mock.patch.object(appmod, "ask_ok", ask):
+            a._request_quit()
+        self.assertEqual((closed, client.shutdowns), ([True], []))  # nobody is left to shut down, and to wait for
+
+    def test_where_the_alarm_goes_on_without_a_bye(self):
+        """The service writes its records first, for up to half a minute; the window closes before that and knows it from the answer."""
+        a, client = self.app, FakeClient()
+        self.ready_with(client)
+        client.shutdown = lambda **how: {"ok": True, "message": "后台服务正在关闭", "done_until": 1234.5}
+        a._request_quit()
+        self.assertTrue(self.wait(lambda: a.served_until == 1234.5))
+        with mock.patch.object(appmod, "ask_ok", return_value=False):
+            a._quit_unanswered()  # (not reached; and you stay)
+        self.assertEqual((a.served_until, a._quit_requested), (0.0, False))
+        client.shutdown, before = mock.Mock(side_effect=RuntimeError("没有回应")), time.time()
+        a._shutdown_for_quit("ask", 1)
+        self.assertGreaterEqual(a.served_until, before)  # it had been there up to then
+
+    def test_the_answer_about_the_closed_state_cannot_be_kept(self):
+        """No answer, or a full disk: you are told, and it is not left as if it had been done."""
+        a, client = self.app, FakeClient()
+        self.ready_with(client)
+        a._on_daemon("tasks_changed", {"all": 1, "on": 1, "ask_closed": True})
+        for how in ({"return_value": {"ok": False, "message": "没有改成"}}, {"side_effect": RuntimeError("没有改成")}):
+            client.task = mock.Mock(**how)
+            with mock.patch.object(appmod, "ask_closed", return_value=("on", False)), mock.patch.object(appmod, "ask_ok", return_value=False) as ok:
+                a._request_quit()
+            self.assertEqual((ok.call_args.args[2], a._quit_requested), ("没有改成\n仍要退出吗？", False))
+
     def test_quit_when_the_service_is_already_gone_just_closes(self):
         closed = self.ready_with(FakeClient())
         self.app.daemon_gone = "后台服务已关闭"
@@ -345,6 +444,35 @@ class SettingsTests(SettingsWindow):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class AlarmWindowTests(unittest.TestCase):
+    """The small window as the alarm opens it (more in test_voice_loop.py); no real window is made."""
+
+    def test_minimised_and_the_keyboard_stays_where_it_was(self):
+        class FarEnough(Exception):
+            pass
+        for by_alarm in (True, False):
+            a, root = appmod.App(config.Config(), by_alarm=by_alarm), mock.Mock(**{"title.side_effect": FarEnough})
+            self.addCleanup(a.client.close)
+            with mock.patch.object(appmod.tk, "Tk", return_value=root), self.assertRaises(FarEnough):
+                a._build_window()
+            self.assertEqual(root.iconify.called, by_alarm)
+            root.mainloop.side_effect = FarEnough
+            with mock.patch.object(a, "_build_window"), mock.patch.object(a, "_set_icon"), mock.patch.object(a, "_load"), \
+                    mock.patch.object(appmod.notify, "hands_off") as hands, self.assertRaises(FarEnough):
+                a.run()
+            self.assertEqual((hands.called, mock.call(500, hands.return_value) in root.after.call_args_list), (by_alarm, by_alarm))
+
+    def test_nothing_is_asked_behind_a_minimised_window(self):
+        a = appmod.App(config.Config(), by_alarm=True)
+        self.addCleanup(a.client.close)
+        a.theme = None
+        for name, ask in (("ask_ok", lambda: a._ask_ok("t", "x")), ("ask_standby", a._ask_standby), ("ask_closed", lambda: a._ask_closed(1))):
+            for state in ("iconic", "normal"):
+                a.root = mock.Mock(**{"state.return_value": state})
+                with mock.patch.object(appmod, name, lambda *_: a.root.deiconify.called):
+                    self.assertEqual(ask(), state == "iconic", name)
 
 
 class PersonaTests(SettingsWindow):

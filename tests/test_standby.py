@@ -315,6 +315,7 @@ class WindowSideTests(unittest.TestCase):
         a.root.withdraw()
         a.ready = True
         a.client = mock.Mock(connected=True, active="p-1")
+        a.client.shutdown.return_value = {"ok": True, "message": "好，正在关闭"}
         a.speaker, a.player = mock.Mock(), mock.Mock()
         a.endpointer = mock.Mock(active=False)
         self.app = a
@@ -466,6 +467,12 @@ class WindowSideTests(unittest.TestCase):
         for due, back in ((time.time() + 1800, False), (time.time() - 5, False), (time.time() + 7200, True), (0, True)):
             a._on_daemon("tasks_changed", {"on": 1, "next": due})
             self.assertEqual(a._idle_now(), back, due)
+        for due, back in ((60, False), (300, True)):  # they are done while it is closed, too: only not in this very moment
+            a._on_daemon("tasks_changed", {"on": 1, "closed": True, "next": time.time() + due})
+            self.assertEqual(a._idle_now(), back, due)
+        a.by_alarm = True  # opened for one, and you have not seen yet what it came to
+        self.assertFalse(a._idle_now())
+        a.by_alarm = False
         a._on_daemon("remind", {"task": "1", "text": "交表", "time": "3月4日下午3点"})
         self.assertFalse(a._idle_now())
         a._on_daemon("remind_over", {"task": "1"})

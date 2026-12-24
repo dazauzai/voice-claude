@@ -537,9 +537,9 @@ class GotItTests(TaskCase):
 class NextTests(TaskCase):
     def test_what_the_window_knows_of_the_timetable(self):
         self.w._on_daemon("tasks_changed", {"all": 4, "on": 3, "bad": 1, "next": 1234.5})
-        self.assertEqual((self.w.tasks, self.w.next_task), ({"all": 4, "on": 3, "bad": 1}, 1234.5))
+        self.assertEqual((self.w.tasks, self.w.next_task), ({"all": 4, "on": 3, "bad": 1, "closed": 0, "ask_closed": 0}, 1234.5))
         self.w._on_daemon("tasks_changed", {"on": 0, "bad": 0, "next": 0})
-        self.assertEqual((self.w.tasks, self.w.next_task), ({"all": 0, "on": 0, "bad": 0}, 0.0))
+        self.assertEqual((self.w.tasks, self.w.next_task), (dict.fromkeys(("all", "on", "bad", "closed", "ask_closed"), 0), 0.0))
 
 
 if __name__ == "__main__":

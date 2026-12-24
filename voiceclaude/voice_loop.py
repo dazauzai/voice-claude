@@ -5,8 +5,8 @@ workbench (workbench.py) are both this class with a face of their own.
 What it wants to show goes through `self.ui_q` as ("status" | "line" | "append" | "note" | "level" | "devices" |
 "lines" | "font" | "call", …); the window takes it from there on its own thread. A window also provides:
 _show_transparent, _open_board, _open_access, _insert_labelled, _step_aside, _record_tool_event, _record_tool_result,
-_insert_diff_notice, _mark_turn, _rewound_here, _settings_undo_update, _usage_changed, _focus_back, quit, and what
-voice_asks.py needs."""
+_insert_diff_notice, _mark_turn, _rewound_here, _settings_undo_update, _usage_changed, _focus_back, _unfold, _restart_audio,
+quit, and what voice_asks.py needs."""
 from __future__ import annotations
 
 import logging
@@ -92,10 +92,15 @@ class Silence:
 
 
 class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
-    def __init__(self, cfg: Config, woken: bool = False, from_standby: bool = False):
+    def __init__(self, cfg: Config, woken: bool = False, from_standby: bool = False, by_alarm: bool = False):
         self.cfg = cfg
         self.woken = woken  # started by the wake word: listen as soon as it is ready
         self.from_standby = from_standby  # go back to standby after cfg.wake_idle_minutes idle
+        self.by_alarm = by_alarm  # opened, minimised, for a 定时任务 (alarm.py), and you have not looked at it yet
+        self._late = by_alarm and not from_standby  # microphone and talk key wait until you do (standby has left the wake word to it)
+        self._here = threading.Event()  # you have
+        self._microphones: list[str] = []  # those there were as it opened
+        self.served_until = 0.0  # the service is gone, and has dealt with what was due up to then: the alarm goes on from there
         self.spotter: wake.Spotter | None = None  # the wake word, while idle
         self._idle_since = time.monotonic()
         self._wake_listen_until = 0.0  # listening started by the wake word gives up at this time without speech
@@ -137,6 +142,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         self.mic: audio.Microphone | None = None
         self.hotkey: HotkeyListener | None = None
         self.send_hotkey: HotkeyListener | None = None
+        self._quit_asking = False  # the questions before 退出 are up
         self._quit_requested = False  # 退出 voice-claude was chosen: the service's bye closes the window
         self.transparent = False  # 通透模式, as the service reports it (hello reply, 'transparent' events)
         self._rewinding = False  # a rewind is on its way (the service may be asking about files, then restarting)
@@ -155,16 +161,24 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             self._open_sound()
             self._status("正在连接后台服务…")
             self._open_service()
-            self._start_hotkeys()
+            self._start_listening()
             self.ready = True
             self._report_healthy()
             self._status("空闲")
             self._greet()
         except Exception as e:
             log.exception("startup failed")
+            if self._gone_again():
+                return
             self._status("启动失败")
             self._note(f"启动失败：{e}")
             audio.tone("error")
+
+    def _gone_again(self) -> bool:
+        """It cannot start. The alarm's window has nobody to say so to: it goes, and the alarm that it leaves behind opens the next one."""
+        if self.by_alarm:
+            self.ui_q.put(("call", self.quit))
+        return self.by_alarm
 
     def _open_sound(self) -> None:
         """The speech models, the speaker and the microphone; raises when any of them is not there."""
@@ -183,14 +197,52 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             self.endpointer = audio.Endpointer(self.cfg.silence_seconds, **gate)
             self.answer_endpointer = audio.Endpointer(0.8, min_speech=0.15, **gate)  # 可以 / 不行: one or two words
             self.spotter = self._load_spotter()
-        self.mic = audio.Microphone(self.cfg.microphone, self.audio_q.put, fallback=True)
-        self.mic.start()
+        if self._late:
+            self.mic, self._microphones = Silence(self.cfg), audio.microphones()
+        else:
+            self._open_microphone()
         threading.Thread(target=self._audio_worker, daemon=True, name="audio").start()
-        self.ui_q.put(("devices", self.mic.name, self.player.name))
-        self._note(f"· 麦克风：{self.mic.name}" + missing_note(self.mic.missing))
         self._note(f"· 扬声器：{self.player.name}" + missing_note(self.player.missing))  # the port is in the log only
 
+    def _open_microphone(self) -> None:
+        if self._late and audio.microphones() != self._microphones:  # one has come or gone in the hours since then
+            self._restart_audio(self.cfg.microphone, self.cfg.speaker)
+        else:
+            mic = audio.Microphone(self.cfg.microphone, self.audio_q.put, fallback=True)
+            mic.start()
+            with self.lock:
+                old, self.mic = self.mic, mic
+            if old is not None:
+                old.stop()
+        self.ui_q.put(("devices", self.mic.name, self.player.name))
+        self._note(f"· 麦克风：{self.mic.name}" + missing_note(self.mic.missing))
+
+    def _start_listening(self) -> None:
+        """The talk key, when everything else is there; in a window that the alarm has opened only as you look at it, after the microphone."""
+        if not self._late:
+            self._start_hotkeys()
+            return
+
+        def you_came() -> None:
+            self._here.wait()
+            try:
+                self._open_microphone()
+                self._start_hotkeys()
+            except Exception as e:
+                log.exception("no microphone")
+                self._no_microphone(e)
+        threading.Thread(target=you_came, daemon=True, name="you-came").start()
+
+    def _no_microphone(self, e: Exception) -> None:
+        self._note(f"（麦克风打不开：{e}）")
+
+    def _looked_at(self) -> None:
+        """You have come to the window that the alarm has opened, or talked to it: it is yours from now on."""
+        self.by_alarm = False
+        self._here.set()
+
     def _open_service(self) -> dict:
+        self.client.by_alarm = self.by_alarm
         info = self._connect()
         self.ui_q.put(("call", lambda: self._show_transparent(bool(info.get("transparent")))))
         for line in info.get("lines", []):
@@ -243,7 +295,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
     def _greet(self):
         if self.woken:  # the wake word brought the window up: what you say next is the request, after the greeting
             self._listen_when_quiet = True
-        else:
+        elif not self.by_alarm:
             self.speaker.say("准备好了。")  # if you can't hear this, check the speaker line above / config.toml
 
     # ---------- the wake word ----------
@@ -254,6 +306,9 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             self.endpointer.observe(chunk)  # the room's noise level, known before the first listen
         if self.spotter is not None and self.ready and self.spotter.feed(chunk):
             log.info("wake word heard")
+            if self.by_alarm:  # standby would have opened a window for you
+                self._looked_at()
+                self.ui_q.put(("call", self._unfold))
             self._wake_listen()
 
     WAKE_LISTEN_SECONDS = 8.0  # after the wake word, this long to start talking
@@ -729,6 +784,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
     def _route(self, text: str, typed: bool = False) -> Sending | None:
         """Lock held: what you said or typed. A fixed phrase, the queue while a turn is open, or a new turn; the
         message the caller must send (_say, outside the lock), else None."""
+        self._looked_at()
         text = shortcuts.text_for(text) or text  # the name of a 常用语 stands for all of it
         key, self._cut_by_this = self._phrase_in(text, typed=typed), False
         if key in ("stop", "hush"):
@@ -1105,13 +1161,15 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                     log.info("second bye ignored: %s", data.get("reason", ""))
                     return
                 self.daemon_gone = data.get("reason", "") or "后台服务的连接断了"
+                self.served_until = float(data.get("done_until") or time.time())
                 self.turn_open, self._turn_id = False, ""
                 self.splitter = None
                 waiting = self._still_waiting()
                 self._forget_asks()
                 self.conversation = False
                 self.state = IDLE
-            if self._quit_requested or data.get("restart"):  # 退出, or a new version is about to start (self_dev)
+            if self._quit_requested or data.get("restart") or self.by_alarm:  # 退出, or a new version is about to start (self_dev);
+                # and nobody is there to open a window again that has lost its service (or that you have opened another one beside)
                 self.ui_q.put(("call", self.quit))
                 return
             self._status("后台服务已关掉" if "已关闭" in self.daemon_gone else "后台服务断开")

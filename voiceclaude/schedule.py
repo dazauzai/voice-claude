@@ -13,7 +13,7 @@ import threading
 from dataclasses import asdict, dataclass, field
 from datetime import date, datetime, time, timedelta, tzinfo
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import files
 
@@ -282,6 +282,47 @@ def _task(row: Any) -> Task | None:
     return None
 
 
+class Steady:
+    """The computer's clock moved by more than a day (somebody tries something, a battery is empty) is believed when it has stayed so
+    for ten minutes: until then no task is due by it."""
+
+    def __init__(self, now: Callable[[], float], ago: Callable[[], float]):
+        self.now, self.ago = now, ago  # time.time, time.monotonic
+        self.right, self.wrong_since = now() - ago(), 0.0
+
+    def believed(self) -> bool:
+        ago = self.ago()
+        off = self.now() - ago
+        if abs(off - self.right) < DAY or self.wrong_since and ago - self.wrong_since > 600:
+            self.right, self.wrong_since = off, 0.0
+        else:
+            self.wrong_since = self.wrong_since or ago
+        return not self.wrong_since
+
+
+def for_the_alarm(path: Path) -> list[Task] | None:
+    """The tasks that are on, when they are done with voice-claude closed as well; [] = nobody has to wait for anything. Only read
+    here: the file is the service's. None: it cannot be read just now."""
+    try:
+        d = json.loads(files.read_text(path).lstrip("\ufeff"))
+        return [t for row in d["tasks"] if (t := _task(row)) and t.on] if d.get("when_closed") is True else []
+    except FileNotFoundError:
+        return []
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def wanted(tasks: list[Task], since: float, now: float, ahead: float = 0.0) -> bool:
+    """Is one of them to be done now, or within `ahead` seconds, by what Timetable.due() goes by? What was due up to `since` is not
+    asked about: the service has had it."""
+    for t in tasks if now >= WRITTEN else ():
+        made, seen = (now, now) if t.seen > now + DAY else (t.made, max(t.seen, t.skip))  # (as due() puts it right)
+        at = latest(t.when, max(seen, since), now + ahead) if now >= made else None
+        if at is not None and (t.remind or now <= of_use_until(t.when, at)):
+            return True
+    return False
+
+
 class Timetable:
     """The tasks and their file. Everything here is quick and without side effects but the file."""
 
@@ -290,6 +331,7 @@ class Timetable:
         self.tasks: dict[str, Task] = {}
         self.others: list = []  # rows that make no sense to this version: not done, and not lost (退回上一版)
         self.last_id = 0
+        self.when_closed: bool | None = None  # voice-claude 关着的时候也做 (alarm.py); None: the user was not asked yet
         self.held = False  # the file is there and cannot be read just now: nothing is written over it, and it is tried again
         self.load()
 
@@ -297,7 +339,7 @@ class Timetable:
         self.held = False
         try:
             d = json.loads(files.read_text(self.path).lstrip("\ufeff"))
-            tasks, others, last = {}, [], d.get("last_id")
+            tasks, others, last, closed = {}, [], d.get("last_id"), d.get("when_closed")
             for row in list(d["tasks"]):
                 t = _task(row)
                 if t is None or t.id in tasks:
@@ -307,6 +349,7 @@ class Timetable:
             if others:
                 log.warning("tasks.json: %d of the tasks cannot be read by this version, they are left alone", len(others))
             self.tasks, self.others, self.last_id = tasks, others, max([last if isinstance(last, int) else 0, *map(int, tasks)])
+            self.when_closed = closed if isinstance(closed, bool) else None
         except FileNotFoundError:
             pass
         except OSError as e:
@@ -325,7 +368,8 @@ class Timetable:
             if self.held:
                 return False
             try:
-                files.write_json(self.path, {"last_id": self.last_id, "tasks": [asdict(t) for t in self.tasks.values()] + self.others})
+                files.write_json(self.path, {"last_id": self.last_id, "when_closed": self.when_closed,
+                                             "tasks": [asdict(t) for t in self.tasks.values()] + self.others})
             except OSError:
                 log.exception("tasks.json was not written")
                 return False

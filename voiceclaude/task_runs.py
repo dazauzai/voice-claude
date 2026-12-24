@@ -9,7 +9,7 @@ import threading
 import time
 import uuid
 
-from . import native_tools, schedule, session_store
+from . import alarm, native_tools, schedule, session_store
 from .line import CLOSED, DEAD, IDLE, STARTING, WAITING
 from .schedule import Task
 
@@ -26,6 +26,8 @@ ALONE = {  # what a task at work by itself may have of the service. Not on it: t
     "export_chat", "shortcuts", "schedule_list", "board_show", "board_look", "board_clear", "board_focus", "board_pan", "board_zoom",
     "board_page_list", "board_page_new", "board_page_switch", "board_page_delete", "board_status", "usage_status", "get_permissions",
     "list_projects", "background_status", "provider_ready", "tts_ready", "persona_list", "self_dev_diff"}
+CLOSED_TOO = {"closed_on": True, "closed_off": False}  # do: voice-claude 关着的时候也做
+AFTER_LOGIN = "电脑重启以后，要先打开一次 voice-claude 才会做。"
 LEAVE_BE = 600.0  # seconds since anything was said in its conversation: until then you may still go on there
 LONGEST, RESULT, ALOUD = 2000, 1500, 40  # characters: what is to be done; what the next run is told of this one; what is read out when it is set
 _TOLD = re.compile(r"^(?:到点|到时候)?(?:提醒|叫|告诉|通知)(?:一下)?用户(?:一声|一下)?[\s：:，,、]*")  # 提醒用户：交房租 is read out as 交房租
@@ -61,6 +63,8 @@ class Runs:
         self.tried: dict[str, float] = {}  # those that could not begin, and when: the others go first
         self.spent: dict[str, float] = {}  # what its conversation had cost before this run
         self.told = (0, False)  # what _look() was when the window was told last
+        self.looked = clock()  # when tick() did so last
+        self.ending = False  # the service is closing
 
     # ---------- the clock ----------
 
@@ -81,6 +85,8 @@ class Runs:
         return 30.0 if n is None else min(30.0, max(0.5, n - self.clock()))
 
     def tick(self) -> None:
+        if self.ending:
+            return
         schedule.ask_zone()
         if self.table.held:
             self.table.load()
@@ -89,8 +95,8 @@ class Runs:
             self.begin()
             self._changed()
         self.check()
-        at_work, begun = any(t.running and not self._waits(t) for t in self.table.all()), False
-        due = self.table.due(self.clock())
+        at_work, begun, self.looked = any(t.running and not self._waits(t) for t in self.table.all()), False, self.clock()
+        due = self.table.due(self.looked)
         for t, at in sorted(due, key=lambda x: (not x[0].remind, self.tried.get(x[0].id, 0.0), x[1])):
             if t.remind:
                 self._remind(t, at)
@@ -104,6 +110,13 @@ class Runs:
                 self._begin(t, at)
         if self._look() != self.told:  # a time has been missed for good
             self._changed()
+
+    def end(self) -> float:
+        """The service ends: nothing begins any more. From the time this returns on it is the alarm's (alarm.py): what was still waiting,
+        for the network, for its turn or for an answer of yours to its last run, has not been done."""
+        with self.table.lock:
+            self.ending = True
+            return min([self.looked, *(at - 1 for _, at in self.table.due(self.looked))])
 
     def check(self, stopped: bool = False) -> None:
         """A run is over although nothing was said of it: stopped, its program gone, its conversation deleted. stopped: 全部停下, it does not
@@ -254,6 +267,8 @@ class Runs:
                 raise Stopped
             self.spent[t.id] = line.store.spent_cny
             with self.table.lock:
+                if self.ending:
+                    raise NotNow(t.waiting)
                 t.seen, t.waiting, t.turn = max(t.seen, due), "", "t" + uuid.uuid4().hex[:10]
                 self.table.save()  # before it does anything: a crash does not make it do it twice
             r = sb.say(t.chat, t.what, t.turn, by_task=self._note(t, due, asked))
@@ -342,11 +357,13 @@ class Runs:
             return {"ok": False, "message": HELD}
         try:
             if path == "schedule_list":
-                return {"ok": True, "message": self.words()}
+                return {"ok": True, "message": self.words() + (f"\nvoice-claude 关着的时候{'也做' if self.table.when_closed else '不做'}。" if self.table.tasks else "")}
             if self.sb.cfg.permissions.get("schedule") == "deny":
                 return {"ok": False, "message": self.sb.gate(line_id, "schedule", "")[1]}
             if path == "schedule_create":
                 return self.create(line_id, d)
+            if (do := str(d.get("do") or "").strip().lower()) in CLOSED_TOO:
+                return self.when_closed(CLOSED_TOO[do], line_id)
             which = str(d.get("id") or "").strip()
             t = self.table.find(which) if which else self.table.of_chat(line_id)
             if t is None:
@@ -409,7 +426,8 @@ class Runs:
             t = self.table.tasks[tid] = Task(tid, title, what, when, now, now, remind, cwd=cwd, provider=line.provider if line else self.sb.provider)
             kept = self.table.save()
         self._changed()
-        return {"ok": True, "message": f"定好了（编号 {tid}）：{self._when(t)}。告诉用户下一次是什么时候，还有 voice-claude 要开着才会{'提醒' if remind else '做'}。"
+        return {"ok": True, "message": f"定好了（编号 {tid}）：{self._when(t)}。告诉用户下一次是什么时候"
+                                       + ("。" if self.table.when_closed else f"，还有 voice-claude 要开着才会{'提醒' if remind else '做'}。")
                                        + ("" if kept else "没有写进文件，磁盘可能满了：关掉 voice-claude 就没了，也告诉用户。")}
 
     def _when(self, t: Task) -> str:
@@ -420,7 +438,7 @@ class Runs:
     def change(self, line_id: str, t: Task, d: dict) -> dict:
         do = str(d.get("do") or "").strip().lower()
         if do not in ("", "on", "off", "now", "skip", "delete"):
-            raise ValueError("do 只有 on、off、now、skip、delete")
+            raise ValueError("do 只有 on、off、now、skip、delete、closed_on、closed_off")
         now = self.clock()
         if do == "delete":
             ok, why = (True, "") if t.remind or not line_id else self.sb.gate(line_id, "schedule", f"要删掉定时任务「{t.title}」（{schedule.words(t.when, now)}），可以吗？")
@@ -474,7 +492,7 @@ class Runs:
         now = self.clock()
         n = schedule.latest(t.when, max(t.seen, t.skip), now) or self.table.next(t, now)
         if not t.on or n is None or t.once:
-            raise ValueError("它关着，没有下一次" if not t.on else "它只做一次：不要了就用 delete")
+            raise ValueError("它停着，没有下一次" if not t.on else "它只做一次：不要了就用 delete")
         with self.table.lock:
             t.skip, t.waiting = n, ""
             self.table.save()
@@ -501,9 +519,35 @@ class Runs:
         self._changed()
         return {"ok": True, "message": f"删掉了：{t.title}。"}
 
+    def when_closed(self, on: bool, line_id: str = "") -> dict:
+        """voice-claude 关着的时候也做, for all of them. The entry in the Startup folder comes and goes with it, and only here. line_id: a
+        conversation asks for it; that is put to the user whatever 权限 says about 定时任务. "" = your own click: told only what went wrong."""
+        if self.table.held:
+            return {"ok": False, "message": HELD}
+        if on and line_id and not (self.table.when_closed and not alarm.not_registered()):
+            answer = self.sb.ask_frontend(line_id, "schedule", "voice-claude 关着的时候，定时任务到点也自己打开来做，要加一个开机启动项，可以吗？", wait=True)
+            if not answer:
+                return {"ok": False, "message": self.sb._refused(answer)}
+        with self.table.lock:
+            before, self.table.when_closed = self.table.when_closed, on
+            if not self.table.save():  # the alarm goes by the file
+                self.table.when_closed = before
+                return {"ok": False, "message": "没有改成：写不进文件，磁盘可能满了。"}
+        try:
+            alarm.register(on)
+            why = alarm.not_registered() if on else ""
+        except Exception as e:
+            log.warning("the entry in the Startup folder: %s", e)
+            why = f"开机启动项没有{'加上' if on else '去掉'}（{e}）"
+        self._changed()
+        said = "好了：voice-claude 关着的时候，定时任务" + ("到点前自己打开窗口来做，窗口最小化着，做完留着等用户看。电脑要开着、登录着，睡着时不做。" if on else "不做。")
+        return {"ok": True, "problem": bool(why), "message": (said if line_id else "") + (f"{why}。" + (AFTER_LOGIN if on else "") if why else "")}
+
     def page(self, d: dict) -> dict:
         """A button or a switch of the page, or 知道了."""
         t, do = self.table.tasks.get(str(d.get("task") or "")), str(d.get("do") or "")
+        if do in CLOSED_TOO:
+            return self.when_closed(CLOSED_TOO[do])
         if t is None:
             return {"ok": False, "message": HELD if self.table.held else "这个任务已经不在了"}
         if do == "seen":
@@ -528,11 +572,17 @@ class Runs:
         return sum(bool(t.last.get("new")) for t in self.table.all())
 
     def state(self) -> dict:
-        """For the window: how many there are, how many are on, how many have gone wrong unseen, and when there is something to do next
-        (now, while one is at it or waits)."""
-        now, tasks = self.clock(), self.table.all()
-        return {"all": len(tasks) + len(self.table.others), "on": sum(t.on for t in tasks), "bad": self.bad(),
+        """For the window: how many there are, how many are on, how many have gone wrong unseen, whether they are done with voice-claude
+        closed as well and whether that has yet to be asked, and when there is something to do next (now, while one is at it or waits)."""
+        now, tasks, closed = self.clock(), self.table.all(), self.table.when_closed
+        return {"all": len(tasks) + len(self.table.others), "on": sum(t.on for t in tasks), "bad": self.bad(), "closed": bool(closed),
+                "ask_closed": closed is None and not self.table.held and any(t.on for t in tasks),
                 "next": now if any(t.running or t.waiting for t in tasks) else self.table.soonest(now) or 0}
+
+    def startup(self) -> str:
+        """What is wrong with the entry in the Startup folder, for the page; "" = nothing, or none is wanted."""
+        why = alarm.not_registered() if self.table.when_closed else ""
+        return why and f"{why}。{AFTER_LOGIN}"
 
     def look(self) -> list[dict]:
         """The rows, for the page: you see there what has gone wrong."""
@@ -564,7 +614,7 @@ class Runs:
         if not rows:
             return "没有定时任务。" + more
         return f"有 {len(rows)} 个定时任务。" + "".join(
-            f"\n{r['task']}. {'提醒：' if r['remind'] else ''}{r['title']}，{r['when']}" + ("" if r["on"] else "，关着")
+            f"\n{r['task']}. {'提醒：' if r['remind'] else ''}{r['title']}，{r['when']}" + ("" if r["on"] else "，停着")
             + (f"，下一次{r['next']}" if r["next"] and not r["once"] else "") + (f"，{r['state']}" if r["state"] else f"，{r['last']}" if r["last"] else "") + "。"
             for r in rows) + (more and "\n" + more)
 

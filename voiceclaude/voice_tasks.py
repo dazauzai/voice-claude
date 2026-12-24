@@ -46,7 +46,7 @@ class TasksMixin:
 
     def _init_tasks(self) -> None:
         self.reminders: dict[str, dict] = {}  # task -> its card, until 知道了
-        self.tasks, self.next_task = {"all": 0, "on": 0, "bad": 0}, 0.0  # how many there are, are on, went wrong unseen; when the next is due
+        self.tasks, self.next_task = dict.fromkeys(("all", "on", "bad", "closed", "ask_closed"), 0), 0.0  # Runs.state(); when the next is due
         self._to_say: list[News] = []  # reminders first; a result until its last sentence is with the voice
         self._saying: list[News] = []  # whose sentences are with the voice now, once for each
         self._unheard: set[str] = set()  # reminders nothing has been heard of yet

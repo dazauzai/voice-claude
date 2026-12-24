@@ -13,9 +13,9 @@ from tkinter import ttk
 
 import numpy as np
 
-from . import audio, board_window, config, overlay as overlaymod, testing, tts, text as textmod  # noqa: F401
+from . import audio, board_window, config, notify, overlay as overlaymod, testing, tts, text as textmod  # noqa: F401
 from .app_attachments import AttachmentsMixin
-from .app_quit import (APPROVING, BUSY, IDLE, LISTENING, RECORDING, QuitMixin, ask_ok, ask_standby,  # noqa: F401
+from .app_quit import (APPROVING, BUSY, IDLE, LISTENING, RECORDING, QuitMixin, ask_closed, ask_ok, ask_standby,  # noqa: F401
                        standby_choice)
 from .app_requests import RequestsMixin
 from .config import Config
@@ -54,8 +54,8 @@ FONT = "Microsoft YaHei UI"
 
 
 class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixin, AttachmentsMixin):
-    def __init__(self, cfg: Config, woken: bool = False, from_standby: bool = False):
-        super().__init__(cfg, woken=woken, from_standby=from_standby)
+    def __init__(self, cfg: Config, woken: bool = False, from_standby: bool = False, by_alarm: bool = False):
+        super().__init__(cfg, woken=woken, from_standby=from_standby, by_alarm=by_alarm)
         self._fg_before_card = 0  # the window in front when a request card opened (a click on 可以 gives it back)
         self._turns: dict[str, tuple[str, str, str]] = {}  # transcript tag -> (line, turn id, text) of a sent message
         self.usage_snapshot: dict | None = None  # the service's "usage" reply, shown on the settings page
@@ -63,8 +63,11 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
     # ---------- startup / shutdown ----------
 
     def run(self):
+        there = notify.hands_off() if self.by_alarm else None
         self._build_window()
         self._set_icon()
+        if there:
+            self.root.after(500, there)
         threading.Thread(target=self._load, daemon=True, name="load").start()
         self.root.after(50, self._drain_ui)
         self.root.mainloop()
@@ -151,6 +154,8 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         except Exception:
             pass
         self.root = tk.Tk()
+        if self.by_alarm:
+            self.root.iconify()
         self.root.report_callback_exception = self._callback_failed
         self.root.title("voice-claude")
         self.theme = Theme(self.root, self.font_size)
@@ -429,10 +434,21 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
 
     # ----- how this window asks and quits (tests replace ask_ok / ask_standby / bring_back on this module) -----
     def _ask_ok(self, title: str, text: str) -> bool:
+        self._unfold()
         return ask_ok(self.root, title, text)
 
     def _ask_standby(self):
+        self._unfold()
         return ask_standby(self.root, self.theme)
+
+    def _ask_closed(self, n: int):
+        self._unfold()
+        return ask_closed(self.root, self.theme, n)
+
+    def _unfold(self) -> None:
+        """You are asked something, or have called: not from a minimised window."""
+        if self.root.state() == "iconic":
+            self.root.deiconify()
 
     def _request_quit(self, then=None):
         self._close_panel()

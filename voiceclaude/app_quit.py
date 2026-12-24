@@ -37,6 +37,23 @@ def standby_choice(pref: str, ask) -> tuple[str | None, str | None]:
 
 def ask_standby(parent, theme) -> tuple[str, bool] | None:
     """退出后守卫保留吗？ 保留 / 关掉, with 记住，以后不再问. (choice, remember), or None when closed. Tests replace it."""
+    return _choose(parent, theme, "守卫（听唤醒词的那个）还在。退出后保留它吗？", [("stop", "关掉守卫"), ("keep", "保留守卫")], "记住，以后不再问")
+
+
+CLOSED_TOO = [("on", "关着也做"), ("off", "关着就不做")]
+
+
+def closed_question(n: int) -> str:
+    return f"有 {n} 个定时任务。voice-claude 关着的时候，到点也自己打开来做吗？\n会加一个开机启动项。"
+
+
+def ask_closed(parent, theme, n: int) -> tuple[str, bool] | None:
+    """关着的时候，定时任务也做吗？ Tests replace it."""
+    return _choose(parent, theme, closed_question(n), CLOSED_TOO)
+
+
+def _choose(parent, theme, text: str, buttons: list[tuple[str, str]], check: str = "") -> tuple[str, bool] | None:
+    """(the button's id, the box ticked), or None when closed; the last button is the one Enter presses. As the workbench's _dialog."""
     px = theme.px
     win = tk.Toplevel(parent)
     win.title("退出 voice-claude")
@@ -45,10 +62,11 @@ def ask_standby(parent, theme) -> tuple[str, bool] | None:
     win.configure(bg=COLORS["bg_card"])
     out: list = [None]
     pad = px(16)
-    tk.Label(win, text="守卫（听唤醒词的那个）还在。退出后保留它吗？", font=theme.font("ctrl"), fg=COLORS["text_primary"],
+    tk.Label(win, text=text, font=theme.font("ctrl"), fg=COLORS["text_primary"],
              bg=COLORS["bg_card"], anchor="w", justify="left", wraplength=px(360)).pack(fill="x", padx=pad, pady=(pad, px(8)))
     remember = tk.BooleanVar(value=False)
-    CheckRow(win, theme, "记住，以后不再问", remember, lambda on: None, COLORS["bg_card"]).pack(fill="x", padx=(pad - px(2), pad))
+    if check:
+        CheckRow(win, theme, check, remember, lambda on: None, COLORS["bg_card"]).pack(fill="x", padx=(pad - px(2), pad))
     row = tk.Frame(win, bg=COLORS["bg_card"])
     row.pack(fill="x", padx=pad, pady=(px(8), pad))
 
@@ -56,11 +74,11 @@ def ask_standby(parent, theme) -> tuple[str, bool] | None:
         out[0] = (choice, bool(remember.get()))
         win.destroy()
 
-    b = flat_button(row, theme, "关掉守卫", lambda: pick("stop"))
-    place_button(b, theme, side="right")
-    b = flat_button(row, theme, "保留守卫", lambda: pick("keep"), kind="primary")
-    place_button(b, theme, side="right", padx=(0, px(8)))
-    win.bind("<Return>", lambda e: pick("keep"))
+    last = buttons[-1][0]
+    for i, words in buttons:
+        b = flat_button(row, theme, words, lambda i=i: pick(i), **({"kind": "primary"} if i == last else {}))
+        place_button(b, theme, side="right", **({"padx": (0, px(8))} if i == last else {}))
+    win.bind("<Return>", lambda e: pick(last))
     win.bind("<Escape>", lambda e: win.destroy())
     win.protocol("WM_DELETE_WINDOW", win.destroy)
     win.update_idletasks()
@@ -80,7 +98,7 @@ def ask_ok(parent, title: str, text: str) -> bool:
 
 class QuitMixin:
     """Quitting, idle detection, the shutdown handshake and the timers around it. How a window asks (_ask_ok,
-    _ask_standby), waits (_after) and what it holds unsent (_draft, _reading_settings) is the window's; here as Tk has it."""
+    _ask_standby, _ask_closed), waits (_after) and what it holds unsent (_draft, _reading_settings) is the window's; here as Tk has it."""
 
     def _after(self, ms: int, fn) -> None:
         self.root.after(ms, fn)
@@ -95,36 +113,76 @@ class QuitMixin:
     def _show_standby_on_quit(self, value: str) -> None:
         """Any window: 退出时 was answered with 记住."""
 
+    def _serviceless(self) -> bool:
+        return not self.ready or bool(self.daemon_gone) or not getattr(self.client, "connected", False)
+
     def _request_quit(self, then=None):
         """then: run once the quit is confirmed, before the service is asked to shut down (现在进入值守)."""
-        if self._quit_requested:
-            return
-        if not self.ready or self.daemon_gone or not getattr(self.client, "connected", False):
+        with self.lock:
+            if self._quit_requested or self._quit_asking:  # (× once more, with its questions up)
+                return
+            self._quit_asking = True
+        try:
+            self._ask_and_quit(then)
+        finally:
+            self._quit_asking = False
+
+    def _ask_and_quit(self, then) -> None:
+        jobs, busy, stop_standby = "ask", False, False
+        if not self._serviceless():
+            asked = self._quit_questions(then is None)
+            if asked is None:
+                return
+            jobs, busy, stop_standby = asked
+        if stop_standby:
+            try:
+                standby.stop_standby()
+                log.info("quit: standby stopped as chosen")
+            except Exception as e:
+                log.warning("standby not stopped: %s", e)
+        alone = self._serviceless()  # from the start, or it went while you were asked
+        self._quit_requested = True
+        if then is not None:
+            try:
+                then()
+            except Exception as e:
+                log.warning("before quitting: %s", e)
+                self._note(f"（{e}）")
+        if alone:
             log.info("quit without the service (ready=%s, gone=%r)", self.ready, self.daemon_gone)
-            if then is not None:
-                try:
-                    then()
-                except Exception as e:
-                    log.warning("before quitting: %s", e)
             self.quit()
             return
+        log.info("quit: asking the service to shut down (jobs=%s)", jobs)
+        self._status("正在退出…")
+        threading.Thread(target=self._shutdown_for_quit, args=(jobs, len(self._lines_snapshot[0]), busy), daemon=True, name="quit").start()
+
+    def _quit_questions(self, about_standby: bool) -> tuple[str, bool, bool] | None:
+        """(what becomes of the running jobs, whether a line is cut off, whether standby is to stop as well); None: one of them was closed,
+        or answered with no, and the window stays."""
         # The standby (守卫, the wake-word listener) is its own process and outlives the window: keep it or not, asked
         # once per quit unless you chose to be asked no more (设置 → 唤醒词 → 退出时). Entering standby never asks.
-        if then is None and not testing.under_test_runner() and standby.standby_running():  # tests: never this machine's standby
+        action = "keep"
+        if about_standby and not testing.under_test_runner() and standby.standby_running():  # tests: never this machine's standby
             action, remember = standby_choice(getattr(self.cfg, "standby_on_quit", "ask"),
                                               self._ask_standby)
             if action is None:
-                return  # the question was closed: not quitting
+                return None
             if remember:
                 self.cfg.standby_on_quit = remember
                 config.save("ui", "standby_on_quit", remember)
                 self._show_standby_on_quit(remember)
-            if action == "stop":
+        # Whether the 定时任务 are to be done with voice-claude closed as well is asked when it matters, and once.
+        if self.tasks["ask_closed"] and not self._serviceless():
+            too = self._ask_closed(self.tasks["on"])
+            if too is None:
+                return None
+            if not self._serviceless():  # (or it is asked another time)
                 try:
-                    standby.stop_standby()
-                    log.info("quit: standby stopped as chosen")
+                    r = self.client.task("", f"closed_{too[0]}")
                 except Exception as e:
-                    log.warning("standby not stopped: %s", e)
+                    r = {"ok": False, "message": str(e)}
+                if (r.get("problem") or not r.get("ok")) and not self._ask_ok("退出 voice-claude", f"{r.get('message')}\n仍要退出吗？"):
+                    return None
         # One question for everything that quitting interrupts. Running jobs are stopped, not left behind: whether a
         # job outlives the service depends on how the service was started, and nobody would be watching it anyway.
         parts = []
@@ -134,26 +192,15 @@ class QuitMixin:
         running = [j for j in self.jobs.values() if j.get("state") == "running"]
         if running:
             parts.append(f"有 {len(running)} 个后台任务正在运行，退出会停止{'它' if len(running) == 1 else '它们'}。")
-        if parts and not self._ask_ok("退出 voice-claude", "\n".join(parts) + "\n仍要退出吗？"):
-            return
-        jobs = "stop" if running else "ask"  # jobs this window has not seen: the service asks about them out loud
-        self._quit_requested = True
-        if then is not None:
-            try:
-                then()
-            except Exception as e:
-                log.warning("before quitting: %s", e)
-                self._note(f"（{e}）")
-        log.info("quit: asking the service to shut down (jobs=%s)", jobs)
-        self._status("正在退出…")
-        threading.Thread(target=self._shutdown_for_quit, args=(jobs, len(self._lines_snapshot[0]), bool(busy)),
-                         daemon=True, name="quit").start()
+        if parts and not self._serviceless() and not self._ask_ok("退出 voice-claude", "\n".join(parts) + "\n仍要退出吗？"):
+            return None
+        return "stop" if running else "ask", bool(busy), action == "stop"  # jobs this window has not seen: the service asks about them out loud
 
     def _quit_unanswered(self):
         if self._ask_ok("退出 voice-claude", "后台服务未响应。\n关闭窗口？"):
             self.quit()
             return
-        self._quit_requested = False
+        self._quit_requested, self.served_until = False, 0.0
         self._status("空闲")
 
     # ----- 退出 voice-claude: stop the background service, then close the window -----
@@ -171,16 +218,23 @@ class QuitMixin:
                 names.insert(0, name)
         return names
 
+    def _end_service(self, **how) -> dict:
+        """It answers with the time up to which the 定时任务 have been dealt with. Its bye says so again, but no window waits for ever for that."""
+        self.served_until = self.served_until or time.time()
+        r = self.client.shutdown(**how)
+        self.served_until = float(r.get("done_until") or self.served_until)
+        return r
+
     def _shutdown_for_quit(self, jobs: str, n_lines: int, lines_confirmed: bool = False):
         """lines_confirmed: the dialog above already asked about the lines that are answering."""
         try:
             try:
-                r = self.client.shutdown(jobs=jobs, lines_confirmed=lines_confirmed)
+                r = self._end_service(jobs=jobs, lines_confirmed=lines_confirmed)
             except TypeError:  # an older client: the service asks about busy lines (and, older still, jobs) by voice
                 try:
-                    r = self.client.shutdown(jobs=jobs)
+                    r = self._end_service(jobs=jobs)
                 except TypeError:
-                    r = self.client.shutdown()
+                    r = self._end_service()
         except Exception as e:
             log.warning("shutdown for quit failed: %s", e)
             self.ui_q.put(("call", self._quit_unanswered))
@@ -200,13 +254,14 @@ class QuitMixin:
     def _idle_now(self) -> bool:
         """Nothing that going back to standby would interrupt or lose: no turn, question, queue, rewind, draft; no line
         working and nothing unread on any line; no running job; no reply from another session on its way; no reminder up,
-        nothing of a 定时任务 still to be said, none due within the hour (nobody does it while the window is closed);
+        nothing of a 定时任务 still to be said, none due within the hour (nobody does it while the window is closed; when they are done then
+        as well, none due in a moment), and not a window that the alarm has opened for one and nobody has looked at;
         not muted (going back would open the microphone again); not on a settings page."""
-        lines = self._lines_snapshot[0]
+        lines, soon = self._lines_snapshot[0], 120 if self.tasks["closed"] else 3600
         return (self.ready and not self._quit_requested and not self.muted and self.state == IDLE and not self.conversation
                 and (self.speaker is None or self.speaker.idle() or self.speaker.stuck())  # still reading out
                 and not self.turn_open and not self.asks and not self.queued and not self._rewinding
-                and not self.reminders and not self._to_say and not 0 < self.next_task < time.time() + 3600
+                and not self.reminders and not self._to_say and not 0 < self.next_task < time.time() + soon and not self.by_alarm
                 and not self._reading_settings() and not self._draft() and not self._relays_waiting
                 and not any(l.get("state") == "working" or int(l.get("unread") or 0) for l in lines.values())
                 and not any(j.get("state") == "running" for j in self.jobs.values()))
@@ -255,6 +310,6 @@ class QuitMixin:
         if self._closing or not self._quit_requested:
             return
         log.info("quit: the service stayed up after its question")
-        self._quit_requested = False
+        self._quit_requested, self.served_until = False, 0.0
         self._status("空闲")
         self._note("（没有退出：后台服务还开着）")

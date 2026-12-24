@@ -79,7 +79,7 @@ More, with the details in the [manual](docs/guide.en.md):
 - [Whiteboard](docs/guide.en.md#whiteboard): one Excalidraw canvas per folder; mouse, touch and pen all draw.
 - [Earlier conversations](docs/guide.en.md#earlier-conversations): everything said can be searched, or just ask "上周那个表格放哪了" (where did that table go); a whole conversation exports to Word.
 - [Shortcuts](docs/guide.en.md#shortcuts): keep a request you make again and again; after that its name, spoken or picked with `/`, is enough.
-- [Scheduled tasks](docs/guide.en.md#scheduled-tasks): "every morning at nine, the weather and the news", and it does it by itself; "call me in half an hour", and it reminds you.
+- [Scheduled tasks](docs/guide.en.md#scheduled-tasks): "every morning at nine, the weather and the news", and it does it by itself, also while voice-claude is closed if you switch that on; "call me in half an hour", and it reminds you.
 - [Memory](docs/guide.en.md#memory): say "from now on, reports in SimSun 12" once and every conversation does so; see, change and delete what it remembers in the settings.
 - [Records](docs/guide.en.md#records): each folder keeps notes of what was done, why and how it turned out, read back next time.
 - [Standby and the wake word](docs/guide.en.md#standby-and-the-wake-word): double-click `standby.bat`, say "hi chat" and a small window opens listening.
@@ -139,7 +139,7 @@ Everything lives in `~/.voice-claude/config.toml`, created from `config.example.
 
 ## Uninstall
 
-Delete the program folder (launcher install: the whole folder the exe sits in; manual install: it contains `.venv` and `models`) and `~/.voice-claude`. If you turned on 开机自动运行守卫 (standby at login), turn it off in the settings first, or delete `voice-claude 值守.lnk` from the Startup folder (Win+R, `shell:startup`). If you ever started the background service from a terminal inside another app, remove the scheduled task it left with `schtasks /delete /tn voice-claude-daemon /f`.
+Delete the program folder (launcher install: the whole folder the exe sits in; manual install: it contains `.venv` and `models`) and `~/.voice-claude`. If you turned on 开机自动运行守卫 (standby at login) or voice-claude 关着的时候也做 (scheduled tasks while it is closed), turn them off in the settings first; if it no longer opens, delete `voice-claude 值守.lnk` and `voice-claude 定时任务.lnk` from the Startup folder (Win+R, `shell:startup`) and restart the computer before you delete the rest. If you ever started the background service from a terminal inside another app, remove the scheduled task it left with `schtasks /delete /tn voice-claude-daemon /f`.
 
 ## Documentation and contributing
 
