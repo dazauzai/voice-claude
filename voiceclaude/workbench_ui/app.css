@@ -212,6 +212,9 @@ mark { background: var(--found); color: var(--text); border-radius: 2px; }
 .ask .from:hover { text-decoration: underline; }
 .ask .hears { color: var(--green); flex: none; }
 .ask .heard { color: var(--text-2); font-size: .9rem; margin-top: .3rem; overflow-wrap: anywhere; }
+.plan { max-height: 44vh; overflow-y: auto; }
+.ask:has(> .plan) { display: flex; flex-direction: column; max-height: 55vh; } /* a long plan scrolls, its buttons stay */
+.ask > .plan { margin-top: .4rem; min-height: 4rem; max-height: none; }
 .ask pre { font: .88rem/1.5 var(--mono); color: var(--text-2); max-height: 11rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin-top: .4rem; }
 .ask .diff { margin-top: .4rem; border: 1px solid var(--line); border-radius: 8px; background: var(--card); overflow: hidden; }
 .ask .diff pre { margin: 0; padding: .3rem .6rem; max-height: 14rem; }

@@ -792,6 +792,9 @@ class VoiceLoop(AsksMixin, NotifyMixin):
             return None
         if self.turn_open or self._rewinding:  # after the answer, or after the rewind (the line is restarting)
             self.queued.append(self._with_files(text))
+            if self.turn_open and not self._rewinding and textmod.plan_words(text) == "first":  # 先别动手: at once, as with 马上发
+                threading.Thread(target=self._on_send_now, daemon=True).start()
+                return None
             self._line("你", f"（排队）{text}")
             if not self.turn_open:
                 self._after_turn()

@@ -126,8 +126,9 @@ class CodexSession:
     def __init__(self, cfg: Config, system_prompt: str, on_event: Callable[[str, Any], None], *,
                  cwd: str | None = None, line_id: str = "app", resume: str = "", model: str | None = None,
                  effort: str | None = None, servers: dict[str, dict] | None = None,
-                 ask: Callable[[str, str, str], tuple[bool, str]] | None = None, exe: str | None = None,
-                 transport_factory: Callable[..., Any] | None = None, stderr_path: Path | None = None):
+                 ask: Callable[[str, str, str], tuple[bool, str]] | None = None, looks_only: Callable[[], bool] = lambda: False,
+                 exe: str | None = None, transport_factory: Callable[..., Any] | None = None, stderr_path: Path | None = None):
+        self.looks_only = looks_only  # 先出方案 is on (plan.py)
         self.cfg = cfg
         self.system_prompt = system_prompt
         self.on_event = on_event
@@ -252,7 +253,8 @@ class CodexSession:
         self.turn_active = True
         self.text, self.last_error, self.turn_id = "", "", None
         params = {"threadId": self.session_id, "input": [{"type": "text", "text": text}],
-                  "sandboxPolicy": {"type": "workspaceWrite", "writableRoots": [self.cwd], "networkAccess": False}}
+                  "sandboxPolicy": {"type": "readOnly"} if self.looks_only() else
+                                   {"type": "workspaceWrite", "writableRoots": [self.cwd], "networkAccess": False}}
         if self.effort:
             params["effort"] = self.effort
         threading.Thread(target=self._start_turn, args=(params, self.generation), daemon=True).start()

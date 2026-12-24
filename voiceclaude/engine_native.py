@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, mcp_client, money, native_api, native_calls, native_context, native_files, native_tools, ok_use_mcp, session_store, testing, todos
+from . import access, mcp_client, money, native_api, native_calls, native_context, native_files, native_tools, ok_use_mcp, plan, session_store, testing, todos
 from . import text as textmod
 from .config import Config
 from .native_tools import NO_EYES
@@ -519,7 +519,7 @@ class NativeSession:
 
     def _left_undone(self, turn: _Turn, words: str) -> list[str]:
         """The steps still open on the list of this work, when the answer reads like its end and is no question."""
-        if not words or textmod.asks(words):
+        if not words or textmod.asks(words) or self.store.plan:
             return []
         return todos.left(turn.todos or (todos.at(self.store.turns) if turn.takes_up else {}))
 
@@ -621,6 +621,8 @@ class NativeSession:
         return pictures
 
     def _execute(self, turn: _Turn, name: str, args: dict[str, Any]) -> tuple[bool, str, list[str]]:
+        if self.store.plan and not plan.looks(name, args):
+            return False, plan.REFUSED, []
         if name in native_tools.NAMES:
             return self.toolbox.run(turn, name, args)
         m = re.fullmatch(r"mcp__(\w+?)__(.+)", name)

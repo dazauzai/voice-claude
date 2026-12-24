@@ -11,7 +11,7 @@ import time
 import uuid
 from typing import Any, Callable
 
-from . import session_store, text as textmod, todos
+from . import plan, session_store, text as textmod, todos
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +107,8 @@ class Line:
         self.rewinding = False  # a rewind is running: no new words until it is done
         self.todos_told: dict = todos.at(self.store.turns)  # the model's list of steps as the windows have it (todos.py)
         self.pending_note = ""  # said to the model with the user's next words (files that were put back, say)
+        self.words = ""  # the turn during which the user has said more, which it has not heard yet
+        self.goes_on = False  # the turn at work ends, or is ended, for a new one of the same work (switchboard.set_planning)
         self.sending = False  # inside session.send (a Codex send waits there until its thread is ready)
         self._say_seq = 0
         self._say_lock = threading.RLock()  # one sentence goes out at a time
@@ -167,7 +169,7 @@ class Line:
         mine = self._say_seq
         self._running = run = object()
         self.turn_log.append(entry)  # before sending: the engine's ids for it may come back at once
-        self.reply, self.api_error = "", ""
+        self.reply, self.api_error, self.goes_on = "", "", False
         self.last_said = text
         self.state = WORKING
         self.busy_since = self.now()
@@ -175,7 +177,8 @@ class Line:
         if self.quiet and not getattr(self.session, "turn_active", False):
             self.quiet = False  # a quiet turn that never ended (its process went away): this is the user's turn
         try:
-            note = self.pending_note
+            kept = self.pending_note
+            note = "\n".join(x for x in (kept, plan.NOTE if self.store.plan == "on" else "") if x)
             if self.engine == "native":  # it keeps the conversation itself, under the same id: the note is not the user's words
                 self.session.send(text, turn_id=entry["turn"], **({"note": note} if note else {}))
             else:
@@ -192,7 +195,7 @@ class Line:
             self._end_store_turn("（没有发出去）", "error")
             raise
         self.sending = False
-        self.pending_note = self.pending_note.removeprefix(note).lstrip("\n")  # one that came meanwhile waits for the next
+        self.pending_note = self.pending_note.removeprefix(kept).lstrip("\n")  # one that came meanwhile waits for the next
         if self.name == session_store.UNTITLED:  # called what the list calls it
             self.name = session_store.title_from(text) or self.name
         self.last_used = self.now()
@@ -207,11 +210,19 @@ class Line:
     def words_wait(self, turn: str) -> None:
         """You have said more while it works on `turn` ("" = nothing waits any more). The native engine ends the turn after
         the step it is at, and they go in with all it has done; the others take them at the end of the work."""
+        self.words = turn
         if hasattr(self.session, "words_for"):
             self.session.words_for = turn
 
+    def again(self) -> None:
+        """End the turn at work, and go on with the same thing in a new one."""
+        if self.in_turn and not self.quiet:
+            self.goes_on = True
+            self.session.interrupt()
+
     def interrupt(self) -> None:
         self._stops += 1
+        self.goes_on = False
         if self.session is not None:
             self.session.interrupt()
 
@@ -412,6 +423,8 @@ class Line:
         elif kind == "diff":
             self.on_event(self.id, "diff", data)
         elif kind == "done":
+            if self.goes_on:
+                self.goes_on, data = False, {**data, "status": "ok", "goes_on": True}
             status = "error" if self.api_error else data.get("status", "ok")
             message = str(data.get("message") or "")
             why = (self.api_error or why_failed(message, self.reply)) if status == "error" else ""

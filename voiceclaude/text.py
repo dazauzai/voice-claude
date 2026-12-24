@@ -211,6 +211,32 @@ def always(text: str) -> bool:
     return bool(said) and "?" not in text and "？" not in text and all(c in said or _yes_words(c) is not None for c in clauses)
 
 
+# 先出方案 (plan.py): what your words do to it, whoever they are said to. Each is a clause of its own, after a few lead-ins.
+_PLAN_LEAD = re.compile(r"^(?:那|好的|好|行|可以|没问题|你|请|麻烦|现在|等一下|等等|停|[嗯呃啊])+")
+_HANDS_OFF = re.compile(r"先(?:别|不要|不用|不)(?:急着|着急)?动手(?![机表脚指套臂术])")
+_PLAN_FIRST = re.compile(r"先(?:别|不要)乱?[动改]|(?:等|要)?我(?:同意|点头|确认|看过|说可以)(?:了|以后)?你?再(?:动手|动|做|改)|"
+                         r"先(?:给我?(?:看看?)?|帮我)?[出拿列]?一?[个份下]?你?的?方案(?:出来|给我看|给我|我看看?|看看|再说|吧)*")
+_PLAN_GO = re.compile(r"就(?:这么|这样)[做办来弄干](?:吧|了)?|就?(?:按照|按|照着|照)(?:这个|你的|你这个|上面的)?(?:方案)?(?:[做办来弄]|执行)(?:吧|就行|就好)?|"
+                      r"就?直接(?:动手|[做干弄改])(?:吧|就行|了)?|开始(?:动手|[做干弄改])?(?:吧|了)?|动手[吧了]|[做干弄]吧|我?同意(?:这个方案)?|"
+                      r"(?:不用|不要|别|不必)[再先]*[出给写]?方案了吧?")
+_PLAN_DROP = re.compile(r"(?:还是)?(?:算了|不做了|不弄了|不用做了|不用弄了|取消)吧?")
+
+
+def plan_words(text: str) -> str:
+    """"first": nothing is to be changed yet (先别动手，给我个方案); "go": act (就这么做, 直接做吧); "drop": leave it (算了 or 停 and
+    nothing else); "" = none of them for sure, and any question."""
+    clauses = [c for c in (_PLAN_LEAD.sub("", x) for x in _CLAUSE.split(text.lower())) if c]
+    if fixed_phrase(text) == "stop":
+        return "drop"
+    if not clauses or re.search("[?？吗]", text):
+        return ""
+    if any(_HANDS_OFF.search(c) or _PLAN_FIRST.fullmatch(c) for c in clauses):
+        return "first"
+    if any(_PLAN_GO.fullmatch(c) for c in clauses):
+        return "go"
+    return "drop" if all(_PLAN_DROP.fullmatch(c) for c in clauses) else ""
+
+
 _ONLY_NO = re.compile("|".join(sorted({*_ZH_NO, "不行", "不可以", "不要", "不用", "不同意", "不允许", "不能", "先别", "别做", "先不要", "停下", "等一下", "等下",
                                        "不对", "谢谢", *_ZH_YES}, key=len, reverse=True)) + rf"|\b(?:{'|'.join(_EN_NO)})\b|[{_ZH_FILLER}先]")
 

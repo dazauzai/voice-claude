@@ -188,12 +188,12 @@ def step_call(step: dict) -> tuple[str, dict]:
 
 
 def desktop_kinds(tool: str, args: dict) -> set[str]:
-    """The permissions-table entries a call falls under ({} for one that touches no window)."""
+    """The permissions-table entries a call falls under; "other" for one that touches no window."""
     name = (tool or "").strip().lower()
     if name == "batch":
         steps = args.get("steps")
         return set().union(*(desktop_kinds(*step_call(s)) for s in steps if isinstance(s, dict))) if isinstance(steps, list) else set()
-    return {DESKTOP_KINDS[name]} if name in DESKTOP_KINDS else set()
+    return set() if name == "wait" else {DESKTOP_KINDS.get(name, "other")}
 
 
 # ---------- voice-claude's side ----------

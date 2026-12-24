@@ -494,6 +494,8 @@ class DaemonServer:
             return sb.interrupt(str(cmd.get("line", "")))
         if name == "words_wait":
             return sb.words_wait(str(cmd.get("line", "")), str(cmd.get("turn") or ""))
+        if name == "plan":
+            return sb.set_planning(str(cmd.get("line", "")), bool(cmd.get("on")))
         if name == "usage":
             return sb.usage_report()
         if name == "spoke":

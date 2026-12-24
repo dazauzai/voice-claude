@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, paths, session_store, skills, testing
+from . import access, paths, plan, session_store, skills, testing
 from .config import ROOT, Config
 
 log = logging.getLogger(__name__)
@@ -34,6 +34,7 @@ DENY = [
     "Bash(claude)", "Bash(claude *)", "Bash(claude.exe*)", "Bash(npx @anthropic-ai/claude-code*)",
     "Bash(cmd /c claude*)", "Bash(cmd //c claude*)",
     "PowerShell(claude)", "PowerShell(claude *)", "PowerShell(claude.exe*)", "PowerShell(npx @anthropic-ai/claude-code*)",
+    "EnterPlanMode",  # its own plan mode: only ours has a card, and holds the shell too (plan.py)
 ]
 
 # Claude Code's own tools that reach outside this line with no permission prompt of their own (SendMessage puts text
@@ -42,6 +43,7 @@ DENY = [
 # open). No answer, an error or an unknown callback = deny. A CLI that will not take the hook gets them switched off.
 GATED_TOOLS = ("SendMessage",)
 HOOK_ID = "vc_tool_gate"
+LOOK_ID = "vc_looks_only"  # before every tool: 先出方案 (plan.py) lets only looking through
 # Peer messages from other sessions must not start turns in a line nobody is listening to.
 LINE_SETTINGS = {"crossSessionInbound": "refuse"}
 
@@ -127,6 +129,7 @@ class ClaudeSession:
         self.baseline_lookup: Callable[[str], dict | None] | None = None  # last saved totals of a session (the ledger)
         # (tool, tool_input, tool_use_id) -> (allow, reason): the spoken gate for GATED_TOOLS; None = always deny
         self.tool_gate: Callable[[str, dict, str], tuple[bool, str]] | None = None
+        self.looks_only: Callable[[], bool] = lambda: False  # 先出方案 is on
         self.hooks_unsupported = False  # the CLI refused the hook: GATED_TOOLS are disallowed instead
         self._init_slot: dict | None = None  # the initialize request of the current process, until send() checks it
         self._gated: dict[str, str] = {}  # tool_use_id -> tool: allowed by the gate, its result not seen yet
@@ -262,7 +265,7 @@ class ClaudeSession:
         self._write({"type": "control_request", "request_id": rid, "request": {
             "subtype": "initialize",
             "hooks": {"PreToolUse": [{"matcher": "|".join(GATED_TOOLS), "hookCallbackIds": [HOOK_ID],
-                                      "timeout": self.HOOK_TIMEOUT}]}}})
+                                      "timeout": self.HOOK_TIMEOUT}, {"hookCallbackIds": [LOOK_ID], "timeout": 60}]}}})
 
     def _await_init(self) -> None:
         """The first message waits for the hook to be in place. Refused or no answer: start again with the gated
@@ -300,7 +303,12 @@ class ClaudeSession:
         tool_input = inp.get("tool_input") if isinstance(inp.get("tool_input"), dict) else {}
         tool_use_id = str(req.get("tool_use_id") or inp.get("tool_use_id") or "")
         allow, why = False, "没有经过用户同意，没有执行。"
-        if req.get("callback_id") == HOOK_ID and tool in GATED_TOOLS and self.tool_gate is not None:
+        if req.get("callback_id") == LOOK_ID:
+            if not self.looks_only() or plan.looks(tool, tool_input):  # no word on it: whatever decides otherwise does
+                self._write({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}})
+                return
+            why = plan.REFUSED
+        elif req.get("callback_id") == HOOK_ID and tool in GATED_TOOLS and self.tool_gate is not None:
             out: dict = {}
 
             def ask():
@@ -428,6 +436,8 @@ class ClaudeSession:
         if self.proc is None:
             raise RuntimeError("Claude 正在重启，请稍后再说一遍")
         self._await_init()
+        if self.hooks_unsupported and self.looks_only():
+            raise RuntimeError(plan.TOO_OLD)
         if not self.turn_done.wait(timeout=3):  # (the line has waited for its end: line.py)
             log.warning("[%s] the turn before is still running; sending anyway", self.line_id)
         self.interrupted = False

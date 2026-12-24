@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest import mock
 
 from voiceclaude import config, paths
-from voiceclaude.claude import GATED_TOOLS, HOOK_ID, ClaudeSession
+from voiceclaude.claude import LOOK_ID, GATED_TOOLS, HOOK_ID, ClaudeSession
 
 
 def hook(tool="SendMessage", tool_input=None, callback=HOOK_ID, rid="r1", tool_use_id="tu1"):
@@ -56,7 +56,8 @@ class ToolGateTests(unittest.TestCase):
         req = self.written[0]["request"]
         self.assertEqual(req["subtype"], "initialize")
         self.assertEqual(req["hooks"], {"PreToolUse": [{"matcher": "SendMessage", "hookCallbackIds": [HOOK_ID],
-                                                        "timeout": ClaudeSession.HOOK_TIMEOUT}]})
+                                                        "timeout": ClaudeSession.HOOK_TIMEOUT},
+                                                       {"hookCallbackIds": [LOOK_ID], "timeout": 60}]})
         self.assertGreater(ClaudeSession.HOOK_TIMEOUT, ClaudeSession.GATE_DEADLINE)  # we say no before it gives up
 
     def test_allow_deny_and_every_failure_is_a_no(self):

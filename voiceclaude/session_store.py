@@ -245,6 +245,20 @@ class SessionStore:
                 self._write()
             return len(had) - len(left)
 
+    # ---------- 先出方案 (plan.py) ----------
+
+    @property
+    def plan(self) -> str:
+        """"on": nothing is changed until the user has said yes to a plan. "dropped": they gave it up (算了); that holds
+        until they say something else. "": as always."""
+        return str(self.data.get("plan") or "")
+
+    def set_plan(self, state: str) -> None:
+        with self.lock:
+            if self.plan != state:
+                self.data["plan"] = state
+                self._write()
+
     def save(self, soon: bool = False, said: bool = True) -> None:
         """soon: may wait for the next save (the next tool call, the end of the turn). said: something was said or done
         here, so the conversation goes to the top of the list."""

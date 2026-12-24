@@ -50,7 +50,7 @@ _TOOL_OWN = (
     (("search_chats", "read_chat"), "正在找以前的对话…"), (("export_chat",), "正在导出对话…"),
     (("save_shortcut", "shortcuts"), "正在存常用语…"),
     (("switch_line", "switch_to", "new_chat", "open_chat", "new_project", "list_projects"), "正在换对话…"),
-    (("ask_user",), "在问你…"), (("get_", "list_", "tts_ready", "provider_ready"), "正在看设置…"),
+    (("ask_user",), "在问你…"), (("present_plan",), "正在出方案…"), (("get_", "list_", "tts_ready", "provider_ready"), "正在看设置…"),
 )
 
 _DESKTOP_WORDS = ("desktop", "computer", "screenshot", "click", "type", "hotkey", "scroll", "open_app")

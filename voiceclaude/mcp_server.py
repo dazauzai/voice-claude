@@ -194,6 +194,16 @@ def ask_user(question: str, options: list[str] = [], many: bool = False) -> str:
     return call("ask_user", question=question, options=options, many=many)
 
 
+if LINE != "manager":
+    @tool
+    def present_plan(summary: str, plan: str) -> str:
+        """把方案交给用户，停在这里等用户点头。用户要先看方案再动手时用（"先给我个方案""你先说说打算怎么弄""别急着改"）；要改很多文件、批量改名、整理文件夹、不容易还原的事，
+        没说也先交。先看清楚再交，同意了才动手；小事直接做。
+        summary：一句话说清做什么、动多少东西，会念出来。plan：Markdown，按先后写步骤，写明动哪些文件、改成什么样、哪些不动；改名、移动用表格列原名和新名，太多就写规则、举几个例子。
+        用户要改的，改好再交一次。"""
+        return call("present_plan", summary=summary, plan=plan)
+
+
 @tool
 def forget_allowed() -> str:
     """收回用户在这个对话里点过的「都允许」：这些步骤以后又每次问他。他说"以后还是问我""别自动允许了"时调用，不用确认。"""

@@ -100,6 +100,10 @@ class DaemonClient:
     def interrupt(self, line: str) -> dict:
         return self._call("interrupt", line=line)
 
+    def plan(self, line: str, on: bool) -> dict:
+        """先出方案 on or off, picked on the page."""
+        return self._call("plan", line=line, on=on)
+
     def words_wait(self, line: str, turn: str) -> dict:
         """Words wait here for the end of this turn ("" = none any more): the line may end it at its next step for them."""
         return self._call("words_wait", line=line, turn=turn)

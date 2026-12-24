@@ -296,7 +296,8 @@ class AsksMixin:
         if textmod.fixed_phrase(text) == "progress":  # 做完了没: a question, and no 没
             return self._route(text)
         # long after the question, only a plain yes or no is one: the rest is a message, for the turn's end (连续对话)
-        yes = textmod.typed_answer(text) if not a.listening else True if textmod.always(text) else textmod.yes_or_no(text)
+        yes = textmod.typed_answer(text) if not a.listening else True if textmod.always(text) else \
+            False if textmod.plan_words(text) == "first" else textmod.yes_or_no(text)
         if yes is not None:
             self._settle(a, yes, "" if yes else textmod.beyond_no(text), always=yes and textmod.always(text), said=text)
             return None

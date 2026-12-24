@@ -223,6 +223,7 @@ const MD = {
     box._src = now.map((b) => b.src);
   },
 };
+const planBox = (text) => { const m = el('div.md.plan'); MD.draw(m, text); return m; };
 async function copyText(text, btn) {
   try {
     await navigator.clipboard.writeText(text);
@@ -260,7 +261,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
   [/^usage_/, '看用量', 'tool'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],
   [/^(switch_model|switch_provider)$/, '换模型', 'tool'], [/^(switch_line|switch_to|new_chat|open_chat|new_project|list_projects)$/, '换对话', 'tool'],
-  [/^ask_user$/, '问你', 'tool'], [/^open_settings$/, '打开设置', 'tool'], [/^(get_|list_|tts_ready|provider_ready)/, '看设置', 'tool'], [/./, '改设置', 'tool'],
+  [/^ask_user$/, '问你', 'tool'], [/^present_plan$/, '交方案', 'list'], [/^open_settings$/, '打开设置', 'tool'], [/^(get_|list_|tts_ready|provider_ready)/, '看设置', 'tool'], [/./, '改设置', 'tool'],
 ];
 function toolWords(name) {
   const short = name.replace(/^mcp__.+?__/, '');
@@ -285,9 +286,9 @@ function took(ms) {
   const s = Math.round(ms / 1000), m = Math.round(s / 60);
   return ms < 1000 ? '' : s < 60 ? (ms / 1000).toFixed(1) + ' 秒' : s < 3600 ? `${Math.floor(s / 60)} 分 ${s % 60} 秒` : `${Math.floor(m / 60)} 小时 ${m % 60} 分`;
 }
-/** Your answer to its question, out of what the model was told (switchboard.ask_user). */
+/** Your answer to its question or its plan, out of what the model was told (switchboard.ask_user, present_plan). */
 function answerOf(told = '') {
-  const [, picks = '', words = ''] = told.match(/^(?:用户选了：(.*?)。)?(?:用户说：「([^]*)」)?$/) || [];
+  const [, picks = '', words = ''] = told.match(/^(?:用户选了：(.*?)。)?(?:用户说：「([^]*)」(?:\n（.*）)?)?$/) || [];
   return [...[...picks.matchAll(/「(.*?)」/g)].map((m) => m[1].split(/[：:]/)[0]), words].filter(Boolean).join('、') || '没有回答';
 }
 /** The lines of a change, coloured; without the names of the file above them. */
@@ -325,6 +326,8 @@ class Step {
     this.draw();
   }
   get over() { return 'ok' in this.rec || !!this.stopped; }
+  get plan() { return /__present_plan$/.test(this.rec.name) && this.rec.input.plan; }
+  get held() { return this.rec.ok === false && /^先出方案：/.test(this.rec.output || ''); } // not let through (plan.py)
   get todos() { const i = this.rec.input; return i && i.now && Array.isArray(i.todos) ? i.todos : null; }
   end() { if (!this.over) { this.stopped = true; this.draw(); } }
   draw() {
@@ -340,10 +343,10 @@ class Step {
     this.kept = did === '记住了' ? about : '';
     this.undo.hidden = !S.remembered.includes(this.kept);
     const s = this.state;
-    s.className = 'step-state' + (r.ok === false && !did ? ' bad-word' : !this.over ? ' run' : '');
+    s.className = 'step-state' + (r.ok === false && !did && !this.held ? ' bad-word' : !this.over ? ' run' : '');
     const n = r.diff ? r.diff.split('\n').filter((l) => /^[+-](?!\+\+ |-- )/.test(l)) : [];
     const plus = n.filter((l) => l[0] === '+').length;
-    s.textContent = did ? (this.kept && this.undo.hidden ? '去掉了' : '') : r.ok === false ? '没做成' : this.todos ? '' : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : /__ask_user$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
+    s.textContent = did ? (this.kept && this.undo.hidden ? '去掉了' : '') : r.ok === false ? (this.held ? '没有做' : '没做成') : this.todos ? '' : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : /__(ask_user|present_plan)$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
     if (this.el.classList.contains('open')) this.fill();
   }
   fill() {
@@ -355,7 +358,8 @@ class Step {
       if (r.ok === false && r.output) kids.push(el('h5', {}, '结果'), el('pre', {}, r.output));
     } else {
       const inp = inputText(r.input);
-      if (inp) kids.push(el('h5', {}, '参数'), el('pre', {}, inp));
+      if (this.plan) kids.push(planBox(String(this.plan)));
+      else if (inp) kids.push(el('h5', {}, '参数'), el('pre', {}, inp));
       if (this.over) kids.push(el('h5', {}, '结果'), el('pre', {}, r.output || (this.stopped ? '停了' : '（没有输出）')));
     }
     this.body.replaceChildren(...kids);
@@ -456,7 +460,7 @@ class Turn {
   }
   fold(p) { // a long run of steps shows its latest ones
     const hide = p.all ? 0 : Math.max(0, p.steps.length - STEPS_SHOWN);
-    p.steps.forEach((s, i) => { s.el.hidden = i < hide && !s.el.classList.contains('open') && s.rec.ok !== false && !s.todos && !s.kept; });
+    p.steps.forEach((s, i) => { s.el.hidden = i < hide && !s.el.classList.contains('open') && s.rec.ok !== false && !s.todos && !s.kept && !s.plan; });
     const n = p.steps.filter((s) => s.el.hidden).length;
     p.more.hidden = n < 2;
     if (n === 1) p.steps.forEach((s) => { s.el.hidden = false; });
@@ -852,8 +856,11 @@ async function removeChat(c) {
 }
 /** What this conversation has cost, where the price is known. */
 function drawSpent(yuan) { $('spent').textContent = yuan || ''; $('spent').hidden = !yuan; }
+const chatHere = () => S.chats.find((x) => x.line === S.active) || S.chat;
 function drawTop() {
-  const c = S.chats.find((x) => x.line === S.active) || S.chat;
+  const c = chatHere(), plan = !!(c && c.planning);
+  button('plan', 'list', '先出方案', plan ? 'on' : '', plan ? '先出方案：开' : '先出方案：关', plan);
+  $('plan').hidden = !c || isManager(c);
   $('chatTitle').textContent = c ? c.title : '';
   $('boardBtn').hidden = $('model').hidden = isManager(c);
   const cwd = $('cwd');
@@ -1075,13 +1082,18 @@ function askCard(a) {
   const btn = (word, onclick, cls = '') => el('button.btn' + cls, { onclick }, word);
   const c = { from: el('button.from', { onclick: () => openChat(a.line) }), hears: el('span.hears', {}, '在听'), heard: el('div.heard', { hidden: true }), bar: el('i.bar') };
   const kids = [];
-  if (a.kind === 'approve') {
-    const words = ANSWERS[a.action] || ['不允许', '允许'];
-    const send = () => give({ yes: false, text: other.value }), other = field('换成怎么做', send);
-    const first = el('div.row', {}, !ANSWERS[a.action] && btn('换个做法', () => { first.hidden = true; second.hidden = false; other.focus(); }, '.quiet'), el('span.grow'),
-      btn(words[0], () => give({ yes: false })), a.always && btn(a.always, () => give({ yes: true, always: true })), btn(words[1], () => give({ yes: true }), '.primary'));
+  const rows = (word, hint, yes, ...buttons) => { // the buttons; the first one puts a field for words in their place
+    const send = () => give({ yes, text: other.value }), other = field(hint, send);
+    const first = el('div.row', {}, word && btn(word, () => { first.hidden = true; second.hidden = false; other.focus(); }, '.quiet'), el('span.grow'), ...buttons);
     const second = el('div.row', { hidden: true }, other, btn('返回', () => { first.hidden = false; second.hidden = true; }), btn('发送', send, '.primary'));
-    kids.push(first, second);
+    return [first, second];
+  };
+  if (a.action === 'plan') {
+    kids.push(planBox(detail), ...rows('改一改', '改哪里', true, btn('算了', () => give({ yes: true, text: '算了' })), btn('就这么做', () => give({ yes: true, text: '就这么做' }), '.primary')));
+  } else if (a.kind === 'approve') {
+    const words = ANSWERS[a.action] || ['不允许', '允许'];
+    kids.push(...rows(!ANSWERS[a.action] && '换个做法', '换成怎么做', false, btn(words[0], () => give({ yes: false })),
+      a.always && btn(a.always, () => give({ yes: true, always: true })), btn(words[1], () => give({ yes: true }), '.primary')));
   } else {
     const picked = new Set(), send = () => give({ yes: true, text: own.value, picked: [...picked] });
     const own = field(a.options.length ? '别的回答' : '回答', send);
@@ -1096,7 +1108,7 @@ function askCard(a) {
       return b;
     }), el('div.row', {}, own, btn('跳过', () => give({ yes: false })), btn('回答', send, '.primary')));
   }
-  const [, above, change] = detail.match(/^([^]*?)\n?(--- .*\n\+\+\+ [^]*)$/) || [0, detail, ''];
+  const [, above, change] = a.action === 'plan' ? [] : detail.match(/^([^]*?)\n?(--- .*\n\+\+\+ [^]*)$/) || [0, detail, ''];
   c.el = el('section.ask', {}, el('div.top', {}, c.from, c.hears), el('b', {}, a.question), above && !a.question.includes(above) && el('pre', {}, above),
     change && diffLines(change), ...kids, c.heard, a.seconds > 0 && c.bar);
   return c;
@@ -1122,7 +1134,7 @@ function drawAsks() {
   box2.hidden = !list.length;
   const limited = list.filter((a) => a.seconds > 0), a = frontAsk();
   box2.classList.toggle('limited', limited.length > 0);
-  box.placeholder = !a ? '发消息' : a.kind === 'approve' ? '可以，还是不行？' : '回答';
+  box.placeholder = !a ? '发消息' : a.action === 'plan' ? '就这么做，还是改哪里？' : a.kind === 'approve' ? '可以，还是不行？' : '回答';
   clearInterval(askTimer);
   const tick = () => limited.forEach((x) => { askCards.get(x.id).bar.style.width = Math.max(0, Math.min(100, (x.until - Date.now() / 1000) / x.seconds * 100)) + '%'; });
   tick();
@@ -1463,6 +1475,7 @@ $('boardBtn').onclick = () => action('board', { line: S.active });
 $('cwd').onclick = () => action('folder', { line: S.active });
 $('attach').append(svg('clip'));
 $('attach').onclick = async () => { await act('attach/pick'); box.focus(); };
+$('plan').onclick = async () => { await act('plan', { line: S.active, on: !(chatHere() || {}).planning }); box.focus(); };
 $('quickBtn').append(svg('quick'));
 $('quickBtn').onclick = () => { if (quick.box.hidden) openQuick(false); else closeQuick(); box.focus(); };
 $('toEnd').append(svg('down'));

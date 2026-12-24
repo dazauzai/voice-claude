@@ -193,7 +193,8 @@ class Toolbox:
         rows = []
         for e in sorted(os.scandir(p), key=lambda e: (not e.is_dir(), e.name.lower())):
             try:
-                rows.append(f"{e.name}/" if e.is_dir() else f"{e.name}  {e.stat().st_size} 字节")
+                s = e.stat()
+                rows.append(f"{e.name}/" if e.is_dir() else f"{e.name}  {s.st_size} 字节  {time.strftime('%Y-%m-%d', time.localtime(s.st_mtime))}")
             except OSError:
                 rows.append(e.name)
         more = f"\n（还有 {len(rows) - 300} 个没有列出，用 search_files 的 glob 找）" if len(rows) > 300 else ""

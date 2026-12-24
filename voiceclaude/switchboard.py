@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, memory, money, native_tools, past, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, testing, todos, ui_theme, usage, web_search
+from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, memory, money, native_tools, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, testing, text as textmod, todos, ui_theme, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -504,6 +504,7 @@ class Switchboard:
             "state": (line.state if line is not None else CLOSED),
             "unread": (len(line.unread()) if line is not None else 0),
             "active": lid == self.active_id,
+            "planning": line is not None and line.store.plan == "on",
             "kind": (line.kind if line is not None else ("manager" if lid == MANAGER else "chat")),
             "updated_at": float(m.get("updated_at") or 0),
             "turn_count": int(m.get("turn_count") or (len(line.store.turns) if line is not None else 0)),
@@ -682,6 +683,7 @@ class Switchboard:
             s = CodexSession(self.cfg, self._engine_prompt(prompt, line.engine), line.on_session, cwd=line.cwd, line_id=line.id, resume=resume,
                              model=model if line.provider != "claude" else None, effort=effort, servers=servers,
                              ask=lambda action, question, detail, facts=None, _id=line.id: self.gate(_id, action, question, detail, facts),
+                             looks_only=lambda: bool(line.store.plan),
                              exe=st.claude or None, stderr_path=paths.LINES_DIR / line.id / "codex-stderr.log")
             s.port = self.control_port
             return s
@@ -709,6 +711,7 @@ class Switchboard:
                           model=model, effort=effort, servers=servers, provider=line.provider)
         s.baseline_lookup = self.usage.baseline  # a resumed session's spend so far is not counted again
         s.tool_gate = lambda tool, data, tool_use_id, _id=line.id: self.gate_tool(_id, tool, data, tool_use_id)
+        s.looks_only = lambda: bool(line.store.plan)
         if resume and getattr(line, "resume_fork", None):
             s.fork_at = tuple(line.resume_fork)  # the rewind made before the line was closed, still to be made real
         s.port = self.control_port
@@ -1372,9 +1375,16 @@ class Switchboard:
         note = f"（{named}是用户存的常用语，说的要是那件事，先用 shortcuts 看全文再做。）" if named else ""
         if note not in line.pending_note:
             line.pending_note = "\n".join(x for x in (line.pending_note, note) if x)
+        was, words = line.store.plan, textmod.plan_words(text) if line.kind != MANAGER else ""
+        if words == "first" or words == "drop" and was:
+            self._set_plan(line, "on" if words == "first" else "dropped")
+        elif was == "dropped" or was and words == "go":
+            self._set_plan(line, "")
         try:
             line.say(text, turn)
         except RuntimeError as e:
+            line.store.set_plan("")
+            self._set_plan(line, was)  # nothing was said
             self._emit_line(line)  # not busy any more, if this sentence was all it still had to do
             return {"ok": False, "message": str(e)}
         self.turn_started[line_id] = time.time()
@@ -1840,6 +1850,8 @@ class Switchboard:
     # ---------- the permission gate ----------
 
     def gate(self, line_id: str, action: str, question: str, detail: str = "", facts: dict | None = None) -> tuple[bool, str]:
+        if self._looks_only(line_id) and action not in ("screenshot", "switch_model", "switch_provider"):
+            return False, plan.REFUSED
         policy = self.cfg.permissions.get(action, "ask") if action else "ask"
         label = PERMISSION_LABELS.get(action, action)
         reach = self._reaches_claude(action, question, detail, facts)
@@ -1905,13 +1917,17 @@ class Switchboard:
 
     def desktop_check(self, line_id: str, kinds: list[str]) -> tuple[bool, str]:
         """May this line do these kinds of desktop steps at all (ok-use's everyday ones are not asked about)?"""
-        if line_id != self.active_id:
+        if self._looks_only(line_id) and set(kinds) - {"screenshot"}:
+            return False, plan.REFUSED
+        if line_id != self.active_id and set(kinds) - {"other"}:
             return False, "这条线不在前台，不能动桌面；等用户接回来再做。"
         denied = [PERMISSION_LABELS.get(k, k) for k in kinds if self.cfg.permissions.get(k, "ask") == "deny"]
         return (False, f"用户把“{'、'.join(denied)}”设成了禁止，没有执行。不要再试，口头说一句就好。") if denied else (True, "")
 
     def gate_batch(self, line_id: str, question: str, actions: list[str], detail: str,
                    facts: list[dict] | None = None) -> dict:
+        if self._looks_only(line_id):
+            return {"ok": False, "message": plan.REFUSED}
         table = self.cfg.permissions
         if any(a in DESKTOP_ACTIONS for a in actions) and line_id != self.active_id:
             return {"ok": False, "message": "这条线不在前台，不能动桌面；等用户接回来再做。"}
@@ -1961,6 +1977,69 @@ class Switchboard:
             said = f"用户选了：{'、'.join(f'「{p}」' for p in picked)}。" if picked else ""
             return {"ok": True, "message": said + (f"用户说：「{answer.text}」" if answer.text else "")}
         return {"ok": True, "message": "用户没有回答这个问题。按你自己的判断做下去，说一句你是怎么定的；不要再问同一件事。"}
+
+    # ---------- 先出方案 (plan.py): nothing is changed until the user has said yes to a plan ----------
+
+    def _looks_only(self, line_id: str) -> bool:
+        line = self.lines.get(line_id)
+        return line is not None and bool(line.store.plan)
+
+    def _set_plan(self, line: Line, state: str) -> None:
+        """The model hears with the user's next words when it is over."""
+        note = line.pending_note.replace(plan.OVER, "").strip("\n")
+        line.pending_note = "\n".join(x for x in (note, plan.OVER if line.store.plan and not state else "") if x)
+        line.store.set_plan(state)
+
+    def set_planning(self, line_id: str, on: bool) -> dict:
+        """The button, or a plan the model hands in by itself. Holds from the next step on, whatever is being done."""
+        line = self.lines.get(line_id)
+        if line is None or line.kind == MANAGER:
+            return {"ok": False, "message": "这里不用先出方案。"}
+        if on and getattr(line.session, "hooks_unsupported", False):
+            return {"ok": False, "message": plan.TOO_OLD}
+        if (line.store.plan == "on") != on:
+            self._set_plan(line, "on" if on else "")
+            with self.lock:
+                for slot in self.pending.values() if on else ():
+                    if slot["line"] == line_id and slot["step"] == "approve" and not slot["event"].is_set():
+                        slot["answer"] = Answer(False, "先别动手，先出方案。")
+                        slot["event"].set()
+            if line.engine == "codex":
+                line.again()  # what a turn of its may do was settled when it began
+            self._emit_line(line)
+        return {"ok": True, "message": ""}
+
+    def present_plan(self, line_id: str, summary: str, text: str) -> dict:
+        """The model hands in its plan; the user's words decide. What they say goes back with it, whatever it was."""
+        line, summary, text = self.lines.get(line_id), " ".join(summary.split()).rstrip("。！；，"), text.strip()
+        if line is None or not 0 < len(summary) <= 120 or not 0 < len(text) <= plan.MOST:
+            return {"ok": False, "message": f"summary 要一句话，最多 120 字；plan 最多 {plan.MOST} 字，再多就写规则、举几个例子。"}
+        if line.words and line.words == self._turn_now(line):
+            return {"ok": True, "message": "用户又说了话，你还没有听到。这一轮先到这里，听完再交方案。"}
+        asked = line.store.plan == "on"
+        if not asked:
+            self.set_planning(line_id, True)
+            if line.engine == "codex":  # its next turn is one that only looks; the plan is shown from there
+                return {"ok": True, "message": "这一轮先到这里，下一轮再交一次。"}
+        answer = self.ask_frontend(line_id, "plan", f"{summary}。这样做吗？", text, kind="question", wait=True)
+        if not answer or not answer.text:
+            if not asked and line.store.plan == "on":  # nobody but the model wanted a plan: the user's next words are free of it
+                line.store.set_plan("dropped")
+                self._emit_line(line)
+            return {"ok": True, "message": "用户没有回答，先停在这里。"}
+        words = textmod.plan_words(answer.text) or ("go" if textmod.yes_or_no(answer.text) else "")
+        if words == "go":
+            line.store.set_plan("")
+            what = "照方案做。步骤多就列成清单，做完一步改一步。会改掉、删掉东西的步骤，程序照常会问。"
+            if line.engine == "codex":
+                line.goes_on, what = True, "用户同意了。这一轮先到这里，不用说什么，下一轮照方案做。"
+        elif words == "drop":
+            line.store.set_plan("dropped")
+            what = "这件事不做了，到此为止。"
+        else:
+            what = "还没有同意。照这句话改好，用 present_plan 再交一次；没说改哪里就问一句。"
+        self._emit_line(line)
+        return {"ok": True, "message": f"用户说：「{answer.text}」\n（{what}）"}
 
     # ---------- messages to the user's other Claude Code sessions ----------
 
@@ -2099,7 +2178,8 @@ class Switchboard:
         a no. service: a question of the service's own (shutdown, 通透模式, stopping jobs), shown on `line_id`'s card but
         leaving that line's state and mailbox alone. always: the words of a third answer, 都允许; "" = not offered."""
         line, limit = None if service else self.lines.get(line_id), self.patience if wait else self.ask_timeout
-        request, slot = uuid.uuid4().hex[:8], {"event": threading.Event(), "answer": None, "line": line_id, "card": None}
+        request, slot = uuid.uuid4().hex[:8], {"event": threading.Event(), "answer": None, "line": line_id, "card": None,
+                                               "step": kind if wait else ""}
         with self.lock:
             self.pending[request] = slot  # from here on a stop reaches it, also while it waits for its turn
             turn = self.ask_locks.setdefault("" if service else line_id, threading.Lock())
@@ -2108,7 +2188,7 @@ class Switchboard:
             with self.lock:
                 if self.stopping or slot["event"].is_set():
                     self.pending.pop(request, None)
-                    return Answer(False)
+                    return slot["answer"] if slot["answer"] is not None else Answer(False)
                 slot["card"] = {"request": request, "line": line_id, "line_name": shown.name if shown else "", "action": action,
                                 "question": question, "detail": detail, "kind": kind, "always": always, "options": options or [],
                                 "many": many, "seconds": limit or 0}
@@ -2148,6 +2228,8 @@ class Switchboard:
                 return {"ok": False, "message": "这个申请已经过期了"}
             slot.update(answer=Answer(bool(yes), text.strip(), bool(always and yes), tuple(picked or ())), answered=True)
             slot["event"].set()
+            if slot["step"] and textmod.plan_words(text) == "first":  # 先别动手，给我个方案, said to a step of its work
+                self.set_planning(slot["line"], True)
         return {"ok": True, "message": ""}
 
     def _cancel_pending(self, line_id: str | None) -> None:
@@ -2161,6 +2243,8 @@ class Switchboard:
 
     def control_request(self, line_id: str, path: str, data: dict) -> dict:
         line_id = line_id or self.active_id
+        if self._looks_only(line_id) and path not in plan.CHECKED and not plan.looks(path):
+            return {"ok": False, "message": plan.REFUSED}
         if path == "open_board":  # always the asking line's own board
             if line_id in board.NO_BOARD:
                 return {"ok": False, "message": f"{board.NO_BOARD[line_id]}没有白板：先进入一个项目。"}
@@ -2183,6 +2267,8 @@ class Switchboard:
         if path == "ask_user":
             return self.ask_user(line_id, str(data.get("question") or ""), data.get("options") if isinstance(data.get("options"), list) else [],
                                  bool(data.get("many")))
+        if path == "present_plan":
+            return self.present_plan(line_id, str(data.get("summary") or ""), str(data.get("plan") or ""))
         if path == "forget_allowed":
             return self.forget_allowed(line_id)
         if path == "desktop_check":

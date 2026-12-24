@@ -1,0 +1,38 @@
+"""先出方案: the user wants a plan before anything is changed. Until they have said yes to one, only what is on this list
+runs, whoever asks for it (switchboard.control_request, gate and desktop_check, engine_native._execute, claude.py's hook;
+a Codex turn has its read-only sandbox). A tool that is not on it counts as one that changes something."""
+from __future__ import annotations
+
+import re
+
+NOTE = "（先出方案：现在只能看，改动会被拦下。要做的事先看清楚，用 present_plan 交方案，用户同意了再动手。）"  # with each of the user's messages
+REFUSED = "先出方案：现在只能看，没有执行。看清楚了用 present_plan 交方案，用户同意了再动手。"
+OVER = "（可以动手了。）"
+TOO_OLD = "Claude Code 太旧，先出方案用不了：运行 claude update 升级。"  # it has no hook that could hold its own tools
+MOST = 6000  # characters of a plan
+
+LOOKS = {
+    # the native engine's own, and the same for the others (mcp_server.py)
+    "read_file", "list_dir", "search_files", "web_search", "web_fetch", "todo_write", "read_document", "session_diffs", "self_dev_diff",
+    # the desktop: the screenshot kind of ok_use_mcp.DESKTOP_KINDS
+    "screenshot", "zoom", "inspect_window", "find_elements", "element_text", "list_controls", "list_windows", "clipboard_read",
+    "ok_use_status", "wait",
+    # to the user, and voice-claude's own notes, board, conversations and settings
+    "ask_user", "present_plan", "record", "remember", "forget", "memories", "set_memory", "search_chats", "read_chat", "open_chat",
+    "save_shortcut", "shortcuts", "board_show", "board_look", "board_focus", "board_pan", "board_zoom", "board_page_list",
+    "board_page_new", "board_page_switch", "board_status", "open_board", "job_status", "usage_status", "switch_line", "background", "new_chat",
+    "clipboard", "check_update", "standby", "open_settings", "get_settings", "set_voice", "set_speed", "set_silence_seconds", "set_end_by",
+    "set_wake_word", "set_notify", "set_tts_engine", "set_read_aloud", "set_theme", "set_search", "set_font_size", "set_microphone",
+    "set_speaker", "list_devices", "list_voices", "tts_ready", "provider_ready", "get_permissions", "set_permission", "set_transparent",
+    "forget_allowed", "switch_model", "switch_provider", "persona_list", "persona_create", "persona_switch",
+    # Claude Code's own (what its subagents call comes through the same hook)
+    "Read", "Glob", "Grep", "WebFetch", "WebSearch", "TodoWrite", "ToolSearch", "WaitForMcpServers", "Agent", "Task", "SubagentHandback",
+}
+CHECKED = {"ask", "desktop_check", "brake", "point", "frontend_pid"}  # how the tool servers talk to the service: the first two look here themselves
+
+
+def looks(tool: str, args: dict | None = None) -> bool:
+    name, args = re.sub(r"^mcp__(?:voiceclaude|desktop)__", "", tool), args or {}
+    if name == "Skill":  # ours are manuals; loading one of the user's own may run commands
+        return str(args.get("skill") or "").startswith("voice-claude:")
+    return name in LOOKS and not args.get("isolation")  # a subagent of Claude Code's in a copy of the project: that makes one
