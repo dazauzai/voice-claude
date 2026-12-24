@@ -293,6 +293,15 @@ class DaemonTests(unittest.TestCase):
         r = self.sb.control_request("manager", "set_font_size", {"size": 15})  # no front end any more
         self.assertFalse(r["ok"])
 
+    def test_words_that_waited_in_a_window_that_is_gone(self):
+        c = self.client()
+        line = self.sb.lines["manager"]
+        line.session.words_for = ""
+        c.words_wait("manager", "t1")
+        self.assertTrue(wait_for(lambda: line.session.words_for == "t1"))
+        c.close()
+        self.assertTrue(wait_for(lambda: line.session.words_for == ""))  # the work is not to stop for them
+
     def test_ask_roundtrip_and_timeout(self):
         c = self.client()
 

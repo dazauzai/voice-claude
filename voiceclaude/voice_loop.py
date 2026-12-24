@@ -40,6 +40,8 @@ def missing_note(name: str) -> str:
 
 NEW_CHAT = "新对话"
 GO_ON = "（接着做）"  # said for you when you took back the words it had stopped for
+ABOUT_ANYTHING = ("progress", "money", "usage_status")  # fixed phrases that are as well a question about your files ...
+EVERYDAY = (*ABOUT_ANYTHING, "stop", "hush")  # ... or a part of what you dictate
 
 
 class Sending(NamedTuple):
@@ -113,6 +115,8 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         self.record_buf: list[np.ndarray] = []
         self.record_started = 0.0
         self.cut = False  # Claude's voice was cut because you kept talking
+        self._cut_by_this = False  # ... by the sentence that is being recognised now
+        self._not_aloud = False  # 别念了: the rest of this answer is shown, not read out
         self.ready = False
         self.daemon_gone = ""
         self.font_size = cfg.font_size
@@ -433,7 +437,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         if not keep_audio:
             self.endpointer.reset()
         self.player.duck(False)
-        self.cut = False
+        self.cut = self._cut_by_this = False
         self.state = LISTENING
         self._status("在听…")
         audio.tone("listen")
@@ -566,7 +570,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
                         self.speaker.stop()
                     if utt is not None:
                         self.player.duck(False)
-                        self.cut = False
+                        self._cut_by_this, self.cut = self.cut, False
                         self._start_utterance(utt)
 
     def _start_utterance(self, samples: np.ndarray):
@@ -615,7 +619,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
     def _collect(self, text: str) -> str | None:
         """Lock held. 停顿模式: the text as it is. 说完了模式: a segment without a closing clause is held and listening
         goes on (None); the closing clause sends everything held, without the clause itself."""
-        if self.cfg.end_by != "phrase" or textmod.fixed_phrase(text) or (self.conversation and textmod.is_exit_phrase(text)) \
+        if self.cfg.end_by != "phrase" or self._phrase_in(text, dictating=bool(self.held)) or (self.conversation and textmod.is_exit_phrase(text)) \
                 or (not self.held and shortcuts.text_for(text)):
             return text
         rest, done = textmod.closing(text)
@@ -674,11 +678,40 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         """Lock held: what waits above the text box goes with this sentence, wherever and whenever that goes."""
         return attachments.with_attachments(text, self._take_attachments())
 
+    def _phrase_in(self, text: str, dictating: bool = False) -> str | None:
+        """Lock held: the fixed phrase this is, at this moment. Some are everyday words: in the middle of what you dictate
+        they are a part of it, beside files a question about those, and 做到哪了 needs something that is being done."""
+        key = textmod.fixed_phrase(text)
+        if (key in EVERYDAY and dictating or key in ABOUT_ANYTHING and self.attachments or key == "progress" and not self.turn_open
+                or key in ("stop", "hush") and not self._to_stop(key)):
+            return None
+        return key
+
+    def _to_stop(self, key: str) -> bool:
+        """Lock held: is there anything for 停 (the work, the voice) or for 别念了 (the voice)?"""
+        aloud = self._cut_by_this or self.speaker is not None and not self.speaker.idle()
+        return aloud or self.turn_open and (key == "stop" or self._heard_aloud())
+
+    def _stop_or_hush(self, key: str) -> None:
+        """Lock held: 停 is the talk key's 打断; 别念了 ends only the reading of this answer."""
+        if key == "stop" and self.turn_open:
+            self._stop_turn("打断")
+            threading.Thread(target=self._safe, args=(self.client.interrupt, self.client.active), daemon=True).start()
+            return
+        self.speaker.stop()
+        self._not_aloud = self.turn_open
+        if not self.turn_open:
+            self._after_turn()
+
     def _route(self, text: str) -> Sending | None:
         """Lock held: what you said or typed. A fixed phrase, the queue while a turn is open, or a new turn; the
         message the caller must send (_say, outside the lock), else None."""
         text = shortcuts.text_for(text) or text  # the name of a 常用语 stands for all of it
-        key = textmod.fixed_phrase(text)
+        key, self._cut_by_this = self._phrase_in(text), False
+        if key in ("stop", "hush"):
+            self._line("你", text)
+            self._stop_or_hush(key)
+            return None
         if key == "cancel_queue":
             self._line("你", text)
             self._cancel_queue()
@@ -696,8 +729,6 @@ class VoiceLoop(AsksMixin, NotifyMixin):
             if not self.turn_open:
                 self._after_turn()
             return None
-        if key == "progress" and not self.turn_open:
-            key = None  # nothing is being done: a question for the model
         if key == "undo_update":  # back to the version before the last update: the window asks, then does it
             self._line("你", text)
             self.ui_q.put(("call", self._settings_undo_update))
@@ -780,17 +811,17 @@ class VoiceLoop(AsksMixin, NotifyMixin):
             self.state = IDLE
             self._status("空闲")
 
-    def _begin_turn(self, parts: list[str] | None = None, drop_reading: bool = True) -> Sending:
-        """Lock held: open a turn on the active line, with these sentences; the caller sends the result (_say).
+    def _begin_turn(self, parts: list[str] | None = None, drop_reading: bool = True, line: str = "") -> Sending:
+        """Lock held: open a turn on the active line (or on this one), with these sentences; the caller sends the result (_say).
         Whatever of the last reply is still being read out is dropped (it stays on screen): the reading starts again
         with the new reply, not behind the old one. drop_reading False: the caller has just said something (an error, a
         rewind's result) that must be heard first."""
         parts = parts or []
-        out = outgoing(self.client.active, [p for p in parts if p != GO_ON] or parts)
+        out = outgoing(line or self.client.active, [p for p in parts if p != GO_ON] or parts)
         self._hush()  # a question of another conversation: its card waits
         self.splitter = textmod.SentenceSplitter()
         self.reply = ""
-        self.turn_open, self._turn_id = True, out.turn
+        self.turn_open, self._turn_id, self._not_aloud = True, out.turn, False
         self.state = BUSY
         if drop_reading and self.speaker is not None:
             self.speaker.stop()
@@ -866,6 +897,8 @@ class VoiceLoop(AsksMixin, NotifyMixin):
 
     def _words_waiting(self) -> dict[str, str]:
         """Lock held: line -> its turn that your words wait for."""
+        if self.approval is not None and not self.approval.front:  # they go out after this question of another conversation:
+            return {}  # until then the work goes on
         return {self.client.active: self._turn_id} if self.queued and self.turn_open and self._turn_id else {}
 
     def _tick_words(self) -> None:
@@ -1001,7 +1034,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
             self.ui_q.put(("call", lambda: self._show_transparent(bool(data.get("on")))))
             return
         if kind == "usage":  # after each turn: the line under the reply (the line in front only)
-            if data.get("line") in (None, "", self.client.active):
+            if data.get("turn") and data.get("line") in (None, "", self.client.active):  # (no turn: the service's own work, or a closing)
                 self._note("· 本轮用量：" + usage_view.turn_line(data))
             self._usage_changed()
             return
@@ -1065,7 +1098,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
                 self._append(delta)
                 self.reply += delta
                 for s in self.splitter.feed(delta):
-                    if self.cut:  # you are talking over it: its voice was cut, and stays cut until you finish
+                    if self.cut or self._not_aloud:  # you are talking over it: its voice was cut, and stays cut until you finish
                         continue  # (shown, not read; your words start the next turn, which reads from there)
                     self._status("在说…")
                     self.speaker.say(s)
@@ -1101,7 +1134,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
                 queued_go = bool(self.queued) and self.state not in (APPROVING, RECORDING)
                 if queued_go:
                     self.speaker.stop()
-                if status == "ok" and self.splitter and not queued_go:
+                if status == "ok" and self.splitter and not queued_go and not self._not_aloud:
                     for s in self.splitter.flush():
                         self.speaker.say(s)
                 elif status == "error":
@@ -1110,7 +1143,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
                     self.speaker.say("这一轮出错了，看一下屏幕。")
                 self.splitter = None
                 if queued_go:
-                    out = self._begin_turn(list(self.queued), drop_reading=False)
+                    out = self._begin_turn(list(self.queued), drop_reading=False, line=str(data.get("line") or ""))
                     self.queued.clear()
         if out:
             threading.Thread(target=self._say, args=(out,), daemon=True).start()

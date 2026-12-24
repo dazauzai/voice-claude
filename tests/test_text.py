@@ -224,6 +224,13 @@ class ExitPhraseTests(unittest.TestCase):
                            "不可以": False, "好的": None, "行": None, "等它跑完再提交": None, "可以，先等一下": None}.items():
             self.assertIs(typed_answer(text), want, text)
 
+    def test_an_answer_that_asks(self):
+        for t in ("要不要我继续？", "Continue?", "**要我接着画图吗？**", "要我接着画图吗？😊", "用哪种图？\n1. 柱状图\n2. 折线图", "旧的 图.png 要盖掉吗？（回“可以”我就盖）",
+                  "用柱状图还是折线图？你说了我再画。", "用柱状图还是折线图？\n\n你说了我再画。", "先选一个：\n- 要不要目录？\n- 要不要页码？", "「要发给他吗？」"):
+            self.assertTrue(text.asks(t), t)
+        for t in ("", "做完了。", "你问为什么？因为有三笔流水没有对上，我已经改好了。", "1. 柱状图\n2. 折线图", "地址是 https://a.cn/x?id=3", "为什么慢？\n磁盘满了，删掉一些旧的安装包就好了。\n已经删了。"):
+            self.assertFalse(text.asks(t), t)
+
     def test_fillers(self):
         for t in ["呃.", "嗯嗯", "啊", ".", "", "呃，嗯。"]:
             self.assertTrue(is_filler(t), t)

@@ -579,7 +579,10 @@ function showHistory(h) {
   const line = h ? h.line : '', were = [...feed.children];
   // what the window itself said since the last answer stays: it is in no history
   const said = line && line === S.shown ? were.slice(were.findLastIndex((e) => e.matches('.turn, .hello')) + 1) : [];
-  if (line !== S.shown) S.answering = ''; // what is in the box was not begun for a question of this conversation
+  if (line !== S.shown) {
+    S.answering = ''; // what is in the box was not begun for a question of this conversation
+    $('todos').replaceChildren(); // nor its list opened for the steps of this one
+  }
   S.shown = line;
   S.turns = [];
   waiting.clear();
@@ -593,6 +596,8 @@ function showHistory(h) {
     S.turns.push(t);
     feed.append(t.el);
   }
+  drawTodos((h && h.todos) || {});
+  drawSpent(h && h.spent);
   for (const [name, d] of h ? recent : []) if (d.line === h.line && d.seq > S.historySeq) ON[name](d); // came while it was on its way
   feed.append(...said);
   S.chat = (h && h.chat) || null;
@@ -600,8 +605,6 @@ function showHistory(h) {
   drawTop();
   drawChats();
   drawAsks();
-  drawTodos((h && h.todos) || {});
-  drawSpent(h && h.spent);
   toEnd();
   $('toEnd').hidden = true;
   arrive();
@@ -624,6 +627,7 @@ async function arrive() {
 /** 第 3 步，共 6 步：画图: above the box, as long as there is a list; a click opens it. */
 function drawTodos(d) {
   const box = $('todos'), had = box.querySelector('.todo-head'), open = !!d.now && !!had && had.getAttribute('aria-expanded') === 'true';
+  const at = open ? box.querySelector('.todo-list').scrollTop : 0, on = !!had && document.activeElement === had;
   box.hidden = !d.now;
   if (!d.now) { box.replaceChildren(); return; }
   const live = d.todos.filter((t) => t.state !== 'dropped'), done = live.filter((t) => t.state === 'done').length;
@@ -636,6 +640,8 @@ function drawTodos(d) {
   all.hidden = !open;
   bar.style.width = (100 * done) / (live.length || 1) + '%';
   box.replaceChildren(head, all, bar);
+  all.scrollTop = at;
+  if (on) head.focus({ preventScroll: true });
 }
 /** The turns of a long conversation that are kept apart. */
 async function showEarlier(line, button) {

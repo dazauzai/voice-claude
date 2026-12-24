@@ -130,7 +130,7 @@ def _read(req: urllib.request.Request, timeout: float, lines: queue.Queue, held:
     """In its own thread, so a stop never waits for the network: the answer's lines, then None or the exception."""
     try:
         # an opener of its own: the proxy the computer uses now, not the one it used when the program started
-        with urllib.request.build_opener(_Handler).open(req, timeout=timeout) as resp:
+        with access.opener(_Handler).open(req, timeout=timeout) as resp:
             held["resp"] = resp
             for raw in resp:
                 lines.put(raw)

@@ -9,11 +9,14 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from . import text as textmod
+
 TOOLS = {"todo_write", "TodoWrite", "update_plan"}  # the native engine's, Claude Code's, Codex's (engine_codex.py)
 _STATES = {"doing": ("inprogress", "doing", "active", "current", "running", "started"),
            "done": ("completed", "complete", "done", "finished"),
            "dropped": ("cancelled", "canceled", "dropped", "skipped", "deleted")}
-MOST = 40
+MOST = 300
+NAMED = 10  # so many steps are told to the model by name
 
 
 def _state(word: Any) -> str:
@@ -55,14 +58,29 @@ def left(plan: dict[str, Any]) -> list[str]:
     return [t["text"] for t in plan.get("todos") or [] if t["state"] == "todo"]
 
 
+def by_name(steps: list[str]) -> str:
+    return "、".join(steps[:NAMED]) + (f" 等 {len(steps)} 步" if len(steps) > NAMED else "")
+
+
+def broke_off(turns: list[dict[str, Any]]) -> bool:
+    """Did the work stop in the middle, for the user's next words? A turn that failed since does not count: nothing came of
+    it, and the words come again."""
+    last = next((t for t in reversed(turns) if t.get("status") != "error"), None)
+    return bool(last and last.get("goes_on"))
+
+
 def at(turns: list[dict[str, Any]]) -> dict[str, Any]:
-    """Where the conversation is: the list of its last turn, or of the one before while the last one is still at work."""
-    for turn in reversed(turns[-2:]):
-        running = turn.get("status") == "running"
+    """Where the conversation is: the list of its last turn, or an earlier one's while a turn is still at work, went on with
+    the same work, or failed."""
+    ended = None  # the latest turn of this work that is over
+    for k in range(len(turns) - 1, -1, -1):
+        turn, status, took_up = turns[k], turns[k].get("status"), broke_off(turns[:k])
         plan = next((p for c in reversed(turn.get("tools") or []) if (p := read(str(c.get("name") or ""), c.get("input"))) is not None), None)
+        if ended is None and status != "running" and (status != "error" or took_up or plan is not None):
+            ended = turn
         if plan is not None:
-            return plan if plan["todos"] and (running or _open(plan, turn)) else {}
-        if not running:
+            return plan if plan["todos"] and (ended is None or _open(plan, ended)) else {}
+        if status not in ("running", "error") and not took_up:
             break
     return {}
 
@@ -71,7 +89,7 @@ def _open(plan: dict[str, Any], turn: dict[str, Any]) -> bool:
     """Is there anything left after this turn? One that ended well did the step it was at too: models forget to say so."""
     if left(plan):
         return True
-    ended = turn.get("status") == "ok" and not turn.get("goes_on") and not str(turn.get("assistant") or "").rstrip().endswith(("？", "?"))
+    ended = turn.get("status") == "ok" and not turn.get("goes_on") and not textmod.asks(str(turn.get("assistant") or ""))
     return not ended and any(t["state"] == "doing" for t in plan["todos"])
 
 
@@ -80,7 +98,10 @@ def told(plan: dict[str, Any]) -> str:
     doing = next((t["text"] for t in plan["todos"] if t["state"] == "doing"), "")
     if doing:
         return f"记下了。现在做：{doing}"
-    return f"记下了。还没做的：{'、'.join(left(plan))}" if left(plan) else "记下了。都做完了，把结果告诉用户。"
+    if left(plan):
+        return f"记下了。还没做的：{by_name(left(plan))}"
+    done = plan["todos"] and all(t["state"] == "done" for t in plan["todos"])
+    return "记下了。都做完了；结果还没说的话，告诉用户。" if done else "记下了。"
 
 
 def aloud(plan: dict[str, Any]) -> str:

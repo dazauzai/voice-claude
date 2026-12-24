@@ -5,7 +5,7 @@ from __future__ import annotations
 import time
 
 from .money import LOW
-from .usage import worth
+from .usage import asked_words, worth
 
 PROVIDER_NAMES = {"claude": "Claude", "deepseek": "DeepSeek", "kimi": "Kimi", "openai": "GPT"}
 WINDOW_NAMES = {"five_hour": "5 小时额度", "seven_day": "本周额度", "seven_day_opus": "本周 Opus 额度",
@@ -81,7 +81,7 @@ def balance_text(b: dict, now: float | None = None) -> str:
     if "amount" not in b:
         return f"没查到：{b['problem']}" if b.get("problem") else "正在查…"
     s = yuan(b["amount"]) if b.get("currency") == "CNY" else f"${b['amount']:.2f}"
-    return s + (f"（{resets(b['at'], now)} 查的，现在{b['problem']}）" if b.get("problem") and b.get("at") else "")
+    return s + (f"（{asked_words(b, resets(b['at'], now))}）" if b.get("problem") and b.get("at") else "")
 
 
 def resets(epoch, now: float | None = None) -> str:
@@ -116,7 +116,7 @@ def settings_rows(snapshot: dict | None, claude_method: str = "", now: float | N
     for pid, b in (snap.get("balances") or {}).items():
         rows.append((f"{PROVIDER_NAMES.get(pid, pid)} 余额", balance_text(b, now), "amount" in b and worth(b) < LOW))
     if snap.get("dear_until"):
-        rows.append(("DeepSeek 现在是高峰价", f"{snap['dear_until']}:00 后便宜一半", False))
+        rows.append(("DeepSeek 现在是高峰价", f"北京时间 {snap['dear_until']}:00 后便宜一半", False))
     for scope, label in (("today", "今天"), ("month", "这个月"), ("since_start", "本次启动")):
         if scope == "month" and not snap.get(scope):
             continue

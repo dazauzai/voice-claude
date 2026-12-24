@@ -111,7 +111,7 @@ class Online:
         if testing.under_test_runner():
             raise RuntimeError(testing.REFUSAL)
         try:
-            with urllib.request.urlopen(req, timeout=ONLINE_TIMEOUT) as r:
+            with access.opener().open(req, timeout=ONLINE_TIMEOUT) as r:
                 return r.read()
         except urllib.error.HTTPError as e:
             detail = e.read(2000).decode("utf-8", "replace")

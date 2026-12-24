@@ -494,9 +494,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         if not busy:
             self._send_queued()
 
-    def _begin_turn(self, parts: list[str] | None = None, drop_reading: bool = True) -> Sending:
+    def _begin_turn(self, parts: list[str] | None = None, drop_reading: bool = True, line: str = "") -> Sending:
         self._taken = ""
-        return super()._begin_turn(parts, drop_reading)
+        return super()._begin_turn(parts, drop_reading, line)
 
     def _stop_turn(self, why: str) -> None:
         if self._turn_id:
@@ -506,6 +506,12 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def _words_waiting(self) -> dict[str, str]:
         parked = {line: str((self.lines.get(line) or {}).get("turn") or "") for line in self.parked}
         return {**{line: turn for line, turn in parked.items() if turn}, **super()._words_waiting()}
+
+    def _on_hold(self) -> None:
+        with self.lock:
+            if self.ready:
+                self.parked.clear()  # nothing goes on after an emergency stop, in no conversation
+        super()._on_hold()
 
     def _stopped_behind(self, line: str) -> None:
         with self.lock:

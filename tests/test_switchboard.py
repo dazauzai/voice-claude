@@ -722,6 +722,14 @@ class SwitchboardTests(unittest.TestCase):
         line.on_session("limits", {**info, "status": "rejected"})
         self.assertTrue(any(n.startswith("Claude 的额度用完了") for n in self.notices()))
 
+    def test_going_back_into_a_work_that_had_stopped(self):
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        for unfinished, said in ((True, "撤回到「标题用红色」之前。前面那件事还没做完，说「继续」就接着做。"), (False, "撤回到「标题用红色」之前。")):
+            with mock.patch.object(self.sb, "_rewind", return_value={"ok": True, "message": "撤回到「标题用红色」之前。", "text": "标题用红色", "files_restored": 0}), \
+                    mock.patch.object(line.store, "unfinished", return_value=unfinished):
+                self.assertEqual(self.sb.rewind(line.id)["message"], said)
+
     def test_money_per_turn_and_conversation_and_what_is_left(self):
         self.sb.switch_to_project("Atlas")
         line = self.sb.active()
@@ -738,8 +746,12 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual(self.sb.chat_history(line.id)["spent_cny"], 0.25)  # taken back, but paid for
         self.sb.balances.ask = lambda provider, cfg: {"amount": 1.5, "currency": "CNY"}
         with mock.patch.object(access, "provider_key", lambda pid, path=None: "sk-x" if pid == "deepseek" else ""):
-            self.assertEqual(self.sb.phrase("money")["spoken"], "今天花了 0.25 元。DeepSeek 余额 1.5 元。")
-            self.assertIn("约 0.25 元。DeepSeek 余额 1.5 元。", self.sb.control_request(line.id, "usage_status", {})["message"])
+            self.assertEqual(self.sb.phrase("money")["spoken"], "AI 今天花了 0.25 元。DeepSeek 余额 1.5 元。")
+            self.assertTrue(self.sb.phrase("usage_status")["spoken"].endswith("约 0.25 元。DeepSeek 余额 1.5 元。"))
+            line.store.data["spent_cny"] = 3.2  # (most of it on other days)
+            self.assertTrue(self.sb.control_request(line.id, "usage_status", {})["message"].endswith(
+                "约 0.25 元。AI 今天花了 0.25 元，这个对话 3.2 元。DeepSeek 余额 1.5 元。"))
+            line.store.data["spent_cny"] = 0.25
             rep = self.sb.usage_report()
         self.assertEqual((rep["balances"]["deepseek"]["amount"], rep["month"]["deepseek"]["cost_cny"]), (1.5, 0.25))
         self.assertEqual([d["amount"] for k, d in self.events if k == "balance"], [1.5])
@@ -1130,7 +1142,7 @@ class SwitchboardTests(unittest.TestCase):
         r = self.sb.control_request(MANAGER, "open_board", {})
         self.assertEqual((r["ok"], len(self.forwarded)), (False, n))
         self.assertIn("总机没有白板", r["message"])
-        self.assertEqual(self.sb.control_request(line.id, "usage_status", {})["message"], self.sb.phrase("usage_status")["spoken"])
+        self.assertEqual(self.sb.control_request(line.id, "usage_status", {})["message"], self.sb.phrase("usage_status")["spoken"] + "还没有花费记录。")
         self.assertEqual(self.sb.control_request(line.id, "background", {"mode": "status"})["message"],
                          self.sb.background_status_text())
         from voiceclaude import prompts

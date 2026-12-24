@@ -20,7 +20,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import attachments, files, paths, shortcuts
+from . import attachments, files, paths, shortcuts, todos
 
 log = logging.getLogger(__name__)
 
@@ -30,6 +30,7 @@ MAX_TOOL_OUTPUT_CHARS = 8000
 MAX_TOOL_INPUT_CHARS = 8000
 MAX_STORED_TURNS = 120
 SAVE_EVERY = 2.0  # seconds: tool calls in quick succession are written together
+PAID_IN_YUAN = ("deepseek", "kimi")  # whose answers have a price (money.py)
 UNTITLED = "新对话"
 # what looks like a key in a tool's arguments or output is not kept
 _KEYS = re.compile(r"\b(sk-(?:ant-|proj-)?|ghp_|gho_|github_pat_|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{12,}")
@@ -244,10 +245,12 @@ class SessionStore:
                 self._write()
             return len(had) - len(left)
 
-    def save(self, soon: bool = False) -> None:
-        """soon: may wait for the next save (the next tool call, the end of the turn)."""
+    def save(self, soon: bool = False, said: bool = True) -> None:
+        """soon: may wait for the next save (the next tool call, the end of the turn). said: something was said or done
+        here, so the conversation goes to the top of the list."""
         with self.lock:
-            self.data["updated_at"] = time.time()
+            if said:
+                self.data["updated_at"] = time.time()
             self._dirty = True
             if soon and time.monotonic() - self._written < SAVE_EVERY:
                 return
@@ -370,25 +373,29 @@ class SessionStore:
             turn = self.get_turn(turn_id)
             if turn is not None:
                 turn["used"] = {"tokens": dict(tokens), "cost_usd": cost_usd, "cost_cny": cost_cny, "chat_cny": total}
-                self.save(soon=True)
+                self.save(soon=True, said=False)
             return total
 
     def spend(self, cny: float | None) -> float:
         """Added to what the conversation has cost; the sum."""
         with self.lock:
             if cny:
-                self.data["spent_cny"] = round(self.spent_cny + float(cny), 6)
-                self.save(soon=True)
+                if "spent_cny" not in self.data and (self.earlier_count or any(
+                        t.get("status") == "ok" and t.get("provider") in PAID_IN_YUAN and (t.get("used") or {}).get("cost_cny") is None for t in self.turns)):
+                    self.data["spent_before"] = True  # some of it was paid when nobody counted
+                self.data["spent_cny"] = round(float(self.data.get("spent_cny") or 0) + float(cny), 6)
+                self.save(soon=True, said=False)
             return self.spent_cny
 
     @property
     def spent_cny(self) -> float:
-        return float(self.data.get("spent_cny") or 0)
+        """What the conversation has cost; 0 where only a part of that is known."""
+        return 0.0 if self.data.get("spent_before") else float(self.data.get("spent_cny") or 0)
 
     def unfinished(self) -> bool:
-        """Did the last turn end in the middle of the work, for the user's next words?"""
+        """Did the work stop in the middle, for the user's next words?"""
         with self.lock:
-            return bool(self.turns and self.turns[-1].get("goes_on"))
+            return todos.broke_off(self.turns)
 
     def truncate_before(self, turn_id: str) -> list[dict[str, Any]]:
         """Drop `turn_id` and every turn after it; the dropped turns."""
@@ -582,10 +589,10 @@ class SessionStore:
             diffs = t.get("diffs") or []
             changed = "、".join(dict.fromkeys(d["path"] for d in diffs))
             undone = "、".join(dict.fromkeys(d["path"] for d in diffs if d.get("undone")))
-            if t.get("status") in ("interrupted", "error") or not a:
+            if t.get("goes_on"):
+                a = (a + "\n" if a else "") + "（做到这里用户说了下一句，剩下的还没做）"
+            elif t.get("status") in ("interrupted", "error") or not a:
                 a = (a + "\n" if a else "") + ("（这一句没有答完：被打断了）" if t.get("status") != "error" else "（这一句没有答成）")
-            elif t.get("goes_on"):
-                a += "\n（做到这里用户说了下一句，剩下的还没做）"
             if changed:
                 a += f"\n（这一轮改了文件：{changed}" + (f"；后来改回去了：{undone}" if undone else "") + "）"
             total += len(u) + len(a)

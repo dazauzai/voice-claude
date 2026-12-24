@@ -493,6 +493,20 @@ class TalkTests(Case):
         self.assertIn("没有进展", self.s._turn.text)
         self.assertEqual(len(self.script), 2)
 
+    def test_the_list_beside_other_steps_is_no_circle(self):
+        for i in range(8):
+            (self.tmp / f"{i}.txt").write_text(str(i), "utf-8")
+        same = lambda i: self.steps("in_progress", "pending", _id=f"p{i}")  # noqa: E731
+        d = self.turn("读八个", *[tools(same(i), call("read_file", f"c{i}", path=f"{i}.txt")) for i in range(8)],
+                      tools(self.steps("completed", "completed", _id="p9")), says("读完了。"))
+        self.assertEqual(d["message"], "读完了。")
+        self.turn("只会写清单", *[tools(same(i)) for i in range(9)])  # and nothing else: that is one
+        self.assertIn("没有进展", self.s._turn.text)
+        n = len(self.payloads)  # a list that changes each time hides no failures
+        self.turn("一直失败", *[tools(call("todo_write", f"p{i}", todos=[{"content": f"第 {i} 次", "status": "in_progress"}]),
+                                 call("read_file", f"c{i}", path=f"没有{i}.txt")) for i in range(30)])
+        self.assertLess(len(self.payloads) - n, 20)
+
     def test_closing_mid_turn_keeps_what_was_said(self):
         go = threading.Event()
 
@@ -509,6 +523,26 @@ class TalkTests(Case):
         time.sleep(0.4)
         self.assertEqual(len(self.events), n)  # nothing after the end
         self.assertEqual((self.store.turns[-1]["assistant"], self.store.turns[-1]["status"]), ("说到一半", "interrupted"))
+        self.assertEqual(self.of("usage"), [])  # nobody has told what it cost
+
+    def test_what_a_turn_has_cost_counts_when_it_is_cut_off(self):
+        go = threading.Event()
+
+        def slow(on_delta, stop):
+            go.set()
+            stop.wait(10)
+            return says("")
+        self.script = [tools(call("list_dir")), tools(call("list_dir", "c2")), slow]
+        self.s.send("看", turn_id="t1")
+        self.assertTrue(go.wait(15))
+        self.s.close()
+        self.assertEqual([(u["tokens"]["input"], u["turn"]) for u in self.of("usage")], [(10, "t1")])
+        self.assertIsNotNone(self.of("usage")[0]["cost_cny"])
+        time.sleep(0.3)
+        self.assertEqual(len(self.of("usage")), 1)  # once
+        self.s = self.session()
+        self.turn("记一条", says("记了"), quiet=True)
+        self.assertIsNone(self.of("usage")[-1]["turn"])  # counted, but no part of an answer of yours
 
     def test_words_said_while_the_last_turn_is_stopping_come_after_it(self):
         def slow(on_delta, stop):
@@ -555,7 +589,7 @@ class TalkTests(Case):
                       tools(self.steps("completed", "completed", "in_progress", _id="p3")), says("都做完了。"))
         self.assertEqual([r["output"] for r in self.of("tool_result") if r["name"] == "todo_write"], ["记下了。现在做：甲", "记下了。现在做：乙", "记下了。现在做：丙"])
         self.assertEqual([t["input"]["now"] for t in self.of("tool") if t["name"] == "todo_write"], ["第 1 步，共 3 步：甲", "第 2 步，共 3 步：乙", "第 3 步，共 3 步：丙"])
-        self.assertEqual(self.payloads[3]["messages"][-1], {"role": "user", "content": en.UNDONE.format("丙")})
+        self.assertEqual(self.payloads[3]["messages"][-1], {"role": "user", "content": en.UNDONE.format("丙", "")})
         self.assertIn("就把清单改对", en.UNDONE)
         self.assertEqual((d["message"], todos.at(self.store.turns)), ("第一件做完了，接下来做第二件。\n都做完了。", {}))
 
@@ -566,6 +600,8 @@ class TalkTests(Case):
         self.assertEqual((len(self.payloads), todos.at(self.store.turns)), (3, {}))
         self.turn("再来", tools(self.steps("in_progress", "pending", "pending")), says("没办法做。"), says("真的没办法。"))
         self.assertEqual((len(self.payloads), todos.at(self.store.turns)["now"]), (6, "第 1 步，共 3 步：甲"))  # asked once
+        self.turn("又来", tools(self.steps("in_progress", "pending", "pending")), says("**先画哪一张？**\n1. 柱状图\n2. 折线图"))
+        self.assertEqual(len(self.payloads), 8)
 
     def test_after_your_words_it_goes_on_with_the_list(self):
         def writes(on_delta, stop):
@@ -573,11 +609,57 @@ class TalkTests(Case):
             return tools(self.steps("in_progress", "pending", "pending"))
         self.assertTrue(self.turn("做三件事", writes, turn_id="t1")["goes_on"])
         self.turn("用红色", says("好，用红色。"), says("都好了。"), turn_id="t2")
-        self.assertEqual(self.payloads[-1]["messages"][-1]["content"], en.UNDONE.format("乙、丙"))
+        self.assertEqual(self.payloads[-1]["messages"][-1]["content"], en.UNDONE.format("乙、丙", en.HALT))
+
+    def test_told_to_halt_it_may_say_nothing_more(self):
+        def writes(on_delta, stop):
+            self.s.words_for = "t1"
+            return tools(self.steps("in_progress", "pending", "pending"))
+        self.turn("做三件事", writes, turn_id="t1")
+        d = self.turn("停一下", says("好，先停在这里。"), says(""), turn_id="t2")
+        self.assertEqual((d["message"], len(self.payloads)), ("好，先停在这里。", 3))
+        self.assertEqual(todos.at(self.store.turns)["now"], "第 1 步，共 3 步：甲")  # still to be seen
+
+    def test_two_remarks_a_failure_and_an_early_end_lose_nothing(self):
+        def writes(turn, *calls):
+            def f(on_delta, stop):
+                self.s.words_for = turn
+                return tools(*calls)
+            return f
+        self.turn("做三件事", writes("t1", self.steps("in_progress", "pending", "pending")), turn_id="t1")
+        self.turn("标题用红色", writes("t2", call("list_dir")), turn_id="t2")
+        self.assertEqual(todos.at(self.store.turns)["now"], "第 1 步，共 3 步：甲")
+        self.turn("字大一点", api.ApiError(402, "no money", "x"), turn_id="t3")  # it did not go through
+        self.assertTrue(self.store.unfinished())
+
+        def ends_early(on_delta, stop):
+            self.s.words_for = "t4"
+            return says("第一件做完了。")
+        d = self.turn("字大一点", ends_early, turn_id="t4")
+        self.assertIn("前面没做完的接着做完", self.payloads[-1]["messages"][-1]["content"])
+        self.assertTrue(d["goes_on"])  # two steps are left, and your next words wait: they go first
+        self.turn("谢谢", says("好。"), says("都好了。"), turn_id="t5")
+        self.assertIn("前面没做完的接着做完", self.payloads[-2]["messages"][-1]["content"])
+        self.assertEqual(self.payloads[-1]["messages"][-1]["content"], en.UNDONE.format("乙、丙", en.HALT))
+
+    def test_a_yes_holds_for_all_of_the_work(self):
+        (self.tmp / "报告.txt").write_text("一\n二\n", "utf-8")
+        edit = lambda a, b, i: call("edit_file", i, path="报告.txt", old_string=a, new_string=b)  # noqa: E731
+
+        def first(on_delta, stop):
+            self.s.words_for = "t1"
+            return tools(edit("一", "壹", "c1"))
+        self.turn("改报告", first, turn_id="t1")
+        self.turn("标题用红色", tools(edit("二", "贰", "c2")), says("好了。"), turn_id="t2")
+        self.assertEqual((len(self.asked), (self.tmp / "报告.txt").read_text("utf-8")), (1, "壹\n贰\n"))
+        self.turn("再改", tools(edit("贰", "2", "c3")), says("好了。"), turn_id="t3")
+        self.assertEqual(len(self.asked), 2)  # another work: asked again
 
     def test_a_list_alone_needs_no_more_words(self):
         d = self.turn("做一件事", tools(self.steps("completed"), content="做好了。"), says(""))
         self.assertEqual((d["message"], len(self.payloads)), ("做好了。", 2))
+        d = self.turn("做三件事", tools(self.steps("pending", "pending", "pending"), content="好，我分三步做。"), says(""), says("第一步要用哪个文件？"))
+        self.assertEqual(d["message"], "好，我分三步做。\n第一步要用哪个文件？")  # nothing was done yet: asked once more
         self.turn("写坏的", tools(call("todo_write", todos="甲、乙")), says("好。"))
         self.assertEqual((self.result()["ok"], self.result()["output"][:14]), (False, "todos 要写成一个列表，"))
 
@@ -707,6 +789,19 @@ class RefusedTests(Case):
         self.store.context_file.unlink()
         self.s = self.session()
         self.assertNotIn("不收的话", json.dumps(self.s.messages, ensure_ascii=False))
+
+    def test_words_put_in_that_are_not_taken_leave_the_steps_before_them(self):
+        (self.tmp / "a.txt").write_text("四十二", "utf-8")
+
+        def reads(on_delta, stop):
+            self.s.words_for = "t1"
+            return tools(call("read_file", path="a.txt"))
+        self.turn("读 a", reads, turn_id="t1")
+        self.assertEqual(self.turn("不收的话", self.NO, self.NO, turn_id="t2")["status"], "error")
+        self.turn("写着什么", says("四十二"), turn_id="t3")
+        sent = self.payloads[-1]["messages"]
+        self.assertIn("四十二", sent[-2]["content"])
+        self.assertIn("前面没做完的接着做完", sent[-1]["content"])
 
     def test_an_answer_of_its_own_that_it_does_not_take_back(self):
         self.turn("一", says("自己说的，自己又不收"))

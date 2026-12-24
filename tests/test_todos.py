@@ -44,6 +44,10 @@ class ReadTests(unittest.TestCase):
         self.assertEqual(todos.told(plan(("甲", "completed"), ("乙", "in_progress"))), "记下了。现在做：乙")
         self.assertEqual(todos.told(plan(("甲", "completed"), ("乙", "pending"))), "记下了。还没做的：乙")
         self.assertIn("都做完了", todos.told(plan(("甲", "completed"))))
+        self.assertEqual({todos.told(plan(*rows)) for rows in ((("甲", "completed"), ("乙", "cancelled")), (("甲", "cancelled"),), ())}, {"记下了。"})
+        many = todos.read("todo_write", {"todos": [{"content": f"第{i}个", "status": "completed" if i < 41 else "pending"} for i in range(60)]})
+        self.assertEqual(many["now"], "做完 41 步，共 60 步")
+        self.assertTrue(todos.told(many).endswith("第50个 等 19 步"), todos.told(many))
 
 
 class WhereTests(unittest.TestCase):
@@ -66,6 +70,17 @@ class WhereTests(unittest.TestCase):
         self.assertEqual(todos.at([turn(self.half), turn(self.last, status="running")]), self.last)
         self.assertEqual(todos.at([turn(self.half), turn()]), {})
         self.assertEqual(todos.at([turn(self.half), turn(), turn(status="running")]), {})
+
+    def test_words_said_meanwhile_and_failures_do_not_end_the_work(self):
+        on, failed, now = {"goes_on": True}, turn(status="error"), turn(status="running")
+        for turns in ([turn(self.half, **on), turn(**on), now], [turn(self.half, **on), turn(**on), turn()], [turn(self.half, **on), turn(**on), turn(**on), now],
+                      [turn(self.half, **on), failed], [turn(self.half, **on), failed, now], [turn(self.half, **on), failed, failed, turn()], [turn(self.half), failed, now]):
+            self.assertEqual(todos.at(turns), self.half, turns)
+        self.assertEqual(todos.at([turn(self.half, **on), turn(), turn()]), {})
+        self.assertEqual(todos.at([turn(self.last, **on), turn()]), {})  # it ended well after your words
+        self.assertEqual(todos.at([turn(self.last, **on), now]), self.last)
+        self.assertEqual(todos.at([turn(self.last, **on), failed]), self.last)
+        self.assertEqual(todos.at([turn(self.last), failed]), {})  # over before another sentence failed
 
     def test_the_step_it_was_at_is_done_when_it_ended_well(self):
         self.assertEqual(todos.at([turn(self.last)]), {})

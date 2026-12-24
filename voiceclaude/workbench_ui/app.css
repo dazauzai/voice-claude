@@ -156,7 +156,7 @@ mark { background: var(--found); color: var(--text); border-radius: 2px; }
 .step-head { flex: 1; min-width: 0; display: flex; align-items: center; gap: .55rem; padding: .42rem .85rem; font-size: .9rem; text-align: left; }
 .step-head:hover { background: var(--hover); }
 .step-head svg { color: var(--text-3); }
-.step-name { font-weight: 600; white-space: nowrap; }
+.step-name { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step-arg { flex: 1; min-width: 0; color: var(--text-2); font: .85rem var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .step-arg.words { font-family: inherit; }
 .step-state { font-size: .8rem; color: var(--text-3); white-space: nowrap; max-width: 50%; overflow: hidden; text-overflow: ellipsis; }
@@ -195,6 +195,7 @@ mark { background: var(--found); color: var(--text); border-radius: 2px; }
 .todo-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); transition: width .3s; }
 .todo-list { list-style: none; font-size: .92rem; }
 .todos .todo-list { max-height: 32vh; overflow: auto; padding: .1rem .85rem .6rem; border-top: 1px solid var(--line); padding-top: .45rem; }
+.todos:has(+ .asks:not([hidden])) .todo-list { display: none; }
 .todo-list li { display: flex; gap: .55rem; align-items: baseline; padding: .12rem 0; color: var(--text-2); overflow-wrap: anywhere; }
 .todo-list i { flex: none; width: 1.05rem; height: 1.05rem; border: 1.5px solid var(--line-2); border-radius: 50%; display: flex; align-items: center; justify-content: center; transform: translateY(.2rem); }
 .todo-list .done i, .todo-list .dropped i { border-color: transparent; color: var(--green); }

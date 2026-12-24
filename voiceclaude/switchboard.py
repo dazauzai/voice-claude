@@ -1395,9 +1395,12 @@ class Switchboard:
                 return self._rewind_no("正在撤回，稍等。")
             line.rewinding = True
         try:
-            return self._rewind(line, turn, steps)
+            r = self._rewind(line, turn, steps)
         finally:
             line.rewinding = False
+        if r["ok"] and line.store.unfinished():  # what is gone was the rest of a work that had stopped for those words
+            r["message"] += "前面那件事还没做完，说「继续」就接着做。"
+        return r
 
     @staticmethod
     def _rewind_no(message: str, restored: int = 0) -> dict:
@@ -1723,12 +1726,7 @@ class Switchboard:
 
     def phrase(self, key: str) -> dict:
         if key in ("usage_status", "money"):
-            names = {p: accessmod.vendor(p, self.cfg) for p in accessmod.PROVIDER_ORDER}
-            left = self.balances.all(older=1200 if key == "usage_status" else 60)
-            if key == "usage_status":
-                return {"ok": True, "spoken": usage.summary(self.usage.today(), self.usage.limits(), names, time.time()) + usage.left_words(left, names)}
-            line = self.active()
-            return {"ok": True, "spoken": usage.spent_words(self.usage.today(), self.usage.month(), line.store.spent_cny if line else 0.0, left, names)}
+            return {"ok": True, "spoken": self._usage_words(self.active(), used=key == "usage_status", spent=key == "money")}
         if key == "rewind_last":
             r = self.rewind(self.active_id or MANAGER, steps=1)
             return {"ok": r["ok"], "spoken": r["message"], "text": r.get("text", ""), "files_restored": r.get("files_restored", 0)}
@@ -1797,16 +1795,31 @@ class Switchboard:
         self._set_transparent(False)
         return {"ok": True, "message": "通透模式已关闭。"}
 
+    def _usage_words(self, line: Line | None, used: bool, spent: bool) -> str:
+        """used: the tokens of today and Claude's limits. spent: the money of today, this month and this conversation."""
+        names, now = {p: accessmod.vendor(p, self.cfg) for p in accessmod.PROVIDER_ORDER}, time.time()
+        left = self.balances.all(older=60 if spent else 1200)
+        today, limits = self.usage.today(), self.usage.limits()
+        said = usage.summary(today, limits, names, now) if used else ""
+        if not spent:
+            return said + usage.left_words(left, names, now)
+        claude = limits.get("claude") or {}
+        plan = bool(claude.get("windows")) and not (claude.get("overage") or {}).get("in_use")  # the vendor tells them to subscribers
+        return said + usage.spent_words(today, self.usage.month(), line.store.spent_cny if line else 0.0, left, names, now, plan)
+
     def progress_text(self, line_id: str) -> str:
         """How far the conversation is: the step of its list, what it is doing now, for how long."""
         line = self.lines.get(line_id)
         if line is None or not line.in_turn:
             return "现在没有在做的事。"
         plan, turn = todos.at(line.store.turns), line.store.turns[-1] if line.store.turns else {}
+        steps = todos.aloud(plan) if plan else ""
+        if line.state == WAITING:
+            return steps + "在等你回答。"
         tool = next((c for c in reversed(turn.get("tools") or []) if c.get("running")), None)
         now = ui_theme.tool_word(str(tool.get("name"))).strip("…") if tool else "正在想"
-        took = f"，已经 {for_how_long(line.now() - line.busy_since)}" if line.busy_since is not None else ""
-        return (todos.aloud(plan) if plan else "") + f"{now}{took}。"
+        took = f"这一轮已经做了 {for_how_long(line.now() - line.busy_since)}。" if line.busy_since is not None else ""
+        return f"{steps}{now}。{took}"  # (the time is the whole turn's: a command that has just begun is not stuck)
 
     def background_status_text(self) -> str:
         parts = []
@@ -2321,7 +2334,7 @@ class Switchboard:
         if path == "background":
             return self._background_tool(line_id, str(data.get("mode", "")).strip().lower())
         if path == "usage_status":
-            return {"ok": True, "message": self.phrase("usage_status")["spoken"]}
+            return {"ok": True, "message": self._usage_words(self.lines.get(line_id), used=True, spent=True)}
         return {"ok": False, "message": f"不认识的操作 {path}"}
 
     def _document_tool(self, line_id: str, name: str, data: dict) -> dict:
@@ -2709,7 +2722,7 @@ class Switchboard:
             ev["chat_cny"] = line.store.note_used(str(ev["turn"] or ""), ev["tokens"], ev["cost_usd"], ev["cost_cny"])
             self.last_usage[line_id] = ev
             self.emit("usage", ev)
-            self.balances.soon(line.provider, older=1200)
+            self.balances.after_turn(line.provider)
             return
         if kind == "limits":
             if line.provider == "claude":  # Claude's plan windows; another vendor's quota is not reported this way
@@ -2891,7 +2904,7 @@ class Switchboard:
         line = self.lines.get(line_id)
         if line is not None:
             self.emit("spent", {"line": line_id, "chat_cny": line.store.spend(cny)})
-        self.balances.soon(provider, older=1200)
+        self.balances.after_turn(provider)
         return {"ok": True, "message": ""}
 
     def _balance_came(self, provider: str) -> None:

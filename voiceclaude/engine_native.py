@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import access, mcp_client, money, native_api, native_calls, native_context, native_files, native_tools, ok_use_mcp, session_store, testing, todos
+from . import text as textmod
 from .config import Config
 from .native_tools import NO_EYES
 
@@ -46,7 +47,8 @@ SUM_UP = """（这不是用户说的。对话太长，放不下了：这之前�
 SUMMED = "（对话太长，前面的换成了这份摘要。文件和命令的输出都还在电脑上，要用就再看一遍。）"
 GARBLED = "（你把工具调用写成了文字，没有执行。用工具调用的方式再做一次。）"
 MEANWHILE = "（用户在你做事的时候说了下面这句。前面没做完的接着做完，除非他要你停下或者改了主意。）"
-UNDONE = "（清单里还有没做的：{}。能做就接着做；不用做了，或者要等用户决定，就把清单改对，不用再说一遍。）"
+UNDONE = "（清单里还有没做的：{}。{}能做就接着做；不用做了，或者要等用户决定，就把清单改对，不用再说一遍。）"
+HALT = "用户刚才要是叫你停下，就停着，清单不用动，也不用再说话。要不然，"
 STUCK = "（先停下来，别再用工具了。用一两句话告诉用户：做到哪一步，卡在哪里，要他做什么。）"
 
 
@@ -64,7 +66,9 @@ class _Turn(native_tools.Job):
         self.stuck = False
         self.goes_on = False  # it ended in the middle of the work, for the user's next words
         self.takes_up = False  # and this is the one after such a turn
-        self.cny: float | None = None  # what it has cost; None where the price is not known
+        self.used = dict.fromkeys(("input", "output", "cache_read", "cache_write"), 0)  # tokens not told yet (_tell_used)
+        self.cny: float | None = None  # what they cost; None where the price is not known
+        self.telling = threading.Lock()
 
 
 class NativeSession:
@@ -171,6 +175,9 @@ class NativeSession:
         if not self.turn_done.wait(timeout=3):  # (the line has waited for the last one: line.py)
             raise RuntimeError("上一句还没有停下来，请稍后再说一遍")
         turn = _Turn(turn_id or (QUIET if quiet else "t") + uuid.uuid4().hex[:10], quiet, self.context)
+        turn.takes_up = not quiet and self.store.unfinished()
+        if turn.takes_up and self._turn is not None:
+            turn.approved = self._turn.approved  # the same work: a yes for one of its files still counts
         self.interrupted = False
         self._turn = turn
         self.turn_done.clear()
@@ -187,6 +194,7 @@ class NativeSession:
         turn = self._turn
         if turn is None or not self.turn_active:
             return
+        self._tell_used(turn)
         turn.dead = True
         turn.stop.set()
         turn.ctx.close()
@@ -316,21 +324,31 @@ class NativeSession:
         if not turn.dead:
             self.on_event(kind, data)
 
+    def _tell_used(self, turn: _Turn) -> None:
+        """What it has used goes out once: when it is over, or when the session goes away under it."""
+        with turn.telling:
+            if turn.dead:
+                return
+            used, turn.used = turn.used, dict.fromkeys(turn.used, 0)
+            cny, turn.cny = turn.cny, None
+        if any(used.values()):
+            self.on_event("usage", {"model": self.model, "tokens": used, "all_tokens": used, "cost_usd": None, "cost_cny": cny,
+                                    "cost_basis": "api", "session": self.session_id, "turn": None if turn.quiet else turn.id})
+
     def _say(self, turn: _Turn, text: str) -> None:
         turn.text += text
         self._emit(turn, "text", text)
 
     def _run_turn(self, turn: _Turn, user_text: str, note: str = "") -> None:
         status, message, refusal, api_status, refused = "ok", "", "", 0, False
-        tokens, ctx = {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}, turn.ctx
+        ctx = turn.ctx
         try:
-            turn.takes_up = self.store.unfinished() and not turn.quiet
             if not turn.quiet:
                 self.store.begin_turn(user_text, provider=self.provider, model=self.model, turn_id=turn.id)
                 self._emit(turn, "mark", {"native_turn": turn.id})
             ctx.add(turn.id, {"role": "user", "content": "\n".join(
                 x for x in (self._now(), note, MEANWHILE if turn.takes_up else "", user_text) if x)})
-            self._converse(turn, ctx, tokens)
+            self._converse(turn, ctx)
             if turn.stop.is_set():
                 status = "interrupted"
         except native_api.ApiError as e:
@@ -343,9 +361,7 @@ class NativeSession:
             status, message = "error", str(e) or type(e).__name__
         finally:
             ctx.settle(native_context.STOPPED)
-            if any(tokens.values()):
-                self._emit(turn, "usage", {"model": self.model, "tokens": tokens, "all_tokens": tokens, "cost_usd": None, "cost_cny": turn.cny,
-                                           "cost_basis": "api", "session": self.session_id})
+            self._tell_used(turn)
             if not turn.dead:
                 try:
                     if not turn.quiet:
@@ -364,7 +380,7 @@ class NativeSession:
             return f"连不上 {v}：{e.raw[:80]}。"
         return access.api_error_line(self.provider, e.status, e.kind, e.raw, method=f"{self.provider}_key", cfg=self.cfg)
 
-    def _asking(self, turn: _Turn, tokens: dict[str, int]) -> tuple[Callable[[list[dict], Callable[[str], None]], dict], dict[str, dict]]:
+    def _asking(self, turn: _Turn) -> tuple[Callable[[list[dict], Callable[[str], None]], dict], dict[str, dict]]:
         """ask(messages, say) -> the model's answer to them, and the tools it is offered: name -> what they take."""
         key, url, v = access.provider_key(self.provider), native_api.chat_url(self.provider, self.cfg), access.vendor(self.provider, self.cfg)
         if not key and self.llm_call is native_api.stream:
@@ -393,10 +409,11 @@ class NativeSession:
                 used = e.usage
                 raise
             finally:
-                for k in tokens:
-                    tokens[k] += int(used.get(k) or 0)
                 cny = money.cost(self.provider, self.model, used, self.cfg, began)
-                turn.cny = turn.cny if cny is None else (turn.cny or 0.0) + cny
+                with turn.telling:
+                    for k in turn.used:
+                        turn.used[k] += int(used.get(k) or 0)
+                    turn.cny = turn.cny if cny is None else (turn.cny or 0.0) + cny
         return ask, offered
 
     def _aloud(self, turn: _Turn) -> Callable[[str], None]:
@@ -411,11 +428,11 @@ class NativeSession:
             self._say(turn, chunk)
         return say
 
-    def _converse(self, turn: _Turn, ctx: native_context.Context, tokens: dict[str, int]) -> None:
-        ask, offered = self._asking(turn, tokens)
+    def _converse(self, turn: _Turn, ctx: native_context.Context) -> None:
+        ask, offered = self._asking(turn)
         v = access.vendor(self.provider, self.cfg)
         not_taken = f"（{v} 不收这段内容，已经拿掉。换个来源，或者告诉用户这里看不了。）"
-        empty, noted, trimmed, last_words, reminded = 0, False, False, False, False
+        empty, noted, trimmed, last_words, reminded, answered = 0, False, False, False, False, False
         put_back: Callable[[], None] | None = None  # what gave way because the vendor did not take it
         for _ in range(MAX_TOOL_ROUNDS):
             if turn.stop.is_set():
@@ -458,14 +475,16 @@ class NativeSession:
                     ctx.add(turn.id, {"role": "assistant", "content": content or "……", **thought})
                     ctx.add(turn.id, {"role": "user", "content": GARBLED})
                     continue
-                left = self._left_undone(turn, content) if finish == "stop" and not (reminded or last_words) else []
-                if left:
-                    reminded = True
+                left = self._left_undone(turn, content) if finish == "stop" and not last_words else []
+                if left and self.words_for == turn.id:
+                    turn.goes_on = True  # your words first, then the rest
+                elif left and not reminded:
+                    reminded = answered = True
                     ctx.add(turn.id, {"role": "assistant", "content": content, **thought})
-                    ctx.add(turn.id, {"role": "user", "content": UNDONE.format("、".join(left))})
+                    ctx.add(turn.id, {"role": "user", "content": UNDONE.format(todos.by_name(left), HALT if turn.takes_up else "")})
                     continue
-                # nothing more to say after a note for the record, nor in a turn of the service's own
-                settled = bool(content) or turn.quiet or noted and bool(turn.text.strip()) or last_words
+                # nothing more to say after a last note, after the reminder, nor in a turn of the service's own
+                settled = bool(content) or turn.quiet or last_words or bool(turn.text.strip()) and (noted or answered)
                 if not settled and empty < 1 and finish not in ("length", "content_filter"):  # it thought and then said nothing: once more
                     empty += 1
                     continue
@@ -476,14 +495,17 @@ class NativeSession:
                 if content + note:
                     ctx.add(turn.id, {"role": "assistant", "content": content + note, **thought})
                 return
-            noted = all(tc["function"]["name"] in NOTES for tc in calls)
+            notes = {tc["function"]["name"] for tc in calls} <= NOTES
             todo = [self._read_call(tc, offered, cut_short=finish == "length" and tc is calls[-1]) for tc in calls]
             ctx.add(turn.id, {"role": "assistant", "content": content, **thought, "tool_calls": [tc for tc, _, _ in todo]})
             pictures: list[str] = []
             for tc, args, wrong in todo:
                 if turn.stop.is_set():
                     break  # settle() says for the rest that they did not run
-                pictures += self._call(turn, ctx, tc["id"], tc["function"]["name"], args, wrong)
+                name = tc["function"]["name"]
+                # the list as it was, beside other steps, is no going round in circles; alone it is
+                pictures += self._call(turn, ctx, tc["id"], name, args, wrong, counts=notes or name != "todo_write")
+            answered, noted = False, notes and (any(tc["function"]["name"] == RECORD_TOOL for tc in calls) or not todos.left(turn.todos))
             if pictures:  # vendors that take pictures only from the user
                 ctx.add(turn.id, {"role": "user", "content": [{"type": "text", "text": "（上面的工具返回的图）"}] + [
                     {"type": "image_url", "image_url": {"url": u}} for u in pictures]})
@@ -497,7 +519,7 @@ class NativeSession:
 
     def _left_undone(self, turn: _Turn, words: str) -> list[str]:
         """The steps still open on the list of this work, when the answer reads like its end and is no question."""
-        if not words or words.rstrip().endswith(("？", "?")) or self.words_for == turn.id:
+        if not words or textmod.asks(words):
             return []
         return todos.left(turn.todos or (todos.at(self.store.turns) if turn.takes_up else {}))
 
@@ -565,9 +587,10 @@ class NativeSession:
         self._emit(turn, "tool_result", {"id": call_id, "name": name, "input": shown, "ok": ok, "duration_ms": ms,
                                          "output": session_store.both_ends(out, session_store.MAX_TOOL_OUTPUT_CHARS)})
 
-    def _call(self, turn: _Turn, ctx: native_context.Context, call_id: str, name: str, args: dict | None, wrong: str = "") -> list[str]:
+    def _call(self, turn: _Turn, ctx: native_context.Context, call_id: str, name: str, args: dict | None, wrong: str = "",
+              counts: bool = True) -> list[str]:
         """Run one tool call and put its result into the conversation; pictures the caller still has to hand over.
-        wrong: why it cannot be run."""
+        wrong: why it cannot be run. counts: the same call again and again is a sign that it gets nowhere."""
         shown = todos.read(name, args) or args or {}
         self._step(turn, call_id, name, shown)
         t0, asked, pictures = time.monotonic(), self._asking_s, []
@@ -585,7 +608,7 @@ class NativeSession:
                 ok, out = False, f"没有做成：{e}"
         out = native_tools.shorten(access.redact(out), native_tools.MAX_RESULT_CHARS)
         self._step_done(turn, call_id, name, shown, ok, out, max(0, int((time.monotonic() - t0 - (self._asking_s - asked)) * 1000)))
-        told, stop = turn.repeats.heed(name, args, ok, out, looks=name in native_tools.NAMES)
+        told, stop = turn.repeats.heed(name, args, ok, out, looks=name in native_tools.NAMES) if counts else ("", False)
         if told:
             out, turn.stuck = f"{out}\n（{told}）", turn.stuck or stop
         if pictures and not self._eyes():

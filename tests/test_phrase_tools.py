@@ -60,10 +60,18 @@ class PhraseToolTests(unittest.TestCase):
 
     def test_how_far_it_is(self):
         self.assertIn("progress", switchboard.PHRASES)
-        for w in ("做到哪了", "做到哪一步了？", "好，现在做到哪了", "进度怎么样了", "还要多久", "做完了吗", "在干嘛"):
+        for w in ("做到哪了", "做到哪一步了？", "好，现在做到哪了", "进度怎么样了", "还要多久", "做完了吗", "在干嘛", "好了吗？", "好了没", "你在干嘛呢", "还需要多久"):
             self.assertEqual(text.fixed_phrase(w), "progress", w)
-        for w in ("上次的方案做到哪了", "做完了", "做完了吗，没做完就先停", "进度条改成蓝色", "你在干什么呢这么慢"):
+        for w in ("上次的方案做到哪了", "做完了", "做完了吗，没做完就先停", "进度条改成蓝色", "你在干什么呢这么慢", "好了", "他好了吗"):
             self.assertIsNone(text.fixed_phrase(w), w)
+
+    def test_stop_and_only_the_voice(self):
+        self.assertEqual({w: text.fixed_phrase(w) for w in ("停", "停吧", "停一下", "好，先停下来", "暂停", "先不做了", "别念了", "好了，别说了")},
+                         {**dict.fromkeys(("停", "停吧", "停一下", "好，先停下来", "暂停", "先不做了"), "stop"), "别念了": "hush", "好了，别说了": "hush"})
+        for w in ("停了吗", "停了", "停在第三步", "不停", "别停", "等一下", "停车", "暂停键怎么按", "不要", "别说了那句话", "不用念给他听"):
+            self.assertIsNone(text.fixed_phrase(w), w)
+        self.assertEqual((text.fixed_phrase("停，回到总机"), text.fixed_phrase("停！撤回上一句")), (None, "rewind_last"))
+        self.assertFalse({"stop", "hush"} & set(switchboard.PHRASES), "the window handles them")
 
     def test_asking_and_taking_an_answer_back(self):
         tools = {t.name: list(t.parameters.get("properties", {})) for t in mcp_server.server._tool_manager.list_tools()}

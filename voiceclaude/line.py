@@ -11,7 +11,7 @@ import time
 import uuid
 from typing import Any, Callable
 
-from . import session_store, todos
+from . import session_store, text as textmod, todos
 
 log = logging.getLogger(__name__)
 
@@ -44,10 +44,7 @@ def classify_done(status: str, reply: str) -> str | None:
         return None
     if status == "error":
         return "error"
-    tail = reply.rstrip()
-    if tail.endswith(("？", "?")):
-        return "needs_you"
-    return "report"
+    return "needs_you" if textmod.asks(reply) else "report"
 
 
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}  # the tools whose edits file checkpointing can undo
@@ -108,7 +105,7 @@ class Line:
         self.log_from_start = True  # turn_log reaches back to the conversation's first message
         self.base_point: dict | None = None  # where a resumed conversation stood before this process's first message
         self.rewinding = False  # a rewind is running: no new words until it is done
-        self.todos_told: dict = {}  # the model's list of steps as the windows have it (todos.py)
+        self.todos_told: dict = todos.at(self.store.turns)  # the model's list of steps as the windows have it (todos.py)
         self.pending_note = ""  # said to the model with the user's next words (files that were put back, say)
         self.sending = False  # inside session.send (a Codex send waits there until its thread is ready)
         self._say_seq = 0
@@ -436,7 +433,9 @@ class Line:
                 more["goes_on"] = True
             self.on_event(self.id, "done", {"status": status, "last": last, "kind": what, **more})
         elif kind == "usage":
-            self.on_event(self.id, "usage", {**data, "turn": self.turn_log[-1]["turn"] if self.turn_log else None})
+            # a turn of the service's own counts, but is no part of your last answer
+            last = self.turn_log[-1]["turn"] if self.turn_log and not self.quiet else None
+            self.on_event(self.id, "usage", {**data, "turn": data.get("turn", last)})
         elif kind in ("limits", "gated_result", "writing"):
             self.on_event(self.id, kind, data)
         elif kind == "rewind_failed":

@@ -201,6 +201,36 @@ class ConversationTests(StoreCase):
         again = self.again()
         self.assertEqual((again.spent_cny, [t["used"]["chat_cny"] for t in again.turns]), (0.25, [0.2]))
 
+    def test_a_part_of_what_was_spent_is_not_said(self):
+        self.store.begin_turn("以前", provider="deepseek", turn_id="t0")
+        self.store.finish_turn("t0", "好")  # paid before anybody counted
+        self.store.begin_turn("现在", provider="deepseek", turn_id="t1")
+        self.assertEqual(self.store.note_used("t1", {"input": 5}, None, 0.05), 0)
+        self.assertEqual((self.again().spent_cny, self.store.turns[-1]["used"]["cost_cny"]), (0, 0.05))
+        for provider, status in (("claude", "ok"), ("deepseek", "error")):  # nothing was paid in yuan
+            s = session_store.SessionStore("s2", path=self.store.path.with_name(f"{provider}.json"))
+            s.begin_turn("以前", provider=provider, turn_id="t0")
+            s.finish_turn("t0", "好", status=status)
+            self.assertEqual(s.note_used("t1", {"input": 5}, None, 0.05), 0.05)
+
+    def test_what_is_noted_later_does_not_bring_it_to_the_top(self):
+        self.turn("一", "好")
+        self.store.data["updated_at"] = 1000.0
+        self.store.note_used("", {"input": 5}, None, 0.2)
+        self.assertEqual(self.store.meta()["updated_at"], 1000.0)
+
+    def test_work_that_stopped_for_your_words(self):
+        self.store.begin_turn("做三件事", turn_id="t1")
+        self.store.finish_turn("t1", "", goes_on=True)
+        self.assertTrue(self.store.unfinished())
+        self.assertEqual(self.store.export_chat_messages()[1]["content"], "（做到这里用户说了下一句，剩下的还没做）")
+        self.store.begin_turn("用红色", turn_id="t2")
+        self.store.finish_turn("t2", "", status="error")
+        self.assertTrue(self.store.unfinished())  # it did not go through
+        self.store.begin_turn("用红色", turn_id="t3")
+        self.store.finish_turn("t3", "好了")
+        self.assertFalse(self.store.unfinished())
+
     def test_starting_over_keeps_the_words_to_read_only(self):
         self.turn("以前", "好")
         self.store.start_over()

@@ -20,6 +20,7 @@ log = logging.getLogger(__name__)
 KEEP_DAYS = 90
 KEPT = ("days", "limits", "baselines", "balances", "told_low")
 FIELDS = ("input", "output", "cache_read", "cache_write", "web_search", "read_aloud")
+IN_YUAN = ("deepseek", "kimi")  # their price is known (money.py), or nothing is said about it
 KEEP_BASELINES = 300  # sessions whose last running totals are kept (a resumed one must not count its old spend again)
 
 
@@ -32,7 +33,10 @@ def _add(bucket: dict, more: dict) -> None:
     for k in FIELDS:
         bucket[k] = int(bucket.get(k) or 0) + int(more.get(k) or 0)
     for k in ("cost_usd", "cost_cny"):
-        bucket[k] = round(float(bucket.get(k) or 0) + float(more.get(k) or 0), 6)
+        if k in bucket and k in more:
+            bucket[k] = round(float(bucket[k] or 0) + float(more[k] or 0), 6)
+        else:  # of a part of it nobody knows what it cost (an older version did not count): nor of the whole
+            bucket.pop(k, None)
 
 
 class Ledger:
@@ -61,11 +65,14 @@ class Ledger:
             log.exception("could not save usage.json")
 
     def add(self, provider: str, tokens: dict, cost_usd: float | None, cost_cny: float | None = None) -> None:
-        self._put(provider, {**tokens, "turns": 1, "cost_usd": cost_usd, "cost_cny": cost_cny})
+        more = {**tokens, "turns": 1, "cost_usd": cost_usd, "cost_cny": cost_cny}
+        if cost_cny is None and provider in IN_YUAN:  # at another address, or a model whose price is not known
+            del more["cost_cny"]
+        self._put(provider, more)
 
     def add_reading(self, provider: str, chars: int, cost_cny: float) -> None:
         """So many characters were read aloud by this vendor's voice."""
-        self._put(provider, {"read_aloud": chars, "cost_cny": cost_cny})
+        self._put(provider, {"read_aloud": chars, "cost_usd": 0.0, "cost_cny": cost_cny})
 
     def _put(self, provider: str, more: dict) -> None:
         with self.lock:
@@ -166,6 +173,9 @@ def amount_words(b: dict) -> str:
     return in_yuan(b["amount"]) if b.get("currency") == "CNY" else f"{b['amount']:.2f} 美元"
 
 
+OLD_S = 1500.0  # a balance is asked again after twenty minutes: one from before that is told with its time
+
+
 def fmt_reset(epoch: float | None, now: float) -> str:
     if not epoch:
         return ""
@@ -235,30 +245,45 @@ def summary(today: dict, limits: dict, names: dict[str, str], now: float) -> str
     return "".join(parts) or "今天还没有用量记录。"
 
 
-def left_words(balances: dict[str, dict], names: dict[str, str]) -> str:
-    """"DeepSeek 余额 12.3 元。" for every account that was asked."""
+def asked_words(b: dict, when: str) -> str:
+    """"昨天 09:42 查的，现在连不上", for an amount that the vendor has not told just now."""
+    why = str(b.get("problem") or "")
+    return f"{when} 查的" + (f"，现在{' ' if why[0].isascii() else ''}{why}" if why else "")
+
+
+def left_words(balances: dict[str, dict], names: dict[str, str], now: float) -> str:
+    """"DeepSeek 余额 12.3 元。" for every account that was asked; with the time when that is a while ago."""
     out = []
     for p, b in balances.items():
         if "amount" in b:
-            out.append(f"{names.get(p, p)} 余额 {amount_words(b)}。")
+            old = b.get("problem") or now - float(b.get("at") or now) > OLD_S
+            out.append(f"{names.get(p, p)} 余额 {amount_words(b)}{'（' + asked_words(b, fmt_reset(b['at'], now)) + '）' if old and b.get('at') else ''}。")
         elif b.get("problem"):
             out.append(f"{names.get(p, p)} 的余额没查到，{b['problem']}。")
     return "".join(out)
 
 
-def spent_words(today: dict, month: dict, chat_cny: float, balances: dict[str, dict], names: dict[str, str]) -> str:
-    """The spoken answer to 花了多少钱: today, this month, this conversation, and what is left."""
-    def total(per: dict, k: str) -> float:
-        return sum(float(t.get(k) or 0) for t in per.values())
-    said = []
-    if total(month, "cost_cny"):
-        said.append(f"今天花了 {in_yuan(total(today, 'cost_cny'))}")
-        if total(month, "cost_cny") - total(today, "cost_cny") >= 0.01:
-            said.append(f"这个月 {in_yuan(total(month, 'cost_cny'))}")
-        if chat_cny and total(today, "cost_cny") - chat_cny >= 0.01:
-            said.append(f"这个对话 {in_yuan(chat_cny)}")
-    if total(today, "cost_usd"):
-        said.append(f"Claude 今天按标价算 {total(today, 'cost_usd'):.2f} 美元")
+def _yuan(per: dict) -> float | None:
+    """What a day or a month has cost; None when a part of that is not known."""
+    if any("cost_cny" not in t for p, t in per.items() if p in IN_YUAN):
+        return None
+    return sum(float(t.get("cost_cny") or 0) for t in per.values())
+
+
+def spent_words(today: dict, month: dict, chat_cny: float, balances: dict[str, dict], names: dict[str, str], now: float, plan: bool = False) -> str:
+    """The spoken answer to 花了多少钱: today, this month, this conversation, and what is left. plan: Claude is on a
+    subscription, so its dollars are nothing that is paid."""
+    said, day, whole = [], _yuan(today), _yuan(month)
+    if day is not None and (day or whole or chat_cny):
+        said.append(f"今天花了 {in_yuan(day)}")
+    if whole is not None and whole - (day or 0) >= 0.01:
+        said.append(f"这个月 {in_yuan(whole)}")
+    if chat_cny and (day is None or abs(day - chat_cny) >= 0.01):
+        said.append(f"这个对话{'' if said else '花了'} {in_yuan(chat_cny)}")
+    if said:
+        said[0] = "AI " + said[0]  # (it may have been meant as a question about something else)
+    if dollars := sum(float(t.get("cost_usd") or 0) for t in today.values()):
+        said.append("Claude 用的是订阅，不另外扣钱" if plan else f"Claude 今天按标价算 {dollars:.2f} 美元")
     if not said and any(t.get("turns") for t in month.values()):
         said.append("花了多少在服务商的官网上看")
-    return ("，".join(said) + "。" if said else "还没有花费记录。") + left_words(balances, names)
+    return ("，".join(said) + "。" if said else "还没有花费记录。") + left_words(balances, names, now)

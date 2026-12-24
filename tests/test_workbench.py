@@ -399,7 +399,7 @@ class TalkTests(Case):
         self.assertEqual(self.page("state")["shortcuts"][0]["text"], weekly)
         self.assertEqual(self.page("shortcuts/save", {"name": "周报", "text": "x"})["message"], "没有存：已经有一条叫「周报」。")
         self.assertTrue(self.page("shortcuts/save", {"name": "交周报", "text": "周报", "was": ""})["ok"])
-        self.assertTrue(self.page("shortcuts/save", {"name": "安静点", "text": "不要朗读", "was": ""})["ok"])
+        self.assertTrue(self.page("shortcuts/save", {"name": "夜里模式", "text": "不要朗读", "was": ""})["ok"])
         m = self.say("帮我做一下周报")
         self.assertEqual((m.sent, self.page.got("turn_start")["parts"]), ([weekly], [weekly]))
         self.page("send", {"text": "/周报", "line": self.first})  # while it works
@@ -411,11 +411,11 @@ class TalkTests(Case):
         self.assertEqual(self.say("交周报").sent[-1], "周报")  # and not on to the next one
         m.done()
         self.voice(busy=False)
-        self.page("send", {"text": "安静点", "line": self.first})  # something voice-claude itself does
+        self.page("send", {"text": "夜里模式", "line": self.first})  # something voice-claude itself does
         self.assertTrue(until(lambda: self.page.of("order")))
-        self.assertEqual((self.page.of("order")[-1]["text"], self.ctrl.cfg.read_aloud, len(m.sent)), ("安静点", False, 2))
+        self.assertEqual((self.page.of("order")[-1]["text"], self.ctrl.cfg.read_aloud, len(m.sent)), ("夜里模式", False, 2))
         self.assertTrue(self.page("shortcuts/drop", {"name": "交周报"})["ok"])
-        self.assertEqual([s["name"] for s in self.page("state")["shortcuts"]], ["安静点", "周报"])
+        self.assertEqual([s["name"] for s in self.page("state")["shortcuts"]], ["夜里模式", "周报"])
 
     def test_a_name_ends_what_is_said_by_itself(self):
         """说完了模式: nothing more is waited for after one of them, but it is only words behind others that are held."""
@@ -485,7 +485,12 @@ class TalkTests(Case):
         self.assertEqual([t["input"]["now"] for t in self.page.of("tool") if t["name"] == "todo_write"], [d["now"]])
         self.page("send", {"text": "做到哪了？", "line": self.first})  # answered by the service, at once
         n = self.page.got("note")["text"]
-        self.assertRegex(n, r"^第 1 步，共 3 步：读表。后面是画图、写结论。正在跑命令，已经 \d+ 秒。$")
+        self.assertRegex(n, r"^第 1 步，共 3 步：读表。后面是画图、写结论。正在跑命令。这一轮已经做了 \d+ 秒。$")
+        out = self.asks()
+        self.page("send", {"text": "卡住了吗", "line": self.first})
+        self.assertEqual(self.page.got("note", 2)["text"], "第 1 步，共 3 步：读表。后面是画图、写结论。在等你回答。")
+        self.page("answer", {"id": self.card["id"], "yes": True})
+        self.assertTrue(until(lambda: out))
         self.assertIn("第 1 步，共 3 步：读表", self.sb.background_status_text() + self.sb.lines[self.first].status_text())
         a.tool("c3", "todo_write", output="记下了", todos=[row("读表", "completed"), row("画图", "cancelled"), row("写结论", "in_progress")])
         self.assertEqual(self.page.got("todos", 2)["now"], "第 2 步，共 2 步：写结论")
@@ -511,6 +516,26 @@ class TalkTests(Case):
         self.assertNotIn("now", self.page.got("todos", 2))
         self.say("做两件事").tool("c2", "todo_write", output="记下了", todos=steps)
         self.assertEqual(self.page.got("todos", 3)["now"], "第 1 步，共 2 步：读表")
+
+    def test_a_word_to_stop(self):
+        a = self.say("做三件事")
+        self.page("send", {"text": "标题用红色", "line": self.first})
+        self.page("send", {"text": "先停一下", "line": self.first})
+        self.voice(busy=False)
+        self.assertTrue(until(lambda: "interrupt" in a.calls))
+        self.assertEqual((a.sent, self.ctrl.queued), (["做三件事"], []))
+        self.assertIn("先停一下", [d["text"] for d in self.page.of("order")])
+        self.assertEqual(self.say("停一下").sent[-1], "停一下")  # nothing to stop: a message
+
+    def test_after_an_emergency_stop_nothing_goes_on(self):
+        a = self.say("做三件事")
+        self.page("send", {"text": "标题用红色", "line": self.first})
+        self.page("chats/new", {})
+        self.assertTrue(until(lambda: self.ctrl.parked))
+        self.page("stop_all", {})
+        self.assertTrue(until(lambda: not a.turn_active))
+        time.sleep(0.3)
+        self.assertEqual((self.ctrl.parked, a.sent), ({}, ["做三件事"]))
 
     def test_an_order_is_not_a_message(self):
         self.page("send", {"text": "打开设置", "line": self.first})

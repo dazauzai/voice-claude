@@ -46,7 +46,15 @@ class LedgerTests(unittest.TestCase):
         ledger.add("openai", {"input": 3, "output": 1}, None, None)
         self.assertEqual((ledger.today()["deepseek"]["cost_cny"], ledger.today()["openai"]["cost_cny"]), (0.0313, 0.0))
         month = ledger.month()
-        self.assertEqual((month["deepseek"]["turns"], month["deepseek"]["input"], month["deepseek"]["cost_cny"], month["openai"]["turns"]), (4, 147, 0.0313, 1))
+        self.assertEqual((month["deepseek"]["turns"], month["deepseek"]["input"], month["openai"]["turns"]), (4, 147, 1))
+        self.assertNotIn("cost_cny", month["deepseek"])  # nobody counted on the first: a part would look like the whole
+        self.clock[0] += 31 * 86400
+        ledger.add("deepseek", {"input": 70}, None, 0.5)
+        ledger.add_reading("deepseek", 100, 0.02)
+        self.assertEqual(ledger.month()["deepseek"]["cost_cny"], 0.52)
+        ledger.add("deepseek", {"input": 70}, None, None)  # at an address whose price is not known
+        self.assertEqual([p["deepseek"].get("cost_cny") for p in (ledger.today(), ledger.month(), ledger.since_start())], [None] * 3)
+        self.assertEqual((ledger.today()["deepseek"]["turns"], ledger.today()["deepseek"]["cost_usd"]), (2, 0.0))
         ledger.set_balance("deepseek", {"amount": 12.3, "currency": "CNY", "at": 1.0})
         ledger.tell_low("kimi", 1.5)
         again = usage.Ledger(self.path, now=lambda: self.clock[0])
@@ -108,14 +116,34 @@ class WordsTests(unittest.TestCase):
         names = {"claude": "Claude", "deepseek": "DeepSeek", "kimi": "Kimi"}
         self.assertEqual([usage.in_yuan(x) for x in (0, 0.004, 0.35, 8.2, 12, 130.456)], ["0 元", "不到 1 分钱", "0.35 元", "8.2 元", "12 元", "130.46 元"])
         d = lambda cny, usd=0.0: {"turns": 3, "input": 5, "output": 1, "cost_cny": cny, "cost_usd": usd}
-        left = {"deepseek": {"amount": 12.3, "currency": "CNY"}, "kimi": {"problem": "连不上"}}
-        self.assertEqual(usage.spent_words({"deepseek": d(0.352)}, {"deepseek": d(8.2)}, 0.12, left, names),
-                         "今天花了 0.35 元，这个月 8.2 元，这个对话 0.12 元。DeepSeek 余额 12.3 元。Kimi 的余额没查到，连不上。")
-        self.assertEqual(usage.spent_words({"deepseek": d(0.352)}, {"deepseek": d(0.352)}, 0.352, {}, names), "今天花了 0.35 元。")
-        self.assertEqual(usage.spent_words({}, {"deepseek": d(8.2)}, 0.0, {}, names), "今天花了 0 元，这个月 8.2 元。")
-        self.assertEqual(usage.spent_words({"claude": d(0, 1.204)}, {"claude": d(0, 3)}, 0.0, {}, names), "Claude 今天按标价算 1.20 美元。")
-        self.assertEqual(usage.spent_words({"openai": d(0)}, {"openai": d(0)}, 0.0, {}, names), "花了多少在服务商的官网上看。")
-        self.assertEqual(usage.spent_words({}, {}, 0.0, {"kimi": {"amount": 3, "currency": "USD"}}, names), "还没有花费记录。Kimi 余额 3.00 美元。")
+        now = time.mktime((2026, 12, 24, 15, 0, 0, 0, 0, -1))
+        spent = lambda today, month, chat, left=None, plan=False: usage.spent_words(today, month, chat, left or {}, names, now, plan)  # noqa: E731
+        left = {"deepseek": {"amount": 12.3, "currency": "CNY", "at": now}, "kimi": {"problem": "连不上"}}
+        self.assertEqual(spent({"deepseek": d(0.352)}, {"deepseek": d(8.2)}, 0.12, left),
+                         "AI 今天花了 0.35 元，这个月 8.2 元，这个对话 0.12 元。DeepSeek 余额 12.3 元。Kimi 的余额没查到，连不上。")
+        self.assertEqual(spent({"deepseek": d(0.352)}, {"deepseek": d(0.352)}, 0.352), "AI 今天花了 0.35 元。")
+        self.assertEqual(spent({"deepseek": d(0.3)}, {"deepseek": d(0.3)}, 5.5), "AI 今天花了 0.3 元，这个对话 5.5 元。")  # most of it last month
+        self.assertEqual(spent({}, {}, 5.2), "AI 今天花了 0 元，这个对话 5.2 元。")
+        self.assertEqual(spent({}, {"deepseek": d(8.2)}, 0.0), "AI 今天花了 0 元，这个月 8.2 元。")
+        self.assertEqual(spent({"claude": d(0, 1.204)}, {"claude": d(0, 3)}, 0.0), "Claude 今天按标价算 1.20 美元。")
+        self.assertEqual(spent({"claude": d(0, 1.204), "deepseek": d(0.352)}, {"claude": d(0, 3), "deepseek": d(0.352)}, 0.0, plan=True),
+                         "AI 今天花了 0.35 元，Claude 用的是订阅，不另外扣钱。")
+        self.assertEqual(spent({"openai": d(0)}, {"openai": d(0)}, 0.0), "花了多少在服务商的官网上看。")
+        self.assertEqual(spent({}, {}, 0.0, {"kimi": {"amount": 3, "currency": "USD"}}), "还没有花费记录。Kimi 余额 3.00 美元。")
+        part = {"deepseek": {"turns": 9, "input": 5, "output": 1}}  # an older version did not count what it cost
+        self.assertEqual(spent({"deepseek": d(0.2)}, part, 0.0), "AI 今天花了 0.2 元。")
+        self.assertEqual((spent(part, part, 0.12), spent(part, part, 0.0)), ("AI 这个对话花了 0.12 元。", "花了多少在服务商的官网上看。"))
+
+    def test_a_balance_that_is_not_of_now(self):
+        now = time.mktime((2026, 12, 24, 15, 0, 0, 0, 0, -1))
+        left = lambda **b: usage.left_words({"deepseek": {"amount": 12.3, "currency": "CNY", **b}}, {"deepseek": "DeepSeek"}, now)  # noqa: E731
+        self.assertEqual((left(at=now - 1200), left()), ("DeepSeek 余额 12.3 元。",) * 2)
+        self.assertEqual(left(at=now - 5 * 86400, problem="连不上"), "DeepSeek 余额 12.3 元（12月19日 15:00 查的，现在连不上）。")
+        self.assertEqual(left(at=now - 60, problem="key 无效"), "DeepSeek 余额 12.3 元（14:59 查的，现在 key 无效）。")
+        self.assertEqual(left(at=now - 7200), "DeepSeek 余额 12.3 元（13:00 查的）。")
+
+    def test_todays_use_in_words(self):
+        names, d = {"claude": "Claude", "deepseek": "DeepSeek"}, lambda cny: {"turns": 3, "input": 5, "output": 1, "cost_cny": cny, "cost_usd": 0.0}
         self.assertEqual(usage.summary({"deepseek": {**d(0.352), "cache_read": 0, "cache_write": 0}}, {}, names, time.time()),
                          "今天用了 3 轮，输入 5、输出 1 token，约 0.35 元。")
         self.assertEqual(usage.summary({"deepseek": {**d(1.2), "read_aloud": 1200}}, {}, names, time.time()),

@@ -21,7 +21,7 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 **On the right, the current conversation.** At the top its name, its folder (click to open it), the whiteboard and the model. When you change the model, what was said goes along.
 
 - Each tool it uses is one line; open it for the full input and output. A changed file shows the difference, and an answer that changed files has 改回文件 (put the files back) under it.
-- Work in several steps starts with a list: a bar above the box says which step it is at, a click opens the whole list. Ask 做到哪了 (how far are you) while it works and the program answers at once.
+- Work in several steps starts with a list: a bar above the box says which step it is at, a click opens the whole list. Type 做到哪了 (how far are you) while it works, or say it in a continuous conversation, and the program answers at once.
 - Requests for your approval come up as a card above the box, see [when it asks](#when-it-asks).
 - Hover something you said for 撤回重说: the conversation goes back to before it, and the sentence returns to the box. 存成常用语 beside it keeps it as a [shortcut](#shortcuts).
 - A message that did not go out (no network, say) stays where it is: 改了再发 puts it back in the box with its files, 去掉 drops it.
@@ -47,7 +47,7 @@ One key (**right Ctrl** by default), and a second one (**right Alt**) for mute a
 |---|---|
 | Tap | Start recording; tap again to send |
 | Two taps | Continuous conversation: you talk, it answers, then listens again. Two taps again, or "结束对话", ends it |
-| Tap while it speaks | Interrupts it; if your last words are still queued, the first tap only takes those back |
+| Tap while it speaks or works | Interrupts it; if your last words are still queued, the first tap only takes those back |
 | Hold 0.8 s | Emergency stop for every conversation and tool |
 | Right Alt | Mute / unmute |
 | Right Alt twice | Stop this turn and send what is queued |
@@ -88,7 +88,7 @@ No Office needed, and it works whichever model answers. It reads .docx, .xlsx an
 
 ## Usage and cost
 
-The small line under an answer has the tokens of that turn and what it cost: DeepSeek and Kimi in yuan at their published prices (DeepSeek's double price on working days from 9 to 12 and 14 to 18, Beijing time, included), an estimate, the bill is theirs; Claude in dollars at list price, which a subscription does not charge; OpenAI tokens only. At the top right is what the conversation has cost so far. A click on it opens Settings → 用量: the balance of your DeepSeek and Kimi accounts with a link to top up, the totals of today, this month and since the start, and with a Claude subscription how much of the 5-hour and weekly limits is used and when they reset. It tells you when a balance falls below 2 yuan or a limit is nearly used up. "花了多少钱", "余额还有多少" and "用量怎么样" are read out. With a key for another address (`base_url`) no cost is shown unless you enter its `price`, see [configuration](#configuration).
+Point at an answer for the small line under it, with the tokens of that turn and what it cost (none with a ChatGPT subscription): DeepSeek and Kimi in yuan at their published prices (DeepSeek's double price on working days from 9 to 12 and 14 to 18, Beijing time, included), an estimate (a request stopped halfway is not in it), the bill is theirs; Claude in dollars at list price, which a subscription does not charge; OpenAI tokens only. At the top right is what the conversation has cost so far in yuan (DeepSeek, Kimi). A click on it opens Settings → 用量: the balance of your DeepSeek and Kimi accounts with a link to top up, the totals of today, this month and since the start, and with a Claude subscription how much of the 5-hour and weekly limits is used and when they reset. It tells you when a balance falls below 2 yuan or a limit is nearly used up. "花了多少钱", "余额还有多少" and "用量怎么样" are read out. With a key for another address (`base_url`) no cost is shown unless you enter its `price`, see [configuration](#configuration).
 
 ## The small window
 
@@ -235,7 +235,7 @@ It loads the speech models (about 3 seconds; you can type meanwhile) and starts 
 
 ## Configuration
 
-Use the settings pages where you can. Everything is in `~/.voice-claude/config.toml` (created from [config.example.toml](../config.example.toml), every option commented); restart after editing it. Only there: `[hotkey]` (the keys), `[audio] barge_in`, `min_level` and `level_ratio`, `[claude] working_directory` (where new conversations start) and `effort`, `[providers]` (model names; `[providers.deepseek] thinking = false` answers faster; `price = [1, 0.02, 4]`, in yuan per million tokens read, read from the cache and written, for a key at another address), `[daemon] max_lines`, `[desktop]`, `[replacements]` (words the recognition gets wrong). API keys are in `~/.voice-claude/auth.json`.
+Use the settings pages where you can. Everything is in `~/.voice-claude/config.toml` (created from [config.example.toml](../config.example.toml), every option commented); restart after editing it. Only there: `[hotkey]` (the keys), `[audio] barge_in`, `min_level` and `level_ratio`, `[claude] working_directory` (where new conversations start) and `effort`, `[providers]` (model names; `[providers.deepseek] thinking = false` answers faster; `price = [1, 0.02, 4]`, in yuan per million tokens read, read from the cache and written, for a key at another address, or `{ flash = […], pro = […] }` for one price each), `[daemon] max_lines`, `[desktop]`, `[replacements]` (words the recognition gets wrong). API keys are in `~/.voice-claude/auth.json`.
 
 ## Updating
 

@@ -53,7 +53,7 @@ class WordingTests(unittest.TestCase):
         month = {"deepseek": {"turns": 40, "input": 900, "output": 80, "cost_cny": 8.2}}
         rows = uv.settings_rows({"today": {"deepseek": {"turns": 4, "input": 300, "output": 20, "cost_cny": 0.352}}, "month": month, "since_start": {}, "limits": {},
                                  "balances": {"deepseek": cny, "kimi": {"amount": 1.2, "currency": "CNY"}}, "dear_until": 18})
-        self.assertEqual(rows, [("DeepSeek 余额", "¥12.30", False), ("Kimi 余额", "¥1.20", True), ("DeepSeek 现在是高峰价", "18:00 后便宜一半", False),
+        self.assertEqual(rows, [("DeepSeek 余额", "¥12.30", False), ("Kimi 余额", "¥1.20", True), ("DeepSeek 现在是高峰价", "北京时间 18:00 后便宜一半", False),
                                 ("今天 · DeepSeek", "4 轮 · 输入 300 · 输出 20 · 约 ¥0.35", False), ("这个月 · DeepSeek", "40 轮 · 输入 900 · 输出 80 · 约 ¥8.20", False),
                                 ("本次启动", "还没有记录", False)])
 
@@ -80,9 +80,10 @@ class WordingTests(unittest.TestCase):
     def test_the_phrase(self):
         for t in ["用量怎么样？", "还剩多少额度", "那个，查一下用量", "Token 用了多少"]:
             self.assertEqual(fixed_phrase(t), "usage_status", t)
-        for t in ["花了多少钱？", "今天花了多少钱", "余额还有多少", "那个，查一下余额", "看一下余额吧", "余额"]:
+        for t in ["花了多少钱？", "今天花了多少钱", "余额还有多少", "那个，查一下余额", "看一下余额吧"]:
             self.assertEqual(fixed_phrase(t), "money", t)
-        for t in ["这个函数用了多少内存", "把用量写进日志", "装修一共花了多少钱你帮我算算", "查一下我支付宝的余额"]:
+        for t in ["余额", "余额多少", "一共花了多少钱？", "这个月花了多少钱", "还剩多少钱", "还有多少钱", "花了多少",  # as well about their own money
+                  "这个函数用了多少内存", "把用量写进日志", "装修一共花了多少钱你帮我算算", "查一下我支付宝的余额"]:
             self.assertIsNone(fixed_phrase(t), t)
 
 

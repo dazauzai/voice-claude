@@ -19,6 +19,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -332,6 +333,17 @@ def provider_for(pid: str, cfg=None) -> Provider:
         if problem:
             p.installed, p.install_hint = False, gateway_install_hint(problem)
     return p
+
+
+class _StayHere(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def opener(*handlers) -> urllib.request.OpenerDirector:
+    """For a request that carries a key: sent on to another address, urllib would take the key along, also without
+    encryption. Here that is an HTTPError. (Made for each request: it goes by the proxy the computer uses now.)"""
+    return urllib.request.build_opener(_StayHere, *handlers)
 
 
 def provider_key(pid: str, path: Path | None = None) -> str:

@@ -455,8 +455,12 @@ class DaemonServer:
             pass
         finally:
             with self.lock:
-                if self.frontend is fe:
+                gone = self.frontend is fe
+                if gone:
                     self.frontend = None
+            if gone and self.sb:
+                for l in list(self.sb.lines.values()):
+                    l.words_wait("")  # nobody is left to say them: the work goes on
             fe.close()
             log.info("frontend disconnected")
 

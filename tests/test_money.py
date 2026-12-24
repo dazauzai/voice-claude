@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import datetime
+import http.client
+import http.server
 import io
 import json
 import tempfile
 import threading
 import unittest
 import urllib.error
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -56,7 +59,9 @@ class PriceTests(unittest.TestCase):
         self.assertIsNone(money.price("kimi", "kimi-k3", cfg(kimi={"base_url": "https://api.moonshot.ai/anthropic"}), QUIET))  # dollars there
         own = cfg(deepseek={"base_url": "https://relay.example.com/v1", "price": [2, 0.5, 6]}, openai={"price": [9, 1, 70]})
         self.assertEqual((money.price("deepseek", "whatever", own, at("2026-12-24 10:00")), money.price("openai", "gpt", own)), ((2, 0.5, 6), (9, 1, 70)))
-        for bad in ([1, 2], "1,2,3", [1, "2", 3], [-1, 0, 0], None):
+        table = cfg(deepseek={"base_url": "https://relay.example.com/v1", "price": {"Flash": [2, 0.5, 6], "deepseek-v4-pro": [9, 1, 30]}})
+        self.assertEqual([money.price("deepseek", m, table) for m in ("deepseek-flash", "deepseek-v4-pro", "deepseek-v5")], [(2, 0.5, 6), (9, 1, 30), None])
+        for bad in ([1, 2], "1,2,3", [1, "2", 3], [-1, 0, 0], None, {}, {"flash": "1"}):
             self.assertEqual(money.price("deepseek", "deepseek-flash", cfg(deepseek={"price": bad}), QUIET), (1, 0.02, 4), bad)
 
 
@@ -110,9 +115,33 @@ class BalanceTests(unittest.TestCase):
             sent.append((req.full_url, req.get_header("Authorization")))
             return io.BytesIO(b'{"balance_infos": [{"currency": "CNY", "total_balance": "7.5"}]}')
         with mock.patch.object(money.testing, "under_test_runner", lambda: False), \
-                mock.patch.object(money.urllib.request, "build_opener", lambda: mock.Mock(open=fetch)):
+                mock.patch.object(money.access, "opener", lambda: mock.Mock(open=fetch)):
             self.assertEqual(money.ask("deepseek", cfg()), {"amount": 7.5, "currency": "CNY"})
         self.assertEqual(sent, [("https://api.deepseek.com/user/balance", "Bearer sk-x")])
+
+    def test_the_key_goes_to_no_other_address(self):
+        """A redirect (a company's or a school's login page) is an error: urllib would take the key along."""
+        seen = []
+
+        class Server(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append((self.path, self.headers.get("Authorization")))
+                self.send_response(302)
+                self.send_header("Location", "/login")
+                self.end_headers()
+            do_POST = do_GET
+            log_message = lambda *a: None  # noqa: E731
+        srv = http.server.HTTPServer(("127.0.0.1", 0), Server)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        self.addCleanup(srv.server_close)
+        self.addCleanup(srv.shutdown)
+        for body in (None, b"{}"):
+            req = urllib.request.Request(f"http://127.0.0.1:{srv.server_address[1]}/v1", data=body, headers={"Authorization": "Bearer sk-x"})
+            with self.assertRaises(urllib.error.HTTPError) as c:
+                access.opener().open(req, timeout=5)
+            c.exception.close()
+            self.assertEqual((c.exception.code, money._why(c.exception)), (302, "连不上"))
+        self.assertEqual(seen, [("/v1", "Bearer sk-x")] * 2)
 
     def test_only_with_a_key_and_at_the_vendors_own_address(self):
         self.assertEqual(self.b.known(), {"deepseek": {}})  # no key for Kimi
@@ -131,8 +160,10 @@ class BalanceTests(unittest.TestCase):
         self.assertEqual((self.asked, self.came), (["deepseek"] * 2, ["deepseek"] * 2))
 
     def test_no_answer_keeps_the_last_one(self):
-        for e, why in ((OSError("no route"), "连不上"), (urllib.error.HTTPError("u", 401, "x", {}, io.BytesIO()), "key 无效"),
-                       (urllib.error.HTTPError("u", 503, "x", {}, io.BytesIO()), "对方回了 503"), (json.JSONDecodeError("x", "", 0), "没看懂对方的回答")):
+        code = lambda n: urllib.error.HTTPError("u", n, "x", {}, io.BytesIO())  # noqa: E731
+        for e, why in ((OSError("no route"), "连不上"), (code(401), "key 无效"), (code(403), "key 无效"), (code(429), "限流了"), (code(503), "服务器忙"),
+                       (code(404), "对方回了 404"), (json.JSONDecodeError("x", "", 0), "连不上"), (http.client.IncompleteRead(b""), "连不上"),
+                       (ValueError("no balance in the answer"), "没看懂对方的回答")):
             self.answer = e
             self.assertEqual(self.b.get("deepseek", older=0), {"problem": why})
         self.answer = {"amount": 5.0, "currency": "CNY"}
@@ -165,6 +196,27 @@ class BalanceTests(unittest.TestCase):
         self.assertEqual({p: b["amount"] for p, b in self.b.all().items()}, {"deepseek": 2.0, "kimi": 1.0})
         self.b.ask = None  # not asked again so soon
         self.assertEqual({p: b["amount"] for p, b in self.b.all().items()}, {"deepseek": 2.0, "kimi": 1.0})
+
+    def test_a_slow_one_is_not_waited_for(self):
+        self.keys["kimi"] = "sk-y"
+        self.b.get("kimi")
+        self.now[0] += 100
+        go = threading.Event()
+        self.b.ask = lambda provider, c: (go.wait(5), {"amount": 5.0, "currency": "CNY"})[1]
+        with mock.patch.object(money, "WAIT_S", 0.05):
+            self.assertEqual(self.b.all(), {"deepseek": {"problem": "对方没有回"}, "kimi": {"amount": 12.3, "currency": "CNY", "at": 1000.0, "problem": "对方没有回"}})
+        self.came.clear()
+        go.set()
+        with self.b.asking["deepseek"], self.b.asking["kimi"]:
+            self.assertEqual({p: b["amount"] for p, b in self.b.known().items()}, {"deepseek": 5.0, "kimi": 5.0})
+
+    def test_asked_more_often_while_little_is_left(self):
+        asked = []
+        self.b.soon = lambda provider, older: asked.append(older)
+        for b in ({}, {"amount": 60.0, "currency": "CNY"}, {"amount": 19.0, "currency": "CNY"}, {"amount": 4.0, "currency": "USD"}, {"amount": 2.0, "currency": "USD"}):
+            self.ledger.set_balance("kimi", b)
+            self.b.after_turn("kimi")
+        self.assertEqual(asked, [1200, 1200, 60, 1200, 60])
 
     def test_told_when_it_runs_out(self):
         said = []

@@ -25,7 +25,7 @@ from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 from typing import Callable
 
-from . import pdf, testing
+from . import access, pdf, testing
 
 log = logging.getLogger(__name__)
 
@@ -148,7 +148,7 @@ def _http_post_json(url: str, payload: dict, headers: dict[str, str] | None = No
         hdrs.update(headers)
     req = urllib.request.Request(url, data=json.dumps(payload, ensure_ascii=False).encode("utf-8"),
                                  headers=hdrs, method="POST")
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with access.opener().open(req, timeout=timeout) as resp:
         return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 

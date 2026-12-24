@@ -69,7 +69,8 @@ class DeepSeekTests(unittest.TestCase):
             def __enter__(self): return self
             def __exit__(self, *a): return False
             def read(self): raise http.client.IncompleteRead(b"ab", 100)
-        with mock.patch.object(tts.testing, "under_test_runner", lambda: False), mock.patch.object(tts.urllib.request, "urlopen", lambda *a, **k: Cut()):
+        with mock.patch.object(tts.testing, "under_test_runner", lambda: False), \
+                mock.patch.object(tts.access, "opener", lambda: mock.Mock(open=lambda *a, **k: Cut())):
             with self.assertRaisesRegex(RuntimeError, "连不上"):
                 tts.DeepSeek("sk-x").synth("你好", 1.0)
 
@@ -78,7 +79,8 @@ class DeepSeekTests(unittest.TestCase):
                             ('{"status":400,"message":"\\u4e0d\\u884c"}', "HTTP 400: 不行"), ("<html>Bad gateway</html>", "HTTP 400: <html>Bad gateway</html>")):
             def refuse(req, timeout, body=body):
                 raise urllib.error.HTTPError(req.full_url, 400, "x", {}, io.BytesIO(body.encode()))
-            with mock.patch.object(tts.testing, "under_test_runner", lambda: False), mock.patch.object(tts.urllib.request, "urlopen", refuse):
+            with mock.patch.object(tts.testing, "under_test_runner", lambda: False), \
+                    mock.patch.object(tts.access, "opener", lambda: mock.Mock(open=refuse)):
                 with self.assertRaises(RuntimeError) as c:
                     tts.DeepSeek("sk-x").synth("你好", 1.0)
             self.assertEqual(str(c.exception), words)

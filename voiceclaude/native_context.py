@@ -192,7 +192,7 @@ class Context:
 
             def back() -> None:
                 with self._lock:
-                    if not results:
+                    if not results or before[results[0]][0] != before[-1][0]:  # (or results of the turn before, which stay)
                         self.items = before
                         self.save()
             return back
@@ -270,7 +270,7 @@ class Context:
                 if size <= target:
                     break
                 said = [m["content"] for _, m in g if m.get("role") == "assistant" and m.get("content")]
-                short = [g[0], (g[0][0], {"role": "assistant", "content": said[-1] if said else "（做完了）"})]
+                short = [g[0], (g[0][0], {"role": "assistant", "content": said[-1] if said else "（做了几步，细节省略了）"})]
                 if len(g) > 1:
                     size -= heavy(g) - heavy(short)
                     old[k] = short

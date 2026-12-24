@@ -121,6 +121,19 @@ class Case(unittest.TestCase):
 class VoiceTests(Case):
     """Which question has the voice, and for how long."""
 
+    def test_asking_how_far_it_is_refuses_nothing(self):
+        self.in_a_turn()
+        self.ask()
+        self.hears("做完了没？")
+        end = time.time() + 5
+        while not self.w.client.phrase.call_count and time.time() < end:
+            time.sleep(0.005)
+        self.w.client.phrase.assert_called_with("progress")
+        self.w.client.answer.assert_not_called()
+        self.assertTrue(self.w.approval.listening)
+        self.hears("没有")
+        self.assertEqual(self.answers()[0][:2], ("r1", False))
+
     def test_read_out_once_then_the_microphone_closes_and_the_card_stays(self):
         w = self.w
         self.in_a_turn()

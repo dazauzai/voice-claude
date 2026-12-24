@@ -70,8 +70,10 @@ default = "claude"
 model = "deepseek-flash"                                       # 线路和总机用的
 models = { flash = "deepseek-flash", pro = "deepseek-v4-pro" } # 口头"切到 pro"能认的名字
 thinking = true                                                # false = 关掉思考模式，回答更快（语音问答可以试试）
-# 用中转站时：base_url 是它的地址，price 是它的价格（每百万 token 多少元：输入、命中缓存的输入、输出）。kimi、openai 也能写。
+# 用中转站时：base_url 是它的地址，price 是它的价格（每百万 token 多少元：输入、命中缓存的输入、输出），所有模型都按它算；
+# 各个模型价格不一样，就按模型写。kimi、openai 也能写。
 # price = [1, 0.02, 4]
+# price = { flash = [1, 0.02, 4], pro = [4.5, 0.15, 13.5] }
 
 [providers.kimi]
 # 海外账号把 base_url 改成 https://api.moonshot.ai/anthropic。k2 系列 2026 年 12 月底停用。

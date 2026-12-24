@@ -303,7 +303,7 @@ def background(mode: str) -> str:
 
 @tool
 def usage_status() -> str:
-    """今天各家 AI 用了多少、花了多少钱、离上限还有多少，DeepSeek 和 Kimi 的账户余额。用户问"今天用了多少""花了多少钱""余额还有多少""额度还剩多少"时调用，不用确认。"""
+    """今天各家 AI 用了多少、离上限还有多少；今天、这个月、这个对话花了多少钱；DeepSeek 和 Kimi 的账户余额。用户问"今天用了多少""这个对话花了多少钱""余额还有多少""额度还剩多少"时调用，不用确认。"""
     return call("usage_status")
 
 

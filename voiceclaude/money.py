@@ -2,10 +2,12 @@
 
 The prices are the published ones, read on 2026-12-24. They hold at the vendor's own address; at another one
 ([providers.<id>] base_url) nothing is said about money, unless [providers.<id>] price = [read, read from the cache,
-written] gives yuan per million tokens. Balances are asked of the vendor with the key the user gave, now and then."""
+written] gives yuan per million tokens, for every model or as a table by model. Balances are asked of the vendor with
+the key the user gave, now and then."""
 from __future__ import annotations
 
 import datetime
+import http.client
 import json
 import logging
 import re
@@ -38,7 +40,9 @@ DAYS_OFF_ALWAYS = "0101 0501 0502 1001 1002 1003"
 BALANCES = {"api.deepseek.com": "/user/balance", "api.moonshot.cn": "/v1/users/me/balance", "api.moonshot.ai": "/v1/users/me/balance"}
 TOP_UP = {"api.deepseek.com": "https://platform.deepseek.com/top_up", "api.moonshot.cn": "https://platform.kimi.com/console/account"}
 ASK_S = 8.0
+WAIT_S = 4.0  # an answer to the user does not wait longer than this for the vendors
 LOW = 2.0  # yuan: from here on the user is told
+NEAR = 20.0  # yuan: a few long turns of the dearest model; below, the balance is asked after every turn
 
 
 def dear_until(at: float) -> int:
@@ -65,12 +69,22 @@ def site(provider: str, cfg: Config | None) -> str:
     return (u.hostname or "") if u.scheme == "https" else ""
 
 
-def price(provider: str, model: str, cfg: Config | None = None, at: float | None = None) -> tuple[float, float, float] | None:
-    """Yuan per million tokens (read, read from the cache, written) at this moment; None: not known."""
+def _own_price(provider: str, m: str, cfg: Config | None) -> tuple[float, float, float] | None:
+    """[providers.<id>] price: [1, 0.02, 4] for all its models, or { flash = [1, 0.02, 4], pro = [...] } by their names."""
     own = ((getattr(cfg, "providers", None) or {}).get(provider) or {}).get("price")
+    if isinstance(own, dict):
+        names = {m} | {k.lower() for k, v in access.provider_for(provider, cfg).models.items() if v.lower() == m}
+        own = next((v for k, v in own.items() if k.lower() in names), None)
     if isinstance(own, (list, tuple)) and len(own) == 3 and all(isinstance(x, (int, float)) and x >= 0 for x in own):
         return float(own[0]), float(own[1]), float(own[2])
+    return None
+
+
+def price(provider: str, model: str, cfg: Config | None = None, at: float | None = None) -> tuple[float, float, float] | None:
+    """Yuan per million tokens (read, read from the cache, written) at this moment; None: not known."""
     m, table = native_api.chat_model(model).lower(), PRICES.get(provider, {})
+    if own := _own_price(provider, m, cfg):
+        return own
     name = max((k for k in table if m == k or m.startswith(k + "-")), key=len, default="")
     if not name or site(provider, cfg) not in ("api.deepseek.com", "api.moonshot.cn"):
         return None
@@ -107,7 +121,7 @@ def ask(provider: str, cfg: Config | None = None) -> dict[str, Any]:
     host = site(provider, cfg)
     req = urllib.request.Request(f"https://{host}{BALANCES[host]}", headers={
         "Authorization": f"Bearer {access.provider_key(provider)}", "Accept": "application/json"})
-    with urllib.request.build_opener().open(req, timeout=ASK_S) as resp:
+    with access.opener().open(req, timeout=ASK_S) as resp:
         return left(json.loads(resp.read(65_536)), host)
 
 
@@ -123,9 +137,15 @@ def left(d: Any, host: str) -> dict[str, Any]:
 
 
 def _why(e: Exception) -> str:
-    if isinstance(e, urllib.error.HTTPError):
-        return "key 无效" if e.code == 401 else f"对方回了 {e.code}"
-    return "没看懂对方的回答" if isinstance(e, ValueError) else "连不上"
+    code = e.code if isinstance(e, urllib.error.HTTPError) else 0
+    if code in (401, 403):
+        return "key 无效"
+    if code == 429:
+        return "限流了"
+    if code >= 400:
+        return "服务器忙" if code >= 500 else f"对方回了 {code}"
+    # (what is no JSON is the page of a network that wants a login)
+    return "没看懂对方的回答" if isinstance(e, ValueError) and not isinstance(e, (json.JSONDecodeError, UnicodeDecodeError)) else "连不上"
 
 
 class Balances:
@@ -154,7 +174,7 @@ class Balances:
             self.tried[provider] = self.now()
             try:
                 got = {**self.ask(provider, self.cfg), "at": self.now()}
-            except (OSError, ValueError) as e:
+            except (OSError, ValueError, http.client.HTTPException) as e:
                 log.warning("%s: no balance: %s", provider, e)
                 got = {**(self.ledger.balances().get(provider) or {}), "problem": _why(e)}
             self.ledger.set_balance(provider, got)
@@ -162,11 +182,21 @@ class Balances:
         return got
 
     def all(self, older: float = 60.0) -> dict[str, dict]:
-        """Every vendor's, asked at the same time."""
-        known = self.known()
-        for p in known:
-            self.soon(p, older)
-        return {p: self.get(p, older) for p in known}
+        """Every vendor's, asked at the same time. One that is slow has a "problem" beside what was known: its answer comes
+        with changed()."""
+        asked = {p: threading.Thread(target=self.get, args=(p, older), daemon=True, name=f"balance-{p}") for p in self.known()}
+        for t in asked.values():
+            t.start()
+        until = time.monotonic() + WAIT_S
+        for t in asked.values():
+            t.join(max(0.0, until - time.monotonic()))
+        kept = self.ledger.balances()
+        return {p: {**(kept.get(p) or {}), **({"problem": "对方没有回"} if t.is_alive() else {})} for p, t in asked.items()}
+
+    def after_turn(self, provider: str) -> None:
+        """Something was spent there: asked now and then, and every minute while not much is left."""
+        b = self.ledger.balances().get(provider) or {}
+        self.soon(provider, 60.0 if "amount" in b and usage.worth(b) < NEAR else 1200.0)
 
     def soon(self, provider: str, older: float = 60.0) -> None:
         """The same, without waiting for it."""
