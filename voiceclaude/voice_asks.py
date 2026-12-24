@@ -251,9 +251,14 @@ class AsksMixin:
         """Lock held: a key, or a button that stands for one, while a question has the voice. False: it says nothing to
         this question and does what it always does."""
         a = self.approval
-        if a is None or yes and a.kind != "approve":
+        if a is None or yes and a.kind != "approve" and a.action != "plan":
             return False
-        if a.kind != "approve":  # words: the talk key ends the sentence, or starts one
+        if a.action == "plan" and yes:  # …这样做吗？ is a question the yes key answers
+            if via == "button" or a.listening:
+                self._answer_in_words(a, "就这么做", via)
+            else:
+                self._ask_again(a)
+        elif a.kind != "approve":  # words: the talk key ends the sentence, or starts one
             utt = self._ear(a).finish()
             if utt is not None:
                 threading.Thread(target=self._answer, args=(a, utt), daemon=True, name="hear-answer").start()
@@ -316,6 +321,9 @@ class AsksMixin:
 
     def _answer_in_words(self, a: Ask, text: str, via: str) -> None:
         """Lock held: an option, by its number or its name, or an answer of your own."""
+        if a.action == "plan" and textmod.plan_answer(text, late=via == "voice" and not a.listening) == "wait":
+            self._ask_heard(a, text)  # 等一下，我看看: it takes a minute to read. Long after the question, 对对对 may be said to somebody else
+            return
         self._settle(a, True, text, picked=textmod.choice(text, a.options, a.many) if a.options else (), via=via, said=text)
 
     def _type_answer(self, a: Ask, text: str) -> bool:

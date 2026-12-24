@@ -447,7 +447,8 @@ class TranscriptMixin:
         self.ui_q.put(("call", lambda: self._recent_add("", f"（{'申请' if a.kind == 'approve' else '问你'}）{a.question}")))
 
     def _ask_heard(self, a: Ask, text: str) -> None:
-        self.ui_q.put(("call", lambda: self._card_says(a, f"没听清「{text}」— 可以，还是不行？")))
+        said = f"听到「{text}」— 就这么做，还是改哪里？" if a.action == "plan" else f"没听清「{text}」— 可以，还是不行？"
+        self.ui_q.put(("call", lambda: self._card_says(a, said)))
 
     def _ask_over(self, a: Ask, given: Given | None) -> None:
         self.ui_q.put(("call", lambda: self._ask_done(a, given)))
@@ -492,6 +493,8 @@ class TranscriptMixin:
         if a.kind == "approve":
             always = [(a.always, lambda: give(True, always=True), "secondary")] if a.always else []
             return [("可以", lambda: give(True), "primary"), *always, ("不行", lambda: give(False), "secondary")]
+        if a.action == "plan":
+            return [("就这么做", lambda: give(True, text="就这么做"), "primary"), ("算了", lambda: give(True, text="算了"), "secondary")]
         picked: list[int] = []
 
         def toggle(i: int):

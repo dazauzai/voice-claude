@@ -25,9 +25,10 @@ client.close()                           # 只断开连接；后台服务和线�
 # 说话
 client.say(line, text, turn="")          # 把用户的一句话发给一条线；turn = 窗口给这一轮起的编号，应答里的 "turn" 是实际用的
 client.interrupt(line)                   # 打断这条线正在答的这一轮
-client.plan(line, on)                    # 先出方案：开着时这条线只能看，改动都会被拒绝，直到用户同意方案
+client.plan(line, on)                    # 先出方案：开着时这条线只能看，改动都会被拒绝，直到用户同意方案；message = 还在后台跑的任务，没有就空着
 client.words_wait(line, turn)            # 窗口里有话等着这一轮结束（turn 为空 = 没有了），见第 6 节
 client.stop_all()                        # 所有线路的当前一轮和工具一起停（脱离运行的后台任务不停）
+client.stop_job(id)                      # 停掉一个后台任务（用户自己点的，不再问）
 client.answer(request, yes, text="", always=False, picked=None)   # 回答一个 'ask'：yes；拒绝时附带的话、提问类的回答放 text；always = 点了「都允许」；picked = 选了第几个（从 0 数）
 client.phrase(key)                       # 窗口听出的固定说法（第 5 节）；返回 {"ok", "spoken": 要念的话}
 client.reply(request, result)            # 回应一个 'request' 事件（第 4 节）
@@ -69,7 +70,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 **每一轮有一个编号**，窗口起的（`voice_loop.Sending`），随 `say` 发过去；没给或已经用过就由后台另起。这一轮的事件都带着它，窗口只认自己正在等的那一个：被叫停的一轮后面还会来的东西，不会当成下一句的回答。叫停之后马上说的下一句，后台等上一轮真正结束再送出（最多 30 秒）；等的时候又被叫停，就不送，应答是"停了，这句没有发出去"。
 
-`chats` 的一项：`line`、`title`、`cwd`、`provider`、`engine`、`model`、`state`、`unread`、`active`、`planning`（先出方案开着）、`kind`、`updated_at`、`turn_count`。`turns` 的一项是 `session_store.py` 里存的一轮：`id`、`user`、`assistant`、`status`、`tool_calls`、`diffs` 等。
+`chats` 的一项：`line`、`title`、`cwd`、`provider`、`engine`、`model`、`state`、`unread`、`active`、`planning`（先出方案开着）、`kind`、`updated_at`、`turn_count`。`turns` 的一项是 `session_store.py` 里存的一轮：`id`、`user`、`assistant`、`status`、`tool_calls`、`diffs` 等；`plan` = 这一轮开始时先出方案的状态，没开就没有。
 
 ## 3. 事件（后台 → 窗口）
 

@@ -12,6 +12,7 @@ import re
 import threading
 import time
 import uuid
+from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
@@ -190,14 +191,24 @@ class Toolbox:
         p = self._path(args.get("path") or ".")
         if not p.is_dir():
             return False, f"没有这个文件夹：{p}"
-        rows = []
+        rows, months, kinds = [], Counter(), Counter()
         for e in sorted(os.scandir(p), key=lambda e: (not e.is_dir(), e.name.lower())):
             try:
                 s = e.stat()
-                rows.append(f"{e.name}/" if e.is_dir() else f"{e.name}  {s.st_size} 字节  {time.strftime('%Y-%m-%d', time.localtime(s.st_mtime))}")
+                day = time.strftime("%Y-%m-%d", time.localtime(s.st_mtime))
+                rows.append(f"{e.name}/" if e.is_dir() else f"{e.name}  {s.st_size} 字节  {day}")
+                if not e.is_dir():
+                    months[day[:7]] += 1
+                    kinds[Path(e.name).suffix.lower() or "没有扩展名"] += 1
             except OSError:
                 rows.append(e.name)
-        more = f"\n（还有 {len(rows) - 300} 个没有列出，用 search_files 的 glob 找）" if len(rows) > 300 else ""
+        more = ""
+        if len(rows) > 300:  # what a plan for all of them needs to know
+            by_month = [f"{m} {n} 个" for m, n in sorted(months.items(), reverse=True)]
+            by_kind = [f"{k} {n} 个" for k, n in kinds.most_common()]
+            more = (f"\n（还有 {len(rows) - 300} 个没有列出，用 search_files 的 glob 找。一共 {months.total()} 个文件，{len(rows) - months.total()} 个文件夹。"
+                    f"\n按修改的月份：{'，'.join(by_month[:36])}{'……' if len(by_month) > 36 else ''}。"
+                    f"\n按类型：{'，'.join(by_kind[:20])}{'……' if len(by_kind) > 20 else ''}。）")
         return True, f"{p}\n" + ("\n".join(rows[:300]) or "（空的）") + more
 
     SKIP_DIRS = {".git", ".venv", "venv", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".idea", "dist", "build"}

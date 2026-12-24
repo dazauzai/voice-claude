@@ -211,30 +211,97 @@ def always(text: str) -> bool:
     return bool(said) and "?" not in text and "？" not in text and all(c in said or _yes_words(c) is not None for c in clauses)
 
 
-# 先出方案 (plan.py): what your words do to it, whoever they are said to. Each is a clause of its own, after a few lead-ins.
-_PLAN_LEAD = re.compile(r"^(?:那|好的|好|行|可以|没问题|你|请|麻烦|现在|等一下|等等|停|[嗯呃啊])+")
-_HANDS_OFF = re.compile(r"先(?:别|不要|不用|不)(?:急着|着急)?动手(?![机表脚指套臂术])")
-_PLAN_FIRST = re.compile(r"先(?:别|不要)乱?[动改]|(?:等|要)?我(?:同意|点头|确认|看过|说可以)(?:了|以后)?你?再(?:动手|动|做|改)|"
-                         r"先(?:给我?(?:看看?)?|帮我)?[出拿列]?一?[个份下]?你?的?方案(?:出来|给我看|给我|我看看?|看看|再说|吧)*")
-_PLAN_GO = re.compile(r"就(?:这么|这样)[做办来弄干](?:吧|了)?|就?(?:按照|按|照着|照)(?:这个|你的|你这个|上面的)?(?:方案)?(?:[做办来弄]|执行)(?:吧|就行|就好)?|"
-                      r"就?直接(?:动手|[做干弄改])(?:吧|就行|了)?|开始(?:动手|[做干弄改])?(?:吧|了)?|动手[吧了]|[做干弄]吧|我?同意(?:这个方案)?|"
+# 先出方案 (plan.py): what your words do to it. Each clause is looked at by itself, without the small words before it.
+_PLAN_LEAD = re.compile(r"^(?:那|好的|好|行|可以|没问题|你|请|麻烦|现在|等一下|等等|停|但是?|不过|还是|要不|能不能|能|可不可以|我(?:是|都|跟你)?说(?:了|过)?|[嗯呃啊])+")
+_HANDS_OFF = re.compile(r"(?:先(?:别|不要|不用|不)(?:急着|着急)?|(?:别|不要)(?:急着|着急))动手(?![机表脚指套臂术])")
+_SOMEBODY = re.compile(r"[让叫](?!你)|[跟说]|通知|告诉|转告|提醒|要求|他|她|你们|对方|客户|师傅|施工|队|大家")  # it is they who are to keep their hands off
+_PLAN_NAMES = r"(?:出来|给我看|给我|我看看?|看看|再说|吧)*(?:好吗|行吗|可以吗|好不好|行不行|吗)?"
+_PLAN_FIRST = re.compile(r"别动手了?|先(?:别|不要)乱?(?:[动改弄做删搞移搬]|整理|处理|执行)(?:了|吧)?|先?别(?:急着|着急)(?:[动改弄做删搞]|整理|处理)|"
+                         r"(?:等|要)?我(?:同意|点头|确认|看过|说可以)(?:了|以后)?你?再(?:动手|动|做|改)|"
+                         r"(?:动手|[做改弄])(?:之前|以前|前)先(?:给我|让我)看看?(?:你的)?(?:方案|计划)|先看看?(?:方案|计划)再(?:动手|[做改弄])|"
+                         rf"就?先(?:给我?(?:看看?)?|帮我)?[出拿列]?一?[个份下]?你?的?方案{_PLAN_NAMES}|"
+                         rf"就?先(?:给我|帮我)?(?:[出列]一?[个份下]?|一?[个份])计划{_PLAN_NAMES}")
+_BY_IT = r"就?(?:按照|按|照着|照)"
+_PLAN_GO = re.compile(r"就(?:这么|这样)[做办来弄干](?:吧|了)?|就?直接(?:动手|[做干弄改])(?:吧|就行|了)?|动手[吧了]|"
+                      rf"{_BY_IT}(?:这个|你的|你这个|上面的|刚才的)?方案(?:[做办来弄走]|执行)(?:吧|就行|就好)?|{_BY_IT}你说的[做办来弄]吧?|"
                       r"(?:不用|不要|别|不必)[再先]*[出给写]?方案了吧?")
-_PLAN_DROP = re.compile(r"(?:还是)?(?:算了|不做了|不弄了|不用做了|不用弄了|取消)吧?")
+_PLAN_GO_ALONE = re.compile(r"开始(?:动手|[做干弄改])?(?:吧|了)?|[做干弄搞]吧|我?同意(?:这个|你的)?(?:方案)?|"  # with a task behind it, it begins that
+                            rf"{_BY_IT}(?:这个|你的|你这个|上面的)[做办来弄](?:吧|就行|就好)?")
+_PLAN_DROP = re.compile(r"(?:算了|不做了|不弄了|不搞了|不用做了|不用弄了|不整理了|取消|放弃)吧?")
+_THANKS = re.compile(r"(?:太|多|非常)?(?:谢谢|多谢|感谢|辛苦|麻烦)(?:你|您|啦|了)*$")
+_QUOTED = re.compile("“[^”]*”|「[^」]*」|『[^』]*』|《[^》]*》|\"[^\"\n]*\"")
+_ITEM = re.compile(r"\s*(?:[-*•·]|\d+[.、)）])")
+
+
+def _plan_clauses(text: str) -> list[str]:
+    return [c for c in (_PLAN_LEAD.sub("", _THANKS.sub("", x)) for x in _CLAUSE.split(text)) if c]
+
+
+def _said_itself(text: str) -> tuple[list[list[str]], bool]:
+    """(the clauses of each line, whether that is all of it), without what is only quoted: what stands behind a colon (标题改成：开始),
+    the line or the list below one, what is in quotation marks, the attachments."""
+    out, whole, below = [], True, ""
+    for line in _QUOTED.sub("“”", text.lower().strip()).splitlines():
+        if below and (below == "next" or _ITEM.match(line)):
+            below, whole = "list", False
+            continue
+        before, colon, after = re.match("([^:：]*)([:：]?)(.*)", line).groups()
+        out.append(_plan_clauses(before))
+        below, whole = "next" if colon and not after.strip() else "", whole and not colon
+    return out, whole and len(out) == 1
 
 
 def plan_words(text: str) -> str:
     """"first": nothing is to be changed yet (先别动手，给我个方案); "go": act (就这么做, 直接做吧); "drop": leave it (算了 or 停 and
-    nothing else); "" = none of them for sure, and any question."""
-    clauses = [c for c in (_PLAN_LEAD.sub("", x) for x in _CLAUSE.split(text.lower())) if c]
+    nothing else); "" = none of them for sure. When in doubt it is not a go: that costs one more click."""
     if fixed_phrase(text) == "stop":
         return "drop"
-    if not clauses or re.search("[?？吗]", text):
+    lines, whole = _said_itself(text)
+    for c in (c for line in lines for c in line):
+        hands_off = _HANDS_OFF.search(c)
+        if hands_off and not _SOMEBODY.search(c[:hands_off.start()]) or _PLAN_FIRST.fullmatch(c):
+            return "first"
+    said = lines[0] if lines else []
+    if not said or re.search("[?？吗]", text.strip().splitlines()[0]):
         return ""
-    if any(_HANDS_OFF.search(c) or _PLAN_FIRST.fullmatch(c) for c in clauses):
-        return "first"
-    if any(_PLAN_GO.fullmatch(c) for c in clauses):
-        return "go"
-    return "drop" if all(_PLAN_DROP.fullmatch(c) for c in clauses) else ""
+    if whole and all(_PLAN_DROP.fullmatch(c) for c in said):
+        return "drop"
+    said = [c for c in said if not re.fullmatch("不用改了|不改了|算了", c)]
+    return "go" if said and (_PLAN_GO.fullmatch(said[0]) or whole and all(_PLAN_GO.fullmatch(c) or _PLAN_GO_ALONE.fullmatch(c) for c in said)) else ""
+
+
+_PLAN_YES = re.compile(r"(?:我)?(?:看起来|看上去|感觉|觉得|看)?(?:这个|这样|你的|你这个|这)?(?:方案|计划)?(?:都|也|就|还|挺|很|是)*"
+                       r"(?:可以|行|好|不错|没问题|没有问题|没意见|没毛病|同意|批准|通过|对|ok)(?:的|了|吧|啊|呀)*|"
+                       r"(?:去|来)?(?:[做弄干搞整来]|执行)吧|执行|开干吧?|动手|就(?:这样|这么)(?:定)?(?:了|吧)*|"
+                       rf"{_BY_IT}?你(?:的意思|说的)(?:[做办来弄])?(?:吧|就行|就好)?|(?:都)?听你的|你(?:看着办|定)(?:吧|就行|就好)?")
+_PLAN_WAIT = re.compile(r"先?稍?等(?:一下|一等|等|会儿?|下|片刻)?[啊哈]?|先?[等让容]?我先?再?(?:[看想瞧]{1,2}|[看想瞧]一?[下眼想看])[啊吧]?|"
+                        r"知道了|看到了|收到|明白了?|了解了?")
+_JUST_A_SOUND = re.compile("[哦噢喔嗯呃啊哈]+")
+_PLAN_LEAVE = re.compile(r"(?:先)?(?:算了|不[做弄搞]了|不用[做弄搞]?了|不用|不整理了|取消|放弃|放着|放一放|放一边)吧?|(?:回头|以后|改天|下次|等会儿?|过会儿?|晚点)再(?:说|弄|做)吧?")
+
+
+def plan_answer(text: str, late: bool = False) -> str:
+    """What the answer to a plan (…这样做吗？) comes to. "go" and "drop" as above, but a plain yes is one too, and 不用了 a no. "instead":
+    given up for something else (算了，帮我写个通知). "wait": nothing to pass on yet, the card stays (等一下，我看看). "" = what to change,
+    or a question. late: said long after it was read out, when 对对对 may be meant for somebody else."""
+    word = plan_words(text)
+    if word:
+        return "" if word == "first" else word
+    if re.search("[?？吗]", text):
+        return ""
+    kinds = []
+    for c in (_THANKS.sub("", x) for x in _CLAUSE.split(text.lower())):
+        core = _PLAN_LEAD.sub("", c)
+        if c and not _JUST_A_SOUND.fullmatch(c):
+            kinds.append("wait" if _PLAN_WAIT.fullmatch(c) else "drop" if _PLAN_LEAVE.fullmatch(core) else
+                         "go" if _yes_words(c) or any(p.fullmatch(x) for p in (_PLAN_YES, _PLAN_GO, _PLAN_GO_ALONE) for x in (c, core)) else "")
+    if "" in kinds:
+        return "instead" if kinds[0] == "drop" else ""
+    if not kinds or "wait" in kinds:
+        return "wait"
+    if "drop" in kinds:
+        return "drop"
+    return "wait" if late and typed_answer(text) is None else "go"
 
 
 _ONLY_NO = re.compile("|".join(sorted({*_ZH_NO, "不行", "不可以", "不要", "不用", "不同意", "不允许", "不能", "先别", "别做", "先不要", "停下", "等一下", "等下",

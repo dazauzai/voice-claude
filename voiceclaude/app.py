@@ -648,7 +648,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         if self.from_standby and self._maybe_back_to_standby(now):
             return  # the window is gone
         state, conv, muted, asked = self.state, self.conversation, self.muted, self.approval
-        yes_no = asked is not None and asked.kind == "approve"
+        yes_no, plan = asked is not None and asked.kind == "approve", asked is not None and asked.action == "plan"
         raw = self._status_raw
         key = classify_status(raw)
         text = raw
@@ -693,6 +693,8 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         mute_kind = "disabled" if not enabled else "mute" if muted else "secondary"
         if yes_no:
             mute_text, mute_kind = "可以", ("disabled" if not enabled else "primary")
+        elif plan:
+            mute_text, mute_kind = "就这么做", ("disabled" if not enabled else "primary")
         for b, txt, kind in ((self.btn_tap, tap, tap_kind), (self.btn_conv, conv_text, "disabled" if not enabled else "secondary"),
                              (self.btn_mute, mute_text, mute_kind)):
             if b.cget("text") != txt:
@@ -706,6 +708,8 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
             situation = "closed" if "已关闭" in self.daemon_gone else "disconnected"
         elif yes_no:
             situation = "ask_waits" if not asked.listening else "ask_muted" if muted else "ask"
+        elif plan:
+            situation = "plan_waits" if not asked.listening else "plan_muted" if muted else "plan"
         elif asked is not None:
             situation = "muted" if muted else "question_waits" if not (asked.listening or conv) else "choose" if asked.options else "question"
         elif muted:

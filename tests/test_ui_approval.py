@@ -153,6 +153,18 @@ class ApprovalKeyTests(unittest.TestCase):
         self.assertEqual(self.answer(), ("r1", False, ""))
         self.assertEqual(self.footnote(), "你跳过了")
 
+    def test_a_plan(self):
+        for words in ("就这么做", "算了"):
+            self.ask("question", request=words, question="把 214 个文件按月份分好。这样做吗？", detail="1. 看\n2. 移动", action="plan")
+            self.assertEqual([b.cget("text") for b in self.app.card.buttons], ["就这么做", "算了"])
+            self.press(words)
+            self.assertEqual((self.answer(), self.footnote()), ((words, True, words), f"你答：{words}"))
+        self.ask("question", question="这样做吗？", action="plan")
+        self.assertEqual(self.app.btn_mute.cget("text"), "就这么做")  # what its key says as well
+        self.app._toggle_mute("button")
+        self.assertEqual((self.answer(), self.app.muted), (("r1", True, "就这么做"), False))
+        self.assertNotEqual(self.app.btn_mute.cget("text"), "就这么做")
+
     def test_the_card_waits_without_a_countdown_unless_the_question_runs_out(self):
         self.ask(seconds=60)
         self.assertRegex(self.app.card.count.cget("text"), r"^\d+ 秒后算不行$")

@@ -92,6 +92,8 @@ mark { background: var(--found); color: var(--text); border-radius: 2px; }
 ::highlight(found) { background-color: var(--found); }
 .none { padding: 1.2rem .7rem; color: var(--text-3); font-size: .9rem; text-align: center; }
 .jobs { border-top: 1px solid var(--line); padding: .6rem 1rem; font-size: .86rem; color: var(--text-2); }
+.job { display: flex; align-items: center; gap: .3rem; }
+.job span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @keyframes pulse { 50% { opacity: .35; } }
 
 /* the conversation */

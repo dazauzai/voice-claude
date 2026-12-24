@@ -77,14 +77,46 @@ class ServiceTests(Conv):
         self.assertEqual(self.line.store.plan, "")
 
     def test_the_answers_to_a_plan(self):
-        for words, state, note in (("就这么做", "", "照方案做"), ("可以", "", "照方案做"), ("就这么做，但是第三步不要", "", "照方案做"),
-                                   ("第三步不要", "on", "还没有同意"), ("可以，第三步不要", "on", "还没有同意"), ("第三步算了", "on", "还没有同意"),
-                                   ("不行", "on", "还没有同意"), ("算了", "dropped", "不做了"), ("停", "dropped", "不做了"), ("算了，帮我写个通知吧", "on", "还没有同意")):
+        for words, state, note in (("就这么做", "", "照方案做"), ("方案没问题，谢谢", "", "照方案做"), ("就这么做，但是第三步不要", "", "用户说的改动算数"),
+                                   ("第三步不要", "on", "还没有同意"), ("可以，第三步不要", "on", "还没有同意"), ("第三步会不会删原文件？", "on", "问的先回答"),
+                                   ("不行", "on", "还没有同意"), ("算了", "dropped", "到此为止"), ("停", "dropped", "到此为止"),
+                                   ("算了，帮我写个通知吧", "on", "要改东西，还是先交方案")):
+            self.sb.set_planning(self.a, True)
             m = self.plan_card(words)
             self.assertEqual((self.line.store.plan, m.split("\n")[0]), (state, f"用户说：「{words}」"), words)
             self.assertIn(note, m.split("\n")[1])
         self.assertIn("没有回答", self.plan_card("", yes=False))
         self.assertEqual(self.line.store.plan, "on")
+
+    def test_the_same_plan_once_more(self):
+        self.assertFalse(self.sb.control_request(self.a, "present_plan", {"summary": "分好"})["ok"])  # there is none yet
+        self.plan_card("第三步会不会删原文件？")
+        card, result = self.ask(self.sb.control_request, self.a, "present_plan", {"summary": "分好" * 100})
+        self.assertEqual((card["detail"], len(card["question"])), ("1. 看\n2. 移动", 120 + len("。这样做吗？")))
+        self.sb.answer(card["request"], True, "就这么做")
+        self.assertIn("照方案做", result()["message"])
+
+    def test_a_plan_nobody_asked_for(self):
+        self.sb.say(self.a, "把下载文件夹分好")
+        self.assertIn("照用户接着说的做", self.plan_card("算了，帮我写个通知吧"))
+        self.assertEqual(self.line.store.plan, "")  # it was never held back
+        self.sb.cfg.transparent = True
+        self.assertEqual(self.sb.control_request(self.a, "present_plan", {"summary": "s", "plan": "p"}), {"ok": True, "message": plan.UNATTENDED})
+        self.sb.set_planning(self.a, True)
+        self.assertIn("照方案做", self.plan_card("就这么做"))  # asked for: shown in 通透模式 too
+
+    def test_jobs_go_on_and_can_be_stopped(self):
+        job = mock.Mock(id="j1", line=self.a, state="running", note="转换视频", command="x")
+        self.sb.jobs = mock.Mock(running=lambda: [job], get=lambda jid: job, list=lambda: [job])
+        self.assertEqual(self.sb.set_planning(self.a, True), {"ok": True, "message": "后台还有 1 个任务在跑：转换视频。"})
+        self.sb.set_planning(self.a, False)
+        self.sb.say(self.a, "先别动手！")
+        self.assertIn("转换视频", self.line.session.sent[-1])
+        self.assertTrue(self.line.session.sent[-1].endswith(plan.NOTE + "\n先别动手！"))
+        card, result = self.ask(self.sb.control_request, self.a, "job_cancel", {"id": "j1"})
+        self.sb.answer(card["request"], True)
+        self.assertTrue(result()["ok"])
+        self.sb.jobs.cancel.assert_called_once_with("j1")
 
     def test_a_plan_nobody_asked_for_and_nobody_answered(self):
         self.sb.say(self.a, "把下载文件夹分好")
@@ -104,20 +136,47 @@ class ServiceTests(Conv):
         self.sb.say(self.a, "看看")
         self.assertEqual(self.line.session.sent[-1], "（改回了 a.txt。）\n" + plan.NOTE + "\n看看")
 
+    def test_that_it_is_over_is_told_whatever_comes_between(self):
+        self.sb.set_planning(self.a, True)
+        self.sb.say(self.a, "看看")
+        self.line.session.answers("好。")
+        self.sb.set_planning(self.a, False)
+        with mock.patch.object(self.line.session, "send", side_effect=RuntimeError("正在重启")):
+            self.assertFalse(self.sb.say(self.a, "整理一下")["ok"])
+        self.sb.say(self.a, "整理一下")
+        self.assertEqual(self.line.session.sent[-1], plan.OVER + "\n整理一下")
+        self.line.session.answers("好。")
+        self.sb.say(self.a, "谢谢")
+        self.assertEqual(self.line.session.sent[-1], "谢谢")  # once
+
+    def test_taken_back_with_the_words_that_switched_it(self):
+        def say(words):
+            turn = self.sb.say(self.a, words)["turn"]
+            self.line.session.answers("好。")
+            return turn
+        store, before = self.line.store, lambda turn: self.sb._plan_before(self.line, turn)
+        one, two = say("看看"), say("先别动手，给我个方案")
+        self.assertEqual((store.plan, before(two), before(one)), ("on", "", None))
+        three, four = say("图片也算上"), say("就这么做")
+        self.assertEqual((store.plan, before(four), before(three)), ("", "on", None))
+        self.sb.set_planning(self.a, True)
+        self.assertIsNone(before(four))  # it is on again already
+        self.assertIsNone(before("gone"))
+
     def test_a_claude_code_that_is_too_old(self):
         self.line.session.hooks_unsupported = True
         self.assertEqual(self.sb.set_planning(self.a, True), {"ok": False, "message": plan.TOO_OLD})
         self.assertEqual(self.line.store.plan, "")
 
     def test_a_plan_that_is_no_plan(self):
-        for summary, text_ in (("", "p"), ("s", " "), ("s" * 121, "p"), ("s", "p" * (plan.MOST + 1))):
+        for summary, text_ in (("", "p"), ("s", " "), ("s", "p" * (plan.MOST + 1))):
             self.assertFalse(self.sb.control_request(self.a, "present_plan", {"summary": summary, "plan": text_})["ok"])
         self.assertEqual((self.of("ask"), self.line.store.plan), ([], ""))
 
     def test_only_looking_whatever_was_allowed(self):
         self.sb.set_planning(self.a, True)
         for path, data in (("write_document", {"path": "a.docx", "content": "x"}), ("run_in_background", {"command": "echo x"}), ("update", {}),
-                           ("board_clear", {}), ("rollback_diffs", {}), ("persona_delete", {"name": "x"}), ("no_such_tool", {}), ("job_cancel", {"id": "x"})):
+                           ("board_clear", {}), ("rollback_diffs", {}), ("persona_delete", {"name": "x"}), ("no_such_tool", {})):
             self.assertEqual(self.sb.control_request(self.a, path, data), {"ok": False, "message": plan.REFUSED}, path)
         self.assertFalse((self.work / "a.docx").exists())
         self.assertNotIn(plan.REFUSED, json.dumps(self.sb.control_request(self.a, "get_permissions", {}), ensure_ascii=False))
@@ -161,7 +220,7 @@ class ServiceTests(Conv):
         self.assertFalse(self.sb._chat_record(self.line)["planning"])
         self.assertFalse(self.sb.control_request(self.a, "run_in_background", {"command": "echo x"})["ok"])
         self.sb.say(self.a, "帮我写个通知")
-        self.assertEqual((self.line.store.plan, self.line.session.sent[-1]), ("", plan.OVER + "\n帮我写个通知"))
+        self.assertEqual((self.line.store.plan, self.line.session.sent[-1]), ("", "帮我写个通知"))  # it had not been told of any holding back
         self.plan_card("算了")
         self.sb.set_planning(self.a, True)
         self.assertEqual(self.line.store.plan, "on")
@@ -219,6 +278,16 @@ class NativeTests(ten.Case):
         self.assertEqual((sorted(p.name for p in self.tmp.iterdir()), self.asked), (["a.txt"], []))
         self.assertRegex(self.result()["output"], r"a\.txt  3 字节  \d{4}-\d\d-\d\d")
 
+    def test_a_large_folder_is_counted(self):
+        for i in range(400):
+            p = self.tmp / f"{i:03}.{'jpg' if i % 4 else 'txt'}"
+            p.write_bytes(b"x")
+            os.utime(p, (1_700_000_000 + i % 2 * 86400 * 60,) * 2)
+        (self.tmp / "z").mkdir()
+        self.turn("整理", tools(call("list_dir")), says("好"))
+        self.assertIn("还有 101 个没有列出，用 search_files 的 glob 找。一共 400 个文件，1 个文件夹。\n按修改的月份：2024-01 200 个，2023-11 200 个。\n按类型：.jpg 300 个，.txt 100 个。",
+                      self.result()["output"])
+
     def test_what_the_model_is_given_does_not_change(self):
         self.turn("一", says("好"))
         self.store.set_plan("on")
@@ -234,6 +303,13 @@ class NativeTests(ten.Case):
         self.store.set_plan("on")
         self.turn("整理", tools(call("todo_write", todos=[{"content": "移动", "status": "pending"}])), says("方案是这样。"))
         self.assertEqual(len(self.payloads), 2)
+
+    def test_what_is_called_in_one_breath_with_the_plan_waits_for_the_answer(self):
+        self.s._execute = mock.Mock(side_effect=lambda turn, name, args: (True, "用户说：「就这么做，但是总表别建了」", []))
+        self.turn("整理", tools(call("mcp__voiceclaude__present_plan", "c1", summary="s", plan="p"), call("write_file", "c2", path="总表.txt", content="x"),
+                              call("list_dir", "c3")), says("好"))
+        self.assertEqual([c.args[1] for c in self.s._execute.call_args_list], ["mcp__voiceclaude__present_plan", "list_dir"])
+        self.assertEqual([r["output"] for r in self.of("tool_result") if not r["ok"]], [plan.WAITS])
 
     def test_a_lock_in_the_middle_of_a_step_holds_for_the_rest_of_it(self):
         def lock(on_delta, stop):
@@ -342,7 +418,7 @@ class WindowTests(only_fixture(twb.Case)):
         self.assertTrue(self.page("send", {"text": "第三步不要", "line": self.first, "answering": card["id"]})["ok"])  # in the text box
         self.assertTrue(twb.until(lambda: len(out) == 1))
         self.assertIn("「第三步不要」", out[0])
-        self.assertIn("再交一次", out[0])
+        self.assertIn("还没有同意", out[0])
         card = self.hand_in(out)
         self.assertFalse(self.page("answer", {"id": card["id"], "yes": True, "text": ""})["ok"])
         self.assertTrue(self.page("answer", {"id": card["id"], "yes": True, "text": "就这么做"})["ok"])
@@ -351,10 +427,67 @@ class WindowTests(only_fixture(twb.Case)):
         self.assertEqual(self.sb.lines[self.first].store.plan, "")
         self.assertEqual(len(m.sent), 1)  # all of it in one turn
 
+    def test_a_job_is_stopped_with_a_click(self):
+        self.sb.jobs = mock.Mock(cancel=lambda jid: jid == "j1", running=lambda: [], list=lambda: [])
+        self.assertTrue(self.page("stop_job", {"id": "j1"})["ok"])
+        self.assertFalse(self.page("stop_job", {"id": "gone"})["ok"])
+
+    def test_words_while_it_is_read(self):
+        self.say("整理一下下载文件夹，先别动手")
+        out = []
+        card = self.hand_in(out)
+        self.assertTrue(self.page("send", {"text": "等一下，我看看", "line": self.first, "answering": card["id"]})["ok"])
+        self.assertTrue(twb.until(lambda: self.page.of("ask_heard")))
+        self.assertEqual((self.page.of("ask_heard")[-1]["text"], out), ("等一下，我看看", []))
+        with self.ctrl.lock:
+            a = self.ctrl.asks[card["id"]]
+            a.listening = False  # the question was read out long ago
+            self.assertIsNone(self.ctrl._take_answer(a, "对对对"))  # to somebody else in the room
+            self.assertIn(card["id"], self.ctrl.asks)
+            self.assertIsNone(self.ctrl._take_answer(a, "可以"))
+        self.assertTrue(twb.until(lambda: out))
+        self.assertIn("照方案做", out[0])
+
+    def test_the_yes_key(self):
+        self.say("整理一下下载文件夹，先别动手")
+        out = []
+        card = self.hand_in(out)
+        with self.ctrl.lock:
+            a = self.ctrl.approval = self.ctrl.asks[card["id"]]
+            a.listening = False
+            with mock.patch.object(self.ctrl, "_ask_again") as again:
+                self.assertTrue(self.ctrl._press(True, "key"))  # pressed an hour later: read out once more
+            again.assert_called_once_with(a)
+            a.listening = True
+            self.assertTrue(self.ctrl._press(True, "key"))
+        self.assertTrue(twb.until(lambda: out))
+        self.assertIn("「就这么做」", out[0])
+
+
+class WordsTests(unittest.TestCase):
+    def test_what_they_come_to(self):
+        rows, how, want = 0, None, ""
+        for row in (Path(__file__).parent / "data" / "plan_words.txt").read_text("utf-8").splitlines():
+            heading = re.fullmatch(r"\[(said|to the plan): (\w+)\]", row)
+            if heading:
+                how, want = text.plan_words if heading[1] == "said" else text.plan_answer, heading[2].replace("nothing", "")
+            elif row and not row.startswith("#"):
+                rows += 1
+                words = re.sub(r"\\(.)", lambda m: {"n": "\n"}.get(m[1], m[1]), row.replace("(empty)", ""))
+                self.assertEqual(how(words), want, words)
+        self.assertGreater(rows, 300)
+
+    def test_long_after_the_question(self):
+        """In 连续对话 a sentence to somebody else in the room is heard too."""
+        for words in ("对对对", "好", "行", "是的，对", "嗯", "好，知道了"):
+            self.assertEqual(text.plan_answer(words, late=True), "wait", words)
+        for words in ("可以", "同意", "就这么做", "按方案做"):
+            self.assertEqual(text.plan_answer(words, late=True), "go", words)
+
 
 class ListTests(unittest.TestCase):
     def test_every_tool_is_sorted(self):
-        changes = {"export_chat", "edit_file", "edit_sheet", "write_file", "run_shell", "board_clear", "board_page_delete", "update", "run_in_background", "job_cancel",
+        changes = {"export_chat", "edit_file", "edit_sheet", "write_file", "run_shell", "board_clear", "board_page_delete", "update", "run_in_background",
                    "persona_delete", "write_document", "edit_document", "rollback_diffs", "self_dev_start", "self_dev_verify", "self_dev_apply",
                    "self_dev_rollback"}
         src = (Path(ok_use_mcp.__file__).parent / "mcp_server.py").read_text("utf-8")

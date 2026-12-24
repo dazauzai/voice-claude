@@ -63,7 +63,7 @@ class HintTests(unittest.TestCase):
         self.assertEqual(t.hint_for("ask", "右 Ctrl", "", 0.8).text, "说「可以」或「不行」· 右 Ctrl 不行")
         self.assertEqual(t.hint_for("idle", "右 Ctrl", "", 0.8).text, "右 Ctrl 单按 说一段 · 双按 开始对话 · 静音按钮 静音")
         for sit in ("starting", "idle", "recording", "listening", "busy_conv", "busy_queue", "busy_single", "ask", "choose", "question",
-                    "ask_waits", "question_waits", "ask_muted", "muted", "disconnected", "closed"):
+                    "ask_waits", "question_waits", "ask_muted", "plan", "plan_waits", "plan_muted", "muted", "disconnected", "closed"):
             text = t.hint_for(sit, "右 Ctrl", "右 Alt", 0.8).text
             self.assertNotIn("\n", text)  # one line; fit_hint drops segments from the end when it does not fit
             self.assertNotIn("=", text)

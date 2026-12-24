@@ -1375,16 +1375,17 @@ class Switchboard:
         note = f"（{named}是用户存的常用语，说的要是那件事，先用 shortcuts 看全文再做。）" if named else ""
         if note not in line.pending_note:
             line.pending_note = "\n".join(x for x in (line.pending_note, note) if x)
-        was, words = line.store.plan, textmod.plan_words(text) if line.kind != MANAGER else ""
+        was, words = line.store.plan, textmod.plan_words(attachments.split(text)[0]) if line.kind != MANAGER else ""
+        if words == "first" and was != "on" and (still := self._jobs_of(line)):
+            line.pending_note = "\n".join(x for x in (line.pending_note, f"（{still}。先别动手不会停掉它们，告诉用户一声。）") if x)
         if words == "first" or words == "drop" and was:
-            self._set_plan(line, "on" if words == "first" else "dropped")
+            line.store.set_plan("on" if words == "first" else "dropped")
         elif was == "dropped" or was and words == "go":
-            self._set_plan(line, "")
+            line.store.set_plan("")
         try:
             line.say(text, turn)
         except RuntimeError as e:
-            line.store.set_plan("")
-            self._set_plan(line, was)  # nothing was said
+            line.store.set_plan(was)  # nothing was said
             self._emit_line(line)  # not busy any more, if this sentence was all it still had to do
             return {"ok": False, "message": str(e)}
         self.turn_started[line_id] = time.time()
@@ -1532,7 +1533,10 @@ class Switchboard:
                 line.pending_note = f"（说明：{said}已改回到「{self._short(first['text'])}」之前的样子，但对话没有撤回。）"
                 return self._rewind_no(f"文件已改回去，但对话没撤回：{e}。", restored)
             return self._rewind_no(f"撤回没成功：{e}。对话保持原样。")
+        plan_was = self._plan_before(line, first["turn"])
         line.store.truncate_before(first["turn"])  # what the window shows and a later engine is told
+        if plan_was is not None:
+            line.store.set_plan(plan_was)
         self._unnamed(line)
         self.rewound_backup[line.id] = (dropped, restored)  # put back if the engine refuses the truncated conversation
         line.turn_log[:] = [e for e in line.turn_log if not any(e is d for d in dropped)]  # only these: not words said since
@@ -1562,6 +1566,7 @@ class Switchboard:
             return self._rewind_no("找不到那一句，没有撤回。" if turn else "没有可以撤回的话。")
         dropped = turns[k:]
         first, ids = dropped[0], [t["id"] for t in dropped]
+        plan_was = self._plan_before(line, first["id"])
         dry = line.session.rewind_files(ids, dry_run=True)
         restored, note = 0, ""
         later = f"{self._names(dry['changed'])}之后又被改过，保持现在的样子。" if dry["changed"] else ""
@@ -1587,6 +1592,8 @@ class Switchboard:
         self._unnamed(line)
         line.turn_log[:] = [e for e in line.turn_log if e["turn"] not in ids]
         line.state, line.reply, line.pending_note = IDLE, "", ""
+        if plan_was is not None:
+            line.store.set_plan(plan_was)
         text = str(first.get("user") or "")
         self.emit("rewound", {"line": line.id, "turn": first["id"], "text": text})
         self._tell_todos(line)
@@ -1850,7 +1857,7 @@ class Switchboard:
     # ---------- the permission gate ----------
 
     def gate(self, line_id: str, action: str, question: str, detail: str = "", facts: dict | None = None) -> tuple[bool, str]:
-        if self._looks_only(line_id) and action not in ("screenshot", "switch_model", "switch_provider"):
+        if self._looks_only(line_id) and action not in ("screenshot", "switch_model", "switch_provider") and (facts or {}).get("kind") != "job_stop":
             return False, plan.REFUSED
         policy = self.cfg.permissions.get(action, "ask") if action else "ask"
         label = PERMISSION_LABELS.get(action, action)
@@ -1984,11 +1991,22 @@ class Switchboard:
         line = self.lines.get(line_id)
         return line is not None and bool(line.store.plan)
 
-    def _set_plan(self, line: Line, state: str) -> None:
-        """The model hears with the user's next words when it is over."""
-        note = line.pending_note.replace(plan.OVER, "").strip("\n")
-        line.pending_note = "\n".join(x for x in (note, plan.OVER if line.store.plan and not state else "") if x)
-        line.store.set_plan(state)
+    @staticmethod
+    def _plan_before(line: Line, turn: str) -> str | None:
+        """What it was before this sentence, when the sentence itself had switched it and that still holds. None: leave it."""
+        turns = list(line.store.turns)
+        i = next((i for i, t in enumerate(turns) if t["id"] == turn), None)
+        if i is None:
+            return None
+        words, held = textmod.plan_words(attachments.split(str(turns[i].get("user") or ""))[0]), i > 0 and turns[i - 1].get("plan") == "on"
+        if words == "first" and not held and line.store.plan == "on":
+            return ""
+        return "on" if words in ("go", "drop") and held and line.store.plan != "on" else None
+
+    def _jobs_of(self, line: Line) -> str:
+        """What goes on in the background although nothing more is to be changed."""
+        names = [j.note or j.command[:30] for j in self.jobs.running() if j.line == line.id]
+        return f"后台还有 {len(names)} 个任务在跑：{'、'.join(names[:3])}" if names else ""
 
     def set_planning(self, line_id: str, on: bool) -> dict:
         """The button, or a plan the model hands in by itself. Holds from the next step on, whatever is being done."""
@@ -1997,8 +2015,10 @@ class Switchboard:
             return {"ok": False, "message": "这里不用先出方案。"}
         if on and getattr(line.session, "hooks_unsupported", False):
             return {"ok": False, "message": plan.TOO_OLD}
+        still = ""
         if (line.store.plan == "on") != on:
-            self._set_plan(line, "on" if on else "")
+            line.store.set_plan("on" if on else "")
+            still = self._jobs_of(line) if on else ""
             with self.lock:
                 for slot in self.pending.values() if on else ():
                     if slot["line"] == line_id and slot["step"] == "approve" and not slot["event"].is_set():
@@ -2007,17 +2027,21 @@ class Switchboard:
             if line.engine == "codex":
                 line.again()  # what a turn of its may do was settled when it began
             self._emit_line(line)
-        return {"ok": True, "message": ""}
+        return {"ok": True, "message": still and still + "。"}
 
     def present_plan(self, line_id: str, summary: str, text: str) -> dict:
         """The model hands in its plan; the user's words decide. What they say goes back with it, whatever it was."""
-        line, summary, text = self.lines.get(line_id), " ".join(summary.split()).rstrip("。！；，"), text.strip()
-        if line is None or not 0 < len(summary) <= 120 or not 0 < len(text) <= plan.MOST:
-            return {"ok": False, "message": f"summary 要一句话，最多 120 字；plan 最多 {plan.MOST} 字，再多就写规则、举几个例子。"}
+        line, summary, text = self.lines.get(line_id), " ".join(summary.split())[:120].rstrip("。！；，"), text.strip()
+        text = text or (line.last_plan if line else "")  # the same one again
+        if line is None or not summary or not 0 < len(text) <= plan.MOST:
+            return {"ok": False, "message": f"summary 写一句话；plan 写方案全文，最多 {plan.MOST} 字，再多就写规则、举几个例子。"}
+        line.last_plan = text
         if line.words and line.words == self._turn_now(line):
             return {"ok": True, "message": "用户又说了话，你还没有听到。这一轮先到这里，听完再交方案。"}
         asked = line.store.plan == "on"
         if not asked:
+            if getattr(self.cfg, "transparent", False):  # not to be asked is what the user has chosen there, and may have left the room
+                return {"ok": True, "message": plan.UNATTENDED}
             self.set_planning(line_id, True)
             if line.engine == "codex":  # its next turn is one that only looks; the plan is shown from there
                 return {"ok": True, "message": "这一轮先到这里，下一轮再交一次。"}
@@ -2027,17 +2051,22 @@ class Switchboard:
                 line.store.set_plan("dropped")
                 self._emit_line(line)
             return {"ok": True, "message": "用户没有回答，先停在这里。"}
-        words = textmod.plan_words(answer.text) or ("go" if textmod.yes_or_no(answer.text) else "")
+        words = textmod.plan_answer(answer.text)
         if words == "go":
             line.store.set_plan("")
-            what = "照方案做。步骤多就列成清单，做完一步改一步。会改掉、删掉东西的步骤，程序照常会问。"
+            what = "照方案做，用户说的改动算数。步骤多就列成清单，做完一步改一步。会改掉、删掉东西的步骤，程序照常会问。"
             if line.engine == "codex":
                 line.goes_on, what = True, "用户同意了。这一轮先到这里，不用说什么，下一轮照方案做。"
         elif words == "drop":
             line.store.set_plan("dropped")
             what = "这件事不做了，到此为止。"
+        elif words == "instead" and not asked:
+            line.store.set_plan("")
+            what = "这个方案不做了，照用户接着说的做。"
+        elif words == "instead":
+            what = "这个方案不做了，照用户接着说的来；要改东西，还是先交方案。"
         else:
-            what = "还没有同意。照这句话改好，用 present_plan 再交一次；没说改哪里就问一句。"
+            what = "还没有同意。问的先回答；要改的改好，再用 present_plan 交一次，方案没变就只写 summary。没说改哪里就问一句。"
         self._emit_line(line)
         return {"ok": True, "message": f"用户说：「{answer.text}」\n（{what}）"}
 
@@ -2662,6 +2691,10 @@ class Switchboard:
             return {"ok": False, "message": f"没有编号 {jid} 的后台任务"}
         tail = self.jobs.tail(jid, 8)
         return {"ok": True, "message": job.spoken + (f"。日志最后几行：\n{tail}" if tail else "")}
+
+    def stop_job(self, jid: str) -> dict:
+        """The user's own click: nothing to ask."""
+        return {"ok": self.jobs.cancel(jid), "message": ""}
 
     def _job_cancel(self, line_id: str, jid: str) -> dict:
         job = self.jobs.get(jid)

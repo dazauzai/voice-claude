@@ -183,7 +183,7 @@ class Hint:
 
 def hint_for(situation: str, key: str, send_key: str, hold: float) -> Hint:
     """situation: starting / idle / recording / listening / busy_conv / busy_queue / busy_single / ask / choose / question /
-    ask_waits / question_waits / ask_muted / muted / disconnected / closed."""
+    ask_waits / question_waits / ask_muted / plan / plan_waits / plan_muted / muted / disconnected / closed."""
     send = send_key or "静音按钮"
     hold_s = f"{hold:.1f}".rstrip("0").rstrip(".")
     table = {
@@ -200,6 +200,9 @@ def hint_for(situation: str, key: str, send_key: str, hold: float) -> Hint:
         "ask_waits": Hint(f"{key} 再问一遍", "ask"),
         "question_waits": Hint(f"{key} 说回答", "ask"),
         "ask_muted": Hint(f"已静音，说话它听不到 · {send_key + ' 可以 · ' if send_key else ''}{key} 不行", "ask"),
+        "plan": Hint(f"说「就这么做」，或者改哪里{' · ' + send_key + ' 就这么做' if send_key else ''}", "ask"),
+        "plan_waits": Hint(f"{key} 说回答{' · ' + send_key + ' 再问一遍' if send_key else ''}", "ask"),
+        "plan_muted": Hint(f"已静音，说话它听不到{' · ' + send_key + ' 就这么做' if send_key else ''}", "ask"),
         "muted": Hint(f"{send} 单按 恢复麦克风"),
         "disconnected": Hint("请关掉程序再打开"),
         "closed": Hint("要再用，关掉这个窗口再打开"),

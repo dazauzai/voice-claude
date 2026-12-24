@@ -132,7 +132,7 @@ It waits until you answer, and the card stays. It listens for a minute after ask
 
 **Questions with options**: when it cannot decide something that changes what it does next, it asks and offers a few options. Click one, say its number ("第二个") or its name, or answer in your own words. 跳过 skips it.
 
-**A plan first (先出方案)**: click 先出方案 below the box, or say it with the request: "把下载文件夹按月份分好，先别动手，给我个方案" (sort the downloads by month, hands off for now, give me a plan). Said while it works, 先别动手 stops it first. From then on it can only look: it reads files, lists folders, searches, looks at windows and the web. Changing a file, running a command and clicking are refused, whatever transparent mode, 都允许 or the table say; background jobs that already run go on. Then it hands in a plan: one sentence, the steps, which files it touches and which it leaves alone. 就这么做 (do it; a plain 可以 will do) lets it work, and overwriting or deleting is still asked about; 改一改 (or your own words, "第三步不要": leave out step three) has it change the plan and hand it in again; 算了 drops the matter. "直接做吧", or the button again, ends it without a plan. Before touching many files it hands one in unasked.
+**A plan first (先出方案)**: click 先出方案 below the box, or say it with the request: "把下载文件夹按月份分好，先别动手，给我个方案" (sort the downloads by month, hands off for now, give me a plan). Said while it works, 先别动手 stops it first. From then on it can only look: it reads files, lists folders, searches, looks at windows and the web. Changing a file, running a command and clicking are refused, whatever transparent mode, 都允许 or the table say; background jobs that already run go on (the × beside one at the bottom left stops it). Then it hands in a plan: one sentence, the steps, which files it touches and which it leaves alone. 就这么做 (do it; a plain 可以 will do) lets it work, and overwriting or deleting is still asked about; 改一改 (or your own words, "第三步不要": leave out step three) has it change the plan and hand it in again, and a question is answered first; 算了 drops the matter. "等一下，我看看" (wait, let me look) leaves the card where it is. "直接做吧", or the button again, ends it without a plan. Before touching many files it hands one in unasked.
 
 **Notifications**: while you cannot see the window, Windows tells you, and the taskbar button lights up, when a question waits for you, when an answer that took more than 15 seconds is done or has failed, when a background job has ended, and when another Claude session has replied to you. A click takes you to that conversation. "关掉通知", or the switch on the page 外观和通知, turns it off.
 
@@ -160,7 +160,7 @@ Ask it to look something up, or give it an address. It searches Bing China, then
 
 ## Background jobs
 
-Say "放后台跑" for downloads, builds and long scripts: it asks, then runs the command on its own and tells you when it is done. Quitting voice-claude stops the jobs, after asking; a window that crashes does not.
+Say "放后台跑" for downloads, builds and long scripts: it asks, then runs the command on its own and tells you when it is done. The × beside a job at the bottom left stops it. Quitting voice-claude stops the jobs, after asking; a window that crashes does not.
 
 ## Reading aloud
 

@@ -109,6 +109,7 @@ class Line:
         self.pending_note = ""  # said to the model with the user's next words (files that were put back, say)
         self.words = ""  # the turn during which the user has said more, which it has not heard yet
         self.goes_on = False  # the turn at work ends, or is ended, for a new one of the same work (switchboard.set_planning)
+        self.last_plan = ""  # the plan it handed in last: once more is an empty one
         self.sending = False  # inside session.send (a Codex send waits there until its thread is ready)
         self._say_seq = 0
         self._say_lock = threading.RLock()  # one sentence goes out at a time
@@ -157,6 +158,7 @@ class Line:
     def _say(self, text: str, turn: str | None) -> bool:
         entry = {"turn": turn or "t" + uuid.uuid4().hex[:10], "text": text, "prompt": None, "last": None,
                  "codex_turn": None, "native_turn": None, "files": set(), "created": set(), "hashes": {}}
+        about_plan = self._about_plan()
         if self.engine != "native":
             try:
                 t_rec = self.store.begin_turn(text, provider=self.provider, model=getattr(self.session, "model", ""),
@@ -178,7 +180,7 @@ class Line:
             self.quiet = False  # a quiet turn that never ended (its process went away): this is the user's turn
         try:
             kept = self.pending_note
-            note = "\n".join(x for x in (kept, plan.NOTE if self.store.plan == "on" else "") if x)
+            note = "\n".join(x for x in (kept, about_plan) if x)
             if self.engine == "native":  # it keeps the conversation itself, under the same id: the note is not the user's words
                 self.session.send(text, turn_id=entry["turn"], **({"note": note} if note else {}))
             else:
@@ -206,6 +208,13 @@ class Line:
             del self.turn_log[:-200]
             self.log_from_start, self.base_point = False, None  # the oldest turns are no longer known
         return True
+
+    def _about_plan(self) -> str:
+        """先出方案, as the model hears of it: with every message while it holds, and once when it does not any more."""
+        if self.store.plan == "on":
+            return plan.NOTE
+        last = next((t for t in reversed(self.store.turns) if t.get("status") != "error"), {})  # (one that failed may not have got there)
+        return plan.OVER if last.get("plan") and not self.store.plan else ""
 
     def words_wait(self, turn: str) -> None:
         """You have said more while it works on `turn` ("" = nothing waits any more). The native engine ends the turn after

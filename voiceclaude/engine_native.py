@@ -499,10 +499,14 @@ class NativeSession:
             todo = [self._read_call(tc, offered, cut_short=finish == "length" and tc is calls[-1]) for tc in calls]
             ctx.add(turn.id, {"role": "assistant", "content": content, **thought, "tool_calls": [tc for tc, _, _ in todo]})
             pictures: list[str] = []
+            handed_in = False
             for tc, args, wrong in todo:
                 if turn.stop.is_set():
                     break  # settle() says for the rest that they did not run
                 name = tc["function"]["name"]
+                if handed_in and not plan.looks(name, args):  # it has not read yet what the user says to its plan
+                    args, wrong = None, plan.WAITS
+                handed_in = handed_in or name.endswith("present_plan")
                 # the list as it was, beside other steps, is no going round in circles; alone it is
                 pictures += self._call(turn, ctx, tc["id"], name, args, wrong, counts=notes or name != "todo_write")
             answered, noted = False, notes and (any(tc["function"]["name"] == RECORD_TOOL for tc in calls) or not todos.left(turn.todos))

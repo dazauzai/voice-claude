@@ -333,7 +333,7 @@ class SessionStore:
             if turn_id:  # said again (its first try went to a process that went away)
                 self.data["turns"] = [t for t in self.turns if t["id"] != turn_id]
             entry = {"id": turn_id or "t" + uuid.uuid4().hex[:10], "timestamp": time.time(), "provider": provider, "model": model,
-                     "user": user_text, "assistant": "", "status": "running", "tools": [], "diffs": []}
+                     "user": user_text, "assistant": "", "status": "running", "tools": [], "diffs": [], **({"plan": self.plan} if self.plan else {})}
             self.turns.append(entry)
             self.save()
             return entry

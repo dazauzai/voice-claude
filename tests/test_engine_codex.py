@@ -50,7 +50,7 @@ class FakeAppServer:
                 return
             if self.script.pop("resume_hangs", False):
                 return  # this app-server dies before it answers (the test closes it)
-            if self.script.get("resume_fails"):
+            if self.script.get("resume_fails") == msg["params"]["threadId"]:
                 self.out.put(json.dumps({"id": rid, "error": {"code": 1, "message": "no such thread"}}))
             else:
                 self._reply(rid, {"thread": {"id": msg["params"]["threadId"], "turns": [{"id": "turn-a"}, {"id": "turn-b"}]}})
@@ -282,7 +282,7 @@ class CodexSessionTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.s.ready.is_set()))
         self.s.send("hi")
         self.assertTrue(wait_for(lambda: self.dones()))
-        self.script["resume_fails"] = True  # thread/resume of the fork fails: the handshake would start an empty thread
+        self.script["resume_fails"] = "thread-fork"  # thread/resume of the fork fails: the handshake would start an empty thread
         with mock.patch.object(engine_codex, "READY_TIMEOUT", 3.0), self.assertRaises(RuntimeError):
             self.s.rewind_to({"codex_turn": "turn-1"}, {})
         self.assertEqual(self.s.session_id, "thread-new")  # the conversation the line had, not an empty one
@@ -405,7 +405,7 @@ class CodexSessionTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.s.ready.is_set() and self.fake.resumed is None))
         self.assertEqual(self.s.session_id, "thread-new")
         # a thread that cannot be resumed falls back to a new one
-        self.script["resume_fails"] = True
+        self.script["resume_fails"] = "thread-new"
         self.s.restart()
         self.assertTrue(wait_for(lambda: self.s.ready.is_set() and any(m.get("method") == "thread/start" for m in self.fake.received)))
 

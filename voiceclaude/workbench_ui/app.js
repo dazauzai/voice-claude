@@ -1143,7 +1143,8 @@ function drawAsks() {
 function drawJobs() {
   const j = $('jobs');
   j.hidden = !S.jobs.length;
-  j.replaceChildren(el('b', {}, `后台在跑 ${S.jobs.length} 件`), ...S.jobs.map((x) => el('div', { title: x.note }, x.note || x.id)));
+  j.replaceChildren(el('b', {}, `后台在跑 ${S.jobs.length} 件`), ...S.jobs.map((x) => el('div.job', { title: x.note }, el('span', {}, x.note || x.id),
+    iconBtn('x', '停掉', (e) => { e.currentTarget.disabled = true; act('stop_job', { id: x.id }); }))));
 }
 function gone(text) { const g = $('gone'); g.hidden = !text; g.textContent = text; }
 
@@ -1393,7 +1394,11 @@ function onEvent(name, d) {
       break;
     case 'providers': S.providers = d; drawTop(); drawHello(); if (S.page === 'access') pageAccess(); break;
     case 'ask': S.asks = [...S.asks.filter((a) => a.id !== d.id), d]; drawAsks(); break;
-    case 'ask_heard': { const c = askCards.get(d.id); if (c) { c.heard.textContent = `没听清「${d.text}」`; c.heard.hidden = false; } break; }
+    case 'ask_heard': {
+      const c = askCards.get(d.id), a = S.asks.find((x) => x.id === d.id);
+      if (c) { c.heard.textContent = `${a && a.action === 'plan' ? '听到' : '没听清'}「${d.text}」`; c.heard.hidden = false; }
+      break;
+    }
     case 'ask_over': $('saved').textContent = ''; S.asks = S.asks.filter((a) => a.id !== d.id); if (S.answering === d.id) S.answering = ''; drawAsks(); break;
     case 'dialog': serverQuestion(d); break;
     case 'dialog_over':
@@ -1475,7 +1480,11 @@ $('boardBtn').onclick = () => action('board', { line: S.active });
 $('cwd').onclick = () => action('folder', { line: S.active });
 $('attach').append(svg('clip'));
 $('attach').onclick = async () => { await act('attach/pick'); box.focus(); };
-$('plan').onclick = async () => { await act('plan', { line: S.active, on: !(chatHere() || {}).planning }); box.focus(); };
+$('plan').onclick = async () => {
+  const r = await act('plan', { line: S.active, on: !(chatHere() || {}).planning });
+  if (r.ok && r.message) toast(r.message);
+  box.focus();
+};
 $('quickBtn').append(svg('quick'));
 $('quickBtn').onclick = () => { if (quick.box.hidden) openQuick(false); else closeQuick(); box.focus(); };
 $('toEnd').append(svg('down'));

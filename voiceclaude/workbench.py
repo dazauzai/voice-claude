@@ -1105,6 +1105,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/stop": self.stop,
             "POST /api/stop_all": self.stop_all,
             "POST /api/plan": lambda d: self.client.plan(str(d.get("line") or ""), bool(d.get("on"))),
+            "POST /api/stop_job": lambda d: self.client.stop_job(str(d.get("id") or "")),
             "POST /api/answer": self.answer,
             "POST /api/dialog": self.answer_dialog,
             "POST /api/queue/drop": self.drop_queued,
