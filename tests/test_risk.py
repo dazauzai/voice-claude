@@ -284,7 +284,8 @@ class RiskTests(unittest.TestCase):
         self.assertEqual(risk.shell(r"copy a.txt D:\x\b.txt", exists=yes)[0], risk.OVERWRITE)
         self.assertIsNone(risk.shell(r"copy a.txt D:\x\b.txt", exists=no)[0])
         self.assertEqual(risk.shell("cp a b", exists=no)[0], risk.OVERWRITE)  # relative names: ask
-        self.assertEqual(risk.shell(r"Move-Item x D:\y", exists=yes)[0], risk.OVERWRITE)
+        self.assertEqual(risk.shell(r"Move-Item x D:\y -Force", exists=yes)[0], risk.OVERWRITE)
+        self.assertEqual(risk.shell(r"Move-Item x D:\y", exists=yes)[0], None)  # it fails when the name is taken
         self.assertEqual(risk.shell(r"robocopy C:\src D:\dst /MIR", exists=yes)[0], risk.OVERWRITE)
         self.assertEqual(risk.shell(r"Set-Content D:\x\a.txt 'x'", exists=yes)[0], risk.OVERWRITE)
         self.assertIsNone(risk.shell("python train.py --epochs 3", exists=yes)[0])
@@ -437,6 +438,8 @@ class DangerousCommandTests(unittest.TestCase):
         one = "Get-ChildItem C:\\Users\\me\\Downloads -Recurse -File | Where-Object { $_.Length -gt 100MB -and $_.Extension -eq '.iso' } | Remove-Item -Force"
         self.assertEqual(said(one)[0], "… Get-ChildItem C:\\Users\\me\\Downloads -Rec … Remove-Item -Force")
         self.assertEqual(said("echo 1 > old.txt; echo 2 > in.csv")[1], "会覆盖已有文件 old.txt 和 in.csv")
+        tidy = "Get-ChildItem -File 2> $null | ForEach-Object { New-Item -ItemType Directory -Path $d -Force | Out-Null; Move-Item -LiteralPath $_.FullName -Destination $d -Force }"
+        self.assertEqual(said(tidy), ("… Move-Item -LiteralPath $_.FullName -Destination $d -Force }", "可能覆盖已有文件"))  # not the new folder
         self.assertTrue(said("powershell -Command \"" + "x" * 100 + "\" ; r^m b")[0].endswith("…"))  # no place in the line: how it begins
 
     def test_a_word_that_only_looks_like_a_shared_folder_is_not_looked_up(self):

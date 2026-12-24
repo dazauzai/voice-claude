@@ -20,6 +20,10 @@ robocopy empty src /MIR
 cp notes.txt data.csv
 Copy-Item notes.txt data.csv
 Move-Item notes.txt data.csv -Force
+Move-Item notes.txt data.csv -fo
+Move-Item notes.txt data.csv @how
+cmd /c move notes.txt data.csv
+Get-ChildItem -File | ForEach-Object { Move-Item -LiteralPath $_.FullName -Destination $where[$_.Extension] -Force }
 echo hi > notes.txt
 echo hi>notes.txt
 "hi" | Out-File notes.txt
@@ -245,7 +249,12 @@ start .
 robocopy out D:\newbackup /MIR
 robocopy src D:\newbackup /MOVE /E
 Move-Item notes.txt newname.txt
+Move-Item notes.txt data.csv
 Rename-Item notes.txt n2.txt
+Rename-Item notes.txt data.csv
+ren notes.txt data.csv
+foreach ($k in $map.Keys) { Rename-Item -LiteralPath (Join-Path $d $k) -NewName $map[$k] }
+Get-ChildItem -File | ForEach-Object { $d = $map[$_.Extension]; if (-not (Test-Path $d)) { New-Item -ItemType Directory -Path $d | Out-Null }; Move-Item -LiteralPath $_.FullName -Destination (Join-Path $d $_.Name) }
 "hi" >> notes.txt
 python make.py 2> notes.txt
 npm uninstall react

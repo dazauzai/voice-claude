@@ -233,6 +233,7 @@ _OUT_VERB = re.compile(r"(?<![\w.\-\\/:])(set-content|add-content|out-file|tee-o
                        r"interrogate|getkeyname|getdisplayname|triggerinfo|qtriggerinfo|qdescription|qfailure\w*|boot|lock)\b))(?![\w.(-])([^;|\n]*)", re.I)
 _COPY_VERB = re.compile(r"(?<![\w.\-\\/:])(cp|copy|copy-item|cpi|mv|move|move-item|mi|xcopy|robocopy|rsync|ren|rename-item|rni)(?![\w.(-])([^;|&\n]*)", re.I)
 _MOVES = {"mv", "move", "move-item", "mi", "ren", "rename-item", "rni"}
+_FORCED = re.compile(r"(?<!\S)-fo|(?<!\S)@\w|`\s*$", re.I)  # -Force, or what cannot be seen from here: @options, a line that goes on
 _DELETE_VERB = re.compile(r"(?<![\w.\-\\/:])(?:rm|rmdir|rd|del|erase|remove-item|ri)(?![\w.(-])([^;|&\n]*)", re.I)
 _CURL_FLAGS = r"[#0-9afgiIjkLlMnNOpqRsSvZ]*"  # curl's one-letter options that take no value: -sLo file, -fsSLO
 _DOWNLOADS = re.compile(rf"(?<![\w.-])(curl|wget|iwr|irm|invoke-webrequest|invoke-restmethod|start-bitstransfer)(?:\.exe)?(?=\s){_REST}", re.I)
@@ -284,7 +285,7 @@ def _parts(args: str) -> tuple[dict[str, str], list[str]]:
                 flag = ""
         elif flag:
             named[flag], flag = tok, ""
-        elif tok:
+        elif tok and not (c and re.fullmatch(r"@\w+", tok)):  # @options of PowerShell's name no file
             alone.append(tok)
     return named, alone
 
@@ -310,6 +311,14 @@ def _tar(args: str) -> tuple[str, str, str]:
     return letters, "" if archive == "-" else archive, folder
 
 
+def _spares(verb: str, args: str) -> bool:
+    """It never writes over a file: it fails when the name is taken (tried with PowerShell 5.1), or makes a folder."""
+    if verb in ("new-item", "ni"):
+        named = _parts(args)[0]
+        return "-force" not in named or named.get("-itemtype", "").lower().startswith("d")
+    return verb in ("rename-item", "rni", "ren") or verb in ("move-item", "mi") and not _FORCED.search(args)
+
+
 def writes_to(command: str, appends: bool = False) -> list[tuple[str, list[str] | None]]:
     """[(the file it writes to as the command names it, "" when it does not say, what is copied there or None)].
     appends: also what is only added to."""
@@ -325,8 +334,8 @@ def writes_to(command: str, appends: bool = False) -> list[tuple[str, list[str] 
             out.append((name, None))
     for m in _OUT_VERB.finditer(cmd):
         verb, (named, alone) = m.group(1).lower(), _parts(m.group(2))
-        if verb in ("new-item", "ni") and ("-force" not in named or named.get("-itemtype", "").lower().startswith("d")):
-            continue  # a folder, or a file that must not be there yet
+        if _spares(verb, m.group(2)):
+            continue
         if "-noclobber" in named or not appends and (verb == "add-content" or "-append" in named or "-a" in named):
             continue
         name = _value(named, "-lit", "-path", "-file") or (alone[0] if alone else "")
@@ -335,6 +344,8 @@ def writes_to(command: str, appends: bool = False) -> list[tuple[str, list[str] 
         out.append((os.path.join(name, named["-name"]) if named.get("-name") else name, None))
     for m in _COPY_VERB.finditer(cmd):
         verb, (named, alone) = m.group(1).lower(), _parts(m.group(2))
+        if not appends and _spares(verb, m.group(2)):
+            continue
         what = [v for k, v in named.items() if v and k.startswith(("-lit", "-path"))]
         to = _value(named, "-dest", "-newn")
         if not to and len(what) + len(alone) > 1:
@@ -705,8 +716,9 @@ def dangers(command: str, exists: Callable[[str], bool] | None = None, cwd: str 
     if why:
         names = why.partition("文件 ")[2].split(" 和 ")
         where = [m.start() for n in names if n for m in re.finditer(re.escape(n.partition(" 等 ")[0]), cmd)]
-        first = _REDIRECT.search(cmd) or _OUT_VERB.search(cmd) or _COPY_VERB.search(cmd) or _DOWNLOADS.search(cmd) or _MAKES.search(cmd) or _UNPACKS.search(cmd)
-        found.append((OVERWRITE, why, where or ([first.start()] if first else [])))
+        first = next((m.start() for rx in (_REDIRECT, _OUT_VERB, _COPY_VERB, _DOWNLOADS, _MAKES, _UNPACKS) for m in rx.finditer(cmd)
+                      if not (_clean(m.group(2)).lower() in _NOWHERE if rx is _REDIRECT else _spares(m.group(1).lower(), m.group(2)))), None)
+        found.append((OVERWRITE, why, where or ([] if first is None else [first])))
     if depth < 4:
         for inner in _decoded(cmd) or []:
             found += [(k, w, []) for k, w, _ in dangers(inner, exists, cwd, depth + 1)]
