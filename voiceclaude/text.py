@@ -12,7 +12,8 @@ FIRST_SOFT_MIN = 12  # the first sentence of a reply may be shorter, so speech s
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
 _URL = re.compile(r"https?://\S+")
 _MARKER = re.compile(r"^\s{0,3}(#{1,6}\s*|[-*+]\s+|\d+[.)]\s+|>\s?)", re.M)
-_EMPH = re.compile(r"(?<![\w*_])[*_]{1,2}(\S(?:[^*_\n]*?\S)?)[*_]{1,2}(?![\w*_])")
+_EMPH = re.compile(r"(?<![\w*_])[*_]{1,3}([^\s*_](?:[^*_\n]*?[^\s*_])?)[*_]{1,3}(?![\w*_])")
+_STARS = re.compile(r"\*\*+")
 _RULE = re.compile(r"[-=*_]{3,}")
 _WS = re.compile(r"\s+")
 
@@ -22,7 +23,7 @@ def clean_for_speech(s: str) -> str:
     s = _URL.sub("链接", s)
     s = _MARKER.sub("", s)
     s = _EMPH.sub(r"\1", s)
-    s = s.replace("**", "").replace("`", "").replace("|", " ")
+    s = _STARS.sub("", s).replace("`", "").replace("|", " ")
     s = _RULE.sub(" ", s)
     s = _WS.sub(" ", s).strip()
     # Drop fragments that are only punctuation.

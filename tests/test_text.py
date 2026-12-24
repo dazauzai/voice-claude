@@ -11,6 +11,7 @@ class CleanTests(unittest.TestCase):
     def test_markdown_removed(self):
         self.assertEqual(clean_for_speech("**结论**：用 `pytest` 看 [文档](http://x.y)。"), "结论：用 pytest 看 文档。")
         self.assertEqual(clean_for_speech("## 标题\n- 第一点\n1. 第二点"), "标题 第一点 第二点")
+        self.assertEqual(clean_for_speech("**晴**，一共 **3** 份，***都***在，*x* 是 2*3*4"), "晴，一共 3 份，都在，x 是 2*3*4")  # one letter only
         self.assertEqual(clean_for_speech("详见 https://example.com/a?b=c 这里"), "详见 链接 这里")
 
     def test_underscores_in_identifiers_survive(self):
