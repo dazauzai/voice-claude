@@ -99,6 +99,15 @@ class Case(unittest.TestCase):
         self.assertEqual({k: dry[k] for k in dry if k not in ("message", "rest")}, {k: real[k] for k in real if k not in ("message", "rest")})
         self.assertEqual(self.tree(), before)
 
+    def back(self, *turns: str) -> dict:
+        """The dry run says what the real one does."""
+        dry, was = self.store.rollback(list(turns or [self.turn]), dry_run=True), self.tree()
+        self.assertEqual(self.tree(), was)
+        real = self.store.rollback(list(turns or [self.turn]))
+        words = ("message", "rest")
+        self.assertEqual({k: v for k, v in dry.items() if k not in words}, {k: v for k, v in real.items() if k not in words})
+        return real
+
     def gives(self, names: str, rules: list[dict] | dict, want: str, **how) -> moves.Moves:
         """names and want: divided by spaces; want: was>now, for what is moved. The folder is empty again afterwards."""
         self.make(*names.split())
@@ -426,6 +435,13 @@ class RuleTests(Case):
             self.refuses("不能动", {"files": "链接/c.txt", "to": "."})
             os.rmdir(self.top / "链接")
 
+    def test_a_rule_looks_no_further_than_it_says(self):
+        """Another rule goes down into the folders: this one does not go with it."""
+        names = "a.txt b.jpg 旧/a.txt 旧/b.jpg 旧/c.pdf"
+        for files in ("*.txt", "a.txt"):
+            self.gives(names, [{"files": files, "to": "去"}, {"files": "**/*.pdf", "to": "资料"}], "a.txt>去/a.txt 旧/c.pdf>资料/c.pdf")
+        self.gives(names, [{"files": "图片", "to": "去"}, {"files": "**/*.pdf", "to": "资料"}], "b.jpg>去/b.jpg 旧/c.pdf>资料/c.pdf")
+
     def test_endings_stay(self):
         self.gives("a.tar.gz b.part1.rar b.part2.rar c.7z.001", {"rename": "新{name}"}, "a.tar.gz>新a.tar.gz b.part1.rar>新b.part1.rar b.part2.rar>新b.part2.rar c.7z.001>新c.7z.001")
         self.gives("a.txt", {"rename": "b.{ext}"}, "a.txt>b.txt")
@@ -483,6 +499,14 @@ class RuleTests(Case):
         self.make("藏.txt", "b.txt")
         moves.ctypes.windll.kernel32.SetFileAttributesW(str(self.top / "藏.txt"), 0x2)
         self.assertEqual([Path(i.src).name for i in self.plan({"to": "去"}).items], ["b.txt"])
+        outside = self.top.parent / "外面"
+        outside.mkdir()
+        (outside / "别处的.txt").write_text("x")
+        _winapi.CreateJunction(str(outside), str(self.top / "链接"))
+        self.make("夹/c.txt", "藏着/d.txt")
+        moves.ctypes.windll.kernel32.SetFileAttributesW(str(self.top / "藏着"), 0x2)
+        self.assertEqual([Path(i.src).name for i in self.plan({"files": "*.txt", "to": "去"}, recursive=True).items], ["b.txt", "c.txt"])  # nor what is in a hidden folder, or behind a link
+        os.rmdir(self.top / "链接")
         m = self.plan({"files": ["b.txt", "没有.txt", "旧/也没有.txt"], "to": "去"})
         self.assertEqual((len(m.items), m.missing), (1, ["没有.txt", os.path.join("旧", "也没有.txt")]))
         self.assertEqual(m.listing().splitlines()[-1], "没找到：没有.txt、旧\\也没有.txt")
@@ -569,6 +593,9 @@ class DateTests(Case):
         for dates in ("90d", "90天", "90天前"):
             self.gives(f"a.txt|{old} b.txt|{new}", {"dates": dates, "to": "去"}, "a.txt>去/a.txt")
             self.gives(f"a.txt|{old} b.txt|{new}", {"files": "a.txt;b.txt", "dates": dates, "to": "去"}, "a.txt>去/a.txt")
+        rules = [{"dates": "30d", "to": "旧"}, {"dates": "90d", "to": "很旧"}, {"dates": "2020", "to": "最旧"}]  # the narrower one first; 2020 says nothing of days
+        self.gives(f"a.txt|{old} b.txt|{new} c.txt|2020-03-01", rules, "a.txt>很旧/a.txt c.txt>很旧/c.txt")
+        self.gives("a.txt|2026-02-15", [{"dates": "2026-01..2026-03", "to": "一"}, {"dates": "2026-02..2026-05", "to": "二"}], "a.txt>一/a.txt")  # neither is part of the other
 
 
 class PlaceTests(Case):
@@ -949,13 +976,13 @@ class OtherDriveTests(Case):
         os.chmod(self.top / "b.txt", 0o666)
 
     def test_part_of_a_folder(self):
-        self.make("夹/a.txt", "夹/b.txt", "夹/里/c.txt")
+        self.make("夹/a.txt", "夹/b.txt", "夹/里/c.txt", "乙/d.txt", "乙/空/")
         before = self.tree()
-        with open(self.top / "夹" / "b.txt", "rb"):
-            m = self.plan({"files": "夹", "to": str(self.d)})
+        with open(self.top / "夹" / "b.txt", "rb"), open(self.top / "乙" / "d.txt", "rb"):
+            m = self.plan({"files": ["夹", "乙"], "to": str(self.d)})
             rec = self.carry(m)
-        self.assertEqual(m.failed, {str(self.top / "夹"): "只移了 2 个文件，1 个没动：正开着，或者没有权限"})
-        self.assertEqual((rec["name"], self.files()), ("移动 夹", {"夹/b.txt": "夹/b.txt"}))
+        self.assertEqual(m.failed, {str(self.top / "夹"): "只移了 2 个文件，1 个没动：正开着，或者没有权限", str(self.top / "乙"): "正开着，或者没有权限"})
+        self.assertEqual((rec["name"], self.tree()), ("移动 夹", {"夹": None, "夹/b.txt": "夹/b.txt", "乙": None, "乙/空": None, "乙/d.txt": "乙/d.txt"}))
         self.assertTrue(self.store.rollback([self.turn])["ok"])
         self.assertEqual((self.tree(), self.tree(self.d)), (before, {}))
 
@@ -985,7 +1012,24 @@ class OtherDriveTests(Case):
             m = self.plan({"to": str(self.d)})
             self.carry(m)
         self.assertEqual((list(m.failed.values()), self.tree(), self.tree(self.d)), (["正开着，或者没有权限"], {"a.txt": "a.txt"}, {}))
+        self.assertFalse(os.access(self.top / "a.txt", os.W_OK))  # as it was
         os.chmod(self.top / "a.txt", 0o666)
+
+    def test_a_stick_that_is_pulled_out(self):
+        self.make("1.txt", "2.txt", "3.txt")
+        before, real, out = self.tree(), moves.move, []
+
+        def move(a, b, stop=None):
+            if a.endswith("2.txt"):
+                out.append(a)
+                raise OSError(22, "the device is not ready", a, 21)
+            real(a, b, stop)
+        with mock.patch.object(moves, "move", move), mock.patch.object(moves.Disk, "off", lambda _, p: "E 盘没有接上" if out and "D盘" in p else ""):
+            m = self.plan({"to": str(self.d)})
+            self.carry(m)
+        self.assertEqual(m.failed, {str(self.top / f"{n}.txt"): "E 盘没有接上" for n in (2, 3)})
+        self.assertEqual(self.store.rollback_turn()["message"], "1.txt 放回了原处。")  # it is there again
+        self.assertEqual((self.tree(), self.tree(self.d)), (before, {}))
 
     def test_somebody_writes_to_it_meanwhile(self):
         self.make("a.txt")
@@ -1002,6 +1046,7 @@ class OtherDriveTests(Case):
 
     def test_the_end_in_the_middle_of_a_copy(self):
         self.make("1.txt", "片子.mp4")
+        os.chmod(self.top / "片子.mp4", 0o444)
         before, real = self.tree(), os.rename
 
         def rename(a, b):
@@ -1014,6 +1059,15 @@ class OtherDriveTests(Case):
         self.store = session_store.SessionStore("s1", path=self.store.path)
         self.assertEqual(self.store.rollback_turn()["message"], "1.txt 放回了原处。")
         self.assertEqual((self.tree(), self.tree(self.d)), (before, {}))
+        self.turn = self.store.begin_turn("再来")["id"]
+        self.carry(self.plan({"to": str(self.d)}))
+        with mock.patch.object(os, "rename", rename), self.assertRaises(SystemExit):  # and on the way back
+            self.store.rollback_turn()
+        self.assertIn("~voice-claude 正在复制 片子.mp4.part", self.tree())
+        self.store = session_store.SessionStore("s1", path=self.store.path)
+        self.assertTrue(self.store.rollback_turn()["ok"])
+        self.assertEqual((self.tree(), self.tree(self.d)), (before, {}))
+        os.chmod(self.top / "片子.mp4", 0o666)
 
     def test_stopped_in_the_middle_of_a_copy(self):
         self.make("片子.mp4")
@@ -1046,6 +1100,14 @@ class OtherDriveTests(Case):
         self.refuses("链接 是指向别处的文件夹，不能搬到另一个盘", {"files": "链接", "to": str(self.d)})
         self.assertEqual(self.plan({"files": "*/", "to": str(self.d)}).items[0].src, str(self.top / "真的"))
         os.rmdir(self.top / "链接")
+        self.make("夹/里/b.txt")
+        _winapi.CreateJunction(str(self.top / "真的"), str(self.top / "夹" / "里" / "链接"))
+        self.refuses("里有指向别处的文件夹，不能搬到另一个盘", {"files": "夹", "to": str(self.d)})
+        os.rmdir(self.top / "夹" / "里" / "链接")
+
+    def test_why_not(self):
+        for winerror, words in ((112, "盘满了"), (362, "只在云端，没有下载下来"), (1235, "停下了"), (32, "正开着，或者没有权限"), (1117, "机器坏了")):
+            self.assertEqual(moves.why_not(OSError(22, "机器坏了", "x", winerror)), words)
 
     def test_no_room(self):
         self.make("a.txt")
@@ -1058,16 +1120,104 @@ class OtherDriveTests(Case):
         self.refuses("分两次做", {"files": "a.txt", "to": str(self.d)}, {"files": str(self.d / "a.txt"), "to": "."})
 
 
-class BackTests(Case):
-    def back(self, *turns: str) -> dict:
-        """The dry run says what the real one does."""
-        dry, was = self.store.rollback(list(turns or [self.turn]), dry_run=True), self.tree()
-        self.assertEqual(self.tree(), was)
-        real = self.store.rollback(list(turns or [self.turn]))
-        words = ("message", "rest")
-        self.assertEqual({k: v for k, v in dry.items() if k not in words}, {k: v for k, v in real.items() if k not in words})
-        return real
+class EndedTests(Case):
+    """The program, or the power, went at some step. What lies on the disk then, and what was written down before the first
+    step, are enough: on a drive that keeps the numbers of its files, and on one that does not (a stick, a network)."""
 
+    def setUp(self):
+        super().setUp()
+        self.steps, real = itertools.repeat(True), moves.move  # how many are taken before the end
+
+        def move(a, b, stop=None):
+            if not next(self.steps, False):
+                raise SystemExit
+            real(a, b, stop)
+        p = mock.patch.object(moves, "move", move)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def ends(self, act, n: int) -> bool:
+        self.steps = iter([True] * n)
+        try:
+            act()
+            return False
+        except SystemExit:
+            return True
+        finally:
+            self.steps = itertools.repeat(True)
+            self.store = session_store.SessionStore("s1", path=self.store.path)
+
+    def every_step(self, names: str, *what: list[dict] | tuple[str, str | None]) -> None:
+        """what: lists of moves, by their rules, and changes in between (a file, what it holds then)"""
+        def there():
+            for x in what:
+                self.edit(*x) if isinstance(x, tuple) else self.carry(self.plan(*x))
+        for keeps, on_the_way_back in itertools.product((True, False), (False, True)):
+            for n in itertools.count():
+                shutil.rmtree(self.top)
+                self.top.mkdir()
+                self.make(*names.split())
+                before, self.turn = self.tree(), self.store.begin_turn("整理")["id"]
+                with mock.patch.object(moves, "_keeps_numbers", return_value=keeps):
+                    if on_the_way_back:
+                        there()
+                    ended = self.ends((lambda: self.store.rollback([self.turn])) if on_the_way_back else there, n)
+                    r = self.back()
+                self.assertEqual((self.tree(), r["lost"], r["stuck"]), (before, [], {}), (keeps, on_the_way_back, n, r["message"]))
+                if not ended:
+                    break
+            self.assertGreater(n, 3)
+
+    def test_names_that_move_up_and_change_places(self):
+        self.every_step("a.txt|2026-01-01 b.txt|2026-01-02 1.txt|2026-02-01 2.txt|2026-02-02 3.txt|2026-02-03 夹/x.txt 旧.pdf",
+                        [{"files": "a.txt", "rename": "b"}, {"files": "b.txt", "rename": "a"}, *({"files": f"{n}.txt", "rename": str(n + 1)} for n in (1, 2, 3)),
+                         {"files": "夹/", "to": "归档"}, {"files": "*.pdf", "to": "归档/旧的"}])
+
+    def test_changed_and_moved_on_by_a_second_list(self):
+        self.every_step("a.pdf|2026-01-01 b.pdf|2026-01-02 夹/x.txt|2026-01-03 夹/y.txt|2026-01-04 c.txt|2026-02-01 d.txt|2026-02-02",
+                        [{"files": "*.pdf", "to": "资料"}, {"files": "夹/", "to": "归档"}, {"files": "c.txt", "rename": "d"}, {"files": "d.txt", "rename": "c"}],
+                        ("归档/夹/y.txt", None), ("资料/b.pdf", "改过"), ("归档/新.txt", "新的"),
+                        [{"files": "资料/a.pdf", "rename": "b"}, {"files": "资料/b.pdf", "rename": "a"}, {"files": "归档/夹/x.txt", "to": "去"}, {"files": "c.txt", "to": "又"}],
+                        ("去/x.txt", "也改过"))
+
+    def test_two_that_look_the_same(self):
+        """Nobody can tell which is which on such a drive: they are where the steps have left them, so far as it came."""
+        with mock.patch.object(moves, "_keeps_numbers", return_value=False):
+            for n in range(3):
+                self.make("1.txt", "2.txt")
+                before, self.turn = self.tree(), self.store.begin_turn("往后排")["id"]
+                self.assertEqual(self.ends(lambda: self.carry(self.plan({"files": "1.txt", "rename": "2"}, {"files": "2.txt", "rename": "3"})), n), n < 2)
+                self.assertEqual((self.back()["stuck"], self.tree()), ({}, before), n)
+            for n in range(3):  # two that change places, on the way back
+                self.turn = self.store.begin_turn("互换")["id"]
+                self.carry(self.plan({"files": "1.txt", "rename": "2"}, {"files": "2.txt", "rename": "1"}))
+                self.assertTrue(self.ends(lambda: self.store.rollback([self.turn]), n))
+                self.assertEqual((self.back()["stuck"], self.tree()), ({}, before), n)
+
+    def test_two_names_of_one_file(self):
+        self.make("1.txt")
+        os.link(self.top / "1.txt", self.top / "2.txt")
+        self.carry(self.plan({"files": "1.txt", "rename": "2"}, {"files": "2.txt", "rename": "3"}))
+        self.assertEqual(sorted(self.tree()), ["2.txt", "3.txt"])
+        self.back()
+        self.assertEqual(sorted(self.tree()), ["1.txt", "2.txt"])
+
+    def test_known_again_without_a_number(self):
+        self.make("a.txt", "b.txt", "新.txt|2026-01-01", "夹/a.txt", "空/")
+        looks = {n: moves.which(self.top / n, True) for n in ("a.txt", "b.txt", "新.txt", "夹", "空", "没有")}
+        self.assertEqual((looks["a.txt"], looks["空"], looks["没有"]), (looks["b.txt"], 0, 0))
+        self.assertEqual(len({n for n in looks.values() if n < 0}), 3)
+        for n in ("新.txt", "夹"):
+            os.rename(self.top / n, self.top / f"{n} 2")
+            self.assertEqual(moves.which(self.top / f"{n} 2", True), looks[n])
+        with mock.patch.object(moves, "_keeps_numbers", return_value=False):
+            m = self.plan({"to": "去"}, {"files": "*/", "to": "去"})
+            m.kept(over=False)
+        self.assertEqual({os.path.basename(i.src): i.number for i in m.items},
+                         {"a.txt": 0, "b.txt": 0, "新.txt 2": looks["新.txt"], "夹 2": looks["夹"], "空": 0})  # nobody can tell a.txt from b.txt
+
+
+class BackTests(Case):
     def test_changes_before_and_after(self):
         self.make("a.txt", "b.txt", "c.txt")
         before = self.tree()
@@ -1126,11 +1276,12 @@ class BackTests(Case):
 
     def test_one_that_is_open(self):
         self.make("a.txt", "b.txt")
-        self.carry(self.plan({"to": "去"}))
+        self.edit("a.txt", "改过")
+        self.carry(self.plan({"files": "a.txt", "to": "去"}, {"files": "b.txt", "to": "来"}))
         with open(self.top / "去" / "a.txt", "rb"):
             r = self.store.rollback_turn(self.turn)
-        self.assertEqual(r["message"], "b.txt 放回了原处，a.txt 没有放回（正开着，或者没有权限）。")
-        self.assertTrue(self.store.rollback_turn(self.turn)["ok"])
+        self.assertEqual((r["message"], self.tree()), ("b.txt 放回了原处，a.txt 没有放回（正开着，或者没有权限）。", {"去": None, "去/a.txt": "改过", "b.txt": "b.txt"}))
+        self.assertEqual(self.store.rollback_turn(self.turn)["message"], "a.txt 放回了原处，恢复了 a.txt。")  # what it held waits for it
         self.assertEqual(self.tree(), {"a.txt": "a.txt", "b.txt": "b.txt"})
 
     def test_a_row_of_names_with_one_that_is_open(self):
@@ -1154,6 +1305,23 @@ class BackTests(Case):
             done, failed = moves.run(steps, moves.Disk())
         self.assertEqual((sorted(failed), self.files()), ([0, 2, 4], {"a": "a", "b": "b", "去/1.pdf": "1.pdf", "去/2.pdf": "2.pdf"}))
         self.assertEqual(done, [steps[1], steps[3]])
+
+    def test_somebody_takes_a_place_while_two_change_places(self):
+        self.make("a.txt", "b.txt")
+        real, b = moves.move, self.top / "b.txt"
+
+        def move(x, y, stop=None):
+            real(x, y, stop)
+            if x == str(b):
+                b.write_text("别人的", "utf-8")
+        with mock.patch.object(moves, "move", move):
+            m = self.plan({"files": "a.txt", "rename": "b"}, {"files": "b.txt", "rename": "a"})
+            self.carry(m)
+        after = {"a.txt": "b.txt", "b.txt": "别人的", "a (2).txt": "a.txt"}  # no way on and no way back: the next name that is free
+        self.assertEqual((m.failed, self.files()), ({str(self.top / "a.txt"): "名字被占了"}, after))
+        self.assertEqual((self.back()["message"], self.files()), ("b.txt、a.txt 没有放回（原来的位置已经有别的文件）。", after))
+        b.unlink()
+        self.assertEqual((self.back()["message"], self.files()), ("a.txt、b.txt 放回了原处。", {"a.txt": "a.txt", "b.txt": "b.txt"}))
 
     def test_a_later_list_goes_back_first(self):
         self.make("a.pdf", "b.pdf")
@@ -1196,10 +1364,12 @@ class BackTests(Case):
         """On a stick that is not plugged in, in a folder that is not open to us: it is not gone, and can go back later."""
         self.make("a.txt", "b.txt")
         self.carry(self.plan({"files": "a.txt", "to": "去"}, {"files": "b.txt", "to": "来"}))
-        away, there = str(self.top / "去"), moves.there
-        with mock.patch.object(moves.Disk, "off", lambda _, p: "E 盘没有接上" if p.startswith(away) else ""):
-            r = self.back()
-        self.assertEqual(r["message"], "b.txt 放回了原处，a.txt 没有放回（E 盘没有接上）。")
+        there = moves.there
+        for away in (str(self.top / "去"), str(self.top / "a.txt")):  # where it is now; where it belongs
+            with mock.patch.object(moves.Disk, "off", lambda _, p, away=away: "E 盘没有接上" if p.startswith(away) else ""):
+                r = self.back()
+            self.assertRegex(r["message"], "^(b.txt 放回了原处，)?a.txt 没有放回（E 盘没有接上）。$")
+        self.assertEqual(self.tree(), {"去": None, "去/a.txt": "a.txt", "b.txt": "b.txt"})
         no = mock.Mock(side_effect=PermissionError(13, "no"))
         with mock.patch.object(moves, "there", lambda p: str(p) != str(self.top / "去" / "a.txt") and there(p)), mock.patch.object(moves.os, "scandir", no):
             r = self.store.rollback([self.turn])
@@ -1275,6 +1445,11 @@ class BackTests(Case):
                 self.assertEqual(self.back()["message"], "1 个文件没有留底，恢复不了。", data)
         self.assertEqual(self.files(), {"去/a.txt": "a.txt"})
         self.assertIn("a.txt", rec["diff"])
+        self.make("b.txt")
+        later = self.carry(self.plan({"files": "b.txt", "to": "来"}))["before_file"]
+        kept = self.store._kept
+        with mock.patch.object(self.store, "_kept", lambda name: None if name == later else kept(name)):
+            self.assertEqual((self.back()["message"], self.files()), ("a.txt 放回了原处，1 个文件没有留底，恢复不了。", {"a.txt": "a.txt", "来/b.txt": "b.txt"}))
 
 
 class AnyRulesTests(Case):
@@ -1319,6 +1494,7 @@ class AnyRulesTests(Case):
         return len(self.store.list_diffs(50))
 
     def test_whatever_the_rules(self):
+        """Every third time on a drive that does not keep the numbers of its files."""
         did, home, real, names = 0, self.top.parent, self.make, {}
 
         def make(*n):
@@ -1329,7 +1505,7 @@ class AnyRulesTests(Case):
             self.top = home / str(seed) / "下载"
             self.top.mkdir(parents=True)
             self.turn = self.store.begin_turn(str(seed))["id"]
-            with mock.patch.object(self, "make", make):
+            with mock.patch.object(self, "make", make), mock.patch.object(moves, "_keeps_numbers", return_value=seed % 3 > 0):
                 did += self.once(seed) > 0
             dry, back = self.store.rollback([self.turn], dry_run=True), self.store.rollback([self.turn])
             self.assertEqual((dry["moved"], back["stuck"], back["lost"]), (back["moved"], {}, []), seed)

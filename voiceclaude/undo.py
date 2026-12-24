@@ -48,8 +48,8 @@ class Disk(moves.Disk):
     def fingerprint(self, p: str) -> str:
         return fingerprint(p)
 
-    def which(self, p: str) -> int:
-        return moves.which(p)
+    def which(self, p: str, looks: bool) -> int:
+        return moves.which(p, looks)
 
     def sweep(self, p: str) -> None:
         moves.sweep(p)
@@ -93,9 +93,9 @@ class Thought(Disk):
                 return p, False
         return p, True
 
-    def which(self, p: str) -> int:
+    def which(self, p: str, looks: bool) -> int:
         at, there = self._now(p)
-        return moves.which(at) if there and self.has.get((at, there)) != "" else 0
+        return moves.which(at, looks) if there and self.has.get((at, there)) != "" else 0
 
     def sweep(self, p: str) -> None:
         pass
@@ -109,7 +109,6 @@ class Thought(Disk):
         return bool(self.has[at]) if at in self.has else at[1] and moves.there(at[0])
 
     def move(self, a: str, b: str, stop: threading.Event | None = None) -> None:
-        self._reach(a, b)
         if not self.there(a):
             at, there = self._now(a)
             raise moves.absent(at) if there else FileNotFoundError(2, "gone", a)
@@ -143,25 +142,36 @@ class Thought(Disk):
             self.has[self._now(d)] = "folder"
 
 
-def put_back(records: list[dict[str, Any]], kept: Callable[[str], bytes | None], dry: bool = False,
-             stop: threading.Event | None = None) -> tuple[dict[str, Any], list[tuple[dict[str, Any], dict | None, Callable[[str], str] | None]]]:
-    """records: the changes, the oldest first; kept: the content that was put by under its hash. What came of it (dry: what
-    would), and of each record that something came of, the last one first: (record, what is still to be done of its moves, None
-    when nothing is; where the files are that it has moved back, by where they were). stop ends it between two files.
+Done = list[tuple[dict[str, Any], dict | None, Callable[[str], str] | None]]
+
+
+def put_back(records: list[dict[str, Any]], kept: Callable[[str], bytes | None], so_far: Callable[[Done, int], Any] | None,
+             stop: threading.Event | None = None) -> dict[str, Any]:
+    """records: the changes, the oldest first; kept: the content that was put by under its hash. so_far is to write down what is
+    done, after the changes that follow a list of moves and after the list: should the program end, the rest is gone on with. It
+    gets the records that something came of, the last one first, each with what is still to be done of its moves (None: nothing)
+    and with where the files are that it has moved back, by where they were; and how many of them it had already. None: it is
+    only worked out what would come of it. stop ends it between two files.
 
     What came of it, all of them paths but for the words: restored, deleted, moved (the places where files are again), changed
     and lost (left alone), skipped (nothing was put by), stuck {place: why nothing went back there}, ok, what (is moved), message,
     rest (of it, but for what is moved), away (every name that did not go back, for the model)."""
+    dry = so_far is None
     disk = Thought() if dry else Disk()
     out: dict[str, Any] = {"restored": [], "deleted": [], "changed": [], "skipped": [], "moved": [], "stuck": {}, "lost": []}
-    done: list[tuple[dict, dict | None, Callable[[str], str] | None]] = []
+    done: Done = []
     folders: set[str] = set()  # the keys of those among what is moved that are folders
+    records = [*records]
     while records:
-        at = max((i for i, d in enumerate(records) if d["action"] == "move"), default=-1)
-        _contents(records[at + 1:], kept, disk, out, done)
-        if at >= 0:
-            folders = _moves(records[at], kept, disk, out, done, folders, stop)
-        records = records[:max(at, 0)]
+        changes, had = [], len(done)
+        while records and records[-1]["action"] != "move":
+            changes.append(records.pop())
+        if changes:
+            _contents(changes[::-1], kept, disk, out, done)
+        else:
+            folders = _moves(records.pop(), kept, disk, out, done, folders, stop)
+        if so_far and len(done) > had:
+            so_far(done, had)
     gone = {moves.key(p) for p in out["deleted"]}
     for kind in ("moved", "restored"):  # one that was new goes for good
         out[kind] = [p for p in out[kind] if moves.key(p) not in gone]
@@ -173,10 +183,10 @@ def put_back(records: list[dict[str, Any]], kept: Callable[[str], bytes | None],
     out["rest"], out["message"] = ("，".join(p) + "。" if p else "" for p in (rest, parts))
     out["message"] = out["message"] or "没有要恢复的文件改动。"
     out["away"] = "\n".join([f"{p}：{why}" for p, why in out["stuck"].items()][:20] + ([f"…还有 {len(out['stuck']) - 20} 个"] if len(out["stuck"]) > 20 else []))
-    return out, done
+    return out
 
 
-def _contents(records: list[dict], kept: Callable[[str], bytes | None], disk: Disk, out: dict[str, Any], done: list[tuple]) -> None:
+def _contents(records: list[dict], kept: Callable[[str], bytes | None], disk: Disk, out: dict[str, Any], done: Done) -> None:
     changes: dict[str, list[dict]] = {}  # file -> what was done to it
     for d in records:
         changes.setdefault(os.path.normcase(d["path"]), []).append(d)
@@ -235,7 +245,7 @@ def kept_steps(data: bytes | None) -> dict | None:
         return None
 
 
-def _moves(d: dict, kept: Callable[[str], bytes | None], disk: Disk, out: dict[str, Any], done: list[tuple], folders: set[str], stop: threading.Event | None) -> set[str]:
+def _moves(d: dict, kept: Callable[[str], bytes | None], disk: Disk, out: dict[str, Any], done: Done, folders: set[str], stop: threading.Event | None) -> set[str]:
     """One list of moves, from its last step to its first. The keys of the folders among what is moved by now."""
     what = kept_steps(kept(d.get("before_file", "")))
     if what is None:
@@ -248,7 +258,7 @@ def _moves(d: dict, kept: Callable[[str], bytes | None], disk: Disk, out: dict[s
     not_gone = _not_now(steps, number, home, disk, out["stuck"])
     todo = [s for s in steps if s not in not_gone]
     went, failed = moves.run(todo, disk, stop)
-    not_gone = {s: why for s, why in not_gone.items() if why} | {todo[n]: e or moves.why_not(e) for n, e in failed.items()}
+    not_gone = {s: why for s, why in not_gone.items() if why} | {todo[n]: e for n, e in failed.items()}
     back = {a: b for a, b in went if not moves.parked(b)}
     stuck, lost, left, reached = {}, {}, set(), set(back.values())
     for s, why in not_gone.items():
@@ -300,10 +310,12 @@ def _not_now(steps: list[tuple[str, str]], number: dict[tuple[str, str], int | N
             out[s] = stuck[at]
         elif why := disk.off(s[0]) or disk.off(s[1]):
             out[s] = why
-        elif n and disk.which(home[s]) == n and moves.key(s[0]) != moves.key(s[1]):  # (else only capitals were changed)
-            out[s] = ""
-        elif n and (other := disk.which(s[0])) != n and other in ours:  # another one of the list has that name now
-            out[s] = FileNotFoundError(2, "gone", s[0])
+        elif n:
+            at_home, there = (disk.which(p, n < 0) for p in (home[s], s[0]))
+            if at_home == n != there:  # (both: only capitals were changed)
+                out[s] = ""
+            elif there != n and there in ours:  # another one of the list has that name now
+                out[s] = FileNotFoundError(2, "gone", s[0])
     return out
 
 

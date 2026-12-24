@@ -32,15 +32,21 @@ class RollbackTests(StoreCase):
     def test_edit_create_delete_are_put_back_exactly(self):
         gbk = "一\r\n二\r\n".encode("gb18030")
         (self.tmp / "old.txt").write_bytes(gbk)
-        (self.tmp / "gone.txt").write_bytes(b"keep me")
+        folder = self.tmp / "旧" / "里"
+        folder.mkdir(parents=True)
+        for name in ("a.txt", "b.txt"):
+            (folder / name).write_bytes(b"keep me")
         t = self.store.begin_turn("改")
         self.assertEqual(self.change(t, "old.txt", b"new")["action"], "edit")
         self.assertEqual(self.change(t, "new.txt", b"x")["action"], "create")
-        self.assertEqual(self.change(t, "gone.txt", None)["action"], "delete")
+        for name in ("a.txt", "b.txt"):
+            self.assertEqual(self.change(t, f"旧/里/{name}", None)["action"], "delete")
+        folder.rmdir()  # and somebody took the folders away after that
+        folder.parent.rmdir()
         r = self.again().rollback_turn(t["id"])
         self.assertTrue(r["ok"], r)
         self.assertEqual((self.tmp / "old.txt").read_bytes(), gbk)
-        self.assertEqual((self.tmp / "gone.txt").read_bytes(), b"keep me")
+        self.assertEqual([p.read_bytes() for p in folder.iterdir()], [b"keep me"] * 2)
         self.assertFalse((self.tmp / "new.txt").exists())
 
     def test_a_dry_run_changes_nothing(self):

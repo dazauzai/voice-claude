@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import hashlib
 import itertools
 import json
 import msvcrt
@@ -100,12 +101,17 @@ def upward(p: str) -> Iterator[str]:
         p = up
 
 
-def which(p: str | Path) -> int:
-    """The number a file or folder has on its drive, whatever it is called and wherever it lies there; 0 when there is none."""
+def which(p: str | Path, looks: bool = False) -> int:
+    """The number a file or folder has on its drive, whatever it is called and wherever it lies there; 0 when there is none.
+    looks: for a drive where that changes. A number below 0 made of its size and date then, or of the names in a folder."""
     try:
-        return os.lstat(long(p)).st_ino
+        st = os.lstat(long(p))
+        if not looks:
+            return st.st_ino
+        seen = sorted(os.listdir(long(p))) if stat.S_ISDIR(st.st_mode) else [st.st_size, st.st_mtime_ns]
     except OSError:
         return 0
+    return -int.from_bytes(hashlib.sha256(repr(seen).encode()).digest()[:6], "big") if seen else 0
 
 
 def _keeps_numbers(folder: str) -> bool:
@@ -698,7 +704,7 @@ class Item:
     folder: bool = False
     size: int = 0
     across: bool = False  # to another drive: copied there, and then deleted here
-    number: int | None = 0  # which() file it is, 0 when that would not hold; None: of one that goes across, there is a new one there
+    number: int | None = 0  # which() file it is, 0 when that cannot be told; None: of one that goes across, there is a new one there
 
 
 @dataclass
@@ -835,7 +841,11 @@ class Moves:
             for i in self.items:
                 if (up := os.path.dirname(i.src)) not in keeps:
                     keeps[up] = _keeps_numbers(up)
-                i.number = None if i.across else which(i.src) if keeps[up] else 0
+                i.number = None if i.across else which(i.src, not keeps[up])
+            alike = Counter(i.number for i in self.items)
+            for i in self.items:
+                if i.number and alike[i.number] > 1:  # they look the same, or are two names of one file
+                    i.number = 0
         return json.dumps({"steps": [[a, b, *([1] if i.folder and not i.across else [])] for a, b, i in self.steps], "numbers": [i.number for _, _, i in self.steps],
                            "made": self.made, "emptied": self.emptied, "over": over}, ensure_ascii=False).encode("utf-8", "surrogatepass")
 
@@ -1390,7 +1400,7 @@ def run(steps: list[tuple[str, str]], disk: Disk, stop: threading.Event | None =
         waits, wanted, circle = steps[n][0], steps[n][1], []
         first = next(k for k, (_, to) in enumerate(steps) if to == waits)
         for k in reversed(range(first, n)):  # other steps may stand between those of the circle
-            if steps[k][0] == wanted:
+            if steps[k][0] == wanted or k == first:
                 circle.append(k)
                 wanted = steps[k][1]
         for k in [k for k in circle if k not in failed]:

@@ -570,28 +570,26 @@ class SessionStore:
                 moved_since = [d for t in since for d in standing(t) if d["action"] == "move"]
             for now in [moves.places(self._steps(d)) for d in moved_since]:  # a file whose content is to come back may be somewhere else by now
                 records = [d if d["action"] == "move" else {**d, "path": now(d["path"])} for d in records]
-            r, done = undo.put_back(records, self._kept, dry_run, stop)
-            if done and not dry_run:
-                self._taken_back(done)
-                for now in filter(None, (now for *_, now in done)):
-                    self.on_moved(now)
-        return r
+            return undo.put_back(records, self._kept, None if dry_run else self._taken_back, stop)
 
-    def _taken_back(self, done: list[tuple]) -> None:
+    def _taken_back(self, done: undo.Done, had: int) -> None:
         with self.lock:
             every = [d for t in self.turns for d in t.get("diffs") or []]
             at = {d["id"]: n for n, d in enumerate(every)}
-            for d, left, now in done:
+            for k, (d, left, now) in enumerate(done):
                 if (n := at.get(d["id"])) is None:
                     continue
                 if left:
                     every[n]["before_file"] = self._keep(json.dumps(left, ensure_ascii=False).encode("utf-8", "surrogatepass")) or every[n]["before_file"]
                 else:
                     every[n]["undone"] = True
-                for later in every[n + 1:] if now else ():  # what was changed after the moves is somewhere else now
+                for later in every[n + 1:] if now and k >= had else ():  # what was changed after the moves is somewhere else now
                     if later["action"] != "move":
                         later["path"] = now(later["path"])
             self._save_and_tidy()
+        for *_, now in done[had:]:
+            if now:
+                self.on_moved(now)
 
     def rollback_turn(self, turn_id: str | None = None, *, dry_run: bool = False, what: str = "") -> dict[str, Any]:
         """The same for one turn. Without an id the latest one that is not put back yet; what: "edits": that changed a content,
