@@ -235,11 +235,11 @@ class NativeSession:
 
     def rewind_to(self, keep: dict | None, drop: dict, single: bool = True) -> None:
         """Back to just before the turn `drop`: it and everything after it leave the conversation."""
-        tid = str(drop.get("native_turn") or drop.get("turn") or "")
+        tid, since = str(drop.get("native_turn") or drop.get("turn") or ""), self.store.since
         gone = {t["id"] for t in self.store.truncate_before(tid)}
         if not gone:
             raise RuntimeError("找不到那一句")
-        if self.context.summed in gone:  # the summary tells of what was taken back
+        if self.context.summed in gone or self.store.since != since:  # the summary tells of what was taken back; back to before a fresh start
             self.context.close()
             self.context = self._from_words()
         else:
@@ -525,7 +525,7 @@ class NativeSession:
         """The steps still open on the list of this work, when the answer reads like its end and is no question."""
         if not words or textmod.asks(words) or self.store.plan:
             return []
-        return todos.left(turn.todos or (todos.at(self.store.turns) if turn.takes_up else {}))
+        return todos.left(turn.todos or (self.store.steps() if turn.takes_up else {}))
 
     @staticmethod
     def _read_call(tc: dict, offered: dict[str, dict], cut_short: bool) -> tuple[dict, dict | None, str]:
@@ -564,12 +564,11 @@ class NativeSession:
 
     def _users_words(self, ctx: native_context.Context, seam: int, room: int = 6000) -> str:
         """What the user said in the part that goes, word for word: the latest first when there is not room for all."""
-        gone, turns = {t for t, _ in ctx.items[:seam]}, self.store.turns
+        gone, turns, out = {t for t, _ in ctx.items[:seam]}, self.store.known(), []
         last = next((i for i in range(len(turns) - 1, -1, -1) if turns[i]["id"] in gone), -1)
-        since, out = float(self.store.data.get("context_from") or 0), []
         for t in reversed(turns[:last + 1]):
             text = str(t.get("user") or "").strip()
-            if not text or t.get("refused") or float(t.get("timestamp") or 0) < since:
+            if not text or t.get("refused"):
                 continue
             text = session_store.both_ends(text, 1500 if out else room)
             room -= len(text)

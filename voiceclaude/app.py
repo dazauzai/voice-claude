@@ -111,7 +111,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
             log.info("you (typed): %s", text)
             info, box = self.card_info, self.typebox
             asked = info.get("ask")
-            if asked is not None and asked.id in self.asks:
+            if asked is not None and asked.id in self.asks and not self._for_reminder(text, typed=True):
                 started, before = info["started"], info["box_text"]
                 if before or info["composing"]:  # something was on its way into the box: clear or write over it
                     fresh = box.emptied_at > started or bool(before and before not in text)
@@ -125,7 +125,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
                     self._card_says(asked, "先回答上面的问题" if asked.kind != "approve" else "输入「可以」或「不行」回答申请" if fresh
                                     else "先回答申请：可以，还是不行？")
                     return False
-            out = self._route(text)
+            out = self._route(text, typed=True)
             if out and self.endpointer is not None:
                 self.endpointer.reset()  # a sound picked up while you typed must not hold back the turn's requests
         if out:
@@ -640,6 +640,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         now = time.monotonic()
         self._tick_wake(now)
         self._tick_asks(now)
+        self._tick_tasks(now)
         self._tick_notify()
         self._tick_words()
         self._end_stuck_turn()

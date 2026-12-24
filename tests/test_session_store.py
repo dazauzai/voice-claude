@@ -238,6 +238,28 @@ class ConversationTests(StoreCase):
         self.assertEqual(len(self.store.turns), 2)
         self.assertEqual([m["content"] for m in self.store.export_chat_messages()], ["现在", "好"])
 
+    def test_starting_over_in_the_middle_of_a_work(self):
+        def begins(words, goes_on=False):
+            t = self.store.begin_turn(words)
+            self.store.record_tool_call(t["id"], name="todo_write", arguments={"now": "", "todos": [{"text": words, "state": "todo"}]})
+            self.store.finish_turn(t["id"], "", goes_on=goes_on)
+            return t["id"]
+        one = begins("周三的", goes_on=True)
+        self.assertEqual((self.store.unfinished(), self.store.steps()["todos"][0]["text"]), (True, "周三的"))
+        self.store.start_over()
+        self.assertEqual((self.store.unfinished(), self.store.steps(), self.store.handed_on()), (False, {}, []))
+        begins("周四的", goes_on=True)
+        two = begins("改一下")
+        self.store.start_over()
+        three = begins("周五的")
+        self.assertEqual([t["user"] for t in self.store.known()], ["周五的"])
+        self.store.truncate_before(three)
+        self.store = self.again()
+        self.store.truncate_before(two)  # back to before it started over: it goes on from there
+        self.assertEqual(([t["user"] for t in self.store.known()], self.store.unfinished()), (["周四的"], True))
+        self.store.truncate_before(self.store.turns[-1]["id"])
+        self.assertEqual([t["id"] for t in self.store.known()], [one])
+
     def test_rewinding_drops_the_rest_and_its_file_copies(self):
         self.turn("一", "1")
         t = self.store.begin_turn("二")

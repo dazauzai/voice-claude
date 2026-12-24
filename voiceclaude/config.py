@@ -56,10 +56,10 @@ PERMISSION_LABELS = {
     "ok_use_command": "ok-use 运行系统命令", "ok_use_kill": "ok-use 结束进程", "ok_use_delete": "ok-use 删除或覆盖文件",
     "ok_use_foreground": "占用鼠标键盘", "native_shell": "运行高危系统命令", "native_write": "修改已有文件",
     "self_dev_apply": "自我修改并重启",
-    "send_to_session": "发消息给别的 Claude 会话", "update": "更新 voice-claude",
+    "send_to_session": "发消息给别的 Claude 会话", "update": "更新 voice-claude", "schedule": "定时任务",
 }
-# Asked out loud even in 通透模式 (transparent mode): external messages and self-modification apply.
-ALWAYS_ASK = {"send_to_session", "self_dev_apply"}
+# Asked out loud even in 通透模式 (transparent mode): external messages and self-modification apply; a task goes on by itself for good.
+ALWAYS_ASK = {"send_to_session", "self_dev_apply", "schedule"}
 PERMISSION_VALUES = {"ask": "每次问", "allow": "不用问", "deny": "禁止"}
 DEFAULT_PERMISSIONS = {name: "ask" for name in PERMISSION_LABELS} | {"batch": "allow", "other_connectors": "deny"}
 

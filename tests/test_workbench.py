@@ -16,6 +16,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
+from tests.test_task_runs import Clock
+from tests.test_voice_asks import Mouth
 from voiceclaude import access, config, daemon, native_api, notify, paths, session_store, testing, tts, webwindow, workbench, workbench_server
 from voiceclaude.switchboard import MANAGER
 
@@ -218,7 +220,7 @@ class Case(unittest.TestCase):
         self.addCleanup(t.cleanup)
         self.tmp = Path(t.name)
         for name in ("HOME_DIR", "MANAGER_DIR", "MANAGER_LOG_DIR", "SCRATCH_DIR", "JOBS_DIR", "LINES_DIR", "LINES_FILE", "PROJECTS_FILE",
-                     "JOBS_FILE", "DAEMON_INFO", "DAEMON_LOG", "AUTH_FILE", "USAGE_FILE"):
+                     "JOBS_FILE", "DAEMON_INFO", "DAEMON_LOG", "AUTH_FILE", "USAGE_FILE", "TASKS_FILE"):
             self.patch(mock.patch.object(paths, name, self.tmp / name.lower()))
         self.saved = []
         for target in ("voiceclaude.switchboard.config_save", "voiceclaude.config.save"):
@@ -1128,6 +1130,114 @@ class SettingsTests(Case):
         self.assertTrue(until(lambda: self.page.of("theme")))
         self.assertEqual((self.page.of("theme")[0]["theme"], self.ctrl.cfg.theme), ("dark", "dark"))
         self.assertFalse(self.sb.control_request(self.first, "set_theme", {"theme": "粉色"})["ok"])
+
+
+class TaskTests(Case):
+    """定时任务, from the clock of the service to the page; the voice is one that writes down what it is given."""
+
+    def setUp(self):
+        super().setUp()
+        self.clock = Clock("2027-03-03 20:10")
+        self.sb.tasks.clock = self.clock
+        self.sb.cfg.permissions["schedule"] = "allow"
+        self.ctrl.speaker, self.ctrl._heard_aloud = Mouth(), lambda: True
+
+    def set(self, what="查今天的天气", time="09:00", day="每天", **d):
+        r = self.sb.control_request(self.first, "schedule_create", {"what": what, "time": time, "day": day, **d})
+        self.assertTrue(r["ok"], r)
+        return self.sb.tasks.table.tasks[str(self.sb.tasks.table.last_id)]
+
+    def due(self, t, at) -> Scripted:
+        self.clock.to(at)
+        self.sb.tasks.tick()
+        self.assertTrue(until(lambda: not self.sb.tasks.starting and t.chat in self.sessions and self.sessions[t.chat].turn_active), "it did not begin")
+        return self.sessions[t.chat]
+
+    def chat(self, t) -> dict:
+        return next((c for c in (self.page.of("chats") or [{"chats": []}])[-1]["chats"] if c["line"] == t.chat), {})
+
+    def read(self) -> str:
+        return "".join(self.ctrl.speaker.said)
+
+    def test_in_another_conversation_and_then_in_front(self):
+        t = self.set(title="天气")
+        self.assertTrue(until(lambda: self.page.of("tasks")[-1:] and self.page.of("tasks")[-1]["on"] == 1))
+        m = self.due(t, "2027-03-04 09:00")
+        self.assertEqual(self.ctrl.client.active, self.first)
+        m.says("晴，28 度。")
+        m.done()
+        self.assertTrue(until(lambda: self.read() == "天气：晴，28 度。"), self.ctrl.speaker.said)
+        self.assertTrue(until(lambda: self.chat(t).get("unread") == 1))
+        self.assertEqual((self.chat(t)["task"], self.page("state")["tasks"], self.page("state")["active"]), ("1", {"all": 1, "on": 1, "bad": 0}, self.first))
+        self.page("chats/select", {"line": t.chat})
+        self.assertTrue(until(lambda: self.chat(t)["unread"] == 0))
+
+        self.ctrl.speaker = Mouth()
+        m = self.due(t, "2027-03-05 09:00")  # now you look at it
+        self.voice(busy=True)
+        self.assertTrue(self.page("send", {"text": "明天的也说说", "line": t.chat})["ok"])
+        self.assertTrue(until(lambda: self.ctrl.queued))
+        m.says("雨，20 度。")
+        m.done()
+        self.assertTrue(until(lambda: len(m.sent) == 2), "your words did not go out after it")
+        m.says("明天多云。")
+        m.done()
+        self.voice(busy=False)
+        self.assertTrue(until(lambda: "多云" in self.read()))
+        self.assertEqual((self.read().count("雨"), self.read().count("多云"), t.last["how"], t.unseen), (1, 1, "ok", False))
+        turns = self.page("history?line=" + t.chat)["turns"]
+        self.assertEqual([(x["user"], x["assistant"]) for x in turns], [("查今天的天气", "晴，28 度。"), ("查今天的天气", "雨，20 度。"), ("明天的也说说", "明天多云。")])
+
+    def test_a_reminder_until_you_say_so(self):
+        self.set("交表", "15:00", "明天", remind_only=True)
+        self.clock.to("2027-03-04 15:00")
+        self.sb.tasks.tick()
+        card = {"task": "1", "text": "交表", "time": "3月4日下午3点"}
+        self.assertEqual(self.page.got("reminders")["reminders"], [card])
+        self.assertEqual(self.page("state")["reminders"], [card])  # a page that is opened again
+        self.assertTrue(until(lambda: self.read() == "提醒你：交表。"))
+        self.assertEqual(self.page("send", {"text": "知道了", "line": self.first})["ok"], True)
+        self.assertTrue(until(lambda: self.page.of("reminders")[-1]["reminders"] == []))
+        self.assertEqual((self.page("tasks")["tasks"], self.model().sent), ([], []))
+        self.set("喝水", "16:00", "每天", remind_only=True)
+        self.clock.to("2027-03-04 16:00")
+        self.sb.tasks.tick()
+        self.assertTrue(until(lambda: self.page.of("reminders")[-1]["reminders"]))
+        self.assertTrue(self.page("tasks", {"task": "2", "do": "seen"})["ok"])  # its button
+        self.assertTrue(until(lambda: self.page.of("reminders")[-1]["reminders"] == []))
+        self.assertTrue(self.page("tasks")["tasks"][0]["on"])  # tomorrow again
+
+    def test_its_page(self):
+        self.set(title="天气")
+        t = self.page("tasks")["tasks"][0]
+        self.assertEqual({k: t[k] for k in ("title", "when", "next", "state", "last", "on", "running", "remind", "once")},
+                         {"title": "天气", "when": "每天上午9点", "next": "明天（3月4日 周四）上午9点", "state": "", "last": "", "on": True, "running": False, "remind": False, "once": False})
+        do = lambda what: self.page("tasks", {"task": "1", "do": what})  # noqa: E731
+        self.assertTrue(do("off")["ok"])
+        self.assertTrue(until(lambda: self.page.of("tasks")[-1] | {"seq": 0} == {"all": 1, "on": 0, "bad": 0, "seq": 0}))  # still in the sidebar
+        self.assertTrue(do("on")["ok"])
+        self.assertTrue(do("now")["ok"])
+        self.assertTrue(until(lambda: self.page("tasks")["tasks"][0]["state"] == "正在做"))
+        self.assertEqual(do("now"), {"ok": False, "message": "正在做。"})
+        self.assertTrue(do("delete")["ok"])
+        self.assertEqual((self.page("tasks")["tasks"], do("on")["message"]), ([], "这个任务已经不在了"))
+        self.assertEqual(self.page("tasks")["more"], "")
+        self.sb.tasks.table.others.append({"id": "9", "when": {"every": 3}})
+        self.assertEqual(self.page("tasks")["more"], "还有 1 个这一版读不懂，不会做，也没有动。")
+        self.sb.tasks.table.others.clear()
+        with mock.patch.object(self.sb, "reach", lambda p, cfg=None: (False, "连不上")):
+            self.set(title="新闻")
+            self.assertTrue(self.page("tasks", {"task": "2", "do": "now"})["ok"])
+            self.assertTrue(until(lambda: self.page.of("tasks")[-1]["bad"] == 1))  # nothing of it is in a conversation
+        self.assertEqual(self.page("tasks")["tasks"][0]["last"], "今天晚上8点10分没做成：连不上")
+        self.assertTrue(until(lambda: self.page.of("tasks")[-1] | {"seq": 0} == {"all": 1, "on": 1, "bad": 0, "seq": 0}))
+
+    def test_the_window_does_not_open_in_a_task(self):
+        t = self.set()
+        self.due(t, "2027-03-04 09:00").done()
+        self.assertTrue(until(lambda: t.chat not in ("", self.ctrl.client.active) and not t.running))
+        self.assertTrue(self.page("chats/delete", {"line": self.first})["ok"])  # the last one of your own
+        self.assertTrue(until(lambda: self.ctrl.client.active not in (self.first, t.chat)))
 
 
 class WindowTests(Case):

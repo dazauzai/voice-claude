@@ -105,12 +105,13 @@ class Line:
         self.log_from_start = True  # turn_log reaches back to the conversation's first message
         self.base_point: dict | None = None  # where a resumed conversation stood before this process's first message
         self.rewinding = False  # a rewind is running: no new words until it is done
-        self.todos_told: dict = todos.at(self.store.turns)  # the model's list of steps as the windows have it (todos.py)
+        self.todos_told: dict = self.store.steps()  # the model's list of steps as the windows have it (todos.py)
         self.pending_note = ""  # said to the model with the user's next words (files that were put back, say)
         self.words = ""  # the turn during which the user has said more, which it has not heard yet
         self.goes_on = False  # the turn at work ends, or is ended, for a new one of the same work (switchboard.set_planning)
         self.last_plan = ""  # the plan it handed in last: once more is an empty one
         self.sending = False  # inside session.send (a Codex send waits there until its thread is ready)
+        self._life = threading.Lock()  # opened in one thread, closed in another
         self._say_seq = 0
         self._say_lock = threading.RLock()  # one sentence goes out at a time
         self._running: object | None = None  # the turn the session is at; None once its `done` has been passed on
@@ -121,41 +122,54 @@ class Line:
 
     def start(self, resume: str = "") -> None:
         """Launch the Claude process. It is usable at once: stdin is buffered, and Claude Code only reports
-        'ready' (system/init) AFTER it has accepted the first message, so nothing may wait for that event."""
+        'ready' (system/init) AFTER it has accepted the first message, so nothing may wait for that event. That takes a
+        second or two (the login, the network): a line that is closed meanwhile is left with no process."""
+        self.state = STARTING
         self.started_resume, self.ready_seen, self.started_at = resume or "", False, self.now()
         self.turn_log = []  # turns of an earlier process are not known here, so they cannot be rewound
         self.log_from_start, self.base_point, self._running = not resume, None, None
-        self.session = self.session_factory(self, resume)
-        self.session.start()
-        self.state = IDLE
+        session = self.session_factory(self, resume)
+        if self.state == CLOSED:
+            return
+        self.session = session
+        session.start()
+        with self._life:
+            if self.state != CLOSED:
+                self.state = IDLE
+                return
+        session.close()
 
     END_WAIT = 30.0
 
     def _let_it_end(self, stops: int) -> None:
         """A turn that is still running (just stopped, or the service's own) ends first, its `done` passed on: what still
-        comes of it is its own, not the next sentence's. Raises when the user stops the line meanwhile."""
+        comes of it is its own, not the next sentence's. A line that is only just being opened, too. Raises when the user
+        stops the line meanwhile."""
         until = time.monotonic() + self.END_WAIT
-        while getattr(self.session, "turn_active", False) and time.monotonic() < until and self._stops == stops:
+        while (self.state == STARTING or getattr(self.session, "turn_active", False)) and time.monotonic() < until and self._stops == stops:
             time.sleep(0.01)
         until = time.monotonic() + 2.0
         while self._running is not None and hasattr(self.session, "turn_active") and time.monotonic() < until and self._stops == stops:
             time.sleep(0.01)
         if self._stops != stops:
             raise RuntimeError("停了，这句没有发出去")
+        if self.session is None:
+            raise RuntimeError(self.start_error or "那条线不在了")
 
-    def say(self, text: str, turn: str | None = None) -> bool:
-        """Send the user's words to Claude now. `turn` is the switchboard's id for this user message. If the session
-        refuses (it is restarting), nothing is kept: no record entry, the state and the note for the model as before."""
+    def say(self, text: str, turn: str | None = None, about: str = "") -> bool:
+        """Send the user's words to Claude now. `turn` is the switchboard's id for this user message; `about` what the model
+        is told with these very words. If the session refuses (it is restarting), nothing is kept: no record entry, the state
+        and the note for the model as before."""
         me, stops = object(), self._stops
         self._waiting.add(me)
         try:
             with self._say_lock:
                 self._let_it_end(stops)
-                return self._say(text, turn)
+                return self._say(text, turn, about)
         finally:
             self._waiting.discard(me)
 
-    def _say(self, text: str, turn: str | None) -> bool:
+    def _say(self, text: str, turn: str | None, about: str) -> bool:
         entry = {"turn": turn or "t" + uuid.uuid4().hex[:10], "text": text, "prompt": None, "last": None,
                  "codex_turn": None, "native_turn": None, "files": set(), "created": set(), "hashes": {}}
         about_plan = self._about_plan()
@@ -180,7 +194,7 @@ class Line:
             self.quiet = False  # a quiet turn that never ended (its process went away): this is the user's turn
         try:
             kept = self.pending_note
-            note = "\n".join(x for x in (kept, about_plan) if x)
+            note = "\n".join(x for x in (about, kept, about_plan) if x)
             if self.engine == "native":  # it keeps the conversation itself, under the same id: the note is not the user's words
                 self.session.send(text, turn_id=entry["turn"], **({"note": note} if note else {}))
             else:
@@ -253,7 +267,8 @@ class Line:
             self.session.close()
         self._end_store_turn(self.reply, "interrupted")
         self.store.flush()
-        self.state, self.quiet, self._running = CLOSED, False, None
+        with self._life:
+            self.state, self.quiet, self._running = CLOSED, False, None
 
     def nudge(self, text: str) -> bool:
         """A quiet turn of the service's own (the record nudge): nothing of it is shown, read out or kept as news, and
@@ -284,12 +299,17 @@ class Line:
         return self.state not in (DEAD, CLOSED) and (self.state == WORKING or bool(self._waiting)
                                                      or bool(getattr(self.session, "turn_active", False)))
 
-    def _end_store_turn(self, reply: str, status: str, why: str = "") -> None:
+    @property
+    def at_it(self) -> bool:
+        """The turn is not over yet, or its end is still being passed on."""
+        return self.in_turn or self._running is not None
+
+    def _end_store_turn(self, reply: str, status: str, why: str = "", goes_on: bool = False) -> None:
         """The current turn's end in the line's own record (the native engine writes its own)."""
         turn, self.store_turn = self.store_turn, ""
         if turn and self.engine != "native":
             try:
-                self.store.finish_turn(turn, reply, status=status, why=why)
+                self.store.finish_turn(turn, reply, status=status, why=why, goes_on=goes_on)
             except Exception:
                 log.warning("[%s] the turn's end was not stored", self.id, exc_info=True)
 
@@ -323,7 +343,7 @@ class Line:
         s = f"{self.name}{word}"
         if self.state == WORKING and self.busy_since is not None:
             s += f"（{for_how_long(self.now() - self.busy_since)}）"
-        if self.in_turn and (plan := todos.at(self.store.turns)):
+        if self.in_turn and (plan := self.store.steps()):
             s += f"，{plan['now']}"
         if self.unread():
             s += f"，{len(self.unread())} 条没听的消息"
@@ -439,7 +459,7 @@ class Line:
             why = (self.api_error or why_failed(message, self.reply)) if status == "error" else ""
             last = why or last_sentence(message or self.reply)
             what = None if data.get("goes_on") else classify_done(status, message or self.reply)
-            self._end_store_turn(self.reply or ("" if why else message), status, why)
+            self._end_store_turn(self.reply or ("" if why else message), status, why, bool(data.get("goes_on")))
             if self.state != DEAD:  # a turn ending after its process went away: the line stays dead (and reconnects)
                 self.state = WAITING if what == "needs_you" else IDLE
             self.busy_since = None

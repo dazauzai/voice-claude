@@ -34,10 +34,10 @@ MANAGER = "manager"  # its line id
 LINE_EVENTS = {"text", "writing", "tool", "tool_result", "todos", "diff", "done"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
 SETTINGS_PAGES = {"access": "AI 服务商", "look": "外观和通知", "listen": "麦克风和断句", "aloud": "朗读", "wake": "唤醒和值守", "persona": "人设",
-                  "memory": "记忆", "permissions": "权限", "search": "搜索", "usage": "用量", "about": "更新和文件"}  # as in app.js
+                  "tasks": "定时任务", "memory": "记忆", "permissions": "权限", "search": "搜索", "usage": "用量", "about": "更新和文件"}  # as in app.js
 HALF_SAID = "（没说完）"
 # what the voice side also writes as notes for the classic window; the page shows each of these in its own way
-SHOWN_OTHERWISE = ("· ", "——", "附件：", "出错：", "（撤销了排队")
+SHOWN_OTHERWISE = ("· ", "——", "附件：", "出错：", "（撤销了排队", "提醒：", "定时任务 · ")
 
 
 class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, AttachmentsMixin):
@@ -113,8 +113,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             super()._greet()
 
     def _land(self) -> None:
-        """Always in a conversation, never on the manager: the one in front, else the latest, else a new one."""
-        chats = self.client.list_chats().get("chats") or []
+        """Always in a conversation, never on the manager nor, by itself, in a 定时任务's: the one in front, else the latest, else a new one."""
+        chats = [c for c in self.client.list_chats().get("chats") or [] if not c.get("task")]
         pick = next((c["line"] for c in chats if c.get("active")), chats[0]["line"] if chats else "")
         r = self.client.select_chat(pick) if pick else self.client.create_chat(title=NEW_CHAT)
         if not r.get("ok"):
@@ -197,6 +197,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def _tick(self, now: float) -> None:
         self._tick_wake(now)
         self._tick_asks(now)
+        self._tick_tasks(now)
         self._tick_notify()
         self._tick_words()
         self._end_stuck_turn()
@@ -305,6 +306,12 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             return super()._req_open_settings(args)
         self.bus.publish("show_page", {"page": page})
         return {"ok": True, "message": f"设置的「{SETTINGS_PAGES[page]}」打开了"}
+
+    def _show_reminders(self) -> None:
+        self.bus.publish("reminders", {"reminders": list(self.reminders.values())})
+
+    def _voice_coming(self) -> bool:
+        return self.voice_loading
 
     def _insert_labelled(self, kind: str, label: str, text: str) -> None:
         self.bus.publish("relay", {"line": self.client.active, "who": label, "text": text})
@@ -442,6 +449,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                               "started": (self.jobs.get(job) or {}).get("started", time.time())}
             self.bus.publish("jobs", {"jobs": self._running_jobs()})
             return
+        elif kind == "tasks_changed":
+            self.bus.publish("tasks", {k: data.get(k) or 0 for k in self.tasks})
+            self._chats_dirty = True  # whose conversations are a task's, and which of them you have not looked at
         elif kind == "notice" and data.get("greeting"):  # where the microphone is: the page shows it
             return
         elif kind in ("rewound", "rolled_back"):  # the history is shorter now, or its files are as they were
@@ -498,10 +508,10 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self._taken = ""
         return super()._begin_turn(parts, drop_reading, line)
 
-    def _stop_turn(self, why: str) -> None:
+    def _stop_turn(self, why: str, quiet: bool = True) -> None:
         if self._turn_id:
             self._stopped.append(self._turn_id)  # its last events must not open it again
-        super()._stop_turn(why)
+        super()._stop_turn(why, quiet)
 
     def _words_waiting(self) -> dict[str, str]:
         parked = {line: str((self.lines.get(line) or {}).get("turn") or "") for line in self.parked}
@@ -525,9 +535,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     # ---------- what you say ----------
 
-    def _route(self, text: str) -> Sending | None:
+    def _route(self, text: str, typed: bool = False) -> Sending | None:
         waiting = len(self.queued)
-        out = super()._route(text)
+        out = super()._route(text, typed)
         if out is None and len(self.queued) <= waiting:  # an order to voice-claude itself, not a message
             self.bus.publish("order", {"line": self.client.active, "text": text})
             if textmod.fixed_phrase(shortcuts.text_for(text) or text) == "open_access":
@@ -609,7 +619,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             if asked is not None and (asked.kind != "approve" or not self.attachments):
                 if self._type_answer(asked, self._with_files(text) if asked.kind != "approve" else text):
                     return {"ok": True}
-            out = self._route(text)
+            out = self._route(text, typed=True)
             self.endpointer.reset()  # a sound picked up while you typed must not hold back the turn's requests
         if out:
             threading.Thread(target=self._say, args=(out,), daemon=True).start()
@@ -634,6 +644,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         with self.lock:
             if not self.ready or self.daemon_gone:
                 return {"ok": False, "message": "后台服务未连接"}
+            if self._end_news():
+                return {"ok": True}
             self._stop_turn("")
             line = self.client.active
         self._safe(self.client.interrupt, line)
@@ -759,6 +771,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                                "keys": {"talk": key_name(self.cfg.hotkey), "send": key_name(self.cfg.send_key) if self.cfg.send_key else ""},
                                "asks": self.cards(), "dialogs": [w["shown"] for w in list(self.dialogs.values())],
                                "attachments": self._files(), "jobs": self._running_jobs(),
+                               "reminders": list(self.reminders.values()), "tasks": self.tasks,
                                "active": "", "chats": [], "history": None, "shortcuts": shortcuts.load(),
                                "providers": {"default": self.cfg.provider, "providers": []}}
         if self.ready and not self.daemon_gone:
@@ -816,7 +829,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         if r.get("ok"):
             self.parked.pop(line, None)
             self.outbox.pop(line, None)
-            if not self.client.list_chats().get("chats"):
+            if all(c.get("task") for c in self.client.list_chats().get("chats") or []):
                 self._land()
             self._caught_up()
             self._chats_dirty = True
@@ -1101,6 +1114,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "GET /api/settings": self.settings,
             "GET /api/devices": self.devices,
             "GET /api/usage": self.usage,
+            "GET /api/tasks": lambda d: self.client.tasks(),
+            "POST /api/tasks": lambda d: self.client.task(str(d.get("task") or ""), str(d.get("do") or "")),
             "POST /api/send": self.send,
             "POST /api/stop": self.stop,
             "POST /api/stop_all": self.stop_all,

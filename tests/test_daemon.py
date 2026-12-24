@@ -170,12 +170,50 @@ class JobEscapeTests(unittest.TestCase):
             self.assertFalse(daemon.spawn_via_schtasks([], run=lambda *a, **k: R()))
 
 
+class TickerTests(unittest.TestCase):
+    def test_the_clock_goes_on_whatever_goes_wrong(self):
+        sb, stopped, waits = mock.Mock(), threading.Event(), []
+
+        def sleeps(seconds):
+            waits.append(seconds)
+            return len(waits) > 4
+        stopped.wait = sleeps
+        sb.tasks.tick.side_effect = sb.tick.side_effect = RuntimeError("no")
+        sb.tasks.wait.side_effect = [7.0, RuntimeError("no"), 0.5, 12.0]
+        with mock.patch.object(daemon, "IDLE_EVERY", 0.0), self.assertLogs("voiceclaude.daemon", "ERROR"):
+            daemon.ticker(sb, stopped)
+        self.assertEqual((waits, sb.tasks.tick.call_count, sb.tick.call_count), ([5.0, 7.0, 30.0, 0.5, 12.0], 4, 4))
+        sb.tick.reset_mock()
+        waits.clear()
+        sb.tasks.tick.side_effect, sb.tasks.wait.side_effect = None, [1.0] * 4
+        daemon.ticker(sb, stopped)  # what is idle is looked at twice a minute, however often the tasks are
+        sb.tick.assert_not_called()
+
+    def test_a_clock_that_is_wrong_for_a_while(self):
+        """Moved by more than a day, it is believed when it has stayed so for ten minutes. A computer that slept over the weekend is no such thing."""
+        day = 86400.0
+        for name, moves, held in (("three days ahead for a minute", {3: 3 * day, 5: -3 * day}, [3, 4]), ("a month behind, and it stays so", {3: -30 * day}, list(range(3, 24))),
+                                  ("an hour is no matter", {3: 3600.0}, []), ("it slept", {}, [])):
+            t, ticks, n = {"real": 1.8e9, "steady": 50.0}, [], [-1]
+
+            def sleeps(seconds):
+                n[0] += 1
+                t["real"] += 30 + moves.get(n[0], 0.0) + (3 * day if name == "it slept" and n[0] == 3 else 0.0)
+                t["steady"] += 30 + (3 * day if name == "it slept" and n[0] == 3 else 0.0)
+                return n[0] >= 30
+            sb, stopped = mock.Mock(), mock.Mock(wait=sleeps)
+            sb.tasks.tick.side_effect = lambda: ticks.append(n[0])
+            with self.subTest(name), mock.patch.object(daemon, "time", mock.Mock(time=lambda: t["real"], monotonic=lambda: t["steady"])):
+                daemon.ticker(sb, stopped)
+                self.assertEqual([k for k in range(30) if k not in ticks], held)
+
+
 class DaemonTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp())
         for name in ("HOME_DIR", "MANAGER_DIR", "MANAGER_LOG_DIR", "SCRATCH_DIR", "JOBS_DIR", "LINES_DIR"):
             mock.patch.object(paths, name, self.tmp / name.lower()).start()
-        for name in ("LINES_FILE", "PROJECTS_FILE", "JOBS_FILE", "DAEMON_INFO", "DAEMON_LOG", "AUTH_FILE"):
+        for name in ("LINES_FILE", "PROJECTS_FILE", "JOBS_FILE", "DAEMON_INFO", "DAEMON_LOG", "AUTH_FILE", "TASKS_FILE"):
             mock.patch.object(paths, name, self.tmp / name.lower()).start()
         mock.patch("voiceclaude.switchboard.config_save", lambda *a, **k: None).start()
         mock.patch.object(access, "check_reach", lambda pid, cfg=None: (True, "")).start()  # no network in tests
@@ -219,6 +257,21 @@ class DaemonTests(unittest.TestCase):
         self.assertTrue(s["ok"])
         self.assertEqual(s["active"], "manager")
         c.close()
+
+    def test_what_you_click_while_a_task_works_in_front(self):
+        """What a 定时任务 may not do alone, you may: the settings page does not go through the model's tools."""
+        c = self.client()
+        with mock.patch.object(self.sb.tasks, "alone", lambda line: True), mock.patch.object(self.sb, "_persona_switch", lambda name: {"ok": True, "message": name}):
+            self.assertEqual(c.persona_switch("小雨")["message"], "小雨")
+            self.assertFalse(self.sb.control_request("manager", "persona_switch", {"name": "小雨"})["ok"])
+        c.close()
+
+    def test_the_window_opens_whatever_is_wrong_with_the_tasks(self):
+        with mock.patch.object(self.sb.tasks, "cards", side_effect=KeyError("due")), self.assertLogs("voiceclaude.daemon", "ERROR"):
+            c = self.client()
+            self.assertTrue(c.status()["ok"])
+            self.assertTrue(wait_for(lambda: any(k == "tasks_changed" for k, _ in list(self.events))))
+            c.close()
 
     def test_providers_round_trip(self):
         c = self.client()

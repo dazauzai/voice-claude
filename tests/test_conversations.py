@@ -61,13 +61,14 @@ class Scripted:
 
 class Case(unittest.TestCase):
     factory = staticmethod(Scripted)
+    clock = staticmethod(time.time)
 
     def setUp(self):
         t = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(t.cleanup)
         self.tmp = Path(t.name)
         for name in ("HOME_DIR", "MANAGER_DIR", "MANAGER_LOG_DIR", "SCRATCH_DIR", "JOBS_DIR", "LINES_DIR", "LINES_FILE", "USAGE_FILE",
-                     "PROJECTS_FILE", "AUTH_FILE"):
+                     "PROJECTS_FILE", "AUTH_FILE", "TASKS_FILE"):
             self.patch(mock.patch.object(paths, name, self.tmp / name.lower()))
         self.patch(mock.patch.object(access, "check_reach", lambda pid, cfg=None: (True, "")))  # no network in tests
         self.patch(mock.patch.object(switchboard, "config_save", lambda *a, **k: None))
@@ -89,7 +90,8 @@ class Case(unittest.TestCase):
         sb = Switchboard(cfg, jobs=j, emit=lambda k, d: self.events.append((k, d)), forward=lambda p, d: {"ok": True},
                          session_factory=self.factory, scan_projects=lambda: [Project(key=projects.norm_key(str(self.work)), name="Work",
                                                                                      display_name="Work", cwd=str(self.work), session_id="")],
-                         detect_access=lambda cmd: access.AccessStatus(True, "deepseek_key", "测试", provider="deepseek"), ask_timeout=5, patience=5)
+                         detect_access=lambda cmd: access.AccessStatus(True, "deepseek_key", "测试", provider="deepseek"), ask_timeout=5, patience=5,
+                         clock=self.clock)
         sb.start()
         return sb
 
@@ -544,6 +546,20 @@ class ModelTests(Case):
         self.assertEqual(s.calls, [])  # it is on that one already
         self.assertTrue(self.sb.choose_model(a, "deepseek-v4-pro")["ok"])
         self.assertEqual(s.model, "deepseek-v4-pro")
+
+    def test_it_stays_when_the_conversation_is_opened_again(self):
+        made = []
+        self.sb.session_factory = self.sb._claude_session
+        a = self.sb.create_chat()["line"]
+        self.assertTrue(self.sb.choose_model(a, "pro")["ok"])
+        for want in ("deepseek-v4-pro", "deepseek-v4-pro", "deepseek-flash"):
+            self.sb._close_line(self.sb.lines[a], "nothing was said for ten minutes")
+            self.assertEqual(next(c["model"] for c in self.sb.list_chats()["chats"] if c["line"] == a), made[-1] if made else "deepseek-v4-pro")
+            self.sb.select_chat(a)
+            made.append(self.sb.lines[a].session.model)
+            self.assertEqual(made[-1], want)
+            if len(made) == 2:  # one that the vendor does not have any more
+                self.sb.lines[a].store.set_meta(model="deepseek-v3")
 
     def test_after_the_turn_when_it_is_answering(self):
         a = self.sb.create_chat()["line"]

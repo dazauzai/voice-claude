@@ -390,32 +390,32 @@ class Speaker:
         self._moved_at = 0.0  # a sentence was asked for from silence, synthesised, or finished
         threading.Thread(target=self._run, daemon=True, name="tts").start()
 
-    def say(self, text: str, unless: Callable[[], bool] | None = None):
-        """unless: once it says so, the text is not wanted any more: it is not read out, or no further."""
+    def say(self, text: str, unless: Callable[[], bool] | None = None, how: Callable[[str], None] | None = None):
+        """unless: once it says so, the text is not wanted any more: it is not read out, or no further. how: is told "begins" the
+        moment it begins to be heard, and once in any case "over" (there is nothing more to hear of it) or "cut" (there was)."""
         if self.quiet:
+            if how:
+                how("cut")
             return
         with self.lock:
             if self.pending == 0:
                 self._moved_at = awake_clock()
             self.pending += 1
-            self.q.put((self.gen, text, unless))
+            self.q.put((self.gen, text, unless, how))
 
     def stop(self):
         """Drop everything not yet spoken and cut off the current sentence."""
         with self.lock:
             self.gen += 1
             gen = self.gen
-            dropped = 0
-            if self._held is not None:
-                self._held, dropped = None, 1
+            dropped, self._held = [self._held] if self._held is not None else [], None
             while True:
                 try:
-                    self.q.get_nowait()
-                    dropped += 1
+                    dropped.append(self.q.get_nowait())
                 except queue.Empty:
                     break
-        for _ in range(dropped):
-            self._done()
+        for *_, how in dropped:
+            self._done([how])
         self.player.stop(gen)
 
     def idle(self) -> bool:
@@ -478,9 +478,12 @@ class Speaker:
             old, self.player = self.player, player
         old.abandon()
 
-    def _done(self, n: int = 1):
+    def _done(self, hows: list, end: str = "cut"):
+        """These sentences are out of the way (hows: who wants to know of each, or None)."""
+        for how in filter(None, hows):
+            how(end)
         with self.lock:
-            self.pending -= n
+            self.pending -= len(hows)
             self._moved_at = awake_clock()
             idle = self.pending == 0
             if idle:
@@ -488,25 +491,26 @@ class Speaker:
         if idle:
             self.on_idle()
 
-    def _batch(self, gen: int, text: str) -> tuple[str, int]:
+    def _batch(self, gen: int, text: str, how: Callable[[str], None] | None = None) -> tuple[str, list]:
         """For an online engine: the sentences already queued behind `text` (same generation) joined into one
-        request of up to BATCH_CHARS, and how many sentences that is. Kokoro reads one at a time (nothing to save)."""
-        n = 1
+        request of up to BATCH_CHARS, and the `how` of each. Kokoro reads one at a time (nothing to save)."""
+        hows = [how]
         if self.online is None or self._kokoro_until_idle:
-            return text, n
+            return text, hows
         while True:
             try:
-                g, more, unless = self.q.get_nowait()
+                g, more, unless, its = self.q.get_nowait()
             except queue.Empty:
                 break
             if g != gen:
-                self._done()  # stale (a stop came): dropped like the others
+                self._done([its])  # stale (a stop came): dropped like the others
                 continue
             if unless is not None or len(text) + len(more) > BATCH_CHARS:
-                self._held = (g, more, unless)  # read next, before the queue (putting it back would put it last)
+                self._held = (g, more, unless, its)  # read next, before the queue (putting it back would put it last)
                 break
-            text, n = text + more, n + 1
-        return text, n
+            text += more
+            hows.append(its)
+        return text, hows
 
     def _next(self) -> tuple:
         with self.lock:
@@ -515,20 +519,27 @@ class Speaker:
 
     def _run(self):
         while True:
-            gen, text, unless = self._next()
+            gen, text, unless, how = self._next()
             if gen != self.gen or unless and unless():
-                self._done()
+                self._done([how])
                 continue
-            text, n = self._batch(gen, text) if unless is None else (text, 1)
+            text, hows = self._batch(gen, text, how) if unless is None else (text, [how])
             try:
                 samples = self._synth(text)
             except Exception:
                 log.exception("tts failed for %r", text)
-                self._done(n)
-                continue
+                samples = ()
             if gen != self.gen or len(samples) == 0:
-                self._done(n)
+                self._done(hows, "cut" if gen != self.gen else "over")
                 continue
             with self.lock:  # chosen and queued under the lock: replace_player() sees it in one player or the other
                 self._moved_at = awake_clock()
-                self.player.play(samples, gen, lambda n=n: self._done(n), (lambda: self.on_play(text)) if self.on_play else None, unless)
+                self.player.play(samples, gen, lambda whole=False, hows=hows: self._done(hows, "over" if whole else "cut"),
+                                 lambda text=text, hows=hows: self._begins(text, hows), unless)
+
+    def _begins(self, text: str, hows: list) -> None:
+        """Player thread."""
+        if self.on_play:
+            self.on_play(text)
+        for how in filter(None, hows):
+            how("begins")

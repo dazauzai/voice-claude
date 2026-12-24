@@ -58,13 +58,15 @@ class StopTests(WordsCase):
         w.conversation, w.state = True, BUSY
         w.recognizer.transcribe.return_value = "停"
         w.speaker.say("很长的一段。")
-        w.endpointer.speech_seconds = 9.0
+        w.endpointer.speech_seconds, w.endpointer.active = 9.0, True
         threading.Thread(target=w._audio_worker, daemon=True).start()
         w.audio_q.put(np.zeros(160, np.float32))
-        self.assertTrue(until(lambda: w.cut))
-        w.endpointer.heard = np.zeros(1600, np.float32)
+        self.assertTrue(until(lambda: w.state == LISTENING))  # nothing is being said any more, and you go on talking
+        self.assertTrue(w.cut)
+        w.endpointer.heard, w.endpointer.speech_seconds = np.zeros(1600, np.float32), 0.0
         w.audio_q.put(np.zeros(160, np.float32))
-        self.assertTrue(until(lambda: w.state == LISTENING))
+        self.assertTrue(until(lambda: w.recognizer.transcribe.called and not w.transcribing))
+        self.assertEqual(w.state, LISTENING)
         w.client.say.assert_not_called()
         w.speaker.say("还在念。")  # too short to have cut it: stopped by the word
         w.state = BUSY

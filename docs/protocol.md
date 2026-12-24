@@ -59,6 +59,8 @@ client.remember(text, instead_of="")     # 设置页里添一条记忆，或改�
 client.forget(what)                      # 去掉一条：原话，或其中几个字
 client.set_memory(on)
 client.set_permission(name, value)       # 在窗口里点的，不再问
+client.tasks()                           # 定时任务：{"more": "还有 1 个这一版读不懂……"（没有就空）, "tasks": [{"task": 编号, "title", "what", "when": "每天上午9点", "next": 下一次的说法, "at": 它的时间（0 = 没有了）, "state": 正在做 / 等你回答 / 为什么还没开始, "last": 上次怎样, "bad": 上次没成, "cny": 上次花的钱, "on", "running", "remind": 只是提醒, "once": 只做一次, "line": 它的对话（空 = 还没做过）, "unseen"}]}，看过就不再算没看过的失败
+client.task(task, do)                    # do：on / off / now / skip（跳过下一次）/ delete；提醒的「知道了」是 seen
 client.forget_allowed(what="", line="")  # 收回「都允许」：what = 其中一项的 what，空 = 全部
 client.set_search_provider(provider)     # auto / bing_cn / baidu / bocha
 client.answer_style(markdown)            # 回答写给人看还是写给人听；开着的线路从下一句起照新的来
@@ -70,7 +72,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 **每一轮有一个编号**，窗口起的（`voice_loop.Sending`），随 `say` 发过去；没给或已经用过就由后台另起。这一轮的事件都带着它，窗口只认自己正在等的那一个：被叫停的一轮后面还会来的东西，不会当成下一句的回答。叫停之后马上说的下一句，后台等上一轮真正结束再送出（最多 30 秒）；等的时候又被叫停，就不送，应答是"停了，这句没有发出去"。
 
-`chats` 的一项：`line`、`title`、`cwd`、`provider`、`engine`、`model`、`state`、`unread`、`active`、`planning`（先出方案开着）、`kind`、`updated_at`、`turn_count`。`turns` 的一项是 `session_store.py` 里存的一轮：`id`、`user`、`assistant`、`status`、`tool_calls`、`diffs` 等；`plan` = 这一轮开始时先出方案的状态，没开就没有。
+`chats` 的一项：`line`、`title`、`cwd`、`provider`、`engine`、`model`、`state`、`unread`、`active`、`planning`（先出方案开着）、`task`（是哪个定时任务的对话，空 = 不是）、`kind`、`updated_at`、`turn_count`。`turns` 的一项是 `session_store.py` 里存的一轮：`id`、`user`、`assistant`、`status`、`tool_calls`、`diffs` 等；`plan` = 这一轮开始时先出方案的状态，没开就没有。
 
 ## 3. 事件（后台 → 窗口）
 
@@ -82,7 +84,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `todos` | `{"line", "turn", "now", "todos": [{"text", "state": "todo"/"doing"/"done"/"dropped"}]}` | 模型列的步骤变了：`now` 是一句"第 3 步，共 6 步：画图"。没有 `now` = 没有没做完的步骤了，收起来。各家模型列步骤的工具（`todo_write`、`TodoWrite`、`update_plan`）在 `tool` 事件里的 `input` 也是这个样子，见 `todos.py` |
 | `diff` | `{"line", "turn", "id", "path", "action", "diff"}` | 自己的引擎改了一个文件（紧跟在改它的那次 `tool` 后面）；`action` = 新建、修改还是删除 |
 | `writing` | `{"line", "turn", "tool", "chars", "seconds", "done"}` | 一个很长的工具参数还在写（比如写一个大文件），免得人以为卡住了 |
-| `done` | `{"line", "turn", "status": "ok"/"error"/"interrupted", "last": 最后一句, "kind": "needs_you"（它在问你）/"error"/""}` | 这一轮结束：念完剩余，把排队的话 `say` 出去。每一轮一定有一个，而且在下一轮开始之前到。带 `"goes_on": true` 时活还没做完，是为排队的话停下的：队里没有话了，就 `say` 一句"（接着做）" |
+| `done` | `{"line", "turn", "status": "ok"/"error"/"interrupted", "last": 最后一句, "kind": "needs_you"（它在问你）/"error"/""}` | 这一轮结束：念完剩余，把排队的话 `say` 出去。每一轮一定有一个，而且在下一轮开始之前到。是定时任务自己做的那一轮时带 `"task": 编号`，它的结果由 `task_over` 说。带 `"goes_on": true` 时活还没做完，是为排队的话停下的：队里没有话了，就 `say` 一句"（接着做）" |
 | `ask` | `{"request", "line", "line_name", "action", "question", "detail", "kind": "approve"/"choose"/"question", "always", "options": […], "many": bool, "seconds", "background": bool}` | 出一张卡片并念 `question`，听答复，`client.answer(request, …)`。`always` 不空 = 多一个按钮，写这几个字（「都允许」）。`choose`：从 `options` 里选（`many` = 能选几个），也可以自己说一句；`question`：把用户整句话作为 `text` 送回；其中 `action` 是 `plan` 的是一份方案，`detail` 是 Markdown，按钮送回的也是话（「就这么做」「算了」）。`seconds` = 后台等多久，0 = 一直等。同时可以有好几个。刚连上时，还没答的重新发一遍，带 `"again": true` |
 | `ask_closed` | `{"request"}` | 那个申请不用答了（过了时间、那条线停了或关了）：收起卡片 |
 | `allowed` | `{"line", "name"}` | 用户点了「都允许」：这个对话里以后不问 `name` |
@@ -92,6 +94,10 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `usage`、`spent`、`limits`、`balance` | 见 5c | 用量 |
 | `memory` | `{"on": bool, "texts": […]}` | 记着的事变了：现在有这些。模型记下一条时，对话里那次 `remember` 的结果是 `记住了：……`；它的原话不在 `texts` 里，就是去掉了 |
 | `shortcuts` | `{"list": [{"name", "text", "at"}]}` | 常用语变了：现在有这些，新的在前。名字由窗口换成全文再 `say`，后台收到的就是全文 |
+| `tasks_changed` | `{"all": 一共几个（连这一版读不懂的）, "on": 开着几个, "bad": 没做成、你还没看的几个, "next": 下一次的时间，0 = 没有}` | 定时任务变了；刚连上时也发一次。`bad` 只算对话里看不到的（错过了、一开始就没成） |
+| `remind` | `{"task", "text", "time"}` | 到点的提醒：出卡片、念一遍，直到用户说知道了（`client.task(task, "seen")`）。刚连上时，还没说知道了的重新发一遍 |
+| `remind_over` | `{"task"}` | 那张提醒卡片收起来 |
+| `task_over` | `{"task", "line", "line_name", "turn", "how": "ok"/"asks"/"failed"/"stopped", "why", "text"}` | 一个定时任务做完了一次：`text` 是它的回答，`asks` = 它以问句结束。`turn` 为空 = 一轮也没开始。窗口有空时念出来；那一轮正在前面、已经边答边念过的就不再念 |
 | `goto` | `{"line", "turn"}` | 用户要看以前的一处（模型用 `open_chat`）：那个对话已经在前面了，滚到这一轮 |
 | `rewound` | `{"line", "turn", "text"}` | 对话退回到这一句之前了，不管是谁发起的 |
 | `rolled_back` | `{"line", "turn"}` | 这一轮改的文件改回去了（对话不变） |
@@ -100,6 +106,8 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `relay_waiting`、`relay_reply`、`relay_done` | 见 5d | 发给别的 Claude 会话的消息 |
 | `request` | `{"request", "path", "data"}` | 只有窗口能做的事（第 4 节）；做完 `client.reply(request, {...})` |
 | `bye` | `{"reason", "restart": bool}` | 后台服务关闭，或被另一个窗口挤掉。`restart` 为真 = 新版本马上起来，窗口也跟着关 |
+
+**谁先念。** 用户接着说的"好的"，是对最后听到的那句说的，所以这几样不挨着念：提醒等用户这句话说完，正有问题在听回答时最多等一分钟，念完提醒把问题再念一遍；任务的结果等对话和问题都停下；任务的话念完，过两秒再问问题。一个问题念完以后又念了别的，再说"可以"不算，问题再念一遍。
 
 线路的 `state`：`starting` / `idle` / `working` / `waiting`（它问了你一个问题或在等批准）/ `dead`（进程没了，下次说话时重连）/ `closed`（太久没用，关掉了，再打开会接着上次的对话）。`engine`：`claude` / `codex` / `native`。
 
@@ -111,7 +119,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 窗口 15 秒不回（`check_update` 40 秒，`update` 240 秒），后台替它回"语音端没有响应"；没有窗口连着时回"语音端没有连接，这件事做不了"。
 
-其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`search_chats` / `read_chat` / `open_chat` / `export_chat`、`save_shortcut` / `shortcuts`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
+其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`search_chats` / `read_chat` / `open_chat` / `export_chat`、`save_shortcut` / `shortcuts`、`schedule_create` / `schedule_list` / `schedule_change`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
 
 ## 5. 固定说法（窗口听，后台做）
 
@@ -132,9 +140,10 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `memories` | 你都记得我什么 | 念记着用户的哪些事 |
 | `export_chat` | 导出这个对话 | 当前线的对话存成 Word，`spoken` 说叫什么、在哪 |
 | `shortcuts` | 有哪些常用语 | 念出名字 |
+| `tasks` | 有哪些定时任务 | 念出每个任务的时间、下一次、上次怎样 |
 | `transparent_on` / `transparent_off` | 打开 / 关闭通透模式 | 见 5a |
 
-这些由窗口自己做：停一下（`stop`，= 单按打断）、别念了（`hush`，这一轮剩下的不念，活照做），两个都只在有东西可停时算口令；新对话、把文件改回去、打开 / 关掉朗读、打开 / 关掉通知、再问一遍、撤销排队、看我剪贴板、打开白板、打开接入页、退回上一版、说完了模式 / 停顿模式。"结束对话"也是窗口自己处理。
+这些由窗口自己做：停一下（`stop`，= 单按打断）、别念了（`hush`，这一轮剩下的不念，活照做），两个都只在有东西可停时算口令；知道了（`got_it`，不在 `text._FIXED` 里：有念过的提醒、或刚念完任务的结果时才算，对结果"好的""谢谢"也算）；新对话、把文件改回去、打开 / 关掉朗读、打开 / 关掉通知、再问一遍、撤销排队、看我剪贴板、打开白板、打开接入页、退回上一版、说完了模式 / 停顿模式。"结束对话"也是窗口自己处理。
 
 ## 5a. 通透模式
 
@@ -251,8 +260,8 @@ provider（谁答话）是每条线路的属性，默认值在 `[providers] defa
 工作台的窗口是一个 Edge WebView2 页面（`voiceclaude/workbench_ui/`）。网页不直接连后台服务，它和窗口进程里的 `workbench_server.py` 说话：只听 127.0.0.1 的一个随机端口，每次启动换一个口令。
 
 - 页面在 `/?token=口令` 打开；之后每个请求带 `X-VC-Token` 头。没有口令一律 403。
-- `GET /api/state`、`/api/history?line=…`（`&earlier=1` = 更早的那些轮）、`/api/settings`、`/api/devices`、`/api/usage`：取现状。
-- `POST /api/send`、`/api/stop`、`/api/answer`、`/api/rewind`、`/api/rollback`、`/api/chats/…`、`/api/providers/…`、`/api/voice/…`、`/api/attach/…`、`/api/settings`、`/api/action` 等：做一件事，收发都是 JSON，应答 `{"ok", "message", …}`。全部列在 `WorkbenchController.routes()`。
-- `GET /api/events?token=…`：一条 server-sent events 流。第 3 节里属于对话的事件（`text`、`tool`、`tool_result`、`diff`、`writing`、`done`）原样转过来，其余的变成网页自己的事件（`chats`、`ask`、`ask_heard`、`ask_over`、`voice`、`note`、`reload` 等；`state` 里的 `asks` 是还没答的卡片）。每个事件有递增的 `seq`；网页落后太多就收到 `reload`，重新取一遍现状。
+- `GET /api/state`、`/api/history?line=…`（`&earlier=1` = 更早的那些轮）、`/api/settings`、`/api/devices`、`/api/usage`、`/api/tasks`：取现状。
+- `POST /api/send`、`/api/stop`、`/api/answer`、`/api/rewind`、`/api/rollback`、`/api/chats/…`、`/api/providers/…`、`/api/voice/…`、`/api/attach/…`、`/api/settings`、`/api/tasks`、`/api/action` 等：做一件事，收发都是 JSON，应答 `{"ok", "message", …}`。全部列在 `WorkbenchController.routes()`。
+- `GET /api/events?token=…`：一条 server-sent events 流。第 3 节里属于对话的事件（`text`、`tool`、`tool_result`、`diff`、`writing`、`done`）原样转过来，其余的变成网页自己的事件（`chats`、`ask`、`ask_heard`、`ask_over`、`voice`、`note`、`tasks`、`reminders`、`reload` 等；`state` 里的 `asks` 是还没答的卡片）。每个事件有递增的 `seq`；网页落后太多就收到 `reload`，重新取一遍现状。
 - 发出去的话先放在 `WorkbenchController.outbox`，后台收下了才拿掉；没发出去的留在里面，算进那个对话的 `history`，网页重新加载也还在。网页收到 `turn_failed` 后给两个选择：改了再发（`POST /api/unsent/take`，话和附件放回输入框）、去掉。
 - 白板的页面在后台服务那边（`control_port`，口令是 `board_token`），见 `board.py`。

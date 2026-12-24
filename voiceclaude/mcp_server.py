@@ -253,6 +253,32 @@ def job_cancel(id: str) -> str:
 
 
 @tool
+def schedule_create(what: str, time: str = "", day: str = "", in_minutes: int = 0, remind_only: bool = False, title: str = "") -> str:
+    """定一件到点才做的事。用户说"每天早上九点……""每周五下午……""明天三点提醒我……""半小时以后叫我"时用。到点时 voice-claude 要开着；关着时错过的，打开后补一次。
+    what：到时候要做的事。那时看不到现在的对话，所以写完整：文件和文件夹写全路径，要什么结果写清楚。只是提醒就写那句话本身，到点原样念给用户（"交表"；没说什么事写"时间到了"）。
+    time：几点，24 小时制，下午三点写 15:00；一天几次用逗号隔开，09:00,18:00。用户没说几点就先问他。
+    day：哪天，照用户的说法写：每天、工作日、每周末、每周五、每周一三五、每月1号、每月最后一天、明天、后天、周五、下周三、12月31日。不写就是下一次到这个钟点。不要自己算日期。
+    in_minutes："半小时以后"写 30，这时 time 和 day 都不写。remind_only：只是提醒，不用你做事，就写 true。title：几个字的名字。
+    到点时不能点击、打字、按快捷键：要那样做的事，问用户要不要换成到点提醒他。
+    程序会自己问用户，你不用先问；返回里有下一次的时间，原样告诉用户。"""
+    return call("schedule_create", what=what, time=time, day=day, in_minutes=in_minutes, remind_only=remind_only, title=title)
+
+
+@tool
+def schedule_list() -> str:
+    """有哪些定时任务和提醒：编号、下一次什么时候、上次做得怎样。"""
+    return call("schedule_list")
+
+
+@tool
+def schedule_change(id: str = "", what: str = "", time: str = "", day: str = "", in_minutes: int = 0, title: str = "", do: str = "") -> str:
+    """改一个定时任务，只写要改的几项，写法和 schedule_create 一样。id 是编号或名字；不写就是这个对话的那个任务。
+    do：off 先停着，on 再打开，now 现在就做一次，skip 跳过下一次（以后照常），delete 删掉（它做过的对话留着）。
+    只是这一次换个时间（"明天改到十点"）：do=skip，再用 schedule_create 另定一个一次的。"""
+    return call("schedule_change", id=id, what=what, time=time, day=day, in_minutes=in_minutes, title=title, do=do)
+
+
+@tool
 def get_settings() -> str:
     """查看语音助手当前的设置：字号、麦克风、扬声器、声音、语速、模型、停顿阈值。"""
     return call("get_settings")
@@ -320,7 +346,7 @@ def usage_status() -> str:
 @tool
 def open_settings(page: str = "settings") -> str:
     """打开设置窗口。page：access（AI 服务商：填 key、登录）、look（外观和通知）、listen（麦克风和断句）、aloud（朗读）、wake（唤醒和值守）、persona（人设）、
-    memory（记忆：记着用户的哪些事）、permissions（权限）、search（搜索）、usage（用量）、about（更新和文件）；不给就是上次看的那页。用户想看设置、要去填 key 时调用，不用确认。"""
+    tasks（定时任务）、memory（记忆：记着用户的哪些事）、permissions（权限）、search（搜索）、usage（用量）、about（更新和文件）；不给就是上次看的那页。用户想看设置、要去填 key 时调用，不用确认。"""
     return call("open_settings", page=page)
 
 
@@ -433,7 +459,7 @@ def set_permission(name: str, value: str) -> str:
     ok_use_command / ok_use_kill / ok_use_delete / ok_use_foreground（ok-use 运行系统命令 / 结束进程 / 删除或覆盖文件 / 占用鼠标键盘）、
     codex_shell / codex_edit（Codex 在沙箱外运行命令 / 改工作区外的文件）、switch_model（切换模型）、switch_provider（切换服务商）、
     other_connectors（账号里的其他连接器）、send_to_session（发消息给别的 Claude 会话）、self_dev_apply（自我修改并重启）、
-    update（更新 voice-claude）。value：ask（每次问）/ allow（不用问）/ deny（禁止）。
+    update（更新 voice-claude）、schedule（定时任务）。value：ask（每次问）/ allow（不用问）/ deny（禁止）。
     这个工具会自己向用户口头确认，用户说"可以"才改；你不用先问，直接调用并转述结果。"""
     return call("set_permission", name=name, value=value)
 

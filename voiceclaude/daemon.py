@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import config, files, memory, past, paths, testing, webwindow
+from . import config, files, memory, past, paths, schedule, testing, webwindow
 from .control import ControlServer
 from .jobs import Jobs
 from .switchboard import Switchboard
@@ -441,6 +441,12 @@ class DaemonServer:
                 fe.send({"event": "notice", "text": greeting, "greeting": True})
             for card in self.sb.open_questions():
                 fe.send({"event": "ask", **card, "again": True})
+            try:
+                fe.send({"event": "tasks_changed", **self.sb.tasks.state()})
+                for card in self.sb.tasks.cards():  # until 知道了
+                    fe.send({"event": "remind", **card})
+            except Exception:  # whatever is wrong with them, the window opens
+                log.exception("the window was not told of the tasks")
         try:
             for line in rfile:
                 line = line.strip()
@@ -554,8 +560,8 @@ class DaemonServer:
             return sb.login_provider(str(cmd.get("provider", "")), str(cmd.get("mode", "browser") or "browser"))
         if name == "logout_provider":
             return sb.logout_provider(str(cmd.get("provider", "")))
-        if name == "persona_switch":  # the settings page's 切换: the same path the tool takes
-            return sb.control_request("", "persona_switch", {"name": str(cmd.get("name", ""))})
+        if name == "persona_switch":  # the settings page's 切换
+            return sb._persona_switch(str(cmd.get("name", "")))
         if name == "session_diffs":
             lid = str(cmd.get("line", "") or sb.active_id or "")
             return sb.control_request(lid, "session_diffs", {"limit": int(cmd.get("limit") or 10)})
@@ -583,6 +589,10 @@ class DaemonServer:
             return sb.save_shortcut(str(cmd.get("name", "") or ""), str(cmd.get("text", "") or ""), str(cmd.get("was", "") or ""))
         if name == "drop_shortcut":
             return sb.drop_shortcut(str(cmd.get("name", "") or ""))
+        if name == "tasks":
+            return {"ok": True, "tasks": sb.tasks.look(), "more": sb.tasks.unreadable()}
+        if name == "task":
+            return sb.tasks.page(cmd)
         if name == "board_of":
             return sb.board_of(str(cmd.get("line", "") or ""))
         if name == "phrase":
@@ -685,6 +695,36 @@ def build(cfg: config.Config, *, port: int = 0, session_factory=None, scan_proje
     return server, sb, jobs, control
 
 
+IDLE_EVERY = 29.0  # seconds between two looks at what is idle
+
+
+def ticker(sb, stopped, wait: float = 5.0) -> None:
+    """The service's clock: 定时任务 to the second, and what is idle about twice a minute. It begins when the window that has started
+    us is connected; whatever goes wrong in one tick, the next one comes. The computer's clock moved by more than a day (somebody
+    tries something, a battery is empty) is believed when it has stayed so for ten minutes: until then no task is due by it."""
+    last = time.monotonic()
+    right, wrong_since = time.time() - last, 0.0
+    while not stopped.wait(wait):
+        ago = time.monotonic()
+        if abs(time.time() - ago - right) < schedule.DAY or wrong_since and ago - wrong_since > 600:
+            right, wrong_since = time.time() - ago, 0.0
+        else:
+            wrong_since = wrong_since or ago
+        ticks, wait = [] if wrong_since else [sb.tasks.tick], 30.0
+        if time.monotonic() - last >= IDLE_EVERY:
+            ticks.append(sb.tick)
+            last = time.monotonic()
+        for tick in ticks:
+            try:
+                tick()
+            except Exception:
+                log.exception("tick failed")
+        try:
+            wait = sb.tasks.wait()
+        except Exception:
+            log.exception("no time for the next tick")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="voiceclaude.daemon", description="voice-claude 后台服务")
     parser.add_argument("--port", type=int, default=None, help="监听端口（默认随机或配置里的 daemon.port）")
@@ -716,14 +756,7 @@ def main(argv: list[str] | None = None) -> int:
     write_info(server, control.port)
     log.info("daemon pid %d listening on %d (control %d)", os.getpid(), server.port, control.port)
     threading.Thread(target=server.serve_forever, daemon=True, name="accept").start()
-
-    def ticker():
-        while not server.stopped.wait(30):
-            try:
-                sb.tick()
-            except Exception:
-                log.exception("tick failed")
-    threading.Thread(target=ticker, daemon=True, name="tick").start()
+    threading.Thread(target=ticker, args=(sb, server.stopped), daemon=True, name="tick").start()
     try:
         server.stopped.wait()
         wait_finished(server)

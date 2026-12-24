@@ -10,6 +10,7 @@ REFUSED = "先出方案：现在只能看，没有执行。看清楚了用 prese
 OVER = "（不用先出方案了。）"  # with the first message after it: no yes to anything, only that nothing is held back any more
 WAITS = "没有执行：先看用户对方案说了什么。"  # to what the model called in the same breath as present_plan
 UNATTENDED = ("用户开着通透模式，平常不等同意。用户这次说了要先看方案，就把方案写在回答里，停下来等；没说过的，直接照方案做。")
+BY_ITSELF = "这是定时任务自己在做，用户可能不在，不等同意：照方案做。会改掉、删掉东西的步骤，程序照常会问。"  # (task_runs.py)
 TOO_OLD = "Claude Code 太旧，先出方案用不了：运行 claude update 升级。"  # it has no hook that could hold its own tools
 MOST = 12_000  # characters of a plan; what is refused has to be written, and paid for, once more
 
@@ -21,7 +22,7 @@ LOOKS = {
     "ok_use_status", "wait",
     # to the user, and voice-claude's own notes, board, conversations and settings
     "ask_user", "present_plan", "record", "remember", "forget", "memories", "set_memory", "search_chats", "read_chat", "open_chat",
-    "save_shortcut", "shortcuts", "board_show", "board_look", "board_focus", "board_pan", "board_zoom", "board_page_list",
+    "save_shortcut", "shortcuts", "schedule_list", "board_show", "board_look", "board_focus", "board_pan", "board_zoom", "board_page_list",
     "board_page_new", "board_page_switch", "board_status", "open_board", "job_status", "job_cancel", "usage_status", "switch_line", "background", "new_chat",
     "clipboard", "check_update", "standby", "open_settings", "get_settings", "set_voice", "set_speed", "set_silence_seconds", "set_end_by",
     "set_wake_word", "set_notify", "set_tts_engine", "set_read_aloud", "set_theme", "set_search", "set_font_size", "set_microphone",

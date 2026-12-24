@@ -92,6 +92,11 @@ mark { background: var(--found); color: var(--text); border-radius: 2px; }
 ::highlight(found) { background-color: var(--found); }
 .none { padding: 1.2rem .7rem; color: var(--text-3); font-size: .9rem; text-align: center; }
 .jobs { border-top: 1px solid var(--line); padding: .6rem 1rem; font-size: .86rem; color: var(--text-2); }
+button.jobs { display: flex; align-items: center; gap: .45rem; width: 100%; text-align: left; }
+button.jobs[hidden] { display: none; }
+button.jobs:hover { background: var(--hover); }
+button.jobs svg, .by-clock svg { display: block; width: 1rem; height: 1rem; }
+.by-clock { flex: none; color: var(--text-3); }
 .job { display: flex; align-items: center; gap: .3rem; }
 .job span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 @keyframes pulse { 50% { opacity: .35; } }
@@ -197,7 +202,7 @@ mark { background: var(--found); color: var(--text); border-radius: 2px; }
 .todo-bar { position: absolute; left: 0; bottom: 0; height: 2px; background: var(--accent); transition: width .3s; }
 .todo-list { list-style: none; font-size: .92rem; }
 .todos .todo-list { max-height: 32vh; overflow: auto; padding: .1rem .85rem .6rem; border-top: 1px solid var(--line); padding-top: .45rem; }
-.todos:has(+ .asks:not([hidden])) .todo-list { display: none; }
+.todos:has(~ .asks:not([hidden])) .todo-list { display: none; }
 .todo-list li { display: flex; gap: .55rem; align-items: baseline; padding: .12rem 0; color: var(--text-2); overflow-wrap: anywhere; }
 .todo-list i { flex: none; width: 1.05rem; height: 1.05rem; border: 1.5px solid var(--line-2); border-radius: 50%; display: flex; align-items: center; justify-content: center; transform: translateY(.2rem); }
 .todo-list .done i, .todo-list .dropped i { border-color: transparent; color: var(--green); }
@@ -209,6 +214,11 @@ mark { background: var(--found); color: var(--text); border-radius: 2px; }
 .asks.limited { position: relative; z-index: 55; } /* over the settings too: a question of theirs runs out in a minute */
 .ask { flex: none; border: 1.5px solid var(--amber-line); background: var(--amber-bg); border-radius: 13px; padding: .8rem 1rem; position: relative; overflow: hidden; }
 .ask b { display: block; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
+#reminders { max-height: 24vh; gap: .4rem; }
+.ask.remind { display: flex; align-items: center; gap: 1rem; padding: .55rem .8rem .55rem 1rem; }
+.ask.remind > div { flex: 1; min-width: 0; }
+.ask.remind .from { display: block; font-size: .87rem; }
+.ask.remind .from:hover { text-decoration: none; }
 .ask .top { display: flex; gap: .7rem; font-size: .87rem; margin-bottom: .2rem; }
 .ask .from { color: var(--amber); font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ask .from:hover { text-decoration: underline; }

@@ -6,6 +6,10 @@ The question of the conversation in front keeps the voice after that, for that c
 then reads it out again instead of answering: pressed an hour later, it must not allow a step you have forgotten. A
 question of another conversation gives the voice back, and its card waits.
 
+You answer what you have heard last. A yes that you begin to say before the question is read out is none (nor a key pressed
+then); when something else was read out after it, it is asked again; and it waits for what a 定时任务 has to say to be over
+(voice_tasks.py).
+
 Nothing here waits on a thread: the service's events and the window's tick (_tick_asks) move it along. A window provides,
 each called with the lock held: _asked(ask), a question has come; _ask_heard(ask, text), what you said was neither yes
 nor no; _ask_over(ask, given), it is answered, or (None) the service no longer waits."""
@@ -15,7 +19,7 @@ import logging
 import re
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import NamedTuple
 
@@ -42,7 +46,10 @@ class Ask:
     many: bool = False  # several options can be picked
     seconds: float = 0.0  # the service waits this long; 0 = until you answer
     expires: float = 0.0  # time.time() when it stops waiting
-    heard: bool = False  # it has been read out
+    heard: bool = False  # its turn to be read out has come
+    begun: bool = False  # you hear it, or have heard it (or nothing is read out): from now on you answer it
+    passed: float = 0.0  # time.monotonic() when something else began to be heard after it
+    early: bool = False  # what you are saying was begun before you heard it, or after you heard something else
     front: bool = True  # its conversation was the one in front, when last looked at
     listening: bool = False  # it is being read out, or your answer is listened for
     until: float = 0.0  # time.monotonic() when that ends
@@ -126,6 +133,8 @@ class AsksMixin:
             for x in self.asks.values():
                 x.front = self._in_front(x)
             if a is not None:
+                if not a.begun and a.listening and self.speaker.idle():  # it could not be read out
+                    a.begun, a.passed = True, 0.0
                 if was_front and not a.front:  # you went to another conversation
                     self._let_go()
                 elif a.listening and (not self.speaker.idle() or self._ear(a).active):
@@ -135,7 +144,8 @@ class AsksMixin:
             nxt = self._next_ask()
             if nxt is None:
                 self._let_go()
-            elif (nxt is not self.approval or not nxt.heard) and self._free_to_ask(now):
+            elif ((nxt is not self.approval or not nxt.heard) and self._free_to_ask(now) and not self._news_on(now)
+                    and not self._reminder_next(now)):
                 self._give_voice(nxt, now)
 
     def _next_ask(self) -> Ask | None:
@@ -154,11 +164,11 @@ class AsksMixin:
         """Lock held: not in the middle of a sentence of yours: its first half would be lost, the rest taken for the answer."""
         talking = (self.transcribing or self.state in (BUSY, LISTENING) and self.endpointer.active
                    or self.approval is not None and self._ear(self.approval).active)
-        if not talking and self.state != RECORDING:
+        if self.state == RECORDING or not talking:
             self._held_up = 0.0
-            return True
+            return self.state != RECORDING
         self._held_up = self._held_up or now
-        return self.state != RECORDING and now - self._held_up > self.SENTENCE_SECONDS
+        return now - self._held_up > self.SENTENCE_SECONDS
 
     def _give_voice(self, a: Ask, now: float) -> None:
         """Lock held: this question is the one your keys and your voice answer from now on."""
@@ -169,12 +179,25 @@ class AsksMixin:
         self.player.duck(False)
         self._status("等你回答")
         if not a.heard:
-            a.heard, a.unclear = True, 0
+            a.heard, a.begun, a.passed, a.unclear = True, not self._heard_aloud(), 0.0, 0
             self._listen_to_answer(a, now)
             self._read_out(a)
 
     def _read_out(self, a: Ask, text: str = "") -> None:
-        self.speaker.say(text or a.aloud(), unless=lambda: not a.listening)  # answered, or left: no word more of it
+        self.speaker.say(text or a.aloud(), unless=lambda: not a.listening, how=self._heard(a))  # answered, or left: no word more of it
+
+    @staticmethod
+    def _heard(a: Ask) -> Callable[[str], None]:
+        """For the voice: these words are about it."""
+        def how(it_goes: str) -> None:
+            if it_goes == "begins":
+                a.begun, a.passed = True, 0.0
+        return how
+
+    def _too_early(self, a: Ask) -> bool:
+        """Lock held: what you begin to say now is no answer to it: you have not heard it yet, or you have heard something else since,
+        to its end or for a while."""
+        return not a.begun or bool(a.passed) and (self.speaker.idle() or time.monotonic() - a.passed > 2)
 
     def _listen_to_answer(self, a: Ask, now: float) -> None:
         a.listening, a.until = True, now + self.ASK_SECONDS
@@ -254,33 +277,35 @@ class AsksMixin:
         if a is None or yes and a.kind != "approve" and a.action != "plan":
             return False
         if a.action == "plan" and yes:  # …这样做吗？ is a question the yes key answers
-            if via == "button" or a.listening:
+            if via == "button" or a.listening and a.begun:
                 self._answer_in_words(a, "就这么做", via)
             else:
                 self._ask_again(a)
         elif a.kind != "approve":  # words: the talk key ends the sentence, or starts one
             utt = self._ear(a).finish()
             if utt is not None:
-                threading.Thread(target=self._answer, args=(a, utt), daemon=True, name="hear-answer").start()
+                threading.Thread(target=self._answer, args=(a, utt, a.early), daemon=True, name="hear-answer").start()
+            elif self._too_early(a):
+                self._ask_again(a)
             else:
                 self.speaker.stop()
                 self._listen_to_answer(a, time.monotonic())
                 audio.tone("listen")
-        elif via == "button" or a.listening:
+        elif via == "button" or a.listening and (a.begun or not yes):
             self._settle(a, yes, via=via)
         else:
             self._ask_again(a)
         return True
 
     def _ask_again(self, a: Ask) -> None:
-        """Lock held: read out once more, and listened to."""
+        """Lock held: read out once more, and listened to; at once, whatever is being said."""
         self.speaker.stop()
         a.heard = False
-        self._tick_asks()
+        self._give_voice(a, time.monotonic())
         if self.speaker.quiet:  # 朗读 is off: it can be answered now all the same
             audio.tone("listen")
 
-    def _answer(self, a: Ask, samples: np.ndarray) -> None:
+    def _answer(self, a: Ask, samples: np.ndarray, early: bool = False) -> None:
         """What you said to this question. By now another one may have the voice: that one was not meant."""
         try:
             text = self.recognizer.transcribe(samples)
@@ -289,12 +314,24 @@ class AsksMixin:
             return
         log.info("you (answer): %s", text)
         with self.lock:
-            out = self._take_answer(a, text) if self.approval is a and text and not textmod.is_filler(text) else None
+            out = self._take_answer(a, text, early) if self.approval is a and text and not textmod.is_filler(text) else None
         if out:
             self._say(out)
 
-    def _take_answer(self, a: Ask, text: str):
-        """Lock held. Returns a message to send, when it was no answer but one."""
+    def _take_answer(self, a: Ask, text: str, early: bool = False):
+        """Lock held. Returns a message to send, when it was no answer but one. early (_too_early): then it can only be a no (别删！),
+        and the question is read out once more."""
+        if self._for_reminder(text):
+            return self._route(text)
+        if early and a.kind == "approve" and not a.listening and textmod.typed_answer(text) is None:
+            return self._route(text)
+        if early and (a.kind != "approve" or not a.listening or textmod.yes_or_no(text) is not False):
+            self._ask_heard(a, text)
+            if a.begun:
+                a.begun = False
+                self._listen_to_answer(a, time.monotonic())
+                self._read_out(a)
+            return None
         if a.kind != "approve":
             self._answer_in_words(a, text, "voice")
             return None
@@ -315,7 +352,7 @@ class AsksMixin:
             self._listen_to_answer(a, time.monotonic())
         else:
             self._stop_listening(a)
-            self.speaker.say("没听清，先放着。")
+            self.speaker.say("没听清，先放着。", how=self._heard(a))
             self._tick_asks()
         return None
 
@@ -328,6 +365,8 @@ class AsksMixin:
 
     def _type_answer(self, a: Ask, text: str) -> bool:
         """Lock held: typed to this question. False: it is no answer to it, but a message."""
+        if self._for_reminder(text, typed=True):
+            return False
         if a.kind != "approve":
             self._answer_in_words(a, text, "typed")
             return True

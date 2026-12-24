@@ -199,11 +199,11 @@ class SessionStore:
 
     # ---------- the conversation's own facts ----------
 
-    def set_meta(self, *, title: str | None = None, cwd: str | None = None, provider: str | None = None) -> bool:
-        """False: it could not be written down."""
+    def set_meta(self, *, title: str | None = None, cwd: str | None = None, provider: str | None = None, model: str | None = None) -> bool:
+        """model: the one chosen here, "" the vendor's usual one. False: it could not be written down."""
         with self.lock:
             changed = False
-            for key, value in (("title", title), ("cwd", cwd), ("provider", provider)):
+            for key, value in (("title", title), ("cwd", cwd), ("provider", provider), ("model", model)):
                 if value is not None and self.data.get(key) != value:
                     self.data[key] = value
                     changed = True
@@ -211,7 +211,7 @@ class SessionStore:
 
     def meta(self) -> dict[str, Any]:
         return {"line_id": str(self.data.get("line_id") or self.line_id), "title": str(self.data.get("title") or ""),
-                "cwd": str(self.data.get("cwd") or ""), "provider": str(self.data.get("provider") or ""),
+                "cwd": str(self.data.get("cwd") or ""), "provider": str(self.data.get("provider") or ""), "model": str(self.data.get("model") or ""),
                 "created_at": float(self.data.get("created_at") or self.data.get("updated_at") or 0),
                 "updated_at": float(self.data.get("updated_at") or 0), "turn_count": len(self.turns) + self.earlier_count}
 
@@ -333,7 +333,8 @@ class SessionStore:
             if turn_id:  # said again (its first try went to a process that went away)
                 self.data["turns"] = [t for t in self.turns if t["id"] != turn_id]
             entry = {"id": turn_id or "t" + uuid.uuid4().hex[:10], "timestamp": time.time(), "provider": provider, "model": model,
-                     "user": user_text, "assistant": "", "status": "running", "tools": [], "diffs": [], **({"plan": self.plan} if self.plan else {})}
+                     "user": user_text, "assistant": "", "status": "running", "tools": [], "diffs": [], **({"plan": self.plan} if self.plan else {}),
+                     **({"since": self.since} if self.since else {})}
             self.turns.append(entry)
             self.save()
             return entry
@@ -406,10 +407,23 @@ class SessionStore:
         """What the conversation has cost; 0 where only a part of that is known."""
         return 0.0 if self.data.get("spent_before") else float(self.data.get("spent_cny") or 0)
 
+    @property
+    def since(self) -> float:
+        """When the engine began with an empty head last."""
+        return float(self.data.get("context_from") or 0)
+
+    def known(self) -> list[dict[str, Any]]:
+        """The turns since then."""
+        with self.lock:
+            return [t for t in self.turns if float(t.get("timestamp") or 0) >= self.since]
+
     def unfinished(self) -> bool:
         """Did the work stop in the middle, for the user's next words?"""
-        with self.lock:
-            return todos.broke_off(self.turns)
+        return todos.broke_off(self.known())
+
+    def steps(self) -> dict[str, Any]:
+        """The model's list of steps, where one is open (todos.py)."""
+        return todos.at(self.known())
 
     def truncate_before(self, turn_id: str) -> list[dict[str, Any]]:
         """Drop `turn_id` and every turn after it; the dropped turns."""
@@ -419,6 +433,8 @@ class SessionStore:
                 return []
             dropped = self.turns[idx:]
             del self.turns[idx:]
+            if self.turns and not self.known():  # back to before its fresh start: what it knew then
+                self.data["context_from"] = self.turns[-1].get("since") or 0
             if not self.turns and self.data.get("title") == title_from(str(dropped[0].get("user") or "")):
                 self.data["title"] = ""  # the next first sentence names it
             self._drop_unused_files()
@@ -583,9 +599,7 @@ class SessionStore:
 
     def handed_on(self) -> list[dict[str, Any]]:
         """The finished turns an engine may be told of."""
-        with self.lock:
-            since = float(self.data.get("context_from") or 0)
-            return [t for t in self.turns if float(t.get("timestamp") or 0) >= since and t.get("status") != "running" and not t.get("refused")]
+        return [t for t in self.known() if t.get("status") != "running" and not t.get("refused")]
 
     def in_words(self, max_turns: int = 20, max_chars: int = 24000, skip: str = "", after: str = "") -> list[tuple[str, dict[str, str]]]:
         """The latest turns as (turn, {role, content}), oldest first: what was said, without the tools. after: only the

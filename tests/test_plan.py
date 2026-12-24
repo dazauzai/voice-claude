@@ -489,7 +489,7 @@ class ListTests(unittest.TestCase):
     def test_every_tool_is_sorted(self):
         changes = {"export_chat", "edit_file", "edit_sheet", "write_file", "run_shell", "board_clear", "board_page_delete", "update", "run_in_background",
                    "persona_delete", "write_document", "edit_document", "rollback_diffs", "self_dev_start", "self_dev_verify", "self_dev_apply",
-                   "self_dev_rollback"}
+                   "self_dev_rollback", "schedule_create", "schedule_change"}
         src = (Path(ok_use_mcp.__file__).parent / "mcp_server.py").read_text("utf-8")
         ours = set(re.findall(r"^\s*def (\w+)\(", src, re.M)) - {"call"}
         for name in ours | set(native_tools.NAMES):

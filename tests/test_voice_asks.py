@@ -32,18 +32,33 @@ class Ear:
 
 
 class Mouth:
-    """A speaker: what it was given to say, and what of that would still be heard."""
+    """A speaker: what it was given to say, and what of that would still be heard. It begins to say something at once, and is
+    done with it when the test says so."""
 
-    def __init__(self):
-        self.said, self.waiting, self.quiet = [], [], False
+    def __init__(self, on_idle=lambda: None, on_play=lambda text: None):
+        self.said, self.waiting, self.quiet, self.on_idle, self.on_play = [], [], False, on_idle, on_play
 
-    def say(self, text, unless=None):
-        if not self.quiet:
-            self.said.append(text)
-            self.waiting.append((text, unless))
+    def say(self, text, unless=None, how=None):
+        how = how or (lambda it_goes: None)
+        if self.quiet:
+            how("cut")
+            return
+        self.said.append(text)
+        self.waiting.append((text, unless, how))
+        if len(self.waiting) == 1:
+            self._begin()
+
+    def _begin(self):
+        """The first of those that are still wanted."""
+        while self.waiting and self.waiting[0][1] and self.waiting[0][1]():
+            self.waiting.pop(0)[2]("cut")
+        if self.waiting:
+            self.on_play(self.waiting[0][0])
+            self.waiting[0][2]("begins")
 
     def heard(self) -> list[str]:
-        return [t for t, unless in self.waiting if not (unless and unless())]
+        """The sentence that is being said, and what would come after it."""
+        return [t for t, unless, _ in self.waiting if not (unless and unless())]
 
     def idle(self):
         return not self.heard()
@@ -51,8 +66,22 @@ class Mouth:
     def stuck(self, after=60.0):
         return False
 
+    def read(self, n=99):
+        """So many sentences are heard to their end."""
+        for _ in range(min(n, len(self.waiting))):
+            if self.waiting:
+                _, unless, how = self.waiting.pop(0)
+                how("cut" if unless and unless() else "over")
+                self._begin()
+                if not self.waiting:
+                    self.on_idle()
+
     def stop(self):
-        self.waiting.clear()
+        dropped, self.waiting = self.waiting, []
+        for _, _, how in dropped:
+            how("cut")
+        if dropped:
+            self.on_idle()
 
 
 class Window(voice_loop.VoiceLoop, AttachmentsMixin):
@@ -63,7 +92,7 @@ class Window(voice_loop.VoiceLoop, AttachmentsMixin):
         self.shown = []
         self.client = mock.Mock(connected=True, active="a")
         self.client.say.return_value = self.client.answer.return_value = {"ok": True}
-        self.speaker, self.player, self.recognizer = Mouth(), mock.Mock(ducked=False), mock.Mock()
+        self.speaker, self.player, self.recognizer = Mouth(self._on_speech_idle, self._on_play), mock.Mock(ducked=False), mock.Mock()
         self.endpointer, self.answer_endpointer = Ear(), Ear()
         self.ready = True
 
@@ -93,7 +122,7 @@ class Case(unittest.TestCase):
 
     def later(self, seconds=61.0):
         """The clock goes on, with nothing being read out: the window's ticks."""
-        self.w.speaker.waiting.clear()
+        self.w.speaker.read()
         for _ in range(3):
             self.w._tick_asks(self.now)
             self.now += seconds / 3
@@ -101,7 +130,7 @@ class Case(unittest.TestCase):
 
     def hears(self, text):
         """You say this while the question has the voice."""
-        self.w.speaker.waiting.clear()
+        self.w.speaker.read()
         self.w.recognizer.transcribe.return_value = text
         self.w._answer(self.w.approval, SAMPLES)
 
@@ -363,13 +392,91 @@ class AnswerTests(Case):
         w._on_tap()  # and that was it
         self.assertEqual(self.answers(), [("r1", True, "叫小鱼", False, [])])
 
+    def test_a_question_in_words_not_heard_yet(self):
+        """You press the talk key to say something, and a question comes up in the same moment: first it is read out."""
+        w = self.w
+        w.speaker.say("好的。")
+        self.ask(kind="question", question="叫什么名字？")
+        w._on_tap()
+        self.assertEqual((w.speaker.heard(), w.approval.listening), (["叫什么名字？"], True))
+        w._on_tap()  # I know
+        self.assertEqual((w.speaker.heard(), w.approval.listening), ([], True))
+        w.recognizer.transcribe.return_value = "叫小鱼"
+        w.endpointer.heard = SAMPLES
+        w._on_tap()
+        self.assertEqual(self.answers(), [("r1", True, "叫小鱼", False, [])])
+
+    def says(self, text):
+        """Into the microphone, now."""
+        w, a = self.w, self.w.approval
+        w.recognizer.transcribe.return_value = text
+        w._ear(a).heard = SAMPLES
+        with mock.patch.object(w.audio_q, "get", mock.Mock(side_effect=[SAMPLES, KeyboardInterrupt])), \
+                mock.patch.object(voice_loop.threading, "Thread", lambda target, args=(), **k: mock.Mock(start=lambda: target(*args))):
+            self.assertRaises(KeyboardInterrupt, w._audio_worker)
+
+    def test_a_yes_is_for_what_was_heard_last(self):
+        """A conversation in the background asks while the answer in front is being read out: 好的 after that is no yes to the question."""
+        w, clock = self.w, [100.0]
+        p = mock.patch.object(time, "monotonic", lambda: clock[0])
+        p.start()
+        self.addCleanup(p.stop)
+        w.conversation = True
+        self.in_a_turn()
+        for spoken_after, counts in ((1.0, True), (3.0, False)):
+            with self.subTest(spoken_after):
+                w.client.answer.reset_mock()
+                self.ask(line="b")
+                w.speaker.read()  # the question
+                for s in ("第一句。", "第二句。"):  # the answer goes on
+                    w.speaker.say(s)
+                clock[0] += spoken_after  # (you need a moment to answer)
+                self.says("好的")
+                if counts:
+                    self.assertEqual(self.answers(), [("r1", True, "", False, [])])
+                else:
+                    self.assertFalse(w.client.answer.called)
+                    self.assertEqual((w.approval.id, w.speaker.said[-1]), ("r1", "后台的乙申请：要删掉它吗？"))  # once more
+                    w.speaker.read()
+                    self.says("好的")
+                    self.assertEqual(self.answers(), [("r1", True, "", False, [])])
+                w.speaker.stop()
+
+    def test_a_no_and_a_key_count_all_the_same(self):
+        w = self.w
+        self.in_a_turn()
+        for how in (lambda: self.says("不行，别删"), w._on_tap, w._toggle_mute):
+            w.client.answer.reset_mock()
+            self.ask()
+            w.speaker.read()
+            w.speaker.say("第一句。")
+            w.speaker.read()
+            how()
+            self.assertEqual(self.answers()[0][:2], ("r1", how == w._toggle_mute))
+
+    def test_a_yes_long_after_the_question_and_something_else(self):
+        """连续对话: the microphone stays open. The answer in front was read out since; 对 is for that."""
+        w = self.w
+        w.conversation = True
+        self.ask()
+        self.later()
+        self.assertFalse(w.approval.listening)
+        w.speaker.say("第一句。")
+        w.speaker.read()
+        self.says("可以")
+        self.assertFalse(w.client.answer.called)
+        self.assertEqual((w.approval.listening, w.speaker.heard()), (True, ["要删掉它吗？"]))
+        w.speaker.read()
+        self.says("可以")
+        self.assertEqual(self.answers(), [("r1", True, "", False, [])])
+
     def test_the_sentence_is_heard_through_the_microphone(self):
         w = self.w
         w.recognizer.transcribe.return_value = "可以"
         self.ask()
         w.answer_endpointer.heard = SAMPLES
         with mock.patch.object(w.audio_q, "get", mock.Mock(side_effect=[SAMPLES, SAMPLES, KeyboardInterrupt])):
-            w.speaker.waiting.clear()
+            w.speaker.read()
             self.assertRaises(KeyboardInterrupt, w._audio_worker)
         self.assertEqual(self.answers(), [("r1", True, "", False, [])])
 
@@ -406,7 +513,7 @@ class StopTests(Case):
         w.queued = ["然后呢"]
         w._on_daemon("done", {"line": "a", "status": "ok"})
         self.assertEqual((w.state, w.queued), (APPROVING, ["然后呢"]))
-        self.w.speaker.waiting.clear()
+        self.w.speaker.read()
         w._toggle_mute()
         self.assertEqual((w.state, w.queued, w.turn_open), (BUSY, [], True))
 

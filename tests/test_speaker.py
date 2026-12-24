@@ -200,6 +200,53 @@ class ReplacePlayerTests(unittest.TestCase):
         p.thread.join(15)
         self.assertFalse(p.thread.is_alive())
 
+    def test_how_each_sentence_goes(self):
+        """What the questions and the 定时任务 go by: it begins to be heard, and once in any case it is over, or cut."""
+        got = []
+        how = lambda name: lambda it: got.append((name, it))  # noqa: E731
+        of = lambda name: [x[1] for x in got if x != "quiet" and x[0] == name]  # noqa: E731
+        self.free.set()
+        s = tts.Speaker(0, 1.0, audio.Player(""), on_idle=lambda: got.append("quiet"))
+        s.say("一。", how=how("一"))
+        s.say("不要了。", unless=lambda: True, how=how("不要了"))
+        s.say("二。", how=how("二"))
+        self.assertTrue(self.wait(lambda: "quiet" in got))
+        self.assertEqual((of("一"), of("不要了"), of("二"), got[-1]), (["begins", "over"], ["cut"], ["begins", "over"], "quiet"))
+
+        got.clear()
+        s.quiet = True  # 朗读 is off
+        s.say("三。", how=how("三"))
+        self.assertEqual(got, [("三", "cut")])
+        s.quiet = False
+
+        got.clear()
+        with mock.patch.object(s, "_synth", side_effect=RuntimeError("no voice")), self.assertLogs("voiceclaude.tts", "ERROR"):
+            s.say("四。", how=how("四"))
+            self.assertTrue(self.wait(lambda: "quiet" in got))
+        self.assertEqual(got, [("四", "over"), "quiet"])  # there is nothing to wait for
+
+        got.clear()
+        s.online = types.SimpleNamespace(name="MiniMax", provider="minimax", synth=lambda text, speed: np.ones(2400, np.float32))
+        with s.lock:  # both are waiting when the first is taken
+            s.pending += 2
+            s._held = (s.gen, "五。", None, how("五"))
+            s.q.put((s.gen, "六。", None, how("六")))
+        s.say("七。", how=how("七"))
+        self.assertTrue(self.wait(lambda: "quiet" in got))
+        self.assertEqual([of(name) for name in "五六七"], [["begins", "over"]] * 3)
+
+    def test_what_is_cut_is_told_so(self):
+        got = []
+        s = tts.Speaker(0, 1.0, audio.Player(""), on_idle=lambda: None)
+        for name in "一二":
+            s.say(name, how=lambda it, name=name: got.append((name, it)))
+        self.assertTrue(self.wait(lambda: self.streams and self.streams[0].entered.is_set()))
+        s.stop()  # in the middle of the first; its last piece is still with the sound card
+        self.assertTrue(self.wait(lambda: ("二", "cut") in got))
+        s.replace_player(audio.Player(""))
+        self.assertTrue(self.wait(lambda: len(got) == 3))
+        self.assertEqual(sorted(got), sorted([("一", "begins"), ("二", "cut"), ("一", "cut")]))
+
     def test_a_new_player_reads_out_after_a_stuck_one(self):
         idle = []
         old = audio.Player("")

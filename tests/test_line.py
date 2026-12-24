@@ -3,7 +3,7 @@ import time
 import unittest
 
 from voiceclaude import line as linemod
-from voiceclaude.line import DEAD, IDLE, WAITING, WORKING, Line
+from voiceclaude.line import CLOSED, DEAD, IDLE, WAITING, WORKING, Line
 
 
 class FakeSession:
@@ -325,6 +325,37 @@ class LineTests(unittest.TestCase):
             self.assertEqual(self.events[-1][2]["first"], False)
         finally:
             FakeSession.ready_on_start = True
+
+    def test_closed_while_it_opens(self):
+        """Its conversation is deleted, or the program ends, while the login is looked for, or its process starts: none is left behind."""
+        for when in ("login", "process"):
+            made, there, go = [], threading.Event(), threading.Event()
+
+            def takes_a_while(at):
+                if at == when:
+                    there.set()
+                    go.wait(5)
+
+            class Slow(FakeSession):
+                def start(self):
+                    takes_a_while("process")
+                    super().start()
+
+            def factory(line, resume):
+                takes_a_while("login")
+                made.append(Slow(line, resume))
+                return made[-1]
+            with self.subTest(when):
+                line = Line("l2", "Atlas", "E:/Atlas", "project", factory, lambda i, k, d: None)
+                opens = threading.Thread(target=line.start, daemon=True)
+                opens.start()
+                self.assertTrue(there.wait(5))
+                line.close()
+                go.set()
+                opens.join(5)
+                self.assertEqual((line.state, made[0].calls), (CLOSED, [] if when == "login" else ["close", "start", "close"]))
+                line.start()  # (one that is opened again)
+                self.assertEqual((line.state, made[1].calls), (IDLE, ["start"]))
 
     def test_interrupted_turn_leaves_no_mail(self):
         self.line.say("a")

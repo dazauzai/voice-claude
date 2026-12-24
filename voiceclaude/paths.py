@@ -28,6 +28,7 @@ DAEMON_LOG = HOME_DIR / "daemon.log"
 LINES_FILE = HOME_DIR / "lines.json"  # project cwd -> the session id the voice app used last
 PROJECTS_FILE = HOME_DIR / "projects.toml"  # user-editable aliases
 JOBS_FILE = HOME_DIR / "jobs.json"
+TASKS_FILE = HOME_DIR / "tasks.json"  # 定时任务 (schedule.py)
 CONFIG_FILE = HOME_DIR / "config.toml"  # the user's settings (first run: a config.toml next to the program, if any)
 AUTH_FILE = HOME_DIR / "auth.json"  # API keys; never inside the repo, readable by this user only
 BOARDS_DIR = HOME_DIR / "boards"  # the shared whiteboard: one <key>.json scene per project, and its snapshots (board.py)

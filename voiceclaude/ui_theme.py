@@ -43,7 +43,7 @@ _TOOL_EXACT = {
 # our own tools (mcp_server.py, manager_server.py), by how their names start; the rest of them are settings
 _TOOL_OWN = (
     (("board_", "open_board"), "正在用白板…"), (("record",), "正在记下来…"), (("web_",), "正在查网页…"),
-    (("run_in_background", "job_", "background"), "正在看后台任务…"), (("usage_",), "正在看用量…"),
+    (("schedule_",), "正在看定时任务…"), (("run_in_background", "job_", "background"), "正在看后台任务…"), (("usage_",), "正在看用量…"),
     (("read_document",), "正在看文件…"), (("write_document", "edit_document", "edit_sheet"), "正在改文件…"),
     (("session_diffs", "rollback_"), "正在看改动…"), (("self_dev",), "正在改 voice-claude…"),
     (("check_update", "update"), "正在看更新…"), (("clipboard",), "正在看剪贴板…"),

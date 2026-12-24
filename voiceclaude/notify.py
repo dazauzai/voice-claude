@@ -13,7 +13,7 @@ from ctypes import wintypes
 from pathlib import Path
 from typing import Callable
 
-from . import config, testing, text as textmod
+from . import audio, config, testing, text as textmod
 from .voice_asks import Ask
 
 log = logging.getLogger("voiceclaude.notify")
@@ -227,8 +227,9 @@ class Notifier:
 
 class NotifyMixin:
     """通知 ([ui] notify): what you would come back for, told while the window is out of your sight: a question that waits
-    for you, an answer that took a while, a background job that ended, a reply from another Claude session. A window
-    provides _heard_aloud(), and _show_line(line) to open a conversation."""
+    for you, an answer that took a while, a background job that ended, a reply from another Claude session, what a 定时任务 came to.
+    A reminder is what you have asked for: it is told with 通知 off as well. A window provides _heard_aloud(), and
+    _show_line(line) to open a conversation."""
 
     LONG_TURN = 15.0  # seconds: an answer that comes sooner finds you still here
 
@@ -240,11 +241,13 @@ class NotifyMixin:
     def _tell(self, kind: str, data: dict) -> None:
         """An event of the service, before the window handles it."""
         what, text = self._news(kind, data)
-        if not what or not self.cfg.notify or in_sight():
+        if kind == "remind" and in_sight() and not self._heard_aloud():
+            audio.tone("listen")
+        if not what or not (self.cfg.notify or kind == "remind") or in_sight():
             return
         line = str(data.get("line") or "")
         name = str((self.lines.get(line) or {}).get("name") or data.get("line_name") or "")
-        elsewhere = kind == "done" and line != self.client.active  # its answer is not read out
+        elsewhere = kind in ("remind", "task_over") or kind == "done" and line != self.client.active  # its answer is not read out, or not yet
         self._notice = line
         self.notifier.show(f"{what} · {name}" if name else what, textmod.clean_for_speech(text), sound=elsewhere or not self._heard_aloud())
         flash(main_window())
@@ -259,7 +262,11 @@ class NotifyMixin:
                 self._busy_since.pop(line, None)
         elif kind == "ask":
             return "等你回答", Ask.of(data).aloud()
-        elif kind == "done" and not data.get("goes_on"):
+        elif kind == "remind":
+            return "提醒", str(data.get("text") or "")
+        elif kind == "task_over" and data.get("how") != "stopped":  # however short it was: nobody was waiting for it
+            return {"ok": "做完了", "asks": "问你"}.get(str(data.get("how")), "没做成"), str(data.get("why") or data.get("text") or "")
+        elif kind == "done" and not data.get("goes_on") and not data.get("task"):
             long = time.monotonic() - self._busy_since.pop(line, 0.0) >= self.LONG_TURN
             if data.get("status") == "error":
                 return "出错了", str(data.get("why") or data.get("last") or "")

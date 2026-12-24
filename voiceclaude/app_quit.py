@@ -199,12 +199,14 @@ class QuitMixin:
 
     def _idle_now(self) -> bool:
         """Nothing that going back to standby would interrupt or lose: no turn, question, queue, rewind, draft; no line
-        working and nothing unread on any line; no running job; no reply from another session on its way; not muted
-        (going back would open the microphone again); not on a settings page."""
+        working and nothing unread on any line; no running job; no reply from another session on its way; no reminder up,
+        nothing of a 定时任务 still to be said, none due within the hour (nobody does it while the window is closed);
+        not muted (going back would open the microphone again); not on a settings page."""
         lines = self._lines_snapshot[0]
         return (self.ready and not self._quit_requested and not self.muted and self.state == IDLE and not self.conversation
                 and (self.speaker is None or self.speaker.idle() or self.speaker.stuck())  # still reading out
                 and not self.turn_open and not self.asks and not self.queued and not self._rewinding
+                and not self.reminders and not self._to_say and not 0 < self.next_task < time.time() + 3600
                 and not self._reading_settings() and not self._draft() and not self._relays_waiting
                 and not any(l.get("state") == "working" or int(l.get("unread") or 0) for l in lines.values())
                 and not any(j.get("state") == "running" for j in self.jobs.values()))

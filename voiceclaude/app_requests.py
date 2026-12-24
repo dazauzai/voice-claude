@@ -118,6 +118,8 @@ class RequestsMixin:
         if page == "access":
             self.ui_q.put(("call", self._open_access))
             return {"ok": True, "message": "AI 服务商页打开了"}
+        if page == "tasks":
+            return {"ok": False, "message": "小窗口里没有这一页：用 schedule_list 看了说给用户。"}
         self.ui_q.put(("call", self._open_settings))
         return {"ok": True, "message": "设置页打开了"}
 

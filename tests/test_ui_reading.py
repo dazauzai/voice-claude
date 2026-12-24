@@ -18,12 +18,15 @@ def until(pred, seconds: float = 10.0) -> bool:
 
 class FakeSpeaker:
     """Like the real one for what matters here: stop() drops what was said but not yet read out."""
+    quiet = False
 
     def __init__(self):
         self.said, self.stops = [], 0
 
-    def say(self, text, unless=None):
+    def say(self, text, unless=None, how=None):
         self.said.append(text)
+        if how:
+            how("begins")
 
     def stop(self):
         self.stops += 1

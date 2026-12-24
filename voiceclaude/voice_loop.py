@@ -29,6 +29,7 @@ from .tts import Speaker
 from .ui_theme import is_desktop_tool, key_name, tool_word
 from .notify import NotifyMixin
 from .voice_asks import AsksMixin
+from .voice_tasks import TasksMixin
 
 log = logging.getLogger("voiceclaude.app")  # the window's logger
 
@@ -41,7 +42,7 @@ def missing_note(name: str) -> str:
 NEW_CHAT = "新对话"
 GO_ON = "（接着做）"  # said for you when you took back the words it had stopped for
 ABOUT_ANYTHING = ("progress", "money", "usage_status")  # fixed phrases that are as well a question about your files ...
-EVERYDAY = (*ABOUT_ANYTHING, "stop", "hush")  # ... or a part of what you dictate
+EVERYDAY = (*ABOUT_ANYTHING, "stop", "hush", "got_it")  # ... or a part of what you dictate
 
 
 class Sending(NamedTuple):
@@ -90,7 +91,7 @@ class Silence:
     say = stop = duck = reset = observe = finish = start = replace_player = close = _nothing
 
 
-class VoiceLoop(AsksMixin, NotifyMixin):
+class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
     def __init__(self, cfg: Config, woken: bool = False, from_standby: bool = False):
         self.cfg = cfg
         self.woken = woken  # started by the wake word: listen as soon as it is ready
@@ -121,6 +122,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         self.daemon_gone = ""
         self.font_size = cfg.font_size
         self._init_asks()  # the questions that wait for you
+        self._init_tasks()  # what 定时任务 have to say
         self._init_notify()
         self.lines: dict[str, dict] = {}
         self.audio_q: queue.Queue = queue.Queue()
@@ -321,6 +323,8 @@ class VoiceLoop(AsksMixin, NotifyMixin):
                 if self.queued:
                     self._cancel_queue()  # first tap: only drop what is waiting; the line keeps working
                     return
+                if self._end_news():
+                    return
                 self._stop_turn("打断")
                 threading.Thread(target=self._safe, args=(self.client.interrupt, self.client.active), daemon=True).start()
 
@@ -362,7 +366,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
                 return
             parts, had_turn = list(self.queued), self.turn_open
             self.queued.clear()
-            self._stop_turn("马上发排队的话")
+            self._stop_turn("马上发排队的话", quiet=False)
         threading.Thread(target=self._send_now, args=(parts, had_turn), daemon=True).start()
 
     def _send_now(self, parts: list[str], had_turn: bool):
@@ -424,6 +428,8 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         return bool(self.daemon_gone)
 
     def _start_recording(self):
+        if not self.speaker.idle():
+            self.speaker.stop()  # on speakers it would be in what you say
         self.record_buf = []
         self.record_started = time.monotonic()
         self.conversation = False
@@ -437,7 +443,8 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         if not keep_audio:
             self.endpointer.reset()
         self.player.duck(False)
-        self.cut = self._cut_by_this = False
+        # (your voice cut an answer that was all there, and you are still talking: 停 is for that)
+        self.cut, self._cut_by_this = self.cut and self.endpointer.active, False
         self.state = LISTENING
         self._status("在听…")
         audio.tone("listen")
@@ -451,8 +458,11 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         audio.tone("stop")
         threading.Thread(target=self._safe, args=(self.client.interrupt, self.client.active), daemon=True).start()
 
-    def _stop_turn(self, why: str):
-        """Drop speech, the queue and the open turn locally; the caller tells the daemon."""
+    def _stop_turn(self, why: str, quiet: bool = True):
+        """Drop speech, the queue and the open turn locally; the caller tells the daemon. quiet: you want to hear nothing more, from
+        the 定时任务 either."""
+        if quiet:
+            self._no_news()
         self.splitter = None
         self.turn_open, self._turn_id = False, ""
         self.queued.clear()
@@ -471,8 +481,8 @@ class VoiceLoop(AsksMixin, NotifyMixin):
 
     def _check_turn_finished(self):
         with self.lock:
-            if self.state != BUSY or self.turn_open or not self.speaker.idle():
-                return
+            if self.state != BUSY or self.turn_open or self.transcribing or not self.speaker.idle():
+                return  # (what you have just said is still being recognised: _handle_utterance goes on)
             self._turn_over()
 
     MAX_NEW_PLAYERS = 3  # hangs in a row that get a fresh player (each given-up one leaves a blocked thread)
@@ -540,11 +550,16 @@ class VoiceLoop(AsksMixin, NotifyMixin):
                     self._idle_chunk(chunk)
                     continue
                 if state == LISTENING:
+                    if not self.cfg.barge_in and not self.endpointer.active and not self.speaker.idle():
+                        continue  # on speakers: what is being said is not your sentence
                     utt = self.endpointer.feed(chunk)
                     if utt is not None:
                         self.state = BUSY
+                        self._cut_by_this = self.cut
                         audio.tone("think")
                         self._start_utterance(utt)
+                    if not self.endpointer.active:
+                        self.cut = False
                     continue
                 if state == APPROVING:
                     a = self.approval
@@ -553,9 +568,11 @@ class VoiceLoop(AsksMixin, NotifyMixin):
                     if not self.cfg.barge_in and not self.speaker.idle():
                         self._ear(a).reset()  # on speakers: don't take our own question for the answer
                         continue
+                    if not self._ear(a).active:
+                        a.early = self._too_early(a)
                     utt = self._ear(a).feed(chunk)
                     if utt is not None:
-                        threading.Thread(target=self._answer, args=(a, utt), daemon=True).start()
+                        threading.Thread(target=self._answer, args=(a, utt, a.early), daemon=True).start()
                     continue
                 if state == BUSY and conv and self.cfg.barge_in:
                     # Level ①: your voice only lowers, then stops, Claude's voice. The line keeps working and
@@ -670,7 +687,9 @@ class VoiceLoop(AsksMixin, NotifyMixin):
 
     def _on_play(self, text: str):
         """Player thread: a sentence has just started to be heard."""
-        pass
+        self._heard_last, a = None, self.approval  # (a task's words, or a question, make themselves known right after this)
+        if a is not None:
+            a.passed = a.passed or time.monotonic()
 
     # ---------- what you say goes to the line ----------
 
@@ -678,10 +697,13 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         """Lock held: what waits above the text box goes with this sentence, wherever and whenever that goes."""
         return attachments.with_attachments(text, self._take_attachments())
 
-    def _phrase_in(self, text: str, dictating: bool = False) -> str | None:
+    def _phrase_in(self, text: str, dictating: bool = False, typed: bool = False) -> str | None:
         """Lock held: the fixed phrase this is, at this moment. Some are everyday words: in the middle of what you dictate
-        they are a part of it, beside files a question about those, and 做到哪了 needs something that is being done."""
+        they are a part of it, beside files a question about those, 做到哪了 needs something that is being done, and 知道了
+        something that a 定时任务 has said."""
         key = textmod.fixed_phrase(text)
+        if key in ("got_it", None):
+            key = "got_it" if self._for_reminder(text, typed) else None
         if (key in EVERYDAY and dictating or key in ABOUT_ANYTHING and self.attachments or key == "progress" and not self.turn_open
                 or key in ("stop", "hush") and not self._to_stop(key)):
             return None
@@ -698,19 +720,26 @@ class VoiceLoop(AsksMixin, NotifyMixin):
             self._stop_turn("打断")
             threading.Thread(target=self._safe, args=(self.client.interrupt, self.client.active), daemon=True).start()
             return
+        self._no_news()
         self.speaker.stop()
         self._not_aloud = self.turn_open
         if not self.turn_open:
             self._after_turn()
 
-    def _route(self, text: str) -> Sending | None:
+    def _route(self, text: str, typed: bool = False) -> Sending | None:
         """Lock held: what you said or typed. A fixed phrase, the queue while a turn is open, or a new turn; the
         message the caller must send (_say, outside the lock), else None."""
         text = shortcuts.text_for(text) or text  # the name of a 常用语 stands for all of it
-        key, self._cut_by_this = self._phrase_in(text), False
+        key, self._cut_by_this = self._phrase_in(text, typed=typed), False
         if key in ("stop", "hush"):
             self._line("你", text)
             self._stop_or_hush(key)
+            return None
+        if key == "got_it":
+            self._line("你", text)
+            self._got_it(typed)
+            if not self.turn_open:
+                self._after_turn()
             return None
         if key == "cancel_queue":
             self._line("你", text)
@@ -824,7 +853,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         self._hush()  # a question of another conversation: its card waits
         self.splitter = textmod.SentenceSplitter()
         self.reply = ""
-        self.turn_open, self._turn_id, self._not_aloud = True, out.turn, False
+        self.turn_open, self._turn_id, self._not_aloud, self._heard_last = True, out.turn, False, None
         self.state = BUSY
         if drop_reading and self.speaker is not None:
             self.speaker.stop()
@@ -1006,6 +1035,9 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         if kind == "ask":
             self._on_ask(data)
             return
+        if kind in ("remind", "remind_over", "task_over", "tasks_changed"):
+            self._on_task(kind, data)
+            return
         if kind == "ask_closed":
             self._withdraw_ask(str(data.get("request") or ""))
             return
@@ -1127,7 +1159,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
                 item = dict(data)
                 self.ui_q.put(("call", lambda it=item: self._insert_diff_notice(it)))
             elif kind == "done":
-                self.turn_open, self._turn_id = False, ""
+                self.turn_open, self._turn_id, self._read_live = False, "", turn
                 status = data.get("status", "ok")
                 log.info("claude (%s): %s", status, self.reply.replace("\n", " ")[:2000])
                 # words waiting: the rest of this reply is shown, not read, and the next turn opens now. (Not over a

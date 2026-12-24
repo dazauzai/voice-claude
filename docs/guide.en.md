@@ -15,8 +15,8 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 - ＋ 新对话 (Ctrl+N) starts one in the default working folder; the folder button next to it lets you pick a folder first. Files are read and written there, and commands run there.
 - Hover a conversation to rename, export or delete it. Deleting removes its history for good.
 - 搜索对话 (Ctrl+K) looks through what was said too, see [earlier conversations](#earlier-conversations).
-- A blue dot means it is working, a number how many answers you have not seen. Work goes on while you look at another conversation.
-- Dark / light and settings (Ctrl+,) are at the top, running background jobs at the bottom.
+- A blue dot means it is working, a yellow one that it waits for your answer, a number how many answers you have not seen, a small clock that it belongs to a [scheduled task](#scheduled-tasks). Work goes on while you look at another conversation.
+- Dark / light and settings (Ctrl+,) are at the top, running background jobs and the scheduled tasks at the bottom.
 
 **On the right, the current conversation.** At the top its name, its folder (click to open it), the whiteboard and the model. When you change the model, what was said goes along.
 
@@ -33,7 +33,7 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 
 Shortcuts: Ctrl+N, Ctrl+K, Ctrl+, and Esc (closes the settings; stops when you are not typing).
 
-The settings have eleven pages: AI service, appearance and notifications, microphone and pauses, reading aloud, wake word and standby, personas, memory, permissions, search, usage, updates and files. Changes take effect at once and are remembered.
+The settings have twelve pages: AI service, appearance and notifications, microphone and pauses, reading aloud, wake word and standby, personas, scheduled tasks, memory, permissions, search, usage, updates and files. Changes take effect at once and are remembered.
 
 ![Settings](ui/workbench-settings.png)
 
@@ -82,6 +82,21 @@ What you ask for again and again is kept once (常用语), and from then on its 
 
 There can be 50 of them, in `~/.voice-claude/shortcuts.json`. Passwords and keys are not accepted.
 
+## Scheduled tasks
+
+It does something at a time you name (定时任务), or just reminds you. Say it: "每天早上九点告诉我上海的天气和三条新闻" (every morning at nine, the weather in Shanghai and three news items), "每周五下午四点，把这个文件夹里的日报合成周报" (Fridays at four, make the weekly report from the daily ones in this folder), "明天下午三点提醒我交表" (remind me tomorrow at three to hand in the form), "半小时以后叫我" (call me in half an hour). It asks for the hour when you gave none. Work for it is shown to you first, with the next time, and set after your yes; a reminder is set at once.
+
+- **When it is time**: each task has a conversation of its own, with a small clock in the list. The result is there and is read out. It starts afresh every time and knows only what came out last time; to change something, say it in that conversation ("以后只要国内的新闻": only domestic news from now on; "改成八点": at eight). A reminder is a card, read out once; 知道了 (got it), clicked or said, puts it away.
+- **While you are away** it works all the same. Changing an existing file or running a risky command still waits for you: click 现在做 (do it now) once after setting it, and 都允许 on the card, and it will not ask about that kind again. It cannot click, type or press keys for you.
+- **See, pause, delete**: 定时任务 below the list of conversations, or say it. What did not work says why.
+
+  ![Scheduled tasks](ui/workbench-tasks.png)
+
+- It works only while voice-claude is open, and does not wake the computer. What was missed is made up for once: the same day for what is done daily or on working days, within three days for the rest, a reminder however late.
+- One at a time; without a network it waits for it; while you are talking in its conversation it waits until you have been quiet for ten minutes.
+- Days: every day, working days (Monday to Friday, holidays not considered), weekends, days of the week or of the month, the last day of the month, one date; several times a day too. Not every other day or week.
+- Up to 20 at a time, work up to 12 times a day, reminders 24 times. They are in `~/.voice-claude/tasks.json`.
+
 ## Word, Excel, PowerPoint, PDF
 
 No Office needed, and it works whichever model answers. It reads .docx, .xlsx and .pptx (save older or password-protected files in the new format first), and PDF, where scanned pages go through the text recognition of Windows, so check the numbers; writes new ones from what you say ("写个放假通知，存成 Word", "用这篇文章做个 PPT"): ordinary files you can go on editing, slides with a cover, parts, points, tables, pictures and speaker notes, in six colours; and changes existing ones in place ("把租金改成 3500", "把 B3 改成 1200"), leaving fonts, layout and formulas alone, in Word as tracked changes if you like. Changing a file is asked first and can be put back. It does not make charts, merged cells or official letterheads: give it a template and it fills in a copy. "转成 PDF" needs Word or WPS on the computer.
@@ -118,6 +133,7 @@ Reading files, listing folders, the web, ordinary commands and new files it simp
 | Codex 在沙箱外运行命令, 改工作区外的文件 | a ChatGPT plan: Codex leaving its sandbox | ask |
 | 发消息给别的 Claude 会话 | see [below](#messages-to-other-claude-sessions) | ask, in transparent mode too |
 | 自我修改并重启 | see [changing itself](#changing-itself) | ask, in transparent mode too |
+| 定时任务 | setting or changing a scheduled task; reminders are not asked about, but deny holds for them too | ask, in transparent mode too |
 | 更新 voice-claude | replacing the program files | ask |
 | 一次批准一串步骤 | "open Notepad and type hello" is one question instead of two | allow |
 | 账号里的其他连接器 | whether Claude conversations get your account's Docs, Drive and Chrome connectors, which do not go through this table | deny |
@@ -126,7 +142,7 @@ Reading files, listing folders, the web, ordinary commands and new files it simp
 
 Say 可以 or 不行, press right Alt or right Ctrl, use the buttons, or type the answer. Anything with a negation is a no, and what you say after it goes to the model ("不行，改成发给张三": no, send it to Zhang San instead). The gate is in the code: a tool has to have your yes before it acts.
 
-It waits until you answer, and the card stays. It listens for a minute after asking (an unclear answer is asked for once more); after that the buttons and a plain 可以 or 不行 still answer it, and right Alt reads the question out again. Only what you have just asked for yourself (going back, stopping a job, transparent mode, shutting down the service) waits a minute and then counts as no. A conversation in the background asks in the same way; its card says which one it is.
+It waits until you answer, and the card stays. It listens for a minute after asking (an unclear answer is asked for once more); after that the buttons and a plain 可以 or 不行 still answer it, and right Alt reads the question out again. When something else was read out after the question, a spoken 可以 does not count: the question is read once more, and then it listens. Only what you have just asked for yourself (going back, stopping a job, transparent mode, shutting down the service) waits a minute and then counts as no. A conversation in the background asks in the same way; its card says which one it is.
 
 **都允许 (allow all of these)**: some cards have a third button, such as 「周报」里的都允许 (every change in this folder) or 这条命令都允许 (this command). It then stops asking about that kind in this conversation; saying "可以，以后都不用问" does the same. Deleting, changing system settings and sending things out never have it. "以后还是问我", or 收回 on the 权限 page, takes it back.
 
@@ -134,11 +150,11 @@ It waits until you answer, and the card stays. It listens for a minute after ask
 
 **A plan first (先出方案)**: click 先出方案 below the box, or say it with the request: "把下载文件夹按月份分好，先别动手，给我个方案" (sort the downloads by month, hands off for now, give me a plan). Said while it works, 先别动手 stops it first. From then on it can only look: it reads files, lists folders, searches, looks at windows and the web. Changing a file, running a command and clicking are refused, whatever transparent mode, 都允许 or the table say; background jobs that already run go on (the × beside one at the bottom left stops it). Then it hands in a plan: one sentence, the steps, which files it touches and which it leaves alone. 就这么做 (do it; a plain 可以 will do) lets it work, and overwriting or deleting is still asked about; 改一改 (or your own words, "第三步不要": leave out step three) has it change the plan and hand it in again, and a question is answered first; 算了 drops the matter. "等一下，我看看" (wait, let me look) leaves the card where it is. "直接做吧", or the button again, ends it without a plan. Before touching many files it hands one in unasked.
 
-**Notifications**: while you cannot see the window, Windows tells you, and the taskbar button lights up, when a question waits for you, when an answer that took more than 15 seconds is done or has failed, when a background job has ended, and when another Claude session has replied to you. A click takes you to that conversation. "关掉通知", or the switch on the page 外观和通知, turns it off.
+**Notifications**: while you cannot see the window, Windows tells you, and the taskbar button lights up, when a question waits for you, when an answer that took more than 15 seconds is done or has failed, when a background job or a scheduled task has ended, when a reminder is due, and when another Claude session has replied to you. A click takes you to that conversation. "关掉通知", or the switch on the page 外观和通知, turns it off, except for reminders.
 
 What a script file does, or what another program deletes for it, cannot be seen from the command. Keep a backup of what you let it work on.
 
-**Transparent mode (通透模式)**: everything set to ask just runs, except deleting something and changing or overwriting an existing file, which are still asked with the reason first. Updating the program, starting another Claude and the two items marked above are asked too; deny stays deny. It judges the action itself (keys, typed text, commands, files; for a click, the button's name) and does not recognise every way of deleting something.
+**Transparent mode (通透模式)**: everything set to ask just runs, except deleting something and changing or overwriting an existing file, which are still asked with the reason first. Updating the program, starting another Claude and the three items marked above are asked too; deny stays deny. It judges the action itself (keys, typed text, commands, files; for a click, the button's name) and does not recognise every way of deleting something.
 
 **Claude and ChatGPT subscriptions** use the vendors' own programs, which look after files and commands themselves: Claude Code in its auto mode, with common delete commands and opening programs from the shell denied by prefix; Codex in its workspace sandbox, with everything outside it asked here. voice-claude's own tools (desktop, background jobs, switching models) go through the table whoever answers.
 
@@ -250,7 +266,7 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 - Screenshots the model takes go to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 to deny if you don't want it.
 - Searches go to Bing China or Baidu, or to Bocha if you entered a key.
 - The manager's prompt includes the project index from `~/.claude/projects`: paths, last use, aliases and the first lines of each `MEMORY.md`.
-- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `shortcuts.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
+- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `shortcuts.json`, `tasks.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
 
 ## Bundled skills
 

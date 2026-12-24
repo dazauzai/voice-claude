@@ -126,6 +126,7 @@ batch = "allow"           # 一次批准一串步骤（"打开记事本并输入
 switch_model = "ask"      # 切换模型
 switch_provider = "ask"   # 切换服务商（Claude / DeepSeek / Kimi / GPT）
 background_job = "ask"    # 把长任务（下载、编译、长脚本）放到后台脱离运行
+schedule = "ask"          # 定下、改动一个到点自己做的任务（只是提醒的不问）
 codex_shell = "ask"       # 用 ChatGPT 订阅（Codex）时：它想在沙箱外运行命令或联网
 codex_edit = "ask"        # 用 ChatGPT 订阅（Codex）时：它想改工作区外的文件
 send_to_session = "ask"   # 把你的话发给 Claude 桌面版里开着的另一个会话（比如"跟论文写作辅助说……"）

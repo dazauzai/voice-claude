@@ -136,6 +136,43 @@ class NotifyTests(unittest.TestCase):
         self.assertNotIn("clear", self.shown)  # the notifier took it away itself
 
 
+class TaskTests(NotifyTests):
+    """What a 定时任务 came to, and a reminder."""
+
+    def setUp(self):
+        super().setUp()
+        self.tones = []
+        p = mock.patch.object(notify.audio, "tone", self.tones.append)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def over(self, **d):
+        self.w._tell("task_over", {"task": "1", "line": "b", "line_name": "天气", "turn": "t1", "how": "ok", "why": "", "text": "**晴**，28 度。", **d})
+
+    def test_a_task_is_told_once_however_short_it_was(self):
+        self.turn(40, line="b", task="1")
+        self.assertEqual(self.shown, [])  # its done says nothing: task_over follows
+        self.over()
+        self.over(how="asks", text="用哪一份？")
+        self.over(how="failed", line="", text="", why="文件夹不在了")
+        self.assertEqual(self.shown, [("做完了 · 改图", "晴，28 度。", True), ("问你 · 改图", "用哪一份？", True), ("没做成 · 天气", "文件夹不在了", True)])
+        self.over(how="stopped")
+        self.w.cfg.notify = False
+        self.over()
+        self.assertEqual(len(self.shown), 3)
+
+    def test_a_reminder_comes_whatever_is_switched_off(self):
+        remind = {"task": "1", "text": "交表", "time": "3月4日下午3点"}
+        self.w.cfg.notify = False
+        self.w._tell("remind", remind)
+        self.assertEqual((self.shown, self.lit, self.tones), ([("提醒", "交表", True)], [7], []))
+        self.seen = True  # you look at the window: the card is there, and it is read out or there is a tone
+        self.w._tell("remind", remind)
+        self.w.aloud = True
+        self.w._tell("remind", remind)
+        self.assertEqual((len(self.shown), self.tones), (1, ["listen"]))
+
+
 class FitTests(unittest.TestCase):
     def test_no_half_emoji_and_no_line_breaks(self):
         self.assertEqual(notify._fit("第一行\n  第二行", 63), "第一行 第二行")

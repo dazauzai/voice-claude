@@ -57,6 +57,11 @@ class ApprovalKeyTests(unittest.TestCase):
         self.app._on_daemon("ask", {"request": request, "line": line, "question": question, "kind": kind, **more})
         self.pump()
         self.assertIsNotNone(self.app.card)
+        self.read_out()
+
+    def read_out(self):
+        """The question whose turn it is has been heard: a key counts from then on."""
+        self.until(lambda: self.app.approval is None or self.app.approval.begun)
 
     def answer(self) -> tuple:
         """What the service got: (request, yes, words), and 都允许 / the options where there are any."""
@@ -124,6 +129,7 @@ class ApprovalKeyTests(unittest.TestCase):
         self.pump()
         self.assertEqual((a.approval.question, a.card_info["ask"].id), ("再问一次？", "r2"))
         self.assertEqual(self.footnote(), "不用回答了")
+        self.read_out()
         self.assertFalse(a.client.answer.called)
         a._toggle_mute()
         self.assertEqual(self.answer(), ("r2", True, ""))

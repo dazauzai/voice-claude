@@ -150,6 +150,14 @@ class DaemonClient:
     def rollback_diffs(self, line: str = "", turn_id: str = "") -> dict:
         return self._call("rollback_diffs", timeout=120.0, line=line, turn_id=turn_id)
 
+    def tasks(self) -> dict:
+        """定时任务: ok, tasks (docs/protocol.md)."""
+        return self._call("tasks")
+
+    def task(self, task: str, do: str) -> dict:
+        """do: on / off / now / delete, or seen (知道了)."""
+        return self._call("task", task=task, do=do)
+
     def list_chats(self) -> dict:
         return self._call("list_chats")
 

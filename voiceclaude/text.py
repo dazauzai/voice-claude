@@ -382,6 +382,7 @@ _FIXED = [
                "看一下余额", "余额够不够", "余额还够吗")),
     ("memories", ("你记得我什么", "记得我什么", "都记得我什么", "你记住了什么", "记住了什么", "都记住了什么", "你记着什么", "记着什么", "都记着什么",
                   "你记了我什么", "记了我什么", "都记了我什么", "都记了什么", "看看记忆", "看一下记忆", "看看你的记忆", "你有什么记忆", "有什么记忆")),
+    ("tasks", ("定时任务", "有哪些定时任务", "有什么定时任务", "定时任务有哪些", "看一下定时任务", "看看定时任务", "我的定时任务")),
     ("shortcuts", ("有哪些常用语", "有什么常用语", "常用语有哪些", "常用语", "我的常用语", "看看常用语", "看一下常用语")),
     ("export_chat", ("导出这个对话", "导出对话", "把这个对话导出来", "把这个对话导出", "把对话导出来", "导出这段对话", "把这段对话导出来", "这个对话导出来",
                      "把这个对话存成文件", "把这个对话存成word", "把这个对话存下来", "把这段对话存下来", "保存这个对话", "导出聊天记录", "把聊天记录导出来",
@@ -470,7 +471,18 @@ def fixed_phrase(text: str) -> str | None:
     for key, phrases in _FIXED:
         if t in phrases or core in phrases or (key in _STOPPING and after_stop in phrases):
             return key
-    return None
+    return "got_it" if acknowledges(text) == "知道了" else None  # (the window's: only for what a 定时任务 has said, voice_tasks.py)
+
+
+# What one says to a reminder: 知道了, with the small words around it (哦，知道了，谢谢), or only those (好的，谢谢).
+_ACKNOWLEDGED = re.compile(rf"(?:(?P<got>(?:我|都|已经|早就?)*(?:知道|晓得|收到|看到|听到|明白|了解|记住|记得)[了啦咯]*)|"
+                           rf"(?P<fine>好[的了嘞吧]*|行[了吧]*|ok(?:ay)?|没问题|(?:谢谢|多谢|感谢)(?:[你您啦了哈]|提醒)*)|[{_LEAD_FILLER}])+")
+
+
+def acknowledges(text: str) -> str:
+    """"知道了" when the words are that and nothing else, "好的" when they are only as much as that, else ""."""
+    m = _ACKNOWLEDGED.fullmatch(_CLAUSE.sub("", text).lower())
+    return "" if m is None else "知道了" if m["got"] else "好的" if m["fine"] else ""
 
 
 # Said before a name the user has given to what they ask for again and again (shortcuts.py): 帮我做一下周报

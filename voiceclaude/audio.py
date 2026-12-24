@@ -243,10 +243,10 @@ class Player:
         self.running = True
         self.thread.start()
 
-    def play(self, samples: np.ndarray, gen: int, done: Callable[[], None], start: Callable[[], None] | None = None,
+    def play(self, samples: np.ndarray, gen: int, done: Callable[..., None], start: Callable[[], None] | None = None,
              unless: Callable[[], bool] | None = None):
         """`start` is called the moment the sound card takes the first chunk: what is heard now, not what is queued.
-        `unless`: once it says so, this is not played, or no further."""
+        `done` once in any case, with True when this was played to its end. `unless`: once it says so, it is not played, or no further."""
         self.q.put((gen, samples, done, start, unless))
 
     def stop(self, new_gen: int):
@@ -300,6 +300,7 @@ class Player:
         stream = self._open()
         while self.running:
             gen, samples, done, start, unless = self.q.get()
+            whole = False
             with self.lock:
                 self._in_flight = done
             try:
@@ -318,6 +319,8 @@ class Player:
                         chunk = samples[i:i + 2400]
                         stream.write(chunk * DUCK_GAIN if self.ducked else chunk)
                         self.progress_at = awake_clock()
+                    else:
+                        whole = True
             except Exception:
                 log.exception("audio output failed; will reopen the device for the next sentence")
                 try:
@@ -328,8 +331,8 @@ class Player:
             finally:
                 with self.lock:  # abandon() may have counted it already
                     mine, self._in_flight = self._in_flight, None
-                if mine is not None:
-                    mine()  # never lose the bookkeeping, or the app would wait for this sentence forever
+                if mine is not None:  # never lose the bookkeeping, or the app would wait for this sentence forever
+                    mine(True) if whole else mine()
         if stream is not None:
             try:
                 stream.close()

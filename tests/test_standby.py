@@ -459,6 +459,23 @@ class WindowSideTests(unittest.TestCase):
         a.speaker.stuck.return_value = False
         self.assertFalse(a._idle_now())
 
+    def test_a_task_keeps_the_window(self):
+        a = self.make(from_standby=True)
+        a.speaker.idle.return_value, a.speaker.quiet = True, False
+        self.assertTrue(a._idle_now())
+        for due, back in ((time.time() + 1800, False), (time.time() - 5, False), (time.time() + 7200, True), (0, True)):
+            a._on_daemon("tasks_changed", {"on": 1, "next": due})
+            self.assertEqual(a._idle_now(), back, due)
+        a._on_daemon("remind", {"task": "1", "text": "交表", "time": "3月4日下午3点"})
+        self.assertFalse(a._idle_now())
+        a._on_daemon("remind_over", {"task": "1"})
+        self.assertTrue(a._idle_now())
+        a._on_daemon("task_over", {"task": "2", "line": "x", "line_name": "天气", "turn": "t1", "how": "ok", "why": "", "text": "晴。"})
+        self.assertFalse(a._idle_now())  # still to be read out
+        a._tick_tasks(time.monotonic())
+        a.speaker.say.assert_called_once()
+        self.assertTrue(a._idle_now())
+
     def test_a_closed_window_ends_its_process_even_if_something_hangs(self):
         from voiceclaude import __main__ as entry
         ended = []

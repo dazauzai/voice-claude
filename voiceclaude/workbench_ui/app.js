@@ -16,7 +16,7 @@ const ICONS = {
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1', back: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3', down: 'M12 5v14M6 13l6 6 6-6', file: 'M6 3h8l4 4v14H6zM14 3v4h4',
   run: 'M5 7l5 5-5 5M12 17h7', look: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4.5 4.5', globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',
   list: 'M10 6h11M10 12h11M10 18h11M3 6l1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17', ok: 'M5 12.5l4.5 4.5L19 7.5', open: 'M6 9l6 6 6-6',
-  quick: 'M13.5 3L5 13.5h6L10 21l8.5-10.5h-6z', keep: 'M7 4h10v16l-5-4-5 4z', save: 'M12 4v11M7 10l5 5 5-5M4 20h16', screen: 'M3 5h18v11H3zM8 20h8M12 16v4', tool: 'M14.5 6a4 4 0 0 0-5 5L4 16.5 7.5 20 13 14.5a4 4 0 0 0 5-5L15.5 12 12 8.5z',
+  clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3.5 2', quick: 'M13.5 3L5 13.5h6L10 21l8.5-10.5h-6z', keep: 'M7 4h10v16l-5-4-5 4z', save: 'M12 4v11M7 10l5 5 5-5M4 20h16', screen: 'M3 5h18v11H3zM8 20h8M12 16v4', tool: 'M14.5 6a4 4 0 0 0-5 5L4 16.5 7.5 20 13 14.5a4 4 0 0 0 5-5L15.5 12 12 8.5z',
 };
 const svg = (name) => {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -44,7 +44,7 @@ function el(spec, props = {}, ...kids) {
 const iconBtn = (icon, title, onclick) => el('button.icon-btn', { title, 'aria-label': title, onclick }, svg(icon));
 
 // ---------- the controller ----------
-const S = { loaded: false, ready: false, active: '', chats: [], providers: { providers: [] }, voice: {}, keys: {}, asks: [], attachments: [], jobs: [],
+const S = { loaded: false, ready: false, active: '', chats: [], providers: { providers: [] }, voice: {}, keys: {}, asks: [], attachments: [], jobs: [], reminders: [], tasks: { all: 0, on: 0, bad: 0 },
   turns: [], remembered: [], shortcuts: [], historySeq: 0, theme: 'auto', page: null, answering: '', query: '', found: null, looking: false, goto: null, folded: false };
 let early = []; // events that came while the state was being loaded
 
@@ -258,7 +258,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'],
   [/^read_document$/, '读文件', 'file'], [/^write_document$/, '写文件', 'pen'], [/^edit_(document|sheet)$/, '改文件', 'pen'],
   [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
-  [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
+  [/^schedule_/, '定时任务', 'clock'], [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
   [/^usage_/, '看用量', 'tool'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],
   [/^(switch_model|switch_provider)$/, '换模型', 'tool'], [/^(switch_line|switch_to|new_chat|open_chat|new_project|list_projects)$/, '换对话', 'tool'],
   [/^ask_user$/, '问你', 'tool'], [/^present_plan$/, '交方案', 'list'], [/^open_settings$/, '打开设置', 'tool'], [/^(get_|list_|tts_ready|provider_ready)/, '看设置', 'tool'], [/./, '改设置', 'tool'],
@@ -786,7 +786,7 @@ function drawChats() {
     if (d !== day) kids.push(el('div.day', {}, (day = d)));
     kids.push(c.line === renaming ? renameRow(c) : el('div.chat' + (c.line === S.active ? '.now' : ''), { onclick: () => openChat(c.line), title: `${c.title}\n${c.cwd}` },
       el('button.chat-main', { 'aria-current': c.line === S.active ? 'true' : undefined },
-        el('span.chat-name', {}, c.state === 'working' && el('i.dot.work', { title: '在做' }), c.state === 'waiting' && el('i.dot.asks-you', { title: '等你回答' }), el('b', {}, c.title), c.unread > 0 && el('span.count', { title: '没看的' }, String(c.unread))),
+        el('span.chat-name', {}, c.state === 'working' && el('i.dot.work', { title: '在做' }), c.state === 'waiting' && el('i.dot.asks-you', { title: '等你回答' }), c.task && el('i.by-clock', { title: '定时任务' }, svg('clock')), el('b', {}, c.title), c.unread > 0 && el('span.count', { title: '没看的' }, String(c.unread))),
         el('div.chat-sub', {}, [vendorName(c.provider), timeOf(c.updated_at)].filter(Boolean).join(' · '))),
       el('div.ops', { onclick: (e) => e.stopPropagation() }, iconBtn('pen', '改名', () => { renaming = c.line; box.replaceChildren(); drawChats(); box.querySelector('input').select(); }),
         c.turn_count > 0 && iconBtn('save', '导出', () => exportChat(c)), iconBtn('trash', '删除', () => removeChat(c)))), hitsOf(c, words));
@@ -1146,6 +1146,17 @@ function drawJobs() {
   j.replaceChildren(el('b', {}, `后台在跑 ${S.jobs.length} 件`), ...S.jobs.map((x) => el('div.job', { title: x.note }, el('span', {}, x.note || x.id),
     iconBtn('x', '停掉', (e) => { e.currentTarget.disabled = true; act('stop_job', { id: x.id }); }))));
 }
+function drawTasks() {
+  const t = $('tasks');
+  t.hidden = !S.tasks.all;
+  t.replaceChildren(svg('clock'), el('b', {}, `定时任务 ${S.tasks.on}`), ...(S.tasks.bad ? [el('span.count', { title: '没做成的' }, String(S.tasks.bad))] : []));
+}
+function drawReminders() {
+  const r = $('reminders');
+  r.hidden = !S.reminders.length;
+  r.replaceChildren(...S.reminders.map((x) => el('section.ask.remind', {}, el('div', {}, el('span.from', {}, `提醒 · ${x.time}`), el('b', {}, x.text)),
+    el('button.btn.primary', { onclick: (e) => { e.currentTarget.disabled = true; act('tasks', { task: x.task, do: 'seen' }); } }, '知道了'))));
+}
 function gone(text) { const g = $('gone'); g.hidden = !text; g.textContent = text; }
 
 // ---------- questions ----------
@@ -1187,7 +1198,7 @@ async function serverQuestion(d) {
 }
 
 // ---------- settings ----------
-const PAGES = { access: 'AI 服务商', look: '外观和通知', listen: '麦克风和断句', aloud: '朗读', wake: '唤醒和值守', persona: '人设', memory: '记忆', permissions: '权限', search: '搜索', usage: '用量', about: '更新和文件' };
+const PAGES = { access: 'AI 服务商', look: '外观和通知', listen: '麦克风和断句', aloud: '朗读', wake: '唤醒和值守', persona: '人设', tasks: '定时任务', memory: '记忆', permissions: '权限', search: '搜索', usage: '用量', about: '更新和文件' };
 let set = {}; // the last GET /api/settings
 async function openSettings(page) {
   S.page = page && PAGES[page] ? page : S.page || 'access';
@@ -1204,7 +1215,7 @@ async function drawPage(fresh) {
   const page = S.page;
   if (!page) return;
   if (page === 'access') { if (fresh) api('providers/refresh', {}); } // what is known already is shown at once; the rest comes as an event
-  else if (page !== 'usage' || fresh) set = await api('settings');
+  else if (page !== 'tasks' && (page !== 'usage' || fresh)) set = await api('settings');
   if (S.page !== page) return;
   const body = $('pageBody'), typing = body.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),textarea');
   if (typing && !fresh) return; // not under your fingers
@@ -1253,6 +1264,17 @@ function memoryRow(m) {
     f.focus();
   }), iconBtn('trash', '删除', () => change('forget', m.text))], [m.folder && `只在「${baseName(m.folder)}」`, m.at && new Date(m.at * 1000).toLocaleDateString('zh-CN')].filter(Boolean).join(' · '));
   return line;
+}
+function taskRow(t) {
+  const go = async (what) => { await act('tasks', { task: t.task, do: what }); drawPage(false); };
+  const drop = async () => { const a = await ask({ title: `删除「${t.title}」`, text: '', buttons: [['no', '取消'], ['yes', '删除']] }); if (a && a.button === 'yes') go('delete'); };
+  const words = (...w) => w.filter(Boolean).join(' · ');
+  return el('div.set', {}, el('div.what', { title: t.what }, t.title, el('small', {}, words(t.remind && '提醒', t.when, !t.once && t.next && `下次${t.next}`)),
+    t.state ? el('small', {}, t.state) : t.last && el('small' + (t.bad ? '.bad-word' : ''), {}, words(`上次${t.last}`, t.cny >= 0.005 && `约 ¥${t.cny.toFixed(2)}`))),
+  el('div.how', {}, S.chats.some((c) => c.line === t.line) && el('button.btn', { onclick: () => { closeSettings(); openChat(t.line); } }, '看结果'),
+    !t.remind && el('button.btn', { disabled: t.running, onclick: (e) => { e.currentTarget.disabled = true; go('now'); } }, '现在做'),
+    el('button.switch', { role: 'switch', 'aria-checked': String(t.on), 'aria-label': t.title, onclick: (e) => { e.currentTarget.setAttribute('aria-checked', String(!t.on)); go(t.on ? 'off' : 'on'); } }),
+    iconBtn('trash', '删除', drop)));
 }
 const action = async (name, more = {}) => { const r = await act('action', { name, ...more }); return r; };
 
@@ -1319,6 +1341,10 @@ const DRAW = {
       row('开机自动运行守卫', toggle(w.autostart, 'autostart', '开机自动运行守卫'))];
   },
   persona: () => [!set.personas.length ? row('人设', null, '还没有') : row('人设', pick(set.persona, set.personas.map((n) => ({ id: n, name: n })), (v) => change('persona', v), '人设'))],
+  async tasks() {
+    const r = await api('tasks'), add = () => { closeSettings(); setBox('每天早上9点，'); };
+    return [r.ok === false && row(r.message, null, '', true), ...(r.tasks || []).map(taskRow), r.more && row(r.more, null, '', true), el('div.set.stack', {}, el('div.how', {}, el('button.btn', { onclick: add }, '加一个')))];
+  },
   memory() {
     const m = set.memory, f = el('input.field', { maxlength: 200, placeholder: '比如：报告用宋体小四', 'aria-label': '要记住的' });
     const add = () => (f.value.trim() ? change('remember', { text: f.value.trim() }, f) : f.focus());
@@ -1407,6 +1433,8 @@ function onEvent(name, d) {
       break;
     case 'attachments': S.attachments = d.files; drawFiles(); break;
     case 'jobs': S.jobs = d.jobs; drawJobs(); break;
+    case 'tasks': S.tasks = d; drawTasks(); if (S.page === 'tasks') pageChanged(); break;
+    case 'reminders': S.reminders = d.reminders; drawReminders(); break;
     case 'draft': setBox(d.text); break;
     case 'font': setSize(d.size); pageChanged(); break;
     case 'theme': setTheme(d.theme); pageChanged(); break;
@@ -1440,11 +1468,11 @@ async function load() {
   if (r.ok === false) { gone(r.message || '连不上 voice-claude'); setTimeout(reloadAll, 1500); return; }
   gone('');
   Object.assign(S, { ready: r.ready, problem: r.problem, chats: r.chats, providers: r.providers.providers ? r.providers : { providers: [] }, voice: r.voice, keys: r.keys, asks: r.asks,
-    attachments: r.attachments, jobs: r.jobs, shortcuts: r.shortcuts, active: r.active || '', loaded: true });
+    attachments: r.attachments, jobs: r.jobs, reminders: r.reminders, tasks: r.tasks, shortcuts: r.shortcuts, active: r.active || '', loaded: true });
   setTheme(r.theme);
   setSize(r.font_size);
   showHistory(r.history);
-  drawVoice(); drawFiles(); drawJobs();
+  drawVoice(); drawFiles(); drawJobs(); drawTasks(); drawReminders();
   r.dialogs.forEach(serverQuestion);
   const late = early;
   early = [];
@@ -1454,7 +1482,7 @@ let events = null, lost = 0;
 function connect() {
   events = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
   events.addEventListener('hello', () => { clearTimeout(lost); lost = 0; reloadAll(); });
-  for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_heard', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'draft', 'font', 'theme', 'saved', 'show_page',
+  for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_heard', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'tasks', 'reminders', 'draft', 'font', 'theme', 'saved', 'show_page',
     'usage_changed', 'memory', 'shortcuts', 'goto', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
   events.onerror = () => { if (!lost) lost = setTimeout(() => gone('连不上 voice-claude'), 2500); };
 }
@@ -1463,6 +1491,7 @@ function connect() {
 $('themeBtn').onclick = () => { const v = document.documentElement.dataset.theme === 'dark' ? 'light' : 'dark'; setTheme(v); api('settings', { name: 'theme', value: v }); };
 $('settingsBtn').append(svg('gear'));
 $('settingsBtn').onclick = () => openSettings();
+$('tasks').onclick = () => openSettings('tasks');
 $('closeSettings').append(svg('x'));
 $('closeSettings').onclick = closeSettings;
 $('settings').addEventListener('mousedown', (e) => { if (e.target === $('settings')) closeSettings(); });
