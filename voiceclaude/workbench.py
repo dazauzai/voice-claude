@@ -17,7 +17,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from . import __version__, access, attachments, audio, board_window, config, money, past, paths, personas, standby, testing, \
+from . import __version__, access, attachments, audio, board_window, config, money, past, paths, personas, shortcuts, standby, testing, \
     text as textmod, tts, update, usage_view, voices, web_search, webwindow
 from .app_attachments import AttachmentsMixin
 from .app_quit import APPROVING, BUSY, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin
@@ -433,6 +433,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         elif kind == "goto":
             self.bus.publish("goto", {"line": data.get("line"), "turn": data.get("turn")})
             return
+        elif kind == "shortcuts":
+            self.bus.publish("shortcuts", {"list": data.get("list") or []})
+            return
         elif kind == "job":
             job = str(data.get("job") or "")
             self.jobs[job] = {"id": job, "state": str(data.get("state") or ""), "note": str(data.get("note") or ""),
@@ -521,7 +524,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         out = super()._route(text)
         if out is None and len(self.queued) <= waiting:  # an order to voice-claude itself, not a message
             self.bus.publish("order", {"line": self.client.active, "text": text})
-            if textmod.fixed_phrase(text) == "open_access":
+            if textmod.fixed_phrase(shortcuts.text_for(text) or text) == "open_access":
                 self._open_access()
         return out
 
@@ -750,7 +753,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                                "keys": {"talk": key_name(self.cfg.hotkey), "send": key_name(self.cfg.send_key) if self.cfg.send_key else ""},
                                "asks": self.cards(), "dialogs": [w["shown"] for w in list(self.dialogs.values())],
                                "attachments": self._files(), "jobs": self._running_jobs(),
-                               "active": "", "chats": [], "history": None, "providers": {"default": self.cfg.provider, "providers": []}}
+                               "active": "", "chats": [], "history": None, "shortcuts": shortcuts.load(),
+                               "providers": {"default": self.cfg.provider, "providers": []}}
         if self.ready and not self.daemon_gone:
             r = self.client.list_chats()
             out["chats"], out["active"] = r.get("chats") or [], self._front(r)
@@ -1106,6 +1110,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/chats/delete": self.delete_chat,
             "POST /api/chats/search": lambda d: self.client.search_chats(str(d.get("words") or "")),
             "POST /api/chats/export": self.export_chat,
+            "POST /api/shortcuts/save": lambda d: self.client.save_shortcut(str(d.get("name") or ""), str(d.get("text") or ""), str(d.get("was") or "")),
+            "POST /api/shortcuts/drop": lambda d: self.client.drop_shortcut(str(d.get("name") or "")),
             "POST /api/providers/switch": self.switch_provider,
             "POST /api/providers/key": self.provider_key,
             "POST /api/providers/clear": self.provider_clear,

@@ -23,13 +23,13 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 - Each tool it uses is one line; open it for the full input and output. A changed file shows the difference, and an answer that changed files has 改回文件 (put the files back) under it.
 - Work in several steps starts with a list: a bar above the box says which step it is at, a click opens the whole list. Ask 做到哪了 (how far are you) while it works and the program answers at once.
 - Requests for your approval come up as a card above the box, see [when it asks](#when-it-asks).
-- Hover something you said for 撤回重说: the conversation goes back to before it, and the sentence returns to the box.
+- Hover something you said for 撤回重说: the conversation goes back to before it, and the sentence returns to the box. 存成常用语 beside it keeps it as a [shortcut](#shortcuts).
 - A message that did not go out (no network, say) stays where it is: 改了再发 puts it back in the box with its files, 去掉 drops it.
 - A very long conversation shows its latest 120 turns; 前面还有 N 轮 at the top opens the earlier ones.
 - With DeepSeek, Kimi or an OpenAI key, a conversation that no longer fits the model is summed up (整理前文; open the line to read the summary). What you said stays word for word, so do the latest steps, and the window still shows everything.
 - An answer that breaks off with the connection goes on by itself, and a busy vendor is asked again for up to two minutes. When the same step gets nowhere again and again, it stops and tells you where it is stuck.
 
-**The box.** Enter sends, Shift+Enter starts a new line; drop files on the window or paste them with Ctrl+V. Below it are attachments, talk, continuous conversation, mute and the read-aloud switch, and what it is doing now. What you send while it works is queued: with a DeepSeek, Kimi or OpenAI key it is read after the step it is at, and the work goes on; Claude Code and Codex read it when the turn is over. When the arrow is a square, it stops.
+**The box.** Enter sends, Shift+Enter starts a new line; drop files on the window or paste them with Ctrl+V. Below it are attachments, [shortcuts](#shortcuts) (the bolt), talk, continuous conversation, mute and the read-aloud switch, and what it is doing now. What you send while it works is queued: with a DeepSeek, Kimi or OpenAI key it is read after the step it is at, and the work goes on; Claude Code and Codex read it when the turn is over. When the arrow is a square, it stops.
 
 Shortcuts: Ctrl+N, Ctrl+K, Ctrl+, and Esc (closes the settings; stops when you are not typing).
 
@@ -71,6 +71,16 @@ It keeps the old contents of every file it changes (up to 20 MB). 改回文件 u
 - Type a few words into 搜索对话: names, folders, what you said, the answers and the files made are all searched, and with several words all of them must be there. A click on a line found opens the conversation at that place; Enter opens the first.
 - Or ask: "上周那个表格放哪了" (where did that table from last week go) makes it look through the earlier conversations and answer; "带我过去" (take me there) opens the place.
 - "导出这个对话" (export this conversation) writes a Word file into its folder; the button in the list lets you choose the place, or .md and .txt. It has what you said, the answers, the files attached and changed, not the steps between.
+
+## Shortcuts
+
+What you ask for again and again is kept once (常用语), and from then on its name is enough.
+
+- **Use one**: say "周报" (weekly report) or "帮我做一下周报", and the whole text that was kept goes out. When typing, click the bolt under the box, or type `/` in an empty box and choose with the arrow keys; a few more letters, or pinyin initials (`/zb`), narrow the list.
+- **Keep one**: when a job is done, say "把这个存下来，下次一键做" (keep this, so that next time one word does it). The model writes the request down so that it stands by itself, and it is kept once you agree to the text. Or hover something you said and click 存成常用语, or write one yourself behind the bolt, where they are changed and deleted too.
+- **What differs each time** is written as 【哪个月】 (which month): when typing, the cursor waits there; when speaking, it asks you. "做十一月的工资表" (do the November payroll) works as well.
+
+There can be 50 of them, in `~/.voice-claude/shortcuts.json`. Passwords and keys are not accepted.
 
 ## Word, Excel, PowerPoint, PDF
 
@@ -238,7 +248,7 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 - Screenshots the model takes go to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 to deny if you don't want it.
 - Searches go to Bing China or Baidu, or to Bocha if you entered a key.
 - The manager's prompt includes the project index from `~/.claude/projects`: paths, last use, aliases and the first lines of each `MEMORY.md`.
-- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
+- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `shortcuts.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
 
 ## Bundled skills
 

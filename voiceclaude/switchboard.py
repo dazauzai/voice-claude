@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, memory, money, native_tools, past, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, testing, todos, ui_theme, usage, web_search
+from . import access as accessmod, allowed, attachments, board, engine_native, files, gateway, managers, memory, money, native_tools, past, paths, personas, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, testing, todos, ui_theme, usage, web_search
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -68,7 +68,7 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
-           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "memories", "export_chat"}
+           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "memories", "export_chat", "shortcuts"}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
@@ -985,6 +985,35 @@ class Switchboard:
             if line.id != by and line.session is not None and (not folder or projects.norm_key(line.cwd) == projects.norm_key(folder)):
                 line.pending_note = "\n".join(x for x in (line.pending_note, f"（关于用户的记忆变了：{said}）") if x)
 
+    # ---------- 常用语 (shortcuts.py): what the user asks for again and again, under a short name ----------
+
+    def save_shortcut(self, name: str, text: str, was: str | None = None) -> dict:
+        return self._shortcuts_changed(*shortcuts.keep(name, text, was))
+
+    def drop_shortcut(self, name: str) -> dict:
+        return self._shortcuts_changed(*shortcuts.drop(name))
+
+    def _shortcuts_changed(self, ok: bool, said: str) -> dict:
+        if ok:
+            self.emit("shortcuts", {"list": shortcuts.load()})
+        return {"ok": ok, "message": said}
+
+    def _shortcut_tool(self, line_id: str, path: str, data: dict) -> dict:
+        name, text = " ".join(str(data.get("name") or "").split()), str(data.get("text") or "").strip()
+        if path == "shortcuts":
+            return {"ok": True, "message": shortcuts.listing(name)}
+        there = shortcuts.kept(name)
+        why = shortcuts.refused(name, text) if text else "" if there else f"没有叫「{name}」的常用语。"
+        if why:
+            return {"ok": False, "message": ("没有存：" if text else "") + why}
+        question = f"去掉常用语「{name}」，可以吗？" if not text else f"常用语「{name}」换成这个，可以吗？" if there else f"存成常用语「{name}」，可以吗？"
+        # it goes out later as the user's own words: they see it before that, in 通透模式 too
+        answer = self.ask_frontend(line_id, "save_shortcut", question, text or there, wait=True)
+        if not answer:
+            return {"ok": False, "message": self._refused(answer)}
+        r = self.save_shortcut(name, text) if text else self.drop_shortcut(name)
+        return {**r, "message": r["message"] + "。用户说这个名字，或者在输入框里打 / 选它，就会原样发出来。"} if r["ok"] and text else r
+
     # ---------- personas (personas.py): the user's own, none bundled ----------
 
     def _persona_switch(self, name: str) -> dict:
@@ -1339,6 +1368,10 @@ class Switchboard:
             self._manager_log("你", text)
         if not re.fullmatch(r"\w[\w-]{0,39}", turn, re.ASCII) or line.store.get_turn(turn) is not None:
             turn = "t" + uuid.uuid4().hex[:10]  # this user message on this line, for rewinding to it
+        named = "、".join(f"「{n}」" for n in shortcuts.named_in(text))
+        note = f"（{named}是用户存的常用语，说的要是那件事，先用 shortcuts 看全文再做。）" if named else ""
+        if note not in line.pending_note:
+            line.pending_note = "\n".join(x for x in (line.pending_note, note) if x)
         try:
             line.say(text, turn)
         except RuntimeError as e:
@@ -1720,6 +1753,8 @@ class Switchboard:
             return {"ok": True, "spoken": memory.spoken() if self.cfg.memory else "记忆关着。"}
         if key == "export_chat":
             return {"ok": True, "spoken": self.export_chat(self.active_id or MANAGER)["message"]}
+        if key == "shortcuts":
+            return {"ok": True, "spoken": shortcuts.spoken()}
         if key == "shutdown_daemon":
             return self.request_shutdown()
         if key == "transparent_on":
@@ -2146,6 +2181,8 @@ class Switchboard:
             return self._memory_tool(line_id, path, data)
         if path in ("search_chats", "read_chat", "open_chat", "export_chat"):
             return self._past_tool(line_id, path, data)
+        if path in ("save_shortcut", "shortcuts"):
+            return self._shortcut_tool(line_id, path, data)
         if path in ("board_show", "board_look", "board_clear", "board_focus", "board_pan", "board_zoom",
                     "board_page_list", "board_page_new", "board_page_switch", "board_page_delete"):
             return self.board_tool(line_id, path, data)

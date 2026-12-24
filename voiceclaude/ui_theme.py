@@ -48,6 +48,7 @@ _TOOL_OWN = (
     (("session_diffs", "rollback_"), "正在看改动…"), (("self_dev",), "正在改 voice-claude…"),
     (("check_update", "update"), "正在看更新…"), (("clipboard",), "正在看剪贴板…"),
     (("search_chats", "read_chat"), "正在找以前的对话…"), (("export_chat",), "正在导出对话…"),
+    (("save_shortcut", "shortcuts"), "正在存常用语…"),
     (("switch_line", "switch_to", "new_chat", "open_chat", "new_project", "list_projects"), "正在换对话…"),
     (("ask_user",), "在问你…"), (("get_", "list_", "tts_ready", "provider_ready"), "正在看设置…"),
 )

@@ -571,6 +571,10 @@ class DaemonServer:
             return {"ok": True, "chats": rows, "cut": len(rows) >= past.CHATS}
         if name == "export_chat":
             return sb.export_chat(str(cmd.get("line", "") or ""), str(cmd.get("path", "") or ""))
+        if name == "save_shortcut":
+            return sb.save_shortcut(str(cmd.get("name", "") or ""), str(cmd.get("text", "") or ""), str(cmd.get("was", "") or ""))
+        if name == "drop_shortcut":
+            return sb.drop_shortcut(str(cmd.get("name", "") or ""))
         if name == "board_of":
             return sb.board_of(str(cmd.get("line", "") or ""))
         if name == "phrase":

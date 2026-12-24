@@ -19,7 +19,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import __version__, attachments, audio, money, paths, self_dev, testing, text as textmod, todos, tts, usage_view, wake
+from . import __version__, attachments, audio, money, paths, self_dev, shortcuts, testing, text as textmod, todos, tts, usage_view, wake
 from .app_quit import APPROVING, BUSY, IDLE, LISTENING, RECORDING
 from .asr import Recognizer
 from .client import DaemonClient
@@ -615,7 +615,8 @@ class VoiceLoop(AsksMixin, NotifyMixin):
     def _collect(self, text: str) -> str | None:
         """Lock held. 停顿模式: the text as it is. 说完了模式: a segment without a closing clause is held and listening
         goes on (None); the closing clause sends everything held, without the clause itself."""
-        if self.cfg.end_by != "phrase" or textmod.fixed_phrase(text) or (self.conversation and textmod.is_exit_phrase(text)):
+        if self.cfg.end_by != "phrase" or textmod.fixed_phrase(text) or (self.conversation and textmod.is_exit_phrase(text)) \
+                or (not self.held and shortcuts.text_for(text)):
             return text
         rest, done = textmod.closing(text)
         if rest and not textmod.is_filler(rest):
@@ -676,6 +677,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
     def _route(self, text: str) -> Sending | None:
         """Lock held: what you said or typed. A fixed phrase, the queue while a turn is open, or a new turn; the
         message the caller must send (_say, outside the lock), else None."""
+        text = shortcuts.text_for(text) or text  # the name of a 常用语 stands for all of it
         key = textmod.fixed_phrase(text)
         if key == "cancel_queue":
             self._line("你", text)
@@ -1006,7 +1008,7 @@ class VoiceLoop(AsksMixin, NotifyMixin):
         if kind in ("limits", "balance", "spent"):
             self._usage_changed()
             return
-        if kind in ("memory", "goto"):  # for the page: what is remembered, a sentence to stop at (workbench)
+        if kind in ("memory", "goto", "shortcuts"):  # for the page: what is remembered, a sentence to stop at, the 常用语 (workbench)
             return
         if kind == "relay_waiting":
             self._relays_waiting.add(self._relay_key(data))

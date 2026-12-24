@@ -20,7 +20,7 @@ import uuid
 from pathlib import Path
 from typing import Any
 
-from . import attachments, files, paths
+from . import attachments, files, paths, shortcuts
 
 log = logging.getLogger(__name__)
 
@@ -36,8 +36,12 @@ _KEYS = re.compile(r"\b(sk-(?:ant-|proj-)?|ghp_|gho_|github_pat_|xox[abp]-|AKIA|
 
 
 def title_from(said: str) -> str:
-    """What a conversation without a name of its own goes by: its first sentence (or the files you gave it)."""
+    """What a conversation without a name of its own goes by: its first sentence (or the files you gave it; or the name of
+    the 常用语 that it is)."""
     words, given = attachments.split(said)
+    kept = shortcuts.name_of(words) if words.strip() else ""
+    if kept:
+        return kept
     first = " ".join((words.strip().splitlines() or [""])[0].split()) or "、".join(Path(f).name for f in given)
     return first[:28] + ("…" if len(first) > 28 else "")
 

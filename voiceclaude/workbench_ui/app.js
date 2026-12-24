@@ -16,7 +16,7 @@ const ICONS = {
   copy: 'M9 9h11v11H9zM5 15H4V4h11v1', back: 'M9 14L4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3', down: 'M12 5v14M6 13l6 6 6-6', file: 'M6 3h8l4 4v14H6zM14 3v4h4',
   run: 'M5 7l5 5-5 5M12 17h7', look: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4.5 4.5', globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',
   list: 'M10 6h11M10 12h11M10 18h11M3 6l1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17', ok: 'M5 12.5l4.5 4.5L19 7.5', open: 'M6 9l6 6 6-6',
-  keep: 'M7 4h10v16l-5-4-5 4z', save: 'M12 4v11M7 10l5 5 5-5M4 20h16', screen: 'M3 5h18v11H3zM8 20h8M12 16v4', tool: 'M14.5 6a4 4 0 0 0-5 5L4 16.5 7.5 20 13 14.5a4 4 0 0 0 5-5L15.5 12 12 8.5z',
+  quick: 'M13.5 3L5 13.5h6L10 21l8.5-10.5h-6z', keep: 'M7 4h10v16l-5-4-5 4z', save: 'M12 4v11M7 10l5 5 5-5M4 20h16', screen: 'M3 5h18v11H3zM8 20h8M12 16v4', tool: 'M14.5 6a4 4 0 0 0-5 5L4 16.5 7.5 20 13 14.5a4 4 0 0 0 5-5L15.5 12 12 8.5z',
 };
 const svg = (name) => {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -45,7 +45,7 @@ const iconBtn = (icon, title, onclick) => el('button.icon-btn', { title, 'aria-l
 
 // ---------- the controller ----------
 const S = { loaded: false, ready: false, active: '', chats: [], providers: { providers: [] }, voice: {}, keys: {}, asks: [], attachments: [], jobs: [],
-  turns: [], remembered: [], historySeq: 0, theme: 'auto', page: null, answering: '', query: '', found: null, looking: false, goto: null, folded: false };
+  turns: [], remembered: [], shortcuts: [], historySeq: 0, theme: 'auto', page: null, answering: '', query: '', found: null, looking: false, goto: null, folded: false };
 let early = []; // events that came while the state was being loaded
 
 async function api(path, body) {
@@ -253,6 +253,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^open_board$/, '打开白板', 'screen'], [/^board_/, '白板', 'screen'], [/^record$/, '记下来', 'file'],
   [/^remember$/, '记一条', 'keep'], [/^forget$/, '不记了', 'keep'], [/^memories$/, '看记忆', 'keep'],
   [/^search_chats$/, '找以前的对话', 'look'], [/^read_chat$/, '看以前的对话', 'look'], [/^export_chat$/, '导出对话', 'save'],
+  [/^save_shortcut$/, '存常用语', 'quick'], [/^shortcuts$/, '看常用语', 'quick'],
   [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'],
   [/^read_document$/, '读文件', 'file'], [/^write_document$/, '写文件', 'pen'], [/^edit_(document|sheet)$/, '改文件', 'pen'],
   [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
@@ -379,7 +380,10 @@ class Turn {
     this.used = el('span.used', {}, rec.used || '');
     this.saidActs = el('div.acts');
     this.acts = el('div.acts');
-    this.el = el('section.turn', {}, this.said || (rec.files || []).length ? el('div.said', {}, this.said && el('div.bubble', {}, this.said),
+    const long = this.said.length > 600 || this.said.split('\n').length > 10;
+    const words = el('div' + (long ? '.cut' : ''), {}, this.said);
+    const more = long && el('button.act.more-said', { onclick: () => { more.textContent = words.classList.toggle('cut') ? '展开' : '收起'; } }, '展开');
+    this.el = el('section.turn', {}, this.said || (rec.files || []).length ? el('div.said', {}, this.said && el('div.bubble', {}, words), more,
       (rec.files || []).length > 0 && el('div.with', {}, svg('clip'), rec.files.join('、')), this.saidActs) : null, this.body, this.tail, this.acts);
     this.el.dataset.turn = this.id;
     this.status = rec.status || 'running';
@@ -500,8 +504,10 @@ class Turn {
       acts.push(this.rolledBack ? el('span.used', {}, '文件已改回') : el('button.act', { onclick: () => this.rollBack() }, svg('back'), '改回文件'));
     }
     this.acts.replaceChildren(...acts, this.used);
-    this.saidActs.replaceChildren(...(this.running || this.status === 'failed' || !this.id || this.old ? [] : [
-      el('button.act', { title: '从这一句起撤回，文字回到输入框', onclick: () => this.rewind() }, svg('back'), '撤回重说')]));
+    const mine = [];
+    if (this.said.trim() && !S.shortcuts.some((s) => s.text === this.said.trim())) mine.push(el('button.act', { onclick: () => editShortcut({ name: '', text: this.said }) }, svg('quick'), '存成常用语'));
+    if (!this.running && this.status !== 'failed' && this.id && !this.old) mine.push(el('button.act', { title: '从这一句起撤回，文字回到输入框', onclick: () => this.rewind() }, svg('back'), '撤回重说'));
+    this.saidActs.replaceChildren(...mine);
   }
   drop() { S.turns = S.turns.filter((t) => t !== this); this.el.remove(); drawHello(); }
   /** 改了再发: the words go back into the box, their files above it. */
@@ -565,7 +571,8 @@ function drawHello() {
   const kids = !S.ready ? [el('h2', {}, S.problem ? '后台服务没有启动' : '正在启动…'), S.problem && el('div.bad', {}, S.problem)]
     : !works ? [el('h2', {}, '先接入一家 AI'), el('button.btn.primary', { onclick: () => openSettings('access') }, '填 API key')]
       : [el('h2', {}, manager ? '要去哪个项目？' : '说吧'),
-        el('div.starts', {}, (manager ? MANAGER_STARTS : STARTS).map((s) => el('button.start', { onclick: () => send(s) }, s)))];
+        el('div.starts', {}, ...(manager ? [] : S.shortcuts.slice(0, 6).map((s) => el('button.start', { title: s.text, onclick: () => useShortcut(s) }, el('b', {}, s.name), el('small', {}, s.text)))),
+          (manager ? MANAGER_STARTS : STARTS.slice(0, Math.max(0, 4 - S.shortcuts.length))).map((s) => el('button.start', { onclick: () => send(s) }, s)))];
   feed.prepend(el('div.hello', {}, kids));
 }
 function showHistory(h) {
@@ -609,6 +616,7 @@ async function arrive() {
   const turn = there();
   if (!turn) return;
   stuck = false;
+  if (turn.querySelector('.cut')) turn.querySelector('.more-said').click();
   const place = markWords(turn, wordsOf(want.words || '')).map((r) => r.startContainer.parentElement).find((e) => e.offsetParent);
   (place || turn).scrollIntoView({ block: place ? 'center' : 'start' });
   $('toEnd').hidden = atEnd();
@@ -888,7 +896,10 @@ let sending = false;
 async function send(text) {
   const mine = text === undefined;
   if (sending || (mine && !box.value.trim() && !S.attachments.length)) return;
+  const kept = mine && S.shortcuts.find((s) => s.name === box.value.trim() && unfinished(s.text));
+  if (kept) { box.value = ''; useShortcut(kept); return; }
   sending = true;
+  if (mine) fillSame();
   const said = mine ? box.value : text, answering = mine ? S.answering : '';
   if (mine) { box.value = ''; S.answering = ''; hadText = false; fitBox(); drawSend(); } // what you type meanwhile is the next message
   const r = await act('send', { text: said, line: S.active, answering });
@@ -899,12 +910,17 @@ async function send(text) {
 box.addEventListener('input', () => {
   if (!box.value) S.answering = '';
   else if (!hadText) S.answering = (frontAsk() || {}).id || ''; // begun while the question was on the page
+  if (!hadText && slashed() !== null) openQuick(true);
   hadText = !!box.value;
   fitBox();
   drawSend();
+  drawQuick();
 });
 box.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && e.keyCode !== 229) { e.preventDefault(); send(); }
+  if (e.isComposing || e.keyCode === 229) return;
+  if (quickKey(e)) e.preventDefault();
+  else if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); }
+  else if (e.key === 'Tab' && !e.shiftKey && nextBlank(box.selectionEnd)) e.preventDefault();
 });
 box.addEventListener('paste', (e) => {
   const d = e.clipboardData;
@@ -924,6 +940,89 @@ addEventListener('dragenter', (e) => { if (hasFiles(e)) { dragging++; $('drop').
 addEventListener('dragleave', (e) => { if (hasFiles(e) && --dragging <= 0) { dragging = 0; $('drop').hidden = true; } });
 addEventListener('dragover', (e) => { if (hasFiles(e)) e.preventDefault(); });
 addEventListener('drop', (e) => { dragging = 0; $('drop').hidden = true; if (hasFiles(e)) e.preventDefault(); }); // their paths come through pywebview (workbench.py)
+
+// ---------- 常用语: what you ask for again and again, kept whole under a name (shortcuts.py) ----------
+const BLANK = /【[^【】\n]*】/;
+let blank = null; // the one you are filling in: what stands before and after it
+/** What you put in for 【哪个月】 also goes where it comes up again. */
+function fillSame() {
+  const b = blank, v = box.value;
+  blank = null;
+  if (!b || v.length <= b.before.length + b.after.length || !v.startsWith(b.before) || !v.endsWith(b.after)) return;
+  const end = v.length - b.after.length, put = v.slice(b.before.length, end);
+  if (put === b.is || !b.after.includes(b.is)) return;
+  box.value = b.before + put + b.after.replaceAll(b.is, () => put);
+  box.setSelectionRange(end, end);
+}
+/** The next 【…】 of what is in the box, selected: what you type takes its place. */
+function nextBlank(from) {
+  fillSame();
+  const m = box.value.slice(from).match(BLANK);
+  if (!m) return false;
+  const at = from + m.index, end = at + m[0].length;
+  blank = { is: m[0], before: box.value.slice(0, at), after: box.value.slice(end) };
+  box.setSelectionRange(at, end);
+  return true;
+}
+const unfinished = (text) => BLANK.test(text) || /[：:]$/.test(text);
+/** Goes out at once; one with something to fill in goes into the box first. */
+function useShortcut(s) {
+  closeQuick();
+  if (!unfinished(s.text)) { send(s.text); box.focus(); return; }
+  setBox(s.text);
+  if (!nextBlank(0)) box.setSelectionRange(s.text.length, s.text.length);
+}
+const pinyin = new Intl.Collator('zh-CN-u-co-pinyin'), LETTERS = 'abcdefghjklmnopqrstwxyz', FIRST_OF = [...'阿八嚓哒婀发旮哈丌咔垃妈拿噢趴七然仨他挖夕丫匝'];
+/** 周报 -> zb, by where the browser sorts each character. */
+const initials = (s) => [...s.toLowerCase()].map((c) => (/[\u4e00-\u9fff]/.test(c) ? LETTERS[Math.max(0, FIRST_OF.findLastIndex((f) => pinyin.compare(f, c) <= 0))] : c)).join('');
+const quick = { box: $('quick'), typed: false, at: 0, rows: [] }; // typed: it follows the / in the box
+/** What is typed after a / (、 on a Chinese keyboard) at the beginning of the box, else null. */
+const slashed = () => (/^[/／、][^\n]{0,20}$/.test(box.value) ? box.value.slice(1).trim().toLowerCase() : null);
+function openQuick(typed) { Object.assign(quick, { typed, at: 0, open: true }); drawQuick(); }
+function closeQuick() {
+  if (quick.typed && slashed() !== null) { box.value = ''; hadText = false; S.answering = ''; fitBox(); drawSend(); }
+  leaveQuick();
+}
+function leaveQuick() { quick.open = false; quick.box.hidden = true; $('quickBtn').setAttribute('aria-expanded', 'false'); }
+function drawQuick() {
+  if (!quick.open) return;
+  const words = quick.typed ? slashed() : '';
+  if (words === null) { leaveQuick(); return; }
+  const by = words.replace(/['’\s]/g, ''); // a pinyin that is still being typed: z'b
+  const found = S.shortcuts.filter((s) => !words || s.name.toLowerCase().includes(words) || initials(s.name).includes(by) || (words.length > 1 && s.text.toLowerCase().includes(words)));
+  quick.rows = [...found.map((s) => ({ s, go: () => useShortcut(s) })), ...(words ? [] : [{ go: () => { closeQuick(); editShortcut({ name: '', text: '' }); } }])];
+  quick.at = Math.min(quick.at, Math.max(0, quick.rows.length - 1));
+  quick.box.replaceChildren(...quick.rows.map(({ s, go }, i) => el('div.quick-row' + (i === quick.at ? '.now' : ''), { role: 'option', 'aria-selected': String(i === quick.at) },
+    el('button.quick-main', { tabIndex: -1, title: s && s.text, onclick: go }, ...(s ? [el('b', {}, s.name), el('span', {}, s.text.slice(0, 300))] : [svg('plus'), '新的常用语'])),
+    s && el('button.icon-btn', { tabIndex: -1, title: '改', 'aria-label': `改「${s.name}」`, onclick: () => { closeQuick(); editShortcut(s, s.name); } }, svg('pen')))));
+  quick.box.hidden = !quick.rows.length; // /mnt/c is no name of one
+  $('quickBtn').setAttribute('aria-expanded', String(!quick.box.hidden));
+  const now = quick.box.children[quick.at];
+  if (now) now.scrollIntoView({ block: 'nearest' });
+}
+/** True: the key was for the menu. */
+function quickKey(e) {
+  if (!quick.open || quick.box.hidden || e.ctrlKey || e.altKey || e.shiftKey) return false;
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (step) { quick.at = (quick.at + step + quick.rows.length) % quick.rows.length; drawQuick(); return true; }
+  if (e.key !== 'Enter' && e.key !== 'Tab') return false;
+  quick.rows[quick.at].go();
+  return true;
+}
+quick.box.addEventListener('mousedown', (e) => e.preventDefault()); // the box keeps the keys
+addEventListener('mousedown', (e) => { if (quick.open && !e.target.closest('#quick, #quickBtn, #box')) leaveQuick(); });
+/** was: the name of the one that is changed; without it, a new one. */
+async function editShortcut(s, was) {
+  const save = () => $('dialogPanel').querySelector('.row button:last-child').click();
+  const name = el('input.field', { value: s.name, maxLength: 20, onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); if (text.value.trim()) save(); else text.focus(); } } });
+  const text = el('textarea.field', { value: s.text, rows: 8, maxLength: 4000, placeholder: '每次不同的写成【哪个月】', onkeydown: (e) => { if (e.key === 'Enter' && e.ctrlKey) save(); } });
+  const a = await ask({ title: was ? '改常用语' : '新的常用语', body: el('div.form', {}, el('label', {}, '名字', name), el('label', {}, '内容', text)), first: name,
+    buttons: [was && ['drop', '删除'], ['no', '取消'], ['yes', '保存']].filter(Boolean),
+    before: async (b) => b !== 'yes' || (await act('shortcuts/save', { name: name.value, text: text.value, was: was || '' })).ok !== false });
+  if (!a || a.button !== 'drop') return;
+  const sure = await ask({ title: `删除「${was}」`, buttons: [['no', '取消'], ['yes', '删除']] });
+  if (sure && sure.button === 'yes') act('shortcuts/drop', { name: was });
+}
 
 // ---------- voice, queue, request ----------
 const button = (id, icon, word, cls, title, pressed) => {
@@ -1031,7 +1130,8 @@ function drawJobs() {
 function gone(text) { const g = $('gone'); g.hidden = !text; g.textContent = text; }
 
 // ---------- questions ----------
-/** {title, text, buttons: [[id, word], …], check} -> {button, checked}, or null when closed. The last button goes on. */
+/** {title, text, buttons: [[id, word], …], check} -> {button, checked}, or null when closed. The last button goes on.
+    body: a form in place of the text; first: where the keys go; before(button): false = it stays open. */
 const questions = [];
 let question = null;
 function ask(q) {
@@ -1042,8 +1142,12 @@ function nextQuestion() {
   question = questions.shift();
   const q = question, back = document.activeElement;
   const tick = q.check ? el('input', { type: 'checkbox' }) : null;
-  const end = (button) => {
-    if (question !== q) return;
+  const end = async (button) => {
+    if (question !== q || q.asked) return;
+    q.asked = !!button && !!q.before; // a second click meanwhile does nothing
+    const stays = q.asked && !(await q.before(button));
+    q.asked = false;
+    if (stays || question !== q) return;
     question = null;
     $('dialog').hidden = true;
     if (back && back.focus) back.focus();
@@ -1051,12 +1155,12 @@ function nextQuestion() {
     nextQuestion();
   };
   q.end = end;
-  $('dialogPanel').replaceChildren(el('h3', {}, q.title), el('p', {}, q.text || ''), tick ? el('label.box', {}, tick, q.check) : '',
+  $('dialogPanel').replaceChildren(el('h3', {}, q.title), q.body || el('p', {}, q.text || ''), tick ? el('label.box', {}, tick, q.check) : '',
     el('div.row', {}, q.buttons.map(([id, word], i) => el('button.btn' + (i === q.buttons.length - 1 ? '.primary' : ''), { onclick: () => end(id) }, word))));
   $('dialog').hidden = false;
-  $('dialogPanel').querySelector('.row button:last-child').focus();
+  (q.first || $('dialogPanel').querySelector('.row button:last-child')).focus();
 }
-$('dialog').addEventListener('mousedown', (e) => { if (e.target === $('dialog') && question) question.end(null); });
+$('dialog').addEventListener('mousedown', (e) => { if (e.target === $('dialog') && question && !question.body) question.end(null); });
 async function serverQuestion(d) {
   if ((question && question.id === d.id) || questions.some((q) => q.id === d.id)) return;
   const r = await ask({ id: d.id, title: d.title, text: d.text, check: d.check, buttons: d.buttons.map((b) => [b.id, b.label]) });
@@ -1291,6 +1395,7 @@ function onEvent(name, d) {
       S.turns.forEach((t) => t.steps.forEach((s) => s.kept && s.draw()));
       if (S.page === 'memory') pageChanged();
       break;
+    case 'shortcuts': S.shortcuts = d.list; drawQuick(); drawHello(); S.turns.forEach((t) => t.drawTail()); break;
     case 'goto': S.goto = d; arrive(); break;
     case 'usage_changed': if (S.page === 'usage') drawPage(true); break;
     case 'reload': if (d.line) reloadHistory(d.line); else reloadAll(); break;
@@ -1312,7 +1417,7 @@ async function load() {
   if (r.ok === false) { gone(r.message || '连不上 voice-claude'); setTimeout(reloadAll, 1500); return; }
   gone('');
   Object.assign(S, { ready: r.ready, problem: r.problem, chats: r.chats, providers: r.providers.providers ? r.providers : { providers: [] }, voice: r.voice, keys: r.keys, asks: r.asks,
-    attachments: r.attachments, jobs: r.jobs, active: r.active || '', loaded: true });
+    attachments: r.attachments, jobs: r.jobs, shortcuts: r.shortcuts, active: r.active || '', loaded: true });
   setTheme(r.theme);
   setSize(r.font_size);
   showHistory(r.history);
@@ -1327,7 +1432,7 @@ function connect() {
   events = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
   events.addEventListener('hello', () => { clearTimeout(lost); lost = 0; reloadAll(); });
   for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_heard', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'draft', 'font', 'theme', 'saved', 'show_page',
-    'usage_changed', 'memory', 'goto', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
+    'usage_changed', 'memory', 'shortcuts', 'goto', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
   events.onerror = () => { if (!lost) lost = setTimeout(() => gone('连不上 voice-claude'), 2500); };
 }
 
@@ -1352,6 +1457,8 @@ $('boardBtn').onclick = () => action('board', { line: S.active });
 $('cwd').onclick = () => action('folder', { line: S.active });
 $('attach').append(svg('clip'));
 $('attach').onclick = async () => { await act('attach/pick'); box.focus(); };
+$('quickBtn').append(svg('quick'));
+$('quickBtn').onclick = () => { if (quick.box.hidden) openQuick(false); else closeQuick(); box.focus(); };
 $('toEnd').append(svg('down'));
 $('toEnd').title = '到最新';
 $('toEnd').setAttribute('aria-label', '到最新');
@@ -1381,6 +1488,7 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (question) question.end(null);
     else if (!$('settings').hidden) closeSettings();
+    else if (!quick.box.hidden) closeQuick();
     else if ($('app').classList.contains('peek')) $('app').classList.remove('peek');
     else if (S.voice.busy && !box.value.trim()) act('stop');
   } else if (mod && key === 'n') { e.preventDefault(); newChat(); }

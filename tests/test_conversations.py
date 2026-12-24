@@ -10,7 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import access, attachments, board, config, documents, jobs, memory, native_api, native_files, paths, projects, prompts, records, self_dev, session_store, switchboard
+from voiceclaude import access, attachments, board, config, documents, jobs, memory, native_api, native_files, paths, projects, prompts, records, self_dev, session_store, \
+    shortcuts, switchboard
 from voiceclaude.line import CLOSED, DEAD, IDLE, WORKING
 from voiceclaude.projects import Project
 from voiceclaude.switchboard import MANAGER, Switchboard
@@ -476,6 +477,61 @@ class PastTests(Case):
         self.assertFalse(self.ask("export_chat", chat=self.old.id, path="a.pdf")["ok"])
         self.assertFalse(self.ask("export_chat", chat="nope")["ok"])
         self.assertFalse(self.ask("export_chat")["ok"])  # nothing finished in this one yet
+
+
+class ShortcutTests(Case):
+    """常用语 (shortcuts.py) that the model writes: only with your yes, as they go out later as your own words."""
+    TEXT = "打开 D:\\考勤.xlsx，做【哪个月】的工资表。"
+
+    def setUp(self):
+        super().setUp()
+        self.line = self.sb.lines[self.sb.create_chat(cwd=str(self.work))["line"]]
+        self.events.clear()
+
+    def ask(self, tool, **data):
+        return self.sb.control_request(self.line.id, tool, data)
+
+    def test_kept_with_a_yes(self):
+        asked = self.answered()
+        r = self.ask("save_shortcut", name="工资表", text=self.TEXT)
+        self.assertTrue(r["ok"], r)
+        self.assertIn("存好了：工资表", r["message"])
+        self.assertEqual([(a["question"], a["detail"]) for a in asked], [("存成常用语「工资表」，可以吗？", self.TEXT)])
+        self.assertFalse(asked[0].get("always"))  # each one is looked at
+        self.assertEqual([[s["name"] for s in d["list"]] for d in self.of("shortcuts")], [["工资表"]])
+        self.assertIn("工资表", self.ask("shortcuts")["message"])
+        self.assertIn(self.TEXT, self.ask("shortcuts", name="工资表")["message"])
+        self.assertEqual(self.sb.phrase("shortcuts")["spoken"], "有 1 条常用语：工资表。")
+        self.ask("save_shortcut", name="工资表", text="新的")
+        self.assertEqual((asked[-1]["question"], asked[-1]["detail"]), ("常用语「工资表」换成这个，可以吗？", "新的"))
+        self.assertTrue(self.ask("save_shortcut", name="工资表")["ok"])
+        self.assertEqual((asked[-1]["question"], asked[-1]["detail"]), ("去掉常用语「工资表」，可以吗？", "新的"))
+        self.assertEqual((shortcuts.load(), self.of("shortcuts")[-1]), ([], {"list": []}))
+
+    def test_asked_in_transparent_mode_too(self):
+        self.sb.cfg.transparent = True
+        asked = self.answered(False)
+        self.assertFalse(self.ask("save_shortcut", name="工资表", text=self.TEXT)["ok"])
+        self.assertEqual((len(asked), shortcuts.load(), self.of("shortcuts")), (1, [], []))
+
+    def test_nobody_is_asked_for_what_cannot_be_kept(self):
+        asked = self.answered()
+        for name, text, why in (("好的", "x", "别的意思"), ("登录", "密码是 Abc123456", "密码"), ("月报", "", "没有叫「月报」的常用语")):
+            r = self.ask("save_shortcut", name=name, text=text)
+            self.assertFalse(r["ok"])
+            self.assertIn(why, r["message"])
+        self.assertEqual(asked, [])
+
+    def test_the_model_hears_that_there_is_one(self):
+        shortcuts.keep("工资表", self.TEXT)
+        self.sb.say(self.line.id, "做十一月的工资表")
+        self.assertIn("「工资表」是用户存的常用语", self.line.session.sent[-1])
+        self.line.session.answers("好了。")
+        self.sb.say(self.line.id, self.TEXT)  # the text itself
+        self.assertNotIn("用户存的常用语", self.line.session.sent[-1])
+        self.line.session.answers("好了。")
+        self.sb.say(self.line.id, "谢谢")
+        self.assertEqual(self.line.session.sent[-1], "谢谢")
 
 
 class ModelTests(Case):

@@ -4,9 +4,6 @@ nowhere else. The model writes them with a tool, the user on the settings page. 
 records: records.py.)"""
 from __future__ import annotations
 
-import contextlib
-import json
-import logging
 import re
 import threading
 import time
@@ -15,15 +12,13 @@ from typing import Callable
 
 from . import files, paths, projects
 
-log = logging.getLogger(__name__)
-
 TEXT_MAX = 200
 ALL_MAX = 3000  # characters together: every request to the model carries them
 SPOKEN = 6  # so many are read out
 BEGIN, END = "【记忆开始】", "【记忆结束】"
 KEPT, HAD, GONE, NOT = "记住了：", "已经记着了：", "不记了：", "没有记："  # how an answer begins; the page reads it (app.js MEMORY_SAID)
 _LOCK = threading.Lock()
-_SECRET = re.compile(r"\bsk-[\w-]{16,}|(?:密码|口令|密钥|passwd|password|api[ _-]?key|token)\s*(?:就?是|为|[:：=])\s*\S", re.I)
+SECRET = re.compile(r"\bsk-[\w-]{16,}|(?:密码|口令|密钥|passwd|password|api[ _-]?key|token)\s*(?:就?是|为|[:：=])\s*\S", re.I)
 _LONG_NUMBER = re.compile(r"(?<![\d.])(?:\d[ -]?){14,18}[\dXx](?![\d.])")  # a card, an identity card
 _ADDRESS = re.compile(r"(?:https?://|www\.)[\w./?=&%#:~+-]+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+", re.I)
 
@@ -34,17 +29,8 @@ def file() -> Path:
 
 def load() -> list[dict]:
     """[{"text", "folder": "" = everywhere, "at"}], oldest first."""
-    try:
-        data = json.loads(files.read_text(file(), "utf-8-sig"))
-    except OSError:
-        return []
-    except ValueError:
-        log.warning("%s cannot be read; put aside", file())
-        with contextlib.suppress(OSError):
-            file().replace(file().with_suffix(".bad"))
-        return []
     return [{"text": str(r["text"]), "folder": str(r.get("folder") or ""), "at": r.get("at") or 0}
-            for r in (data if isinstance(data, list) else []) if isinstance(r, dict) and str(r.get("text") or "").strip()]
+            for r in files.read_rows(file()) if str(r.get("text") or "").strip()]
 
 
 def texts() -> list[str]:
@@ -76,7 +62,7 @@ def add(text: str, folder: str = "", instead_of: str = "", now: Callable[[], flo
         return False, NOT + "没有内容。"
     if len(text) > TEXT_MAX:
         return False, f"{NOT}一条最多 {TEXT_MAX} 字，只说一件事。"
-    if _SECRET.search(text) or _LONG_NUMBER.search(text):
+    if SECRET.search(text) or _LONG_NUMBER.search(text):
         return False, NOT + "密码、密钥、证件号和银行卡号不记。"
     with _LOCK:
         rows = load()

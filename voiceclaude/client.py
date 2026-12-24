@@ -166,6 +166,13 @@ class DaemonClient:
     def export_chat(self, line: str, path: str = "") -> dict:
         return self._call("export_chat", timeout=60.0, line=line, path=path)
 
+    def save_shortcut(self, name: str, text: str, was: str = "") -> dict:
+        """was: the name it has had until now, "" for a new one."""
+        return self._call("save_shortcut", name=name, text=text, was=was)
+
+    def drop_shortcut(self, name: str) -> dict:
+        return self._call("drop_shortcut", name=name)
+
     def board_of(self, line: str) -> dict:
         return self._call("board_of", line=line)
 

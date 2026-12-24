@@ -282,6 +282,7 @@ _FIXED = [
                "余额还够吗")),
     ("memories", ("你记得我什么", "记得我什么", "都记得我什么", "你记住了什么", "记住了什么", "都记住了什么", "你记着什么", "记着什么", "都记着什么",
                   "你记了我什么", "记了我什么", "都记了我什么", "都记了什么", "看看记忆", "看一下记忆", "看看你的记忆", "你有什么记忆", "有什么记忆")),
+    ("shortcuts", ("有哪些常用语", "有什么常用语", "常用语有哪些", "常用语", "我的常用语", "看看常用语", "看一下常用语")),
     ("export_chat", ("导出这个对话", "导出对话", "把这个对话导出来", "把这个对话导出", "把对话导出来", "导出这段对话", "把这段对话导出来", "这个对话导出来",
                      "把这个对话存成文件", "把这个对话存成word", "把这个对话存下来", "把这段对话存下来", "保存这个对话", "导出聊天记录", "把聊天记录导出来",
                      "导出这个聊天", "把这个聊天导出来", "对话导出")),
@@ -370,6 +371,27 @@ def fixed_phrase(text: str) -> str | None:
         if t in phrases or core in phrases or (key in _STOPPING and after_stop in phrases):
             return key
     return None
+
+
+# Said before a name the user has given to what they ask for again and again (shortcuts.py): 帮我做一下周报
+_DO = re.compile(r"(?:再|开始|去|来)?(?:(?:做|写|跑|来|弄|搞|出|执行|用)(?:个|一个|下|一下|一份|一遍|一次)?)?")
+
+
+def bare(text: str) -> str:
+    """Without spaces and marks, in small letters."""
+    return re.sub(r"[\W_]+", "", text).lower()
+
+
+def says(text: str, name: str) -> bool:
+    """The whole of it is this name, after at most a few lead-ins and a word for doing it ("好，帮我做一下周报吧")."""
+    said, name = bare(text), bare(name)
+    return any(name and t.endswith(name) and _DO.fullmatch(_without_lead_ins(t[:-len(name)])) for t in (said, said.rstrip(_LEAD_FILLER)))
+
+
+def means_something(text: str) -> bool:
+    """Said alone, it already does something: a fixed phrase, an answer to a question, the end of what you say."""
+    return bool(fixed_phrase(text) or is_exit_phrase(text) or yes_or_no(text) or typed_answer(text) is not None or _is_stop(text) or closing(text)[1]
+                or is_filler(text))
 
 
 def is_filler(text: str) -> bool:

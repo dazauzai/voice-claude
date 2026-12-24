@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import contextlib
 import json
+import logging
 import os
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable, TypeVar
+
+log = logging.getLogger(__name__)
 
 T = TypeVar("T")
 WAITS = (0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.8)  # seconds between the tries
@@ -70,6 +73,20 @@ def overwrite(path: Path, data: bytes, old: bytes | None) -> None:
             elif old is not None:
                 path.write_bytes(old)
         raise
+
+
+def read_rows(path: Path) -> list[dict]:
+    """A list of ours that the user may have edited by hand. One that cannot be read is put aside, not written over."""
+    try:
+        data = json.loads(read_text(path, "utf-8-sig"))
+    except OSError:
+        return []
+    except ValueError:
+        log.warning("%s cannot be read; put aside", path)
+        with contextlib.suppress(OSError):
+            Path(path).replace(Path(path).with_suffix(".bad"))
+        return []
+    return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
 
 
 def write_json(path: Path, data: Any) -> None:

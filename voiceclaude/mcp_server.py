@@ -98,6 +98,20 @@ def export_chat(path: str = "", chat: str = "") -> str:
     return call("export_chat", path=path, chat=chat)
 
 
+@tool
+def save_shortcut(name: str, text: str = "") -> str:
+    """存一条常用语：以后用户说出这个名字，或者点一下，text 就原样发给你。用户说“把这个存下来，下次一键做”“以后我说周报你就……”时用；程序会拿给用户看，不用先问。
+    text 写成离开这个对话也能照着做的一段话：做什么、文件在哪（完整路径）、什么格式、结果放在哪，这次用户纠正过的都写进去；每次不一样的地方写成【哪个月】。
+    name 两到八个字，好说好记。同名的会换掉；text 留空 = 去掉这一条。"""
+    return call("save_shortcut", name=name, text=text)
+
+
+@tool
+def shortcuts(name: str = "") -> str:
+    """用户存的常用语：都有哪些；给 name 看那一条的全文。用户提到其中一条（“照周报那个做，换成上个月”）或者要改它时用。"""
+    return call("shortcuts", name=name)
+
+
 def board_show(kind: str, content: str = "", path: str = "", title: str = "", near_id: str = "", shape: str = "", page: str = "",
                focus: bool = True) -> str:
     """把东西放到这个项目的白板上（无边界的画布，用户也能在上面画、写、贴）。kind：

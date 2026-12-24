@@ -390,6 +390,43 @@ class TalkTests(Case):
         self.voice(busy=False)
         self.assertTrue(until(lambda: not self.ctrl.lines[self.first]["busy"]))
 
+    def test_the_name_of_a_kept_text_sends_all_of_it(self):
+        """常用语 (shortcuts.py): typed here or said to the microphone, one name is one text."""
+        weekly = "照这周的日报写周报，存成 Word。"
+        self.assertEqual(self.page("state")["shortcuts"], [])
+        self.assertTrue(self.page("shortcuts/save", {"name": "周报", "text": weekly})["ok"])
+        self.assertEqual([s["name"] for s in self.page.got("shortcuts")["list"]], ["周报"])
+        self.assertEqual(self.page("state")["shortcuts"][0]["text"], weekly)
+        self.assertEqual(self.page("shortcuts/save", {"name": "周报", "text": "x"})["message"], "没有存：已经有一条叫「周报」。")
+        self.assertTrue(self.page("shortcuts/save", {"name": "交周报", "text": "周报", "was": ""})["ok"])
+        self.assertTrue(self.page("shortcuts/save", {"name": "安静点", "text": "不要朗读", "was": ""})["ok"])
+        m = self.say("帮我做一下周报")
+        self.assertEqual((m.sent, self.page.got("turn_start")["parts"]), ([weekly], [weekly]))
+        self.page("send", {"text": "/周报", "line": self.first})  # while it works
+        self.assertEqual(self.ctrl.voice()["queue"], [weekly])
+        self.page("queue/drop", {"text": weekly})
+        m.done()
+        self.voice(busy=False)
+        self.assertEqual(self.page("state")["chats"][0]["title"], "周报")
+        self.assertEqual(self.say("交周报").sent[-1], "周报")  # and not on to the next one
+        m.done()
+        self.voice(busy=False)
+        self.page("send", {"text": "安静点", "line": self.first})  # something voice-claude itself does
+        self.assertTrue(until(lambda: self.page.of("order")))
+        self.assertEqual((self.page.of("order")[-1]["text"], self.ctrl.cfg.read_aloud, len(m.sent)), ("安静点", False, 2))
+        self.assertTrue(self.page("shortcuts/drop", {"name": "交周报"})["ok"])
+        self.assertEqual([s["name"] for s in self.page("state")["shortcuts"]], ["安静点", "周报"])
+
+    def test_a_name_ends_what_is_said_by_itself(self):
+        """说完了模式: nothing more is waited for after one of them, but it is only words behind others that are held."""
+        self.page("shortcuts/save", {"name": "周报", "text": "写周报"})
+        self.ctrl.cfg.end_by = "phrase"
+        with self.ctrl.lock:
+            self.assertEqual(self.ctrl._collect("周报"), "周报")
+            self.assertIsNone(self.ctrl._collect("先看日报"))
+            self.assertIsNone(self.ctrl._collect("周报"))
+            self.assertEqual(self.ctrl._collect("说完了"), "先看日报\n周报")
+
     def test_a_queued_sentence_keeps_its_file(self):
         """It goes to its own conversation, also when you are in another one by then."""
         f, g = self.work / "图.png", self.work / "表.csv"
