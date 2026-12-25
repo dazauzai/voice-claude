@@ -334,6 +334,8 @@ class AllowedTests(Case):
         for action in ("send_to_session", "self_dev_apply", "update", "switch_model", "switch_provider", "persona_delete", "board_clear", "ok_use_delete",
                        "ok_use_kill", "ok_use_foreground"):
             self.assertIsNone(allowed.offer(action, {"kind": "x", "command": "dir"}, str(self.work)), action)
+        for c, may in (("ssh lab ls", True), ("scp a.txt lab:/x", False)):  # what is put on another computer is asked about every time
+            self.assertEqual(bool(allowed.offer("native_shell", {"kind": "shell", "command": c}, str(self.work))), may, c)
 
 
 class WhereTests(unittest.TestCase):

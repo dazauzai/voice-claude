@@ -9,7 +9,6 @@ deleted, that its name tells of, "call"}. undone, check: {"text", "call"}. call:
 from __future__ import annotations
 
 import collections
-import ctypes
 import difflib
 import html
 import logging
@@ -175,7 +174,7 @@ def _broad(folder: str) -> bool:
 def _far(folder: str) -> bool:
     """On another computer, perhaps not to be reached now."""
     drive = os.path.splitdrive(os.path.abspath(folder))[0]
-    return drive.startswith("\\\\") or os.name == "nt" and ctypes.WinDLL("kernel32").GetDriveTypeW(drive + "\\") == 4
+    return drive.startswith("\\\\") or paths.drive_kind(drive + "\\") == 4
 
 
 def _closed(path: str, here: str) -> bool:

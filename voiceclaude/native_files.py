@@ -237,6 +237,12 @@ def _secret_folders() -> list[str]:
     return [_norm(p) for p in (paths.HOME_DIR, home / ".ssh", home / ".aws", home / ".codex", *([Path(appdata) / "Claude"] if appdata else []))]
 
 
+def _near(path: str, cwd: str) -> bool:
+    """Not in another computer's shared folder (unless the work or voice-claude itself is in it): this runs before the user is asked, and only
+    to look for a file would knock there."""
+    return not risk.elsewhere(path, cwd) or risk.share_of(path) in map(risk.share_of, (str(paths.HOME_DIR), str(paths.REPO_DIR)))
+
+
 def refuse_command(command: str, cwd: str = "") -> str:
     """Why this command is not run, whatever the user's permissions say: it names a file with keys in it, or it changes
     a file the file tools may not change."""
@@ -244,13 +250,16 @@ def refuse_command(command: str, cwd: str = "") -> str:
     if _SECRET_IN_COMMAND.search(command):
         return KEYS_IN_COMMAND
     if _OPENS.search(command):
-        gone_to = [os.path.realpath(f) for f in (risk.places(command, cwd) or [])[1:]]  # going there is no reading
-        for p in (os.path.realpath(p) for p in risk.read_files(command, cwd) if os.path.exists(p)):
+        gone_to = [os.path.realpath(f) for f in (risk.places(command, cwd) or [])[1:] if _near(f, cwd)]  # going there is no reading
+        named = risk.read_files(command, cwd)
+        if any(os.path.basename(p).lower() in _SECRET_NAMES for p in named if not _near(p, cwd)):
+            return KEYS_IN_COMMAND
+        for p in (os.path.realpath(p) for p in named if _near(p, cwd) and os.path.exists(p)):
             if (_norm(p) in _secret_folders() and p not in gone_to) if os.path.isdir(p) else secret_file(p):
                 return KEYS_IN_COMMAND
-    why = next(filter(None, (refuse_write(os.path.realpath(p)) for p in risk.changed_paths(command, cwd))), "")
+    why = next(filter(None, (refuse_write(os.path.realpath(p)) for p in risk.changed_paths(command, cwd) if _near(p, cwd))), "")
     if not why:  # a whole folder with them in it
-        gone = [os.path.realpath(p) for p in risk.taken_away(command, cwd) if os.path.isdir(p)]
+        gone = [os.path.realpath(p) for p in risk.taken_away(command, cwd) if _near(p, cwd) and os.path.isdir(p)]
         if any(_inside(_norm(Path(paths.REPO_DIR) / x), p) for p in gone for x in self_dev.PROTECTED_PATHS):
             return CORE
         if any(_inside(_norm(paths.HOME_DIR), p) for p in gone):

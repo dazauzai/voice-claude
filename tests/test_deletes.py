@@ -400,7 +400,7 @@ class PlaceTests(Case):
         with self.assertRaisesRegex(ValueError, "^网络上的文件夹没有回收站$"):
             recycle.of("\\\\localhost\\C$\\x")
         for kind, why in ((2, "U 盘和存储卡没有回收站"), (4, "网络上的文件夹没有回收站"), (5, "这个盘没有回收站"), (6, "这个盘没有回收站"), (0, "这个盘没有回收站")):
-            with mock.patch.object(recycle, "_kind", lambda root, kind=kind: kind), self.assertRaisesRegex(ValueError, f"^{why}$"):
+            with mock.patch.object(recycle.paths, "drive_kind", lambda root, kind=kind: kind), self.assertRaisesRegex(ValueError, f"^{why}$"):
                 recycle.of(there)
         for held in (None, 5):
             with mock.patch.object(recycle, "_held", lambda root: held):

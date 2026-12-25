@@ -1790,7 +1790,7 @@ const DRAW = {
     return [row('记住我的习惯和情况', toggle(m.on, 'memory', '记住我的习惯和情况')), m.on && typedIn('', box), ...m.list.map((o) => S.forms.get(o.text) || memoryRow(o))];
   },
   words: () => [typedIn('', () => wordBoxes({ heard: '', means: '' }, '记住')), ...set.words.map((w) => S.forms.get(w.heard) || wordRow(w))],
-  permissions: () => [row('通透模式', toggle(set.transparent, 'transparent', '通透模式'), '只问删除、修改或覆盖已有文件'),
+  permissions: () => [row('通透模式', toggle(set.transparent, 'transparent', '通透模式'), '只问删除、修改或覆盖已有文件、放到别的电脑上'),
     ...set.allowed.map((a) => row(a.name, el('button.btn', { onclick: () => change('forget_allowed', a.what) }, '收回'), '这个对话里都允许')),
     ...set.permissions.map((p) => row(p.name, seg(p.value, [['ask', '询问'], ['allow', '允许'], ['deny', '禁止']], (v) => change('permission', { id: p.id, value: v }))))],
   search: () => [row('搜索引擎', pick(set.search, set.searches, (v) => change('search', v), '搜索引擎'), set.search === 'auto' && `依次用 ${set.search_order}`),

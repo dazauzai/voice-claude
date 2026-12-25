@@ -128,7 +128,7 @@ class Config:
     aside_for_desktop: bool = True  # [ui] the window shrinks to a corner while a line works on the desktop
     standby_on_quit: str = "ask"  # [ui] quitting the window: ask whether to keep the wake-word standby, or keep / stop it unasked
     permissions: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_PERMISSIONS))
-    transparent: bool = False  # [permissions] transparent: every "ask" goes through, except deleting and overwriting
+    transparent: bool = False  # [permissions] transparent: every "ask" goes through, except deleting, overwriting, putting on another computer
     desktop_enabled: bool = True  # start the desktop-control MCP server at all ([desktop] enabled)
     desktop_backend: str = "ok-use"  # "ok-use" (Windows background + UIA + Playwright) or "legacy" (desktop.py)
     desktop_beat_seconds: float = 0.0  # [desktop] beat_seconds: optional pause before legacy desktop steps (0 = off)

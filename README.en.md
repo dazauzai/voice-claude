@@ -100,7 +100,7 @@ For a small window in a corner of the screen, run `run.bat --classic` in the pro
 Reading files, the web, ordinary commands and new files it simply does. It asks before:
 
 - changing, moving or renaming an existing file, deleting, overwriting;
-- risky commands: ending programs, changing system settings, installing software, sending things out;
+- risky commands: ending programs, changing system settings, installing software, putting files on another computer, sending things out;
 - taking over your mouse and keyboard;
 - switching model or provider, background jobs, updating the program, messaging another Claude session.
 
@@ -113,7 +113,7 @@ Say 可以 (yes) or 不行 (no), use the buttons, or press right Alt for yes and
 
 With a Claude or ChatGPT subscription, commands and files are checked by Claude Code's auto mode and Codex's sandbox instead of the first two items above.
 
-**Transparent mode (通透模式)**: turn it on when the questions get tiresome. It then asks only before deleting something or changing or overwriting an existing file, with the reason first; messages to other sessions and changes to its own program are still asked too. Details in the [manual](docs/guide.en.md#when-it-asks).
+**Transparent mode (通透模式)**: turn it on when the questions get tiresome. It then asks only before deleting something, changing or overwriting an existing file, or putting a file on another computer, with the reason first; messages to other sessions and changes to its own program are still asked too. Details in the [manual](docs/guide.en.md#when-it-asks).
 
 ## Configuration
 

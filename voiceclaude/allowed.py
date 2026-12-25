@@ -12,7 +12,7 @@ from .config import PERMISSION_LABELS
 FILES = {"native_write", "codex_edit"}
 COMMANDS = {"native_shell", "background_job", "codex_shell", "ok_use_command"}
 STEPS = {"screenshot", "click", "type", "hotkey", "scroll", "open_app"}
-_AGAIN_IS_FINE = ("结束程序", "打开程序或窗口", "安装或卸载程序", risk.OVERWRITES)  # the same command once more does no more harm
+_AGAIN_IS_FINE = ("结束程序", "打开程序或窗口", "安装或卸载程序", risk.OVERWRITES, risk.CONNECTS_WHY)  # the same command once more does no more harm
 _FOLDER_NAMES = {"desktop": "桌面", "documents": "文档", "downloads": "下载"}
 
 

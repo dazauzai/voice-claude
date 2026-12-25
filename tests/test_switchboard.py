@@ -1862,6 +1862,10 @@ class SwitchboardTests(unittest.TestCase):
             self.sb.gate(line.id, "background_job", "我想在后台运行：echo x > D:\\a.txt，可以吗？", "echo x > D:\\a.txt", {"kind": "shell", "command": "echo x > D:\\a.txt"})
         asks = [d for k, d in self.events if k == "ask"]
         self.assertTrue(any(q["question"].startswith("会覆盖已有文件") for q in asks), [q["question"] for q in asks])
+        self.events.clear()
+        for c in ("scp a.txt lab:/x", "scp lab:/x/none.zip ."):  # to put it there is asked about, to fetch it from there is not
+            self.sb.gate(line.id, "native_shell", f"要运行：{c}，可以吗？", c, {"kind": "shell", "command": c, "cwd": line.cwd})
+        self.assertEqual([d["question"] for k, d in self.events if k == "ask"], ["会放到别的电脑上：要运行：scp a.txt lab:/x，可以吗？"])
         # a batch: no risky step -> straight through, even with batch = ask; a risky step -> one question naming it
         self.cfg.permissions["batch"] = "ask"
         r = self.sb.gate_batch(line.id, "我想打开记事本，然后输入 hi，可以吗？", ["open_app", "type"], "1. 打开记事本\n2. 输入文字：hi",

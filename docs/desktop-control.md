@@ -75,6 +75,7 @@ ok-use 自己装一次：`uv tool install ok-use`，没有 uv 就用 `py -m pip 
 
 - **删除**："删除：…，可以吗？"按 Delete、Shift+Delete、Ctrl+D；点名字带"删除 / 移除 / 清空 / 废纸篓 / 回收站 / 卸载 / 格式化 / delete / remove / trash / discard"的按钮；`rm`、`del`、`Remove-Item`、`git clean`、`git reset --hard` 这类命令。
 - **修改或覆盖已有文件**："会覆盖已有文件 report.docx：…，可以吗？"在"文件已存在，要替换吗"里确认；点"替换 / 覆盖"；输入一个已经存在的文件路径；会写到已有文件上的命令。另存为一个新文件不问。
+- **把文件放到别的电脑上**："会放到别的电脑上：…，可以吗？"往共享文件夹（`\\电脑\共享`）、网络盘里复制或写文件的命令，用 `scp`、`sftp`、`rsync`、`Copy-Item -ToSession` 传过去的命令。从那边取过来的不问。
 - **牵涉另一个 Claude**：会另开一个 Claude 的命令，在别的 Claude 会话的窗口里打字或点击。
 - 发消息给别的 Claude 会话、自我修改并重启、更新 voice-claude。
 

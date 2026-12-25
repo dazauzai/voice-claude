@@ -69,7 +69,7 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
            "forget_allowed", "rewind_last", "usage_status", "money", "progress", "delivery", "memories", "export_chat", "shortcuts", "words", "own", "tasks", *depths.PHRASES}
-TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
+TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件、把文件放到别的电脑上，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
 ALLOWED_BEFORE = "用户在这个对话里说过这类都允许：直接执行。"
@@ -2020,13 +2020,13 @@ class Switchboard:
             return {"ok": True, "spoken": "通透模式已关闭。"}
         return {"ok": False, "spoken": "", "message": f"不认识的短语 {key}"}
 
-    # ---------- 通透模式: every "ask" goes through except deleting and overwriting (risk.py decides, not the model) ----------
+    # ---------- 通透模式: every "ask" goes through but for what risk.py finds in the action itself ----------
 
     def _ask_transparent(self) -> bool:
         """Turning it on is always confirmed out loud, with the exact wording, whatever the table says."""
         if self.ask_frontend(self.active_id or MANAGER, "transparent", TRANSPARENT_QUESTION, service=True):
             self._set_transparent(True)
-            self.emit("notice", {"text": "通透模式已开启：删除、修改或覆盖已有文件仍会问，其他直接做。"})
+            self.emit("notice", {"text": "通透模式已开启：删除、修改或覆盖已有文件、把文件放到别的电脑上仍会问，其他直接做。"})
             return True
         self.emit("notice", {"text": "没有开启通透模式。"})
         return False
@@ -2620,7 +2620,7 @@ class Switchboard:
                 r = {"ok": d["ok"], "message": said + ("" if said[-1:] in ("", "。") else "。") + d["message"] + some}
             return r
         if path == "get_permissions":
-            on = "开着（除了删除、修改或覆盖已有文件，“每次问”的也直接做）" if getattr(self.cfg, "transparent", False) else "关着"
+            on = "开着（除了删除、修改或覆盖已有文件、把文件放到别的电脑上，“每次问”的也直接做）" if getattr(self.cfg, "transparent", False) else "关着"
             return {"ok": True, "message": "；".join(f"{PERMISSION_LABELS[k]}：{PERMISSION_VALUES[v]}"
                                                     for k, v in self.cfg.permissions.items() if k in PERMISSION_LABELS) + f"。通透模式{on}。"
                     + (f"这个对话里用户说过都允许的：{'、'.join(a['name'] for a in line.store.allowed())}。" if (line := self.lines.get(line_id)) and line.store.allowed() else "")}

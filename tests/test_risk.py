@@ -1,11 +1,12 @@
 import _winapi
 import os
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import risk
+from voiceclaude import paths, risk
 
 
 def no(_):
@@ -14,6 +15,17 @@ def no(_):
 
 def yes(_):
     return True
+
+
+def table(name):
+    """The command lines of tests/data/<name>.txt, part by part."""
+    parts = []
+    for line in (Path(__file__).parent / "data" / f"{name}.txt").read_text("utf-8").splitlines():
+        if line.startswith("== "):
+            parts.append([])
+        elif line and not line.startswith("#"):
+            parts[-1].append(line.replace("⏎", "\n"))
+    return parts
 
 
 class UpdateRiskTests(unittest.TestCase):
@@ -364,7 +376,7 @@ class DangerousCommandTests(unittest.TestCase):
         t = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
         self.addCleanup(t.cleanup)
         d = Path(t.name)
-        for n in ("old.txt", "in.csv", "a b.txt", "sub/deep.txt", "dst/old.txt"):
+        for n in ("old.txt", "in.csv", "a b.txt", "c (1)", "sub/deep.txt", "dst/old.txt"):
             (d / n).parent.mkdir(exist_ok=True)
             (d / n).write_text("x", "utf-8")
         return d
@@ -374,14 +386,22 @@ class DangerousCommandTests(unittest.TestCase):
         "[IO.File]::WriteAllLines('old.txt', $lines)", "[IO.File]::WriteAllText($path, 'x')", "[IO.File]::Copy('in.csv','old.txt',$true)",
         "'x' | Set-Content old.txt", "Set-Content -Value 'x' -Encoding UTF8 -LiteralPath 'a b.txt'", "Get-Process | Tee-Object old.txt",
         "(Get-Content old.txt) -replace 'a','b' | Set-Content old.txt", "New-Item old.txt -ItemType File -Force", "echo hi > new.txt; echo ho > old.txt",
+        "$d.SaveAs([ref]'old.txt', [ref]17)", "$d.ExportAsFixedFormat('old.txt', 17)", "$b.ExportAsFixedFormat(0, 'old.txt')", "$b.SaveCopyAs('old.txt')",
         "dir *> old.txt", "dir > $log", "cd sub; echo hi > deep.txt", "copy in.csv old.txt", "copy /y in.csv old.txt", "copy old.txt dst", "Copy-Item *.txt dst",
         "Copy-Item -Destination old.txt -Path in.csv", "robocopy sub dst /E", "python -c \"open('old.txt','w').write('x')\"",
         "python -c \"import os; open(os.path.join('sub','deep.txt'),'w').write('x')\"", "python -c \"from pathlib import Path; Path('old.txt').write_text('x')\"",
+        "copy /y in.csv old.txt 2>&1", "copy /y in.csv old.txt >nul", "copy /y in.csv old.txt>nul 2>&1", "cp in.csv old.txt 2>/dev/null || true", "Copy-Item in.csv old.txt -EA 0",
+        "if (Test-Path in.csv) { Copy-Item in.csv old.txt -Force }", "try { Copy-Item in.csv old.txt } catch { }", "if ($a) {Copy-Item in.csv old.txt}", "if ($a) { 'x' > old.txt}",
+        "if exist in.csv (copy /y in.csv old.txt) else (echo no)", "Copy-Item in.csv old.txt # the new one", "Move-Item in.csv old.txt -Force 2>&1", "ffmpeg -y -i a.mov old.txt 2>&1",
+        "cp in.csv old.txt --verbose", "dir > 'c (1)'",
         "python -c 'import shutil; shutil.copy(\"in.csv\",\"old.txt\")'", "node -e \"require('fs').writeFileSync('old.txt','x')\"", "sed -i 's/a/b/' old.txt",
         "curl -s https://x.test/a -o old.txt", "$wb = $xl.Workbooks.Open('b.xlsx'); $wb.Save()", "git checkout -- old.txt", "git checkout .", "git restore old.txt")
     LEAVES_ALONE = (
         "[IO.File]::ReadAllBytes('old.txt')", "[IO.File]::Copy('in.csv','new.csv')", "'x' | Set-Content new.txt", "Get-Content old.txt | Out-File -FilePath new.txt -Encoding utf8",
+        "$d.SaveAs([ref]'new.pdf', [ref]17)", "$d.ExportAsFixedFormat('new.pdf', 17)", "$b.ExportAsFixedFormat([X.XlFixedFormatType]::xlTypePDF, 'new.pdf')",
         "Add-Content old.txt 'x'", "New-Item -ItemType Directory -Force -Path sub", "echo hi > new.txt", "dir > $null", "dir > nul", "python x.py 2> err.txt",
+        "copy in.csv new.csv 2>&1", "if (Test-Path in.csv) { Copy-Item in.csv new.csv -Force }", "try { Copy-Item in.csv new.csv } catch { }", "if exist in.csv (copy in.csv new.csv) else (echo no)",
+        "Copy-Item in.csv new.csv # old.txt", "cp --verbose in.csv new.csv", "dir > 'c (2)'", "copy in.csv new(1).csv",
         "copy in.csv dst", "Copy-Item in.csv -Destination new.csv -Force", "mv old.txt new.txt", "git mv old.txt new.txt", "git commit -m \"move the parser, copy files\"",
         "python -c \"print(open('old.txt','r',encoding='gbk').read())\"", "python -c \"open('new.txt','w').write('x')\"", "node -e \"[1,2].map(x=>x.length)\"",
         "iwr https://x.test/a -OutFile new.zip", "git checkout main", "git checkout -b topic", "git restore --staged old.txt", "git switch main")
@@ -395,15 +415,11 @@ class DangerousCommandTests(unittest.TestCase):
         # what the model wrote when it was not asked (2026-12-23): the path in a variable, .NET for the encoding
         c = f"$p = '{d}\\old.txt'\n$t = [string][char]0x4E00\n[System.IO.File]::WriteAllText($p, $t, [System.Text.Encoding]::GetEncoding(936))"
         self.assertEqual(risk.shell_dangers(c, cwd=d), f"会覆盖已有文件 {d}\\old.txt")
+        self.assertEqual(risk.shell_dangers("copy dst\\old.txt .", cwd=d), f"会覆盖已有文件 {d}\\old.txt")
+        self.assertEqual(risk.shell_dangers("Copy-Item dst\\* $PWD", cwd=d), "可能覆盖已有文件 .")
 
     def test_the_table_of_command_lines(self):
-        table = {}
-        for line in (Path(__file__).parent / "data" / "commands.txt").read_text("utf-8").splitlines():
-            if line.startswith("== "):
-                rows = table.setdefault(line[3:].split(":")[0], [])
-            elif line and not line.startswith("#"):
-                rows.append(line)
-        loses, asked, everyday = table.values()
+        loses, asked, everyday = table("commands")
         self.assertGreater(min(len(loses), len(asked), len(everyday)), 90)
         with tempfile.TemporaryDirectory() as d:
             for n in ("notes.txt", "report.docx", "data.csv", "a.zip", "src/a.py", "out/a.txt"):
@@ -413,6 +429,53 @@ class DangerousCommandTests(unittest.TestCase):
             self.assertEqual([c for c in asked if not risk.shell_dangers(c, cwd=d)], [], "not asked")
             self.assertEqual([c for c in asked if risk.shell(c, cwd=d)[0]], [], "asked in 通透模式")
             self.assertEqual([(c, risk.shell_dangers(c, cwd=d)) for c in everyday if risk.shell_dangers(c, cwd=d)], [], "asked without need")
+
+    def test_the_table_of_files_that_are_there(self):
+        replaces, alone = table("overwrites")
+        self.assertGreater(min(len(replaces), len(alone)), 25)
+        with tempfile.TemporaryDirectory() as d:
+            for n in ("old.txt", "in.csv", "sub/deep.txt", "dst/old.txt"):
+                (Path(d) / n).parent.mkdir(exist_ok=True)
+                (Path(d) / n).write_text("x", "utf-8")
+            (Path(d) / "empty").mkdir()
+            self.assertEqual([c for c in replaces if risk.OVERWRITE not in {kind for kind, _, _ in risk.dangers(c, cwd=d)}], [], "not asked")
+            self.assertEqual([(c, why) for c in alone if (why := risk.shell_dangers(c, cwd=d))], [], "asked without need")
+
+    def test_a_long_line_is_looked_at_in_no_time(self):
+        """A script may have 60 000 characters. A pattern that goes on to the end from each of them takes a minute, and the question waits for it."""
+        begun = time.perf_counter()
+        for piece in ("(", "()", "((a", "(join-path ", "powershell \"", "open((", "foreach ($f in ls ", "'a',", "$a + $b", "subprocess.run(["):
+            text = (piece * 30000)[:30000]
+            risk.quoted(text, risk.dangers(text, no, "C:\\x"))
+        self.assertLess(time.perf_counter() - begun, 20)
+
+    def test_what_goes_to_another_computer(self):
+        puts, connects, online, here = table("other_computers")
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(paths, "drive_kind", lambda root: {"Z": 4, "N": 1}.get(root[0], 3)):
+            for n in ("a.txt", "a.docx", "data.csv", "proj/x.py"):
+                (Path(d) / n).parent.mkdir(exist_ok=True)
+                (Path(d) / n).write_text("x", "utf-8")
+
+            def said(c):  # {why: its kind}; nothing is looked for in the network
+                return {why: kind for kind, why, _ in risk.dangers(c, lambda p: not p.startswith(("\\\\", "//")) and os.path.exists(p), d)}
+            self.assertEqual([c for c in puts if said(c).get(risk.AWAY_WHY) != risk.AWAY], [], "not asked in 通透模式")
+            self.assertEqual([(c, s) for c in connects if (s := said(c)).get(risk.CONNECTS_WHY, "") is not None or risk.AWAY_WHY in s], [])
+            self.assertEqual([(c, s) for c in online if (s := said(c)) != {risk.ONLINE: None}], [])
+            self.assertEqual([(c, s) for c in here if {risk.AWAY_WHY, risk.CONNECTS_WHY, risk.ONLINE} & set(s := said(c))], [], "asked without need")
+            typed = {"kind": "type", "text": "copy a.txt \\\\nas\\share"}
+            for where, kind in (({"program": "cmd.exe"}, risk.AWAY), ({"window": "运行"}, risk.AWAY), ({"program": "winword.exe"}, None)):
+                self.assertEqual(risk.classify("type", "", "", typed | where, no)[0], kind, where)
+        self.assertEqual(risk.batch_reason([(0, risk.AWAY, risk.AWAY_WHY), (1, risk.DELETE, "删除")]), "会放到别的电脑上，并删除")
+
+    def test_work_that_lies_on_another_computer(self):
+        with mock.patch.dict(os.environ, {"COMPUTERNAME": "DESK"}):  # this one, by its own name
+            self.assertEqual((risk.share_of("\\\\desk\\x\\a.txt"), risk.share_of("\\\\desk2\\x\\a.txt")), ("", "\\\\desk2\\x"))
+        with mock.patch.object(paths, "drive_kind", lambda root: 4 if root[0] in "YZ" else 3):
+            for cwd in ("Z:\\proj", "\\\\nas\\share\\proj"):
+                for c in ("echo hi > out.txt", "copy a.txt b.txt", "copy a.txt ..\\old\\", "python x.py -o out", "Set-Content a.txt x", "copy a.txt C:\\x", "cd out; echo hi > a.txt", "tar xf a.tar", "Copy-Item a.txt $x"):
+                    self.assertNotIn(risk.AWAY_WHY, risk.shell_dangers(c, no, cwd), (c, cwd))
+                for c in ("copy C:\\a.txt .", "copy C:\\a.txt b.txt", "tar xf C:\\a.tar", "copy a.txt Y:\\", "echo hi > \\\\nas\\other\\a.txt", "cd C:\\x; copy a.txt Z:\\y", "scp a.txt lab:/x"):
+                    self.assertIn(risk.AWAY_WHY, risk.shell_dangers(c, no, cwd), (c, cwd))
 
     def test_unpacking_asks_only_when_a_file_would_be_replaced(self):
         import zipfile
@@ -441,6 +504,17 @@ class DangerousCommandTests(unittest.TestCase):
         one = "Get-ChildItem C:\\Users\\me\\Downloads -Recurse -File | Where-Object { $_.Length -gt 100MB -and $_.Extension -eq '.iso' } | Remove-Item -Force"
         self.assertEqual(said(one)[0], "… Get-ChildItem C:\\Users\\me\\Downloads -Rec … Remove-Item -Force")
         self.assertEqual(said("echo 1 > old.txt; echo 2 > in.csv")[1], "会覆盖已有文件 old.txt 和 in.csv")
+        self.assertEqual(said(long + "scp out.zip me@lab.test:/x"), ("… scp out.zip me@lab.test:/x", "会放到别的电脑上"))
+        with mock.patch.object(paths, "drive_kind", lambda root: 4 if root[0] == "Q" else 3):
+            self.assertEqual(said(long + "copy new.zip Q:\\x"), ("… copy new.zip Q:\\x", "会放到别的电脑上"))
+        # the step that does it, and those that say where: not the harmless ones before it that write something too
+        words = "Write-Output '开始复制，请等一会儿，不要关机，也不要拔网线，复制好了会说一声'"
+        for lines, shown in (
+                (["Get-Process | Out-File 进程.txt", "Get-ChildItem | Out-File 列表.txt", "Copy-Item in.csv (Join-Path '\\\\nas\\共享' 'in.csv')"], "… Copy-Item in.csv (Join-Path '\\\\nas\\共享' 'in.csv')"),
+                (["$dst = '\\\\nas\\共享'", words, "Copy-Item in.csv $dst"], "… $dst = '\\\\nas\\共享' … Copy-Item in.csv $dst"),
+                (["echo 1 > 日志.txt", "$base = '\\\\nas\\共享'", "$to = Join-Path $base '报告'", "Copy-Item in.csv $to", "echo 2 >> 日志.txt"],
+                 "… $base = '\\\\nas\\共享' … $to = Join-Path $base '报告' … Copy-Item in.csv $to")):
+            self.assertEqual(said("\n".join(lines)), (shown, "会放到别的电脑上"))
         tidy = "Get-ChildItem -File 2> $null | ForEach-Object { New-Item -ItemType Directory -Path $d -Force | Out-Null; Move-Item -LiteralPath $_.FullName -Destination $d -Force }"
         self.assertEqual(said(tidy), ("… Move-Item -LiteralPath $_.FullName -Destination $d -Force }", "可能覆盖已有文件"))  # not the new folder
         self.assertTrue(said("powershell -Command \"" + "x" * 100 + "\" ; r^m b")[0].endswith("…"))  # no place in the line: how it begins
@@ -453,6 +527,7 @@ class DangerousCommandTests(unittest.TestCase):
     def test_going_to_a_folder_is_followed(self):
         self.assertEqual(risk.places("cd sub; cd ..\\dst", "C:\\x"), ["C:\\x", "C:\\x\\sub", "C:\\x\\dst"])
         self.assertEqual(risk.places("$d='C:\\a b'; Set-Location -LiteralPath $d", "C:\\x"), ["C:\\x", "C:\\a b"])
+        self.assertEqual(risk.places("cd '新建文件夹 (2)'; cd sub", "C:\\x"), ["C:\\x", "C:\\x\\新建文件夹 (2)", "C:\\x\\新建文件夹 (2)\\sub"])
         self.assertIsNone(risk.places("cd $where", "C:\\x"))
 
     def test_the_files_a_command_names(self):

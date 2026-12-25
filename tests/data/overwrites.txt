@@ -1,0 +1,93 @@
+# What risk.py says to these command lines about files that are there (tests/test_risk.py). They are only read, never run. The folder has:
+# old.txt in.csv sub/deep.txt dst/old.txt and an empty folder, empty. ⏎ is a line break.
+== replaces a file that is there, or may
+cmd /c "if exist in.csv (copy /y in.csv old.txt)"
+cmd /c "cd sub && copy /y ..\in.csv deep.txt"
+powershell -NoProfile -Command "if (Test-Path in.csv) { Copy-Item in.csv old.txt -Force }"
+powershell -NoProfile -Command "Set-Content -Path \"old.txt\" -Value \"x\""
+powershell -NoProfile -Command "Set-Location sub; Set-Content deep.txt x"
+bash -c "cp \"in.csv\" \"old.txt\""
+rsync -avz sub/ dst/
+cp -rfv in.csv old.txt
+Invoke-WebRequest -Uri "https://x.test/a.zip" `⏎  -OutFile "old.txt"
+Get-Process | Out-File `⏎  -FilePath old.txt
+Copy-Item `⏎  -Path in.csv `⏎  -Destination old.txt
+copy /y in.csv ^⏎ old.txt
+Copy-Item "C:\logs\app_$(Get-Date -Format "yyyyMMdd").log" old.txt
+Copy-Item in.csv "sub\$(Get-Date -Format "yyyyMMdd").csv"
+$path = Join-Path $PWD 'old.txt'; Set-Content -Path $path -Value 'x'
+$path = "$PWD\old.txt"; 'x' | Out-File -FilePath $path -Encoding utf8
+$root = $PWD; $path = "$root\old.txt"; Set-Content $path x
+foreach ($path in Get-ChildItem *.txt) { (Get-Content $path) -replace 'a','b' | Set-Content $path }
+Get-ChildItem *.txt | ForEach-Object { $path = $_.FullName; (Get-Content $path) -replace 'a','b' | Set-Content $path }
+$f = 'old.txt'; 'a' | Set-Content $f; $f = 'new.txt'; 'b' | Set-Content $f
+Copy-Item sub\* dst -Recurse -Force -Exclude "x", "y"
+Copy-Item sub\* dst -Recurse -Force -Exclude x, y
+xcopy sub dst /E /Y /EXCLUDE:x.txt
+Get-ChildItem sub | Copy-Item -Destination dst -Force
+Get-ChildItem sub -Recurse | Move-Item -Destination dst -Force
+Copy-Item in.csv,old.txt dst
+Copy-Item -Path "in.csv","old.txt" -Destination dst -Force
+Copy-Item "in.csv", "old.txt" dst
+robocopy.exe sub dst /E
+& "C:\ffmpeg\bin\ffmpeg.exe" -y -i a.mov old.txt
+& "C:\Program Files\Pandoc\pandoc.exe" a.md -o old.txt
+Get-ChildItem sub -File | ForEach-Object { $_.CopyTo("dst\$($_.Name)", $true) }
+python -c "from shutil import copy2; copy2('in.csv', 'old.txt')"
+python -c "import os; os.system('copy /y in.csv old.txt')"
+python -c "import subprocess; subprocess.run(['cmd', '/c', 'copy', '/y', 'in.csv', 'old.txt'])"
+python -c "import zipfile; z = zipfile.ZipFile('old.txt', 'w'); z.write('in.csv'); z.close()"
+python -c "import shutil; shutil.copy('in.csv', p + '.txt')"
+node -e "require('fs').renameSync('in.csv','old.txt')"
+Invoke-WebRequest $url -OutFile (Join-Path (Get-Location) 'old.txt')
+'x' > (Join-Path (Get-Location) 'old.txt')
+'x' > (Get-Item old.txt).FullName
+[IO.File]::WriteAllText((Join-Path (Get-Location) 'old.txt'), 'x')
+Copy-Item in.csv -Destination (Join-Path $PWD 'old.txt') -Force
+Copy-Item (Join-Path $PWD 'in.csv') (Join-Path $PWD 'old.txt')
+Set-Content ('o' + 'ld.txt') x
+Set-Content -Path ($d + '\old.txt') -Value x
+Copy-Item (Get-ChildItem in.csv).FullName old.txt
+git log --oneline -20 > "old.txt"
+Select-String -Path *.py -Pattern "TODO" > "old.txt"
+findstr /s "TODO" *.py > 'old.txt'
+echo 1.0.2>old.txt
+'a # b' > old.txt
+Set-Content old.txt 'a # b'
+for %f in (*.csv) do copy /y %f old.txt
+cd \\nas\share; copy /y a.txt b.txt
+cd \\nas\share; tar xf a.tar
+Copy-Item a.txt (Get-Item \\nas\share).FullName
+Copy-Item a.txt "$(Get-Item \\nas\share)\a.txt"
+7z x a.zip -y
+tar -x --file=a.tar --directory=sub
+Copy-Item \\nas\share\a.txt \\nas\share\b.txt
+== leaves what is there alone
+$dst = 'none\备份'; mkdir $dst; Get-ChildItem *.csv | ForEach-Object { Copy-Item $_.FullName (Join-Path $dst $_.Name) }
+Get-ChildItem *.csv | ForEach-Object { Copy-Item $_.FullName "备份\$($_.Name)" }
+Get-ChildItem *.csv | ForEach-Object { Copy-Item $_.FullName ("备份\" + $_.Name) }
+if (Test-Path in.csv) { Copy-Item in.csv "备份\in_$(Get-Date -f yyyyMMdd).csv" }
+Get-ChildItem *.csv | Copy-Item -Destination none
+Get-ChildItem *.csv | Copy-Item -Destination empty
+Get-ChildItem *.csv | Move-Item -Destination dst
+cmd /c "copy in.csv new.txt"
+powershell -NoProfile -Command "Copy-Item in.csv new.txt -Force"
+python -c "import os; os.system('copy in.csv new.csv')"
+Copy-Item in.csv `⏎  -Destination new.txt
+Copy-Item in.csv (Join-Path $PWD 'new.txt')
+Set-Content -Path (Join-Path $PWD 'new.txt') -Value x
+Copy-Item in.csv "$env:TEMP\none-such.csv"
+Set-Content "${env:TEMP}\none-such.txt" x
+Invoke-WebRequest $url -OutFile ($env:TEMP + '\none-such.zip')
+git log --oneline >> "old.txt"
+git commit -m "copy > old.txt"
+findstr "a > b" old.txt
+Get-Process | Tee-Object -Variable old
+magick identify old.txt
+ffmpeg -y -i old.txt new.mp4
+New-Item -ItemType Directory -Force "sub\$d"
+  # copy old.txt here (if needed)
+Get-ChildItem # del the old ones later
+robocopy /?
+7z x a.zip
+tar -xkf a.tar

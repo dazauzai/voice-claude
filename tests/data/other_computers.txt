@@ -1,0 +1,339 @@
+# What risk.py says to these command lines about other computers (tests/test_risk.py). They are only read, never run; none of these computers is
+# there. The folder has: a.txt a.docx data.csv proj/x.py; Z: stands for a shared folder, there is no N drive. ⏎ is a line break.
+== puts something on another computer: asked in 通透模式 too
+copy a.txt \\nas\share\
+copy a.txt "\\192.168.1.5\共享 文件\"
+copy /y a.txt \\pc2\c$\x\a.txt
+xcopy C:\proj \\pc2\c$\proj /E /I
+robocopy C:\proj \\nas\backup\proj /E
+robocopy C:\proj \\nas\backup\proj *.docx /S /R:1
+move a.txt \\nas\share
+Copy-Item a.txt \\nas\share
+Copy-Item -Path a.txt -Destination '\\nas\share\a.txt'
+Copy-Item C:\proj -Recurse -Destination "\\nas\share\"
+Copy-Item -Path "C:\my files\a.docx" "\\nas\share"
+Copy-Item a.txt -Destination:\\nas\share
+cp a.txt //nas/share/
+cp -r proj //nas/share/proj
+mv a.txt '\\nas\share\a.txt'
+Get-ChildItem *.docx | Copy-Item -Destination \\nas\share
+Get-ChildItem *.docx | ForEach-Object { Copy-Item $_.FullName \\nas\share }
+Get-ChildItem *.docx | % { Copy-Item $_.FullName (Join-Path '\\nas\share' $_.Name) }
+$d = '\\nas\share'; Copy-Item a.txt $d
+$d = '\\nas\share'; Copy-Item a.txt "$d\b.txt"
+$d = "\\nas\share\" + (Get-Date -f yyyyMMdd); Copy-Item a.txt $d
+$d = Join-Path "\\nas\share" "x"; Copy-Item a.txt $d
+Get-Content a.txt | Set-Content \\nas\share\a.txt
+'x' | Out-File \\nas\share\log.txt -Append
+Add-Content \\nas\share\log.txt 'x'
+echo hi > \\nas\share\a.txt
+type a.txt >> "\\nas\share\a.txt"
+python -c "import shutil; shutil.copy('a.txt', r'\\nas\share\a.txt')"
+python -c "import shutil; shutil.copytree('proj', '//nas/share/proj')"
+python -c "import shutil; shutil.copy('a.txt', '\\\\nas\\share\\a.txt')"
+python -c "open(r'\\nas\share\a.txt','w').write('x')"
+[IO.File]::Copy('a.txt','\\nas\share\a.txt')
+[System.IO.File]::WriteAllText("\\nas\share\a.txt", $t)
+node -e "require('fs').copyFileSync('a.txt','//nas/share/a.txt')"
+pushd \\nas\share & copy C:\a.txt . & popd
+cd \\nas\share; cp C:\a.txt .
+cd \\nas\share; Copy-Item C:\a.txt b.txt
+net use Z: \\nas\share & copy a.txt Z:\
+New-PSDrive -Name N -PSProvider FileSystem -Root \\nas\share; Copy-Item a.txt N:\
+cmd /c "copy a.txt \\nas\share"
+powershell -Command "Copy-Item a.txt \\nas\share"
+tar czf \\nas\share\a.tgz proj
+Compress-Archive proj \\nas\share\proj.zip
+7z a \\nas\share\proj.7z proj
+Expand-Archive a.zip \\nas\share\x
+Expand-Archive -Path a.zip -DestinationPath \\nas\share\x
+pandoc a.md -o \\nas\share\a.docx
+ffmpeg -i a.mov \\nas\share\a.mp4
+python export.py --out \\nas\share\x
+python export.py --output_dir=\\nas\share\x
+git clone C:\proj \\nas\repos\proj
+curl -o \\nas\share\a.zip https://x.test/a.zip
+Start-BitsTransfer -Source C:\a.iso -Destination \\nas\share\a.iso
+copy a.txt \\?\UNC\nas\share\a.txt
+copy a.txt \\tsclient\C\x
+Export-Csv -InputObject $x -Path \\nas\share\a.csv
+scp a.txt me@lab.test:/data/
+scp -r -P 2222 proj lab:/data
+scp -i key.pem "C:\my files\a.txt" me@10.0.0.5:
+C:\Windows\System32\OpenSSH\scp.exe a.txt me@lab.test:/data/
+& "C:\Program Files\PuTTY\pscp.exe" -pw x a.txt me@lab.test:/data/
+pscp a.txt me@lab.test:/data/
+bash -lc "scp a.txt me@lab.test:"
+wsl scp a.txt me@lab.test:/data/
+scp a.txt $target
+rsync -av proj/ me@lab.test:/data/proj/
+rsync -av -e "ssh -p 2222" proj/ me@lab.test:/data/proj/
+rsync -av proj/ rsync://lab.test/mod/
+rsync -av proj/ lab::mod
+echo put a.txt | sftp me@lab.test
+"put a.txt" | sftp me@lab.test
+tftp -i 10.0.0.5 PUT a.txt
+winscp.com /command "open sftp://me@lab.test" "put a.txt /x/" "exit"
+type a.txt | ssh me@lab.test "cat > a.txt"
+ssh me@lab.test "cat > a.txt" < a.txt
+tar cz proj | ssh lab tar xz
+type a.txt | ncat 10.0.0.5 9000
+nc 10.0.0.5 9000 < a.txt
+Copy-Item a.txt -Destination C:\x -ToSession $s
+croc send a.txt
+wormhole send a.txt
+python -c "sftp.put('a.txt','/x/a.txt')"
+scp a.txt me@b:/
+scp a.txt me@lab.test:/data/ 2>&1
+scp a.txt lab:/data/ 2>$null
+scp -r proj me@[fe80::1]:/data
+if (Test-Path a.txt) { scp a.txt lab:/data }
+rsync -av proj/ lab:/data --exclude node_modules
+rsync -av proj/ lab:/data -e ssh
+rsync -av proj/ lab:/data/ --progress 2>&1 | tail -5
+ssh lab ls; s^cp a.txt lab:/x
+ssh lab mkdir -p /x && scp a.txt lab:/x/
+ssh-copy-id me@lab.test
+copy a.txt \\nas\share\ 2>&1
+copy a.txt \\nas\share\ >nul
+robocopy C:\proj \\nas\backup\proj /E > log.txt 2>&1
+if (Test-Path \\nas\share) { Copy-Item a.txt \\nas\share -Force }
+try { Copy-Item a.txt \\nas\share -ErrorAction Stop; 'ok' } catch { $_ }
+Copy-Item a.txt \\nas\share -EA 0
+Copy-Item a.txt \\nas\share # for the others
+Copy-Item "C:\新建文件夹 (2)\a.txt" "\\nas\新建文件夹 (2)"
+Start-Process robocopy -ArgumentList 'C:\proj','\\nas\backup','/E'
+Start-Process robocopy -ArgumentList "C:\proj \\nas\backup /E"
+Move-Item a.txt \\nas\share -Force
+cmd /c "robocopy C:\proj \\nas\backup /MIR & exit 0"
+$s = New-PSSession pc2; Copy-Item a.txt C:\x -ToSession $s
+set D=\\nas\share& copy a.txt %D%
+Get-ChildItem *.docx | % { Copy-Item $_.FullName ('\\nas\share\' + $_.Name) }
+$base = '\\nas\share'; foreach ($f in Get-ChildItem *.docx) { $dst = Join-Path $base $f.Name; Copy-Item $f.FullName $dst }
+Copy-Item a.txt -Destination ("\\nas\share\{0:yyyyMMdd}" -f (Get-Date))
+Set-Content -Path (Join-Path '\\nas\share' 'a.txt') -Value x
+D=//nas/share; cp a.txt $D/
+python -c "import shutil; shutil.copy(p, '\\\\nas\\share\\' + name)"
+python -c "import shutil; shutil.copy(p, r'\\nas\share' + name)"
+$x = "\\nas\share\" + $n; cd $x; copy C:\a.txt .
+$doc.ExportAsFixedFormat('\\nas\share\a.pdf', 17)
+$wb.ExportAsFixedFormat(0, "\\nas\share\a.pdf")
+$doc.SaveAs([ref]'\\nas\share\a.pdf', [ref]17)
+$wb.SaveCopyAs('Z:\a.xlsx')
+powershell -NoProfile -Command "Get-ChildItem *.docx | ForEach-Object { Copy-Item $_.FullName \\nas\share }"
+powershell -NoProfile -Command "Copy-Item -Path \"C:\proj\" -Destination \"\\nas\share\" -Recurse -Force"
+powershell -NoProfile -Command "Set-Location \\nas\share; Copy-Item C:\proj\z.txt ."
+powershell -NoProfile -Command "$d = '\\nas\share'; Get-ChildItem *.docx | % { Copy-Item $_.FullName ($d + '\' + $_.Name) }"
+cmd /c "if exist Z:\ (xcopy C:\proj Z:\backup /E /I /Y)"
+cmd /c "cd /d Z:\backup && copy /y C:\proj\z.txt ."
+scp -r `⏎  .\dist `⏎  root@10.0.0.5:/data/
+xcopy C:\proj ^⏎ \\nas\share /E /I /Y
+Compress-Archive -Path C:\proj `⏎  -DestinationPath \\nas\share\proj.zip `⏎  -Force
+Start-BitsTransfer -Source C:\big.iso `⏎  -Destination \\nas\share\big.iso
+Copy-Item C:\proj "\\nas\backup\$(Get-Date -Format "yyyyMMdd")" -Recurse
+Compress-Archive C:\proj "\\nas\backup\proj_$(Get-Date -Format "yyyyMMdd").zip"
+New-Item -Path "\\nas\share\$(Get-Date -Format "yyyyMMdd").txt" -ItemType File -Force -Value 'x'
+$path = "\\nas\share\$(Get-Date -Format yyyyMMdd)"; Copy-Item a.txt $path
+Copy-Item C:\proj\* \\nas\share -Recurse -Exclude "node_modules", ".git"
+Copy-Item a.txt, a.docx \\nas\share
+xcopy C:\proj \\nas\backup\proj /E /I /Y /EXCLUDE:exclude.txt
+Start-Process robocopy -ArgumentList "C:\proj", "\\nas\backup", "/E" -Wait -NoNewWindow
+$a = @('-r','proj','me@lab.test:/data/'); & scp @a
+if (Test-Path '\\nas\backup') {⏎    $dst = '\\nas\backup\proj'⏎} else {⏎    $dst = 'D:\backup\proj'⏎}⏎robocopy C:\proj $dst /MIR
+$root = "\\nas\backup\$(Get-Date -Format 'yyyyMMdd')"; $zip = Join-Path $root 'proj.zip'; Compress-Archive -Path C:\proj\* -DestinationPath $zip
+$base = '\\nas\share'; $to = Join-Path $base 'x'; Copy-Item a.docx $to
+'\\nas\a','\\nas\b' | ForEach-Object { Copy-Item a.docx -Destination $_ }
+foreach ($s in '\\nas\a','\\nas\b') { Copy-Item a.docx "$s\a.docx" }
+Set-Content ('\\nas\share\' + $n) x
+git log --oneline > "\\nas\share\log.txt"
+findstr /s /i "TODO" *.txt > "\\nas\share\found.txt"
+rsync -avz ./dist/ root@10.0.0.5:/var/www/
+wsl rsync -avz /mnt/c/proj/ root@10.0.0.5:/var/www/
+scp -rpC dist root@10.0.0.5:/var/www/
+robocopy.exe C:\proj \\nas\backup\proj /MIR /R:2 /W:5
+xcopy.exe C:\proj Z:\backup /E /I /Y
+& "C:\Program Files\7-Zip\7z.exe" a "\\nas\backup\proj.7z" "C:\proj"
+New-Item -Path \\nas\share\readme.txt -ItemType File -Value "hello"
+Get-Content a.txt | Out-File \\nas\share\a.txt -NoClobber
+(Get-Item a.docx).CopyTo('\\nas\share\a.docx')
+[System.IO.Compression.ZipFile]::CreateFromDirectory('C:\proj', '\\nas\share\proj.zip')
+python -c "from shutil import copy2; copy2('a.txt', r'\\nas\share\a.txt')"
+python -c "import shutil, os; shutil.copy('a.txt', os.path.join(r'\\nas\share', 'a.txt'))"
+python -c "import subprocess; subprocess.run(['robocopy', 'C:\\proj', r'\\nas\backup', '/E'])"
+"cd /data`nput a.docx`nbye" | sftp me@lab.test
+@"⏎cd /data⏎put a.docx⏎bye⏎"@ | sftp me@lab.test
+'put a.docx /data/' | Set-Content batch.txt; sftp -b batch.txt me@lab.test
+scp dist.zip "root@${server}:/var/www/"
+scp dist.zip root@$server:/var/www/
+scp dist.zip root@%SERVER%:/var/www/
+scp dist.zip "root@$($ip):/var/www/html"
+scp dist.zip "${user}@${server}:/var/www/"
+foreach ($h in '10.0.0.1','10.0.0.2') { scp dist.zip "root@${h}:/var/www/" }
+1..3 | ForEach-Object { scp dist.zip "node${_}:/data/" }
+wsl rsync -av dist/ root@\$SERVER:/var/www/
+Get-ChildItem Z:\a; Get-ChildItem *.docx | % { Copy-Item $_.FullName Z:\a }
+Get-ChildItem Z:\a; Copy-Item (Get-Content list.txt) Z:\a
+$x = Get-ChildItem Z:\a; Copy-Item $src Z:\a
+Get-ChildItem Z:\a | % { Copy-Item $_.FullName \\nas\b }
+tar -xkf a.tar -C \\nas\share
+tar -x --file=a.tar --directory=\\nas\share
+tar -x --file a.tar --directory Z:\x
+7z x a.zip -o\\nas\share
+$d = "Z:\backup\" + (Get-Date -f yyyyMMdd); Copy-Item proj $d -Recurse
+copy a.txt Z:\
+Copy-Item a.txt -Destination 'Z:\共享\'
+Get-Content a.txt > Z:\a.txt
+$d = 'Z:\x'; Copy-Item proj $d -Recurse
+for %f in (*.txt) do copy %f \\nas\share
+== connects to one, to look, to fetch, to run something there
+ssh me@lab.test ls
+ssh -p 2222 lab "df -h"
+scp me@lab.test:/data/a.txt .
+scp -r lab:/data C:\x
+rsync -av me@lab.test:/data/ data/
+sftp me@lab.test
+sftp -b get.txt me@lab.test
+echo get a.txt | sftp me@lab.test
+Invoke-Command -ComputerName pc2 -ScriptBlock { dir }
+Enter-PSSession pc2
+Enter-PSSession -ComputerName pc2
+New-PSSession -ComputerName pc2
+Copy-Item C:\x\a.txt . -FromSession $s
+psexec \\pc2 ipconfig
+winrs -r:pc2 dir
+plink me@lab.test ls
+ssh -L 8080:localhost:80 me@lab.test
+ssh lab "cat a.txt" 2>&1
+scp lab:/data/none.txt . 2>&1
+rsync -av lab:/data/ data/ --exclude x
+if ($true) { ssh lab ls }
+scp me@lab.test:/data/a.txt "$env:USERPROFILE\Desktop"
+scp me@lab.test:/data/a.txt %USERPROFILE%\Desktop
+scp -r me@lab.test:/data/logs $HOME\logs
+rsync -av me@lab.test:/data/ $HOME/data/
+scp "me@${server}:/data/none.txt" .
+scp me@$server:/data/none.txt .
+sftp root@$server
+ssh root@$server "ls"
+== gives something to a service on the net
+git push
+npm publish
+curl -d a=1 https://x.test/
+bypy upload a.txt
+BaiduPCS-Go upload a.txt /
+aliyunpan upload a.txt /
+s3cmd put a.txt s3://x
+azcopy copy a.txt "https://x.blob.core.windows.net/c"
+gcloud storage cp a.txt gs://x
+hf upload me/x a.bin
+huggingface-cli upload me/x a.bin
+modelscope upload me/x a.bin
+obsutil cp a.txt obs://x
+rclone copy a.txt gd:x
+Start-BitsTransfer -Source a.txt -Destination https://x.test/a -TransferType Upload
+python -c "s.sendmail(a, b, m)"
+curl -T a.txt ftp://10.0.0.5/
+curl.exe --upload-file a.txt smb://nas/share/
+== neither: nothing leaves this computer
+dir \\nas\share
+type \\nas\share\a.txt
+Get-ChildItem \\nas\share -Recurse
+Get-Content \\nas\share\a.txt
+Get-Content \\nas\share\a.txt | Select-String x
+Test-Path \\nas\share\x
+findstr x \\nas\share\a.txt
+cd \\nas\share
+copy \\nas\share\a.txt new.txt
+Copy-Item \\nas\share\a.txt .
+Copy-Item -Path \\nas\share\a.txt -Destination C:\none\b.txt
+robocopy \\nas\share\x C:\none\x /E
+xcopy \\nas\share\x C:\none\x /E /I
+cp //nas/share/a.txt .
+$d = '\\nas\share'; Copy-Item "$d\a.txt" new.txt
+python stats.py \\nas\share\data.csv
+python stats.py \\nas\share\data.csv --out new.csv
+python -c "print(open(r'\\nas\share\a.txt').read())"
+mkdir \\nas\share\new
+New-Item -ItemType Directory \\nas\share\new
+echo \\nas\share
+echo hi > \\localhost\share\new.txt
+copy a.txt \\wsl$\Ubuntu\home\me\
+copy a.txt \\wsl.localhost\Ubuntu\home\me\
+copy a.txt \\?\C:\none\a.txt
+copy a.txt C:\none\
+scp a.txt b.txt
+rsync -av proj/ copy/
+git commit -m "copy files to \\nas\share, scp a.txt lab:/x"
+Select-String -Pattern "scp a.txt" *.sh
+grep -rn "rsync -av x host:" scripts
+curl https://x.test//a/b
+type notes.txt
+echo scp
+where scp
+ssh -V
+Get-Help Copy-Item
+Get-Command scp
+man rsync
+python train.py --out C:\none\x
+python train.py -o out
+tar czf a.tgz proj
+Compress-Archive proj proj.zip
+7z a proj.7z proj
+git clone https://github.com/x/y.git
+git clone \\nas\repos\proj
+Invoke-Command -ScriptBlock { dir }
+Get-ChildItem *.docx | Copy-Item -Destination C:\none
+python ssh_tool.py x
+dir ssh
+cd rsync
+python -m http.server 8000 --bind 127.0.0.1
+net view \\nas
+ping nas
+echo PING | nc localhost 6379
+scp -P 2222 a.txt root@localhost:/x
+ssh -p 2222 root@127.0.0.1 ls
+copy \\nas\share\a.txt \\nas\share\old\
+Move-Item \\nas\share\a.txt \\nas\share\old\ 2>&1
+Rename-Item \\nas\share\a.txt b.txt
+Get-ChildItem \\nas\share | ForEach-Object { Copy-Item $_.FullName C:\none }
+if (Test-Path \\nas\share\a.txt) { Copy-Item \\nas\share\a.txt new.txt }
+$dst = Join-Path $HOME 'none'; Get-ChildItem \\nas\share | % { Copy-Item $_.FullName $dst }
+tar xf \\nas\share\a.tar -C C:\none
+7z x \\nas\share\a.7z -oC:\none
+"see \\nas\share" | Out-File new.txt
+Set-Content new.txt "\\nas\share\x"
+echo "\\nas\share" > new.txt
+ssh-keygen -t ed25519
+nc -zv lab.test 80
+Test-NetConnection nas -Port 445
+Copy-Item a.txt new.txt 2>&1
+Copy-Item \\nas\share\a.txt -Destination \\nas\share\old\b.txt
+Move-Item -Path \\nas\share\a.txt -Destination \\nas\share\old
+New-Item -ItemType SymbolicLink -Path C:\none\nas -Target \\nas\share
+Get-ChildItem \\nas\pics\*.jpg | ForEach-Object { Rename-Item $_.FullName -NewName ($_.BaseName + '_old.jpg') }
+$i=1; Get-ChildItem Z:\pics\*.jpg | % { Rename-Item $_.FullName -NewName ("trip_{0:D3}.jpg" -f $i); $i++ }
+foreach ($f in Get-ChildItem Z:\pics) { Rename-Item $f.FullName ($f.Name -replace 'IMG','trip') }
+Get-ChildItem Z:\pics | ForEach-Object { $d = $_.LastWriteTime.ToString('yyyy-MM'); New-Item -ItemType Directory "Z:\pics\$d" -Force | Out-Null; Move-Item $_.FullName "Z:\pics\$d" }
+Get-ChildItem Z:\pics\*.jpg | Move-Item -Destination Z:\pics\2024
+Get-ChildItem Z:\pics\*.jpg | % { Move-Item $_.FullName Z:\pics\2024 }
+$p = 'Z:\pics'; Get-ChildItem $p -Filter *.jpg | % { Copy-Item $_.FullName "$p\old" }
+Get-ChildItem \\nas\share\*.docx | Copy-Item -Destination ([Environment]::GetFolderPath('Desktop'))
+Get-ChildItem \\nas\share\*.docx | Copy-Item -Destination (Get-Location)
+Get-Content \\nas\share\a.txt >> ($env:TEMP + '\a_x.txt')
+dir \\nas\share | Tee-Object -Variable a
+Add-Content $out '<img src="//img.example.com/a.png">'
+Add-Content -Path $f -Value "the address: \\192.168.1.5\files"
+"the address \\192.168.1.5\files" | Out-File $note -Append
+"//src/util.js" | Add-Content $f
+python spider.py --xpath "//ul/li/a" >> $log
+unzip -o Z:\old\a.zip -d D:\none
+ffmpeg -i "Z:\film\a.mp4"
+cd Z:\docs; git log --oneline > "$env:TEMP\log_x.txt"
+git commit -m "copy > \\nas\x\y"
+Write-Output "\\n\\s is no share"
+Get-ChildItem -Path \\nas\pics -Filter *.jpg | Move-Item -Destination \\nas\pics\2024
+$o = 'C:\none\a.txt'; if (Test-Path \\nas\share) { $o = 'C:\none\b.txt' }; Copy-Item a.txt $o
+dir Z:\
+copy Z:\a.txt C:\none\
+copy Z:\a.txt Z:\old\
+python stats.py Z:\data.csv

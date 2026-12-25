@@ -79,6 +79,11 @@ def plain(path: str | Path) -> str:
     return re.sub(rf"^\\\\(?:{here})\\([a-z])\$(?=\\|$)", r"\1:", s, flags=re.I)
 
 
+def drive_kind(root: str) -> int:
+    """2: a stick or a card, 3: a drive of this computer, 4: one that stands for another computer's folder, 1: there is none"""
+    return ctypes.WinDLL("kernel32").GetDriveTypeW(root) if os.name == "nt" else 3
+
+
 class Real:
     """One key for one place: a junction, a short name (PROGRA~1), a drive that stands for a folder and the spellings of plain()
     lead elsewhere than they say. Every folder is looked up once."""

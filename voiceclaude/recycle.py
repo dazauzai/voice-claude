@@ -20,7 +20,7 @@ from ctypes import wintypes
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import files, testing
+from . import files, paths, testing
 
 log = logging.getLogger(__name__)
 
@@ -54,7 +54,7 @@ def of(folder: str) -> Bin:
     root = ctypes.create_unicode_buffer(1024)
     if folder.startswith("\\\\"):
         raise ValueError("网络上的文件夹没有回收站")
-    kind = _kind(root.value) if ctypes.WinDLL("kernel32").GetVolumePathNameW(folder, root, 1024) else 0
+    kind = paths.drive_kind(root.value) if ctypes.WinDLL("kernel32").GetVolumePathNameW(folder, root, 1024) else 0
     if kind != 3:
         raise ValueError({2: "U 盘和存储卡没有回收站", 4: "网络上的文件夹没有回收站"}.get(kind, "这个盘没有回收站"))
     drive, (most, off) = f"{root.value[:1].upper()} 盘", _settings(root.value)
@@ -67,11 +67,6 @@ def of(folder: str) -> Bin:
     if held is None:
         raise ValueError(f"{drive}的回收站现在用不了")
     return Bin(drive, place, most, held)
-
-
-def _kind(root: str) -> int:
-    """2: a stick or a card, 3: a drive, 4: the network"""
-    return ctypes.WinDLL("kernel32").GetDriveTypeW(root)
 
 
 def _mine(root: str) -> str:

@@ -181,12 +181,13 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 - **删除**、**修改或覆盖已有文件**（"删除：…，可以吗？"、"会覆盖已有文件 a.docx：…"）；
 - 会另开一个 Claude 的命令，在别的 Claude 会话的窗口里打字或点击；
 - 以后每次开机都会自动运行的：登记开机启动、往「启动」文件夹里放；把文件移到别的电脑上（`move_files`）；删文件（`delete_files`）。这三样 `native_write` 设成允许也问，删文件在自我修改的副本里也问，都没有「都允许」；
+- 把文件放到别的电脑上的命令（"会放到别的电脑上：…"）：往共享文件夹、网络盘里写或复制，用 `scp`、`sftp`、`rsync` 传过去。没有「都允许」；`native_shell` 设成允许就不问。只是连过去看、取的（"会连到别的电脑上"），平时问，通透模式不问；
 - `config.ALWAYS_ASK` 里的两项：发消息给别的 Claude 会话、自我修改并重启；更新 voice-claude 算覆盖程序文件，也问。
 
 判断在 `voiceclaude/risk.py`，看动作本身，不靠模型，拿不准就问。Claude Code 自己的 Bash / Write 在它的 auto 模式里，不经我们的门，通透与否都一样。
 
 - 配置：`[permissions] transparent = false`；`cfg.transparent`。
-- `transparent_on`：**总是先问**，原话："开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"。`phrase` 立即返回 `spoken=""`，问题以 `ask` 事件到达，答可以后发 `notice` 和 `transparent` 事件。`transparent_off` 立即生效。
+- `transparent_on`：**总是先问**，原话："开启通透模式：除了删除、修改或覆盖已有文件、把文件放到别的电脑上，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"。`phrase` 立即返回 `spoken=""`，问题以 `ask` 事件到达，答可以后发 `notice` 和 `transparent` 事件。`transparent_off` 立即生效。
 - 状态：握手回复和 `status()` 里有 `"transparent": bool`；变化时发 `transparent` 事件。
 - 线路工具 `set_transparent(on)`：开 = 同样先确认，关 = 立即。
 - 工具服务器在 `/ask` 里传 `facts`（单步 `{kind, keys|text|target|command|changes}`，一串步骤是列表），后台据此判断；没有 `facts` 时扫描问题和细节文字。

@@ -182,7 +182,7 @@ Reading files, listing folders, the web, ordinary commands and new files it simp
 | Item | Covers | Default |
 |---|---|---|
 | 修改已有文件 | conversations on DeepSeek, Kimi or an OpenAI key changing a file that exists; whoever answers, changing an existing Word, Excel or PowerPoint file, and moving or renaming files ([tidying](#tidying-files)) | ask |
-| 运行高危系统命令 | the same: commands that delete, overwrite, end programs, shut down, change system settings, install software, send things out, open programs or run downloaded code | ask |
+| 运行高危系统命令 | the same: commands that delete, overwrite, end programs, shut down, change system settings, install software, put files on another computer or connect to one, send things out, open programs or run downloaded code | ask |
 | ok-use 运行系统命令 / 结束进程 / 删除或覆盖文件 | the desktop steps that can do damage | ask |
 | 占用鼠标键盘 | ok-use taking your real mouse and keyboard; one yes lasts 2 minutes | ask |
 | 看屏幕, 点击, 输入文字, 按快捷键, 滚动, 打开程序 | without ok-use every step is asked; with it, only deny has an effect | ask |
@@ -203,7 +203,7 @@ Say 可以 or 不行, press right Alt or right Ctrl, use the buttons, or type th
 
 It waits until you answer, and the card stays. It listens for a minute after asking (an unclear answer is asked for once more); after that the buttons and a plain 可以 or 不行 still answer it, and right Alt reads the question out again. When something else was read out after the question, a spoken 可以 does not count: the question is read once more, and then it listens. Only what you have just asked for yourself (going back, stopping a job, transparent mode, shutting down the service) waits a minute and then counts as no. A conversation in the background asks in the same way; its card says which one it is.
 
-**都允许 (allow all of these)**: some cards have a third button, such as 「周报」里的都允许 (every change in this folder), 整理「下载」都允许 (tidying this folder) or 这条命令都允许 (this command). It then stops asking about that kind in this conversation; saying "可以，以后都不用问" does the same. Deleting, changing system settings and sending things out never have it. "以后还是问我", or 收回 on the 权限 page, takes it back.
+**都允许 (allow all of these)**: some cards have a third button, such as 「周报」里的都允许 (every change in this folder), 整理「下载」都允许 (tidying this folder) or 这条命令都允许 (this command). It then stops asking about that kind in this conversation; saying "可以，以后都不用问" does the same. Deleting, changing system settings, putting files on another computer and sending things out never have it. "以后还是问我", or 收回 on the 权限 page, takes it back.
 
 **Questions with options**: when it cannot decide something that changes what it does next, it asks and offers a few options. Click one, say its number ("第二个") or its name, or answer in your own words. 跳过 skips it.
 
@@ -213,7 +213,7 @@ It waits until you answer, and the card stays. It listens for a minute after ask
 
 What a script file does, or what another program deletes for it, cannot be seen from the command. Keep a backup of what you let it work on.
 
-**Transparent mode (通透模式)**: everything set to ask just runs, except deleting something and changing or overwriting an existing file, which are still asked with the reason first (moving and renaming are not: 放回原处 takes all of it back; putting something into the Startup folder, from which it would run at every logon, or moving it onto another computer is, also where the table says allow). Updating the program, starting another Claude and the three items marked above are asked too; deny stays deny. It judges the action itself (keys, typed text, commands, files; for a click, the button's name) and does not recognise every way of deleting something.
+**Transparent mode (通透模式)**: everything set to ask just runs, except deleting something and changing or overwriting an existing file, which are still asked with the reason first (moving and renaming are not: 放回原处 takes all of it back; putting something into the Startup folder, from which it would run at every logon, or moving it onto another computer is, also where the table says allow). A command that puts a file on another computer (a shared folder, a mapped drive, scp) is asked in transparent mode too, but not when commands are set to allow. Updating the program, starting another Claude and the three items marked above are asked too; deny stays deny. It judges the action itself (keys, typed text, commands, files; for a click, the button's name) and does not recognise every way of deleting something.
 
 **Claude and ChatGPT subscriptions** use the vendors' own programs, which look after files and commands themselves: Claude Code in its auto mode, with common delete commands and opening programs from the shell denied by prefix; Codex in its workspace sandbox, with everything outside it asked here. voice-claude's own tools (desktop, background jobs, switching models) go through the table whoever answers.
 

@@ -14,7 +14,7 @@ from pathlib import Path
 from unittest import mock
 
 from voiceclaude import native_files as nf
-from voiceclaude import paths
+from voiceclaude import paths, risk
 
 
 class TextTests(unittest.TestCase):
@@ -151,6 +151,36 @@ class SecretTests(unittest.TestCase):
         for c in ("gc ~\\notes.txt", "dir ~\\.voice-claude", "Get-ChildItem ~", "gc ~\\.voice-claude\\daemon.log -Tail 20", "cd ~\\.ssh; gc config", "Test-Path ~\\.npmrc",
                   "robocopy ~\\docs D:\\backup"):
             self.assertEqual(nf.refuse_command(c, "C:\\"), "", c)
+
+    def test_nobody_looks_into_a_shared_folder_before_the_question(self):
+        """That alone calls at the other computer, with the user's name (and waits about five seconds when there is none)."""
+        looked, far = [], lambda p: str(p).replace("/", "\\").startswith("\\\\203")
+
+        def shut(name, f, *no):
+            def g(p=".", *a, **k):
+                if not far(p):
+                    return f(p, *a, **k)
+                looked.append((name, str(p)))
+                if no:
+                    return no[0]
+                raise FileNotFoundError(2, "", str(p))
+            return g
+        nas = "\\\\203.0.113.7\\x"
+        with tempfile.TemporaryDirectory() as d:
+            (Path(d) / "a.txt").write_text("x")
+            with (mock.patch.multiple(os, **{n: shut(n, getattr(os, n)) for n in ("stat", "lstat", "scandir", "listdir", "open")}), mock.patch("builtins.open", shut("open", open)),
+                  mock.patch.multiple(os.path, **{n: shut(n, getattr(os.path, n), False) for n in ("exists", "isfile", "isdir", "lexists", "islink")}),
+                  mock.patch("os.path.realpath", shut("realpath", os.path.realpath, nas))):
+                for c in (f"copy a.txt {nas}\\a.txt", f"Copy-Item a.txt {nas}", f"echo hi > {nas}\\a.txt", f"cd {nas}; copy /y a.txt b.txt", f"$d='{nas}'; Copy-Item a.txt $d", f"robocopy a {nas} /MIR",
+                          f"type {nas}\\a.txt", f"Get-Content {nas}\\*.txt", f"Remove-Item {nas}\\a.txt", f"Remove-Item {nas} -Recurse", f"Expand-Archive {nas}\\a.zip . -Force", f"Expand-Archive a.zip {nas} -Force",
+                          f"git -C {nas} checkout -- a.txt", f"cmd /c \"copy a.txt {nas}\"", f"Get-ChildItem *.txt | % {{ Copy-Item $_ {nas} }}", f"copy {nas}\\b.txt a.txt"):
+                    risk.dangers(c, cwd=d)
+                    self.assertEqual(nf.refuse_command(c, d), "", c)
+                    self.assertEqual(looked, [], c)
+                self.assertEqual(nf.refuse_command(f"type {nas}\\.netrc", d), nf.KEYS_IN_COMMAND)  # its name is enough
+                self.assertEqual(looked, [])
+                risk.dangers("copy a.txt b.txt", cwd=nas)  # a conversation whose own folder is there: that one is looked into
+                self.assertTrue(looked)
 
     def test_a_command_does_not_change_the_program_or_its_data(self):
         h, repo = self.home(), Path(os.path.realpath(paths.REPO_DIR))
