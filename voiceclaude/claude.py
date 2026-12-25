@@ -119,6 +119,7 @@ class ClaudeSession:
         self._up: tuple[Any, threading.Thread | None, dict | None] | None = None  # the process, its reader, where the answer to its initialize request comes
         self._going = threading.Lock()  # a message goes to it, or is stopped: who comes first
         self.still_goes: Callable[[], None] = lambda: None  # raises when the message on its way is not to go out any more
+        self.starts = threading.RLock()  # whoever starts its process anew holds it (the line's)
         self.port = 0  # the control endpoint, handed to the MCP tool servers
         self.session_id = ""
         self.turn_active = False
@@ -300,9 +301,11 @@ class ClaudeSession:
         log.warning("[%s] Claude Code did not take the tool gate (%s); %s switched off for this line", self.line_id,
                     r.get("error") or ("no answer" if not r else "hooks not applied"), ", ".join(GATED_TOOLS))
         self.hooks_unsupported = True
-        self.close()
-        self.start()
-        return (self._up or (self.proc, None))[:2]
+        with self.starts:
+            self._still(proc, reader)  # (the brake may have started another one)
+            self.close()
+            self.start()
+            return (self._up or (self.proc, None))[:2]
 
     def _still(self, proc: Any, reader: threading.Thread | None) -> None:
         """Raises when the message on its way is not to go to this process any more."""
@@ -574,15 +577,10 @@ class ClaudeSession:
                     out["event"].set()
                     return
         if self.fork_at and self.fork_rejected:
-            # the SDK's advice: drop the fork target and resume plainly rather than retrying the same request
+            # the SDK's advice: drop the fork target and resume plainly rather than retrying the same request (the switchboard does)
             log.warning("[%s] the rewind was refused by Claude Code; continuing the conversation as it was", self.line_id)
             self.fork_at, self.fork_rejected = None, False
             self.on_event("rewind_failed", {})
-            try:
-                self.start()
-                return
-            except Exception:
-                log.exception("[%s] could not go on with the conversation as it was", self.line_id)
         self.on_event("exit", code)
 
     WRITING_AFTER = 3.0  # seconds a tool call's arguments have been streaming before the window is told

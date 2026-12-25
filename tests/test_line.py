@@ -161,7 +161,12 @@ class OneAfterAnotherTests(unittest.TestCase):
 class SayRollbackTests(unittest.TestCase):
     def test_an_exit_during_turn_start_leaves_the_line_dead(self):
         """The app-server exits while starting the turn: the line is DEAD (so the next words reconnect it); the turn's
-        late error must not make it IDLE with no process behind it."""
+        late error must not make it IDLE with no process behind it. Either say() tells it, or whoever hears of the exit."""
+        for at_once in (True, False):
+            with self.subTest(at_once=at_once):
+                self._exit_during_turn_start(at_once)
+
+    def _exit_during_turn_start(self, at_once):
         import sys
         from pathlib import Path as P
         sys.path.insert(0, str(P(__file__).parent))
@@ -178,12 +183,19 @@ class SayRollbackTests(unittest.TestCase):
         line.start()
         self.assertTrue(wait_for(lambda: line.session.ready.is_set()))
         script["turn_dies"] = True
-        with self.assertRaisesRegex(RuntimeError, "没有发出去"):
+        go, send, start = threading.Event(), line.session.send, line.session._start_turn
+        line.session._start_turn = lambda *a: (go.wait(5), start(*a))
+        if at_once:  # it is gone before the sentence counts as sent
+            line.session.send = lambda text: (send(text), go.set(), wait_for(lambda: line.state == DEAD))
+            with self.assertRaisesRegex(RuntimeError, "没有发出去"):
+                line.say("把 build 目录删掉", "t1")
+        else:
             line.say("把 build 目录删掉", "t1")
+            go.set()
         self.assertTrue(wait_for(lambda: line.state == DEAD))
         time.sleep(0.3)
         self.assertEqual(line.state, DEAD)
-        self.assertEqual([k for k, d in events].count("dead"), 1)
+        self.assertEqual([(d["busy"], d.get("on_way", False)) for k, d in events if k == "dead"], [(True, at_once)])
         line.on_session("done", {"status": "error", "message": "late"})  # however late it comes
         self.assertEqual(line.state, DEAD)
         line.session.close()

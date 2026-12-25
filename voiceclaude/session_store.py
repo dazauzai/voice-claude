@@ -34,6 +34,8 @@ MAX_STORED_TURNS = 120
 SAVE_EVERY = 2.0  # seconds: tool calls in quick succession are written together
 PAID_IN_YUAN = ("deepseek", "kimi")  # whose answers have a price (money.py)
 UNTITLED = "新对话"
+UNSENT = "（没有发出去）"  # the answer on record to a sentence that no engine was given
+HANDOFF = "（下面是这个对话之前说过的，你这里没有记录。接着往下做，做完的不要重做：）"  # and a line for each: export_handoff_context
 # what looks like a key in a tool's arguments or output is not kept (in JSON a line break before it is \n, in letters)
 _KEYS = re.compile(r"(?:\b|(?<=\\[nrt]))(sk-(?:ant-|proj-)?|ghp_|gho_|github_pat_|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{12,}", re.ASCII)  # (是sk-…, too)
 
@@ -780,8 +782,8 @@ class SessionStore:
             self.save()
 
     def handed_on(self) -> list[dict[str, Any]]:
-        """The finished turns an engine may be told of."""
-        return [t for t in self.known() if t.get("status") != "running" and not t.get("refused")]
+        """The finished turns an engine may be told of. Not what never went out: it was stopped, or is said again."""
+        return [t for t in self.known() if t.get("status") != "running" and not t.get("refused") and t.get("assistant") != UNSENT]
 
     def in_words(self, max_turns: int = 20, max_chars: int = 24000, skip: str = "", after: str = "") -> list[tuple[str, dict[str, str]]]:
         """The latest turns as (turn, {role, content}), oldest first: what was said, without the tools. after: only the
@@ -789,7 +791,7 @@ class SessionStore:
         turns = self.handed_on()
         if after:
             turns = turns[next((i + 1 for i, t in enumerate(turns) if t["id"] == after), 0):]
-        turns = [t for t in turns[-max_turns:] if t["id"] != skip]
+        turns = [t for t in turns if t["id"] != skip][-max_turns:]
         out: list[list[tuple[str, dict[str, str]]]] = []
         total = 0
         for t in reversed(turns):
@@ -822,7 +824,7 @@ class SessionStore:
         msgs = self.export_chat_messages(max_turns=max_turns, max_chars=max_chars, skip=skip)
         if not msgs:
             return ""
-        lines = ["（下面是这个对话之前说过的，你这里没有记录。接着往下做，做完的不要重做：）"]
+        lines = [HANDOFF]
         for m in msgs:
             body = " ".join(m["content"].split())
             lines.append(f"- {'用户' if m['role'] == 'user' else '助手'}：{body[:600]}{'…' if len(body) > 600 else ''}")
@@ -851,6 +853,11 @@ class SessionStore:
             except OSError:
                 pass
             return ok
+
+
+def without_handoff(note: str) -> str:
+    """What the model is to be told, without what was said before: that is put together anew."""
+    return re.sub(rf"(?:^|\n){re.escape(HANDOFF)}(?:\n- (?:用户|助手)：.*)*", "", note).strip("\n")
 
 
 _listed: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}  # path -> ((mtime, size), its row): read once per change

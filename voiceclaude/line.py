@@ -115,6 +115,7 @@ class Line:
         self.last_said = ""  # the user's latest words, sent again if the process died before answering them
         self.last_about = ""  # what the model was told with them
         self.taken = False  # the engine has begun with them
+        self.refused = False  # its process does not take the rewind it was started with: the conversation goes on as it was
         # One record per user turn of the current conversation, for rewinding: our id, the words, the engine's ids
         # (Claude Code: the prompt's uuid and the turn's last transcript entry; Codex: the turn id), files changed.
         self.turn_log: list[dict] = []
@@ -128,7 +129,6 @@ class Line:
         self.last_plan = ""  # the plan it handed in last: once more is an empty one
         self.sending = False  # a sentence is on its way to the session: from when it is its turn until the session has it
         self._ending: threading.Thread | None = None  # who sees to what follows from the end of the process
-        self.then: Callable[[], None] | None = None  # to be done after that
         self._life = threading.Lock()  # opened in one thread, closed in another; a sentence and a new start of the engine: who comes first
         self.starts = threading.RLock()  # whoever starts its engine anew holds it: one at a time
         self._say_seq = 0
@@ -139,7 +139,7 @@ class Line:
         self._word_since = 0.0  # when it was its turn last (you had said something, a tool was done): a thought is timed from there
         self._told_at = 0.0
         self._waiting: set[object] = set()  # sentences on their way to the session (behind a turn that still has to end)
-        self._stops = 0  # how often the user stopped this line: a sentence still on its way then does not go out
+        self.stops = 0  # how often the user stopped this line: a sentence still on its way then does not go out
         self._exits = 0  # how often its process went away by itself
         self.said_at, self._exits_then = 0, 0  # these two when the last sentence set out
 
@@ -198,6 +198,7 @@ class Line:
                 self.state = state
 
     END_WAIT = 30.0
+    LAST_LINES = 5.0  # after its process has gone, that is told within so many seconds. Not when a program it had started holds on to its output
 
     def _let_it_end(self, stops: int) -> str:
         """A turn that is still running (just stopped, or the service's own) ends first, its `done` passed on: what still
@@ -205,7 +206,7 @@ class Line:
         is at work; returns what it was before. Raises when the user stops the line meanwhile."""
         until = time.monotonic() + self.END_WAIT
         told = time.monotonic() + 2.0  # by then its end has been passed on
-        while self._stops == stops:
+        while self.stops == stops:
             now = time.monotonic()
             if self.state == STARTING or self._ends or getattr(self.session, "turn_active", False):
                 told, wait = now + 2.0, now < until
@@ -233,7 +234,8 @@ class Line:
         is told with these very words; `said_at` as the attribute, for words that are said once more. When the process goes away before it
         has them, they go to the one that takes its place. If the session refuses, or nothing takes its place, nothing is kept but
         the record's word that they did not go out: the state and the note for the model are as before."""
-        me, stops, turn = object(), self._stops if said_at is None else said_at, turn or "t" + uuid.uuid4().hex[:10]
+        me, stops, turn = object(), self.stops if said_at is None else said_at, turn or "t" + uuid.uuid4().hex[:10]
+        until = time.monotonic() + 2 * self.END_WAIT
         self._waiting.add(me)
         try:
             with self._say_lock:
@@ -242,14 +244,14 @@ class Line:
                     try:
                         return self._say(text, turn, about, was)
                     except Unsent:
-                        if not left or self.state in (DEAD, CLOSED):
+                        if not left or self.state in (DEAD, CLOSED) or time.monotonic() > until:
                             raise
         finally:
             self._waiting.discard(me)
 
     def still_goes(self) -> None:
         """The sentence that has set out is to go out still, to the process that was there then. Raises when it is not."""
-        if self._stops != self.said_at:
+        if self.stops != self.said_at:
             raise RuntimeError(STOPPED)
         if self._exits != self._exits_then:
             raise Unsent(GONE)
@@ -263,6 +265,12 @@ class Line:
         until = time.monotonic() + self.END_WAIT
         while self._ends and time.monotonic() < until:
             time.sleep(0.01)
+
+    def seen_to(self) -> None:
+        """It has been: whoever has waited for that may go on."""
+        with self._life:
+            if self._ending is threading.current_thread():
+                self._ending = None
 
     def _say(self, text: str, turn: str, about: str, was: str) -> bool:
         entry = {"turn": turn, "text": text, "prompt": None, "last": None,
@@ -296,11 +304,14 @@ class Line:
             with self._life:
                 if self._exits != exits:  # it went as it was given them
                     raise Unsent(GONE)
-                self.sending = False
+                self.sending, self.last_about = False, "\n".join(x for x in (about, kept) if x)
+                self.pending_note = self.pending_note.removeprefix(kept).lstrip("\n")  # one that came meanwhile waits for the next
         except Exception as e:
             if isinstance(e, Unsent):  # what follows from that first
                 if e.reader not in (None, threading.current_thread()):
-                    e.reader.join(2 * self.END_WAIT)
+                    e.reader.join(self.LAST_LINES)
+                    if self._exits != exits:
+                        e.reader.join(2 * self.END_WAIT)
                 self.dealt_with()
             with self._life:
                 self.turn_log[:] = [x for x in self.turn_log if x is not entry]
@@ -312,10 +323,10 @@ class Line:
                     if own and self.state == WORKING:
                         self.state, self.busy_since = DEAD if getattr(self.session, "alive", True) is False else before[0], before[1]
                     self.reply, self.last_said = before[2], before[3]
-            self._end_store_turn("（没有发出去）", "error", turn=turn)
-            raise
-        self.last_about = "\n".join(x for x in (about, kept) if x)
-        self.pending_note = self.pending_note.removeprefix(kept).lstrip("\n")  # one that came meanwhile waits for the next
+            self._end_store_turn(session_store.UNSENT, "error", turn=turn)
+            if isinstance(e, RuntimeError):
+                raise
+            raise RuntimeError(f"这句没有发出去：{e}") from e
         if self.name == session_store.UNTITLED:  # called what the list calls it
             self.name = session_store.title_from(text) or self.name
         self.last_used = self.now()
@@ -353,8 +364,12 @@ class Line:
             for f, p in list(e.get("at", {}).items()):
                 e["at"][f] = now(p)
 
+    def hold_back(self) -> None:
+        """What is on its way to it does not go out."""
+        self.stops += 1
+
     def interrupt(self) -> None:
-        self._stops += 1
+        self.hold_back()
         self.goes_on = False
         self.store.halt.set()
         if self.tool_job is not None:
@@ -368,7 +383,8 @@ class Line:
             return
         self._on_thought("", True)
         self.session.kill()
-        self._end_store_turn(self.reply, "interrupted")
+        if not self.sending:  # (else it is on record as not sent)
+            self._end_store_turn(self.reply, "interrupted")
         self.quiet, self._running = False, None
         try:
             with self.anew():
@@ -390,21 +406,27 @@ class Line:
 
     def nudge(self, text: str) -> bool:
         """A quiet turn of the service's own (the record nudge): nothing of it is shown, read out or kept as news, and
-        it is no turn of the user's (no rewind point, not counted). Only when the line is idle."""
-        with self._life:
-            if self.session is None or self.state != IDLE:
-                return False
-            self.state, self.said_at, self._exits_then = WORKING, self._stops, self._exits
-        self.quiet, self.nudged_at = True, self.now()
-        self.busy_since, self._running = self.now(), (run := object())
+        it is no turn of the user's (no rewind point, not counted). Only when the line is idle and no sentence is on its way;
+        one that is said meanwhile comes after it."""
+        if not self._say_lock.acquire(blocking=False):
+            return False
+        run = object()
         try:
+            with self._life:
+                if self.session is None or self.state != IDLE:
+                    return False
+                self.state, self.said_at, self._exits_then = WORKING, self.stops, self._exits
+            self.quiet, self.nudged_at = True, self.now()
+            self.busy_since, self._running = self.now(), run
             self.session.send(text, quiet=True) if self.engine == "native" else self.session.send(text)
+            return True
         except Exception:
             with self._life:
                 if self._running is run:  # (or its process went away, and the state is not this call's any more)
                     self.quiet, self.state, self.busy_since, self._running = False, IDLE, None, None
             return False
-        return True
+        finally:
+            self._say_lock.release()
 
     @property
     def busy(self) -> bool:
@@ -549,12 +571,11 @@ class Line:
         try:
             if not on_way:
                 self._end_store_turn(self.reply, "interrupted")
-            self.post("error", "程序退出了")
+            if not self.refused:
+                self.post("error", "程序退出了")
             self.on_event(self.id, "dead", {"code": code, "busy": busy, **({"on_way": True} if on_way else {})})
         finally:
-            then, self.then, self._ending = self.then, None, None
-        if then is not None:
-            then()
+            self.seen_to()
 
     def _on_session(self, kind: str, data: Any) -> None:
         if self.quiet and kind in ("thought", "text", "tool", "tool_result", "diff", "writing", "api_error"):
@@ -685,4 +706,5 @@ class Line:
         elif kind in ("limits", "gated_result", "writing"):
             self.on_event(self.id, kind, data)
         elif kind == "rewind_failed":
+            self.refused = True  # (its end comes next)
             self.on_event(self.id, "rewind_failed", data or {})

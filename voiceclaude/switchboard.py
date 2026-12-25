@@ -782,7 +782,7 @@ class Switchboard:
         s.baseline_lookup = self.usage.baseline  # a resumed session's spend so far is not counted again
         s.tool_gate = lambda tool, data, tool_use_id, _id=line.id: self.gate_tool(_id, tool, data, tool_use_id)
         s.looks_only = lambda: bool(line.store.plan)
-        s.still_goes = line.still_goes
+        s.still_goes, s.starts = line.still_goes, line.starts
         if resume and getattr(line, "resume_fork", None):
             s.fork_at = tuple(line.resume_fork)  # the rewind made before the line was closed, still to be made real
         s.port = self.control_port
@@ -1526,6 +1526,7 @@ class Switchboard:
         if line_id in self.tasks.opening and not by_task:
             return {"ok": False, "message": task_runs.BEGINS}
         line = self.lines.get(line_id)
+        said_at = line.stops if line is not None else 0  # a stop from now on keeps it back
         if line is not None and line.rewinding:
             return {"ok": False, "message": "正在撤回，稍等。"}
         if line is not None and line.state == DEAD and line.session is not None and not self.stopping:
@@ -1548,13 +1549,15 @@ class Switchboard:
             line.pending_note = "\n".join(x for x in (line.pending_note, note) if x)
         was, words = line.store.plan, textmod.plan_words(attachments.split(text)[0]) if line.kind != MANAGER and not by_task else ""
         if words == "first" and was != "on" and (still := self._jobs_of(line)):
-            line.pending_note = "\n".join(x for x in (line.pending_note, f"（{still}。先别动手不会停掉它们，告诉用户一声。）") if x)
+            note = f"（{still}。先别动手不会停掉它们，告诉用户一声。）"
+            if note not in line.pending_note:  # (it is, when this is said again)
+                line.pending_note = "\n".join(x for x in (line.pending_note, note) if x)
         if words == "first" or words == "drop" and was:
             line.store.set_plan("on" if words == "first" else "dropped")
         elif was == "dropped" or was and words == "go":
             line.store.set_plan("")
         try:
-            line.say(text, turn, by_task)
+            line.say(text, turn, by_task, said_at)
         except RuntimeError as e:
             line.store.set_plan(was)  # nothing was said
             self._apply_pending(line)  # what was picked while it was on its way
@@ -1901,9 +1904,10 @@ class Switchboard:
         with self.lock:
             self.brake_gen += 1
         self.tasks.brake()
-        busy = [l for l in self.lines.values() if l.in_turn]
-        for l in busy:
-            l.interrupt()
+        lines = list(self.lines.values())
+        busy = [l for l in lines if l.in_turn]
+        for l in lines:
+            l.interrupt() if l in busy else l.hold_back()  # (one that is just being brought back for a sentence)
         self._cancel_pending(None)
         deadline = time.time() + 0.5
         while time.time() < deadline and any(l.in_turn for l in busy):
@@ -3225,8 +3229,12 @@ class Switchboard:
             turn, task = self._turn_now(line) if busy else "", self.tasks.running_in(line_id)
             if begun:
                 self._turn_lost(line, turn)
-            fresh = self._fresh_after_switch if getattr(line, "first_turn_after_switch", False) else self._fresh_after_failed_resume
-            if fresh(line, turn, begun):
+            refused, line.refused = line.refused, False
+            if refused:  # the rewind: on with the conversation as it was
+                goes_on = self._begin_anew(line, turn, begun, fresh=False)
+            else:
+                goes_on = (self._fresh_after_switch if line.first_turn_after_switch else self._fresh_after_failed_resume)(line, turn, begun)
+            if goes_on:
                 return
             if busy and not begun:
                 self._turn_lost(line, turn)
@@ -3336,38 +3344,39 @@ class Switchboard:
             return False
         line.first_turn_after_switch = False
         name = accessmod.provider_for(line.provider, self.cfg).name
-        return self._begin_anew(line, f"{line.name}换到{name}后接不上上次的对话，" + ("已重新开始，请再说一遍。" if begun else "对话重新开始。"), turn, begun)
+        return self._begin_anew(line, turn, begun, f"{line.name}换到{name}后接不上上次的对话，" + ("已重新开始，请再说一遍。" if begun else "对话重新开始。"))
 
-    def _begin_anew(self, line: Line, why: str, turn: str, begun: bool) -> bool:
-        """A new conversation takes the place of one that cannot be gone on with, and is told what was said before. turn: the last one, when it
-        got no answer. Its words are said again, under the same id, unless it was begun."""
+    def _begin_anew(self, line: Line, turn: str, begun: bool, why: str = "", fresh: bool = True) -> bool:
+        """Another process takes the place of the one that went away: with a new conversation, which is told what was said before, or (not
+        fresh) with the one there was. turn: the last one, when it got no answer. Its words are said again, under the same id, unless it
+        was begun."""
         words, about, said_at = line.last_said, line.last_about, line.said_at
         try:
             self._fresh_prompt(line)
             with line.anew():
-                line.session.restart(fresh=True)
-                line.turn_log.clear()
-                line.log_from_start, line.base_point = True, None
-                before = line.store.export_handoff_context(skip=turn)
-                line.pending_note = "\n".join(x for x in (before, line.pending_note.replace(before, "").strip("\n")) if x)
+                if fresh:  # (first: when it cannot be started just now, the next one is to know, too)
+                    line.turn_log.clear()
+                    line.log_from_start, line.base_point = True, None
+                    about, left = (session_store.without_handoff(x) for x in (about, line.pending_note))
+                    line.pending_note = "\n".join(x for x in (line.store.export_handoff_context(skip=turn), left) if x)
+                elif turn:
+                    line.turn_log[:] = [e for e in line.turn_log if e["turn"] != turn]
+                line.session.restart(fresh=fresh)
         except Exception:
-            log.exception("[%s] fresh start failed", line.id)
+            log.exception("[%s] could not be started anew", line.id)
             return False
-        self.emit("notice", {"text": why})
+        if why:
+            self.emit("notice", {"text": why})
         if turn and not begun:
-            line.then = lambda: self._say_again(line, words, turn, about.replace(before, "").strip("\n"), said_at)
+            line.seen_to()
+            try:
+                line.say(words, turn, about, said_at)
+                self.turn_started[line.id] = time.time()
+            except RuntimeError as e:
+                self._turn_lost(line, turn, str(e), "interrupted" if str(e) == STOPPED else "error")
+                self.tasks.check()
         self._emit_line(line)
         return True
-
-    def _say_again(self, line: Line, words: str, turn: str, about: str, said_at: int) -> None:
-        """What the old process never answered, to the one that has taken its place."""
-        try:
-            line.say(words, turn, about, said_at)
-            self.turn_started[line.id] = time.time()
-        except RuntimeError as e:
-            self._turn_lost(line, turn, str(e), "interrupted" if str(e) == STOPPED else "error")
-            self.tasks.check()
-        self._emit_line(line)
 
     def _fresh_after_failed_resume(self, line: Line, turn: str, begun: bool) -> bool:
         """The process was started to continue a saved conversation and went away before accepting a message ("No
@@ -3382,7 +3391,7 @@ class Switchboard:
                  " (no such conversation)" if getattr(s, "resume_failed", False) else "")
         self._forget_session(line)
         line.started_resume, line.session_id = "", ""
-        return self._begin_anew(line, f"{line.name}接不上上次的对话，对话重新开始。", turn, begun)
+        return self._begin_anew(line, turn, begun, f"{line.name}接不上上次的对话，对话重新开始。")
 
     def _reconnect(self, line: Line) -> str:
         """Start a dead line's process again, continuing its own conversation; '' on success, else why not."""

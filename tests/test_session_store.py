@@ -291,6 +291,19 @@ class ConversationTests(StoreCase):
         self.assertIn("a.txt", out)
         self.assertEqual(self.store.export_handoff_context(skip=t["id"]), "")
 
+    def test_what_is_handed_on(self):
+        """The latest eight without the one that is said again; not what never went out, which may have been stopped."""
+        for i in range(9):
+            t = self.store.begin_turn(f"第 {i} 句")
+            self.store.finish_turn(t["id"], "好")
+        self.store.finish_turn(self.store.begin_turn("都删掉")["id"], session_store.UNSENT, status="error")
+        again = self.store.begin_turn("再说一遍")
+        self.store.finish_turn(again["id"], "", status="interrupted")
+        out = self.store.export_handoff_context(skip=again["id"])
+        self.assertEqual([l[5:] for l in out.split("\n") if l.startswith("- 用户：")], [f"第 {i} 句" for i in range(1, 9)])
+        for before, after in (("", ""), ("（说明：甲）\n", "\n（说明：乙）"), ("", "\n（说明：乙\n- 丙）")):
+            self.assertEqual(session_store.without_handoff(before + out + after), (before + after.lstrip("\n")).strip("\n"))
+
     def test_the_oldest_turns_of_a_long_conversation_stay_readable(self):
         with mock.patch.object(session_store, "MAX_STORED_TURNS", 3), mock.patch.object(paths, "HOME_DIR", self.tmp):
             for i in range(5):

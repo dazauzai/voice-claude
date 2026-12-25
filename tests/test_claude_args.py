@@ -299,15 +299,11 @@ class ArgsTests(unittest.TestCase):
                                                             "response": {"canRewind": True, "filesChanged": ["C:/p/a.txt"], "skippedLinks": 1}}})
         t.join(15)
         self.assertEqual(out["r"], {"ok": True, "error": "", "files": ["C:/p/a.txt"], "skipped": 1})
-        # Claude Code refused the truncating resume: resume as it was, say so, no 'exit'
+        # Claude Code refused the truncating resume: that is said before its end, and the next start resumes it as it was
         proc = Proc()
         s.proc, s.fork_at, s.fork_rejected = proc, ("a1", "p1"), True
-        started = []
-        with mock.patch.object(s, "start", lambda: started.append(1)):
-            s._read(proc)
-        self.assertEqual((started, s.fork_at), ([1], None))
-        self.assertIn(("rewind_failed", {}), events)
-        self.assertNotIn("exit", [k for k, d in events])
+        s._read(proc)
+        self.assertEqual(([k for k, d in events][-2:], s.fork_at, s.fork_rejected), (["rewind_failed", "exit"], None, False))
 
     @staticmethod
     def _mu(**models):
