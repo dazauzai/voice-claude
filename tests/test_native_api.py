@@ -85,6 +85,7 @@ class StreamTests(unittest.TestCase):
         e = api.ApiError(400, "The image is too large: the maximum is 30000 patches", "invalid_request_error image_too_large")
         self.assertEqual((e.refused, e.picture, e.too_long), (True, True, False))
         self.assertEqual(api.ApiError(400, "this model does not read an image_url").picture, False)
+        self.assertFalse(api.ApiError(429, "Rate limit reached on tokens per min", "tokens rate_limit_exceeded").too_long)  # nothing is cut away for it
 
     def test_a_page_in_place_of_an_error(self):
         self.assertEqual(api.error_text("<html>Bad gateway</html>"), ("<html>Bad gateway</html>", "", ""))

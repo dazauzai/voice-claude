@@ -213,6 +213,7 @@ class ErrorTests(Case):
 
     def test_what_is_said_while_it_is_asked_again(self):
         """A relay that has no free place for a model for a moment says that there is none: 503, model_not_found."""
+        self.assertIn("没有这个模型", access.api_error_line("openai", 404, "", "The model `x` does not exist", method="openai_key"))
         for retrying, words in ((True, "GPT 服务器忙，正在重试。"), (False, "GPT 没有这个模型，或者你的账号用不了它：换一个模型。")):
             self.assertEqual(access.api_error_line("openai", 503, "new_api_error model_not_found", "No available channel for model x", method="openai_key", retrying=retrying), words)
 
@@ -432,6 +433,15 @@ class EngineTests(Case):
         self.server.given.clear()  # it cannot open any of it now
         self.assertEqual((self.turn("还在吗")["message"], len(self.server.wrong)), ("在。", 1))
         self.assertEqual(self.shapes(), ["user", "function_call", "function_call_output", "assistant", "user"])
+
+    def test_and_after_a_restart_it_is_not_asked_with_it_again(self):
+        self.session(answer(think("想到"), say("记住了。")), answer(say("在。")), answer(say("还在。")))
+        self.turn("记住 7")
+        self.server.given.clear()
+        self.assertEqual((self.turn("在吗")["message"], len(self.server.wrong)), ("在。", 1))
+        self.s.close()
+        self.session(server=self.server)
+        self.assertEqual((self.turn("还在吗")["message"], len(self.server.wrong)), ("还在。", 1))
 
     def test_what_was_sealed_for_another_account_when_it_is_too_long(self):
         """The summary is asked for first then, and it is not to be lost; nor is anything when the vendor is busy just then."""
