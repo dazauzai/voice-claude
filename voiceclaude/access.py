@@ -180,7 +180,9 @@ def vendor(pid: str, cfg=None) -> str:
 LASTING_API_STATUSES = {401, 402, 403}
 
 
-NO_OTHER_WAY = "no_responses_api"  # native_api.py: the model wants to be asked by an interface this address does not have
+# what native_api.py found out about an address of the user's own (a relay)
+NO_OTHER_WAY = "no_responses_api"  # the model wants to be asked by an interface it does not have
+WEB_PAGE = "web_page"  # it gives a page for people, not an answer
 
 
 def out_of_credit(status: int, kind: str, raw: str) -> bool:
@@ -221,6 +223,8 @@ def api_error_line(pid: str, status: int, kind: str = "", raw: str = "", method:
         return f"{v} 的 API key 无效：设置 → AI 服务商，换一个。"
     if NO_OTHER_WAY in kind:
         return f"{v} 这个模型要用新接口，你的中转站没有：换一个模型，或者换一家中转站。"
+    if WEB_PAGE in kind:
+        return f"{v} 的地址给回来的是网页，不是接口：看看配置里的 base_url，一般以 /v1 结尾。"
     if "misalignment_policy" in low:  # (not to be sent again by itself, and the conversation cannot go on there)
         return f"{v} 的安全审查停掉了这个对话：看看它做过什么，要接着做就开新对话。"
     if status == 403 and ("country" in low or "countries" in low):

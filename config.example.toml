@@ -86,7 +86,7 @@ models = { k3 = "kimi-k3", pro = "kimi-k3.1-pro", fast = "kimi-k3.1-pro-highspee
 # 两种接入：装了 Codex 并 codex login（用你的 ChatGPT 订阅，Codex 当引擎，我们不碰令牌）优先；否则填 OpenAI 的 key，直连。
 model = "gpt-6.1-sol"
 models = { sol = "gpt-6.1-sol", luna = "gpt-6-luna", astra = "gpt-6-astra" }
-# 用中转站：base_url 是它的地址，按老接口（Chat Completions）问。它也有 Responses 接口时把地址写全，用工具时才能选思考深浅：
+# 用中转站：base_url 是它的地址（一般以 /v1 结尾），按老接口（Chat Completions）问。它也有 Responses 接口时把地址写全，用工具时才能选思考深浅：
 # base_url = "https://中转站的地址/v1/responses"
 
 [tts]

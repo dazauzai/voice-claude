@@ -21,6 +21,15 @@ TOOLS = [{"type": "function", "function": {"name": "read_file", "description": "
 ASKED = [{"role": "system", "content": "系统提示"}, {"role": "user", "content": "看看 a.txt"}]
 
 
+def page(server, h, body):
+    """A page for people, as many relays give for an address they do not know."""
+    h.send_response(200)
+    h.send_header("Content-Type", "text/html; charset=utf-8")
+    h.send_header("Content-Length", "13")
+    h.end_headers()
+    h.wfile.write(b"<html></html>")
+
+
 class Case(unittest.TestCase):
     def serve(self, *script, **kw):
         self.server = Server(*script, **kw)
@@ -315,9 +324,21 @@ class RelayTests(Case):
                 api._stream(self.server.base + address, KEY, {"model": SOL, "messages": ASKED}, Ear(), threading.Event())
             self.assertEqual(len(self.server.asked), 1)
 
+    def test_an_address_without_v1_that_shows_its_own_page(self):
+        self.serve(page, page)
+        asked = []
+
+        def ask(messages, say_):
+            asked.append(1)
+            return api._stream(self.server.base[:-3] + api.CHAT, KEY, {"model": SOL, "messages": messages}, say_, threading.Event())
+        with self.assertRaises(api.ApiError) as e:
+            api.answer(ask, ASKED, [], Ear(), threading.Event(), (0.0,) * 3)
+        self.assertEqual((len(asked), access.api_error_line("openai", e.exception.status, e.exception.kind, e.exception.raw, method="openai_key")),
+                         (1, "GPT 的地址给回来的是网页，不是接口：看看配置里的 base_url，一般以 /v1 结尾。"))
+
     def test_one_that_does_not_have_the_other_way(self):
         no = refusal(400, "", "Function tools are not supported for this model in /v1/chat/completions. Please use /v1/responses instead.")
-        for other in (refusal(404, "", "Invalid URL (POST /v1/responses)"), refusal(405, "", "Method Not Allowed"), refusal(500, "convert_request_failed", "not implemented")):
+        for other in (refusal(404, "", "Invalid URL (POST /v1/responses)"), refusal(405, "", "Method Not Allowed"), refusal(500, "convert_request_failed", "not implemented"), page):
             self.serve(no, other, self.chat)
             address, payload = self.server.base + api.CHAT, {"model": SOL, "messages": ASKED, "tools": TOOLS}
             with mock.patch.object(self.server, "mistake", lambda body: None), self.assertRaises(api.ApiError) as e:
