@@ -101,6 +101,17 @@ class ToolGateTests(unittest.TestCase):
         self.assertEqual(self.decision()[1:], ("deny", "等用户批准等得太久，没有执行。"))
         self.assertEqual(self.s._gated, {})
 
+    def test_a_yes_when_the_process_that_asked_is_gone(self):
+        def gate(*a):
+            self.s.proc = object()  # started anew while the question was open
+            return True, ""
+        self.s.proc, self.s.tool_gate = object(), gate
+        self.s._handle(hook())
+        for t in threading.enumerate():
+            if t.name == "claude-control-l1":
+                t.join(5)
+        self.assertEqual((self.written, self.s._gated), ([], {}))  # the next one has asked nothing
+
     def test_the_hook_answer_comes_off_the_reader_thread_and_the_result_is_reported(self):
         self.s.tool_gate = lambda *a: (True, "")
         self.s._handle(hook(tool_use_id="tu9"))

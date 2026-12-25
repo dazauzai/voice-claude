@@ -226,7 +226,8 @@ class CodexSession:
             # the event before the flag: whoever waits for ready (a send, a rewind) finds the line already told, so the
             # base turn is in before any turn of ours, and a rewind's own save does not race this one
             self.on_event("ready", ready)
-            self.ready.set()
+            if gen == self.generation:  # (it may have been replaced while that was told)
+                self.ready.set()
         except Exception as e:
             if gen != self.generation:
                 log.debug("[%s] the handshake of a replaced app-server ended: %s", self.line_id, e)
@@ -235,6 +236,7 @@ class CodexSession:
             self.last_error = str(e)
             if gen == self.generation:
                 self.on_event("done", {"status": "error", "message": f"Codex 起不来：{e}", "subtype": "handshake"})
+            if gen == self.generation:  # (a change of model that waited for the end of the turn starts the next one)
                 self.on_event("exit", -1)
 
     def send(self, text: str) -> None:
@@ -434,7 +436,7 @@ class CodexSession:
 
     def _dispatch(self, msg: dict) -> None:
         if "method" in msg and "id" in msg:  # a server-initiated request: answer on its own thread (it may ask the user)
-            threading.Thread(target=self._serve, args=(msg,), daemon=True, name=f"codex-ask-{self.line_id}").start()
+            threading.Thread(target=self._serve, args=(msg, self.transport), daemon=True, name=f"codex-ask-{self.line_id}").start()
         elif "id" in msg:
             slot = self.pending.get(msg["id"])
             if slot is not None:
@@ -518,8 +520,15 @@ class CodexSession:
 
     # ---------- server requests -> the spoken gate ----------
 
-    def _serve(self, msg: dict) -> None:
-        method, p, rid = msg["method"], msg.get("params") or {}, msg["id"]
+    def _serve(self, msg: dict, asker: Any) -> None:
+        method, p = msg["method"], msg.get("params") or {}
+
+        def answer(**what: Any) -> None:
+            """To the app-server that asked: each one numbers its questions from 0, so the next would take it for an answer to its own."""
+            if self.transport is asker:
+                self._send({"id": msg["id"], **what})
+            else:
+                log.info("[%s] %s: the app-server that asked is gone", self.line_id, method)
         try:
             if method == "item/commandExecution/requestApproval":
                 cmd = str(p.get("command") or "")
@@ -528,29 +537,29 @@ class CodexSession:
                 what = f"Codex 想在沙箱外运行命令：{cmd[:80]}" if not net else f"Codex 想联网访问 {net.get('host', '')}"
                 ok, _ = self.ask("codex_shell", f"{what}，可以吗？", "\n".join(x for x in (cmd, reason) if x),
                                  {"kind": "shell", "command": cmd})
-                self._send({"id": rid, "result": {"decision": "accept" if ok else "decline"}})
+                answer(result={"decision": "accept" if ok else "decline"})
             elif method == "item/fileChange/requestApproval":
                 where = str(p.get("grantRoot") or self.cwd)
                 changes = self.file_changes.get(str(p.get("itemId") or ""), [])
                 ok, _ = self.ask("codex_edit", f"Codex 想改 {Path(where).name or where} 下的文件，可以吗？", str(p.get("reason") or where),
                                  {"kind": "file_change", "changes": changes})
-                self._send({"id": rid, "result": {"decision": "accept" if ok else "decline"}})
+                answer(result={"decision": "accept" if ok else "decline"})
             elif method == "item/permissions/requestApproval":
                 asked = p.get("permissions") or {}
                 detail = json.dumps(asked, ensure_ascii=False)[:300]
                 ok, _ = self.ask("codex_shell", f"Codex 申请更多权限（{'联网' if (asked.get('network') or {}).get('enabled') else '文件'}），可以吗？", detail,
                                  {"kind": "permissions"})
-                self._send({"id": rid, "result": {"permissions": asked if ok else {}, "scope": "turn"}})
+                answer(result={"permissions": asked if ok else {}, "scope": "turn"})
             elif method == "mcpServer/elicitation/request":
                 ours = str(p.get("serverName", "")) in OUR_SERVERS
                 if ours:  # our servers ask the user themselves, out loud
-                    self._send({"id": rid, "result": {"action": "accept", "content": {}, "_meta": {"persist": "session"}}})
+                    answer(result={"action": "accept", "content": {}, "_meta": {"persist": "session"}})
                 else:
-                    self._send({"id": rid, "result": {"action": "decline", "content": None}})
+                    answer(result={"action": "decline", "content": None})
             elif method == "item/tool/requestUserInput":
-                self._send({"id": rid, "result": {"answers": {}}})  # the model will ask in words; voice answers in words
+                answer(result={"answers": {}})  # the model will ask in words; voice answers in words
             else:
-                self._send({"id": rid, "error": {"code": -32601, "message": f"voice-claude does not handle {method}"}})
+                answer(error={"code": -32601, "message": f"voice-claude does not handle {method}"})
         except Exception:
             log.exception("[%s] could not answer %s", self.line_id, method)
 

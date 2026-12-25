@@ -224,6 +224,15 @@ class ArgsTests(unittest.TestCase):
         self.assertIsNotNone(s.proc)
         self.assertNotIn("exit", [k for k, d in events])  # the line is not dead
 
+    def test_what_a_closed_process_still_complains_about(self):
+        """It says nothing about the next one, which would have been given up for it."""
+        s = ClaudeSession(config.Config(), "P", lambda k, d: None, line_id="l1")
+        old, s.proc = (mock.Mock(stderr=["No conversation found with session ID: x\n", "Resume rejected by --resume-drops-turn: y\n"]) for _ in range(2))
+        s.resume_failed = False
+        for proc, heard in ((old, False), (s.proc, True)):
+            s._read_err(proc)
+            self.assertEqual((s.resume_failed, s.fork_rejected), (heard, heard))
+
     def test_marks_file_rewind_and_a_refused_truncation(self):
         import threading
         events = []

@@ -2470,7 +2470,7 @@ class Switchboard:
         leaving that line's state and mailbox alone. always: the words of a third answer, 都允许; "" = not offered."""
         line, limit = None if service else self.lines.get(line_id), self.patience if wait else self.ask_timeout
         request, slot = uuid.uuid4().hex[:8], {"event": threading.Event(), "answer": None, "line": line_id, "card": None,
-                                               "step": kind if wait else ""}
+                                               "step": kind if wait else "", "service": service}
         with self.lock:
             self.pending[request] = slot  # from here on a stop reaches it, also while it waits for its turn
             turn = self.ask_locks.setdefault("" if service else line_id, threading.Lock())
@@ -2525,11 +2525,12 @@ class Switchboard:
                 self.set_planning(slot["line"], True)
         return {"ok": True, "message": ""}
 
-    def _cancel_pending(self, line_id: str | None) -> None:
+    def _cancel_pending(self, line_id: str | None, but_service: bool = False) -> None:
+        """Nobody waits for the answer any more. but_service: what the service itself has asked there stays open."""
         self.own.stop(line_id)
         with self.lock:
             for slot in self.pending.values():
-                if (line_id is None or slot["line"] == line_id) and not slot["event"].is_set():
+                if (line_id is None or slot["line"] == line_id) and not slot["event"].is_set() and not (but_service and slot["service"]):
                     slot["answer"] = Answer(False)
                     slot["event"].set()
 
@@ -3273,6 +3274,7 @@ class Switchboard:
                 if provider == "claude" and line.kind == MANAGER and not model:
                     model = str(getattr(self.cfg, "manager_model", "sonnet") or "sonnet")  # its own small model, not cfg.model
                 touched = True
+                self._cancel_pending(line.id, but_service=True)  # what the old process asks goes with it
                 if (to := self._engine_for(provider)) != engine:
                     # Cross-engine switch: preserve unified conversation context from line.store
                     handoff = line.store.export_handoff_context()
@@ -3291,6 +3293,7 @@ class Switchboard:
                 self.emit("notice", {"text": f"{line.name}已换到{accessmod.provider_for(provider, self.cfg).name}"})
                 return ""
             touched = True
+            self._cancel_pending(line.id, but_service=True)
             line.session.effort = self._effort(line, model=model or "")
             line.session.restart(model)
             line.store.set_meta(model=model)

@@ -14,7 +14,8 @@ from unittest import mock
 from tests import test_conversations as tcv
 from tests.test_conversations import until
 from tests.test_plan import only_fixture
-from voiceclaude import access, claude, native_api as api
+from tests.test_tool_gate import hook
+from voiceclaude import access, claude, native_api as api, relay
 from voiceclaude.switchboard import DEAD, IDLE, MANAGER
 
 procs: list["Proc"] = []
@@ -27,7 +28,9 @@ class Pipe:
     def write(self, s):
         d, p = json.loads(s), self.proc
         req = d.get("request") or {}
-        if d["type"] == "user":
+        if d["type"] == "control_response":  # what the user said to a question of its
+            p.heard.append(d["response"])
+        elif d["type"] == "user":
             p.asked.append(d["message"]["content"])
             p.tells({"type": "system", "subtype": "init", "session_id": "s-1", "uuid": "u"},
                     {"type": "user", "uuid": f"q{p.pid}-{len(p.asked)}", "message": {"content": p.asked[-1]}})
@@ -48,13 +51,18 @@ class Proc:
     leaves, stops = 0.05, True  # seconds; whether it hears that it is to stop
 
     def __init__(self, args, **_):
-        self.args, self.asked, self.gone, self.lines = args, [], threading.Event(), queue.Queue()
+        self.args, self.asked, self.heard, self.gone, self.lines = args, [], [], threading.Event(), queue.Queue()
         self.pid, self.stdin, self.stderr, self.stdout = 1000 + len(procs), Pipe(self), [], iter(self.lines.get, None)
         procs.append(self)
 
     def tells(self, *some):
         for d in some:
             self.lines.put(json.dumps(d) + "\n")
+
+    def words(self, *some, gap=0.1):
+        for w in some:
+            self.tells({"type": "stream_event", "event": {"type": "content_block_delta", "delta": {"type": "text_delta", "text": w}}})
+            time.sleep(gap)
 
     def answers(self, words="好", how="success"):
         self.tells({"type": "assistant", "uuid": f"a{self.pid}-{len(self.asked)}", "message": {"content": [{"type": "text", "text": words}]}},
@@ -284,6 +292,111 @@ class StartTests(only_fixture(tcv.Case)):
             self.assertEqual((own.asked, self.line.session.proc.asked, self.line.state), (heard, ["二"], "working"), i)
             self.answered("二，好的")
             self.assertEqual((self.line.store.turns[-1]["assistant"], self.left(), self.line.state), ("二，好的", [(depth, "opus")], IDLE), i)
+
+    def test_the_last_lines_of_the_old_one(self):
+        """They are read after the next one has got a sentence, when the reader is held up. They were taken for the answer to it, and the real
+        one was lost; the conversation got the old one's id, and a rewind its place in the old one."""
+        self.ask("一")
+        own, tell, new = self.line.session.proc, self.sb._emit_line, []
+
+        def slowly(line):
+            if self.line.session.proc is not own and not new:
+                new.append(self.line.session.proc)
+                until(lambda: new[0].asked)
+            return tell(line)
+        self.sb.choose_model(self.id, "sonnet")  # once the answer is there
+        with mock.patch.object(self.sb, "_emit_line", slowly):
+            own.answers("一，好的")
+            own.tells({"type": "system", "subtype": "init", "session_id": "s-old", "uuid": "u"}, {"type": "user", "uuid": "q-old", "message": {"content": "x"}})
+            own.answers("后台那件事做完了")
+            self.assertTrue(until(lambda: new))
+            self.assertTrue(self.sb.say(self.id, "二")["ok"])
+            self.assertTrue(until(own.lines.empty))
+        self.answered("二，好的")
+        self.assertEqual([(t["user"], t["assistant"], t["status"]) for t in self.line.store.turns], [("一", "一，好的", "ok"), ("二", "二，好的", "ok")])
+        last = self.line.turn_log[-1]
+        self.assertEqual((self.line.session.session_id, last["prompt"], last["last"]), ("s-1", f"q{new[0].pid}-1", f"a{new[0].pid}-1"))
+
+    def goes_on(self, *words, and_goes=False):
+        """Claude Code reports by itself, a piece at a time; it is at the first one when this returns."""
+        own, said = self.line.session.proc, "".join(words)
+
+        def report():
+            own.words(*words)
+            own.tells({"type": "assistant", "uuid": "a-end", "message": {"content": [{"type": "text", "text": said}]}},
+                      {"type": "result", "subtype": "success", "is_error": False, "result": said, "session_id": "s-1", "usage": {"input_tokens": 5, "output_tokens": 700}})
+            if and_goes:
+                own.kill()
+        n = len(self.of("text"))
+        own.tells({"type": "system", "subtype": "init", "session_id": "s-1", "uuid": "u"})
+        threading.Thread(target=report, daemon=True).start()
+        self.assertTrue(until(lambda: len(self.of("text")) > n))
+        return own
+
+    def test_what_it_still_says_while_it_goes(self):
+        """It gets three seconds to end what it is at. That is told, counted, and the place a rewind goes back to."""
+        self.patch(mock.patch.object(Proc, "leaves", 0.7))
+        self.ask("一")
+        self.answered("一，好的")
+        own = self.goes_on("数据跑完了：", "一共 12 个样本，", "第 7 个不合格。")
+        self.pick("最深")
+        self.assertIsNot(self.line.session.proc, own)
+        self.assertTrue(until(lambda: len(self.of("done")) == 2))
+        self.assertEqual([d["status"] for d in self.of("done")], ["ok", "ok"])
+        self.assertTrue("".join(d["text"] for d in self.of("text")).endswith("数据跑完了：一共 12 个样本，第 7 个不合格。"))
+        self.assertEqual(([d["tokens"]["output"] for d in self.of("usage")], self.line.turn_log[-1]["last"]), ([700], "a-end"))
+
+    def test_the_program_is_quit_in_the_middle_of_an_answer(self):
+        """The process may be gone before its last lines are read."""
+        self.patch(mock.patch.object(Proc, "leaves", 2))
+        self.ask("写三句话")
+        handle = self.line.session._handle
+        self.line.session._handle = lambda d: (time.sleep(0.06), handle(d))
+        self.goes_on("第一句。", "第二句。", "第三句。", and_goes=True)
+        self.sb.shutdown()
+        self.assertEqual([(t["user"], t["assistant"], t["status"]) for t in self.line.store.turns], [("写三句话", "第一句。第二句。第三句。", "ok")])
+
+    def test_its_question_goes_with_it(self):
+        """One question of a conversation at a time: the next process's would have waited behind one whose yes reaches nobody."""
+        self.patch(mock.patch.object(relay, "find_target", lambda *a, **k: None))
+        open_ones = lambda: [q["question"] for q in self.sb.open_questions()]
+        message = lambda to: {"to": to, "message": "表做好了"}
+        self.ask("一")
+        self.answered()
+        self.line.session.proc.tells({"type": "system", "subtype": "init", "session_id": "s-1", "uuid": "u"}, hook(tool_input=message("论文写作辅助")))
+        self.assertTrue(until(open_ones))
+        first = self.of("ask")[-1]
+        self.pick("最深")
+        self.assertEqual((open_ones(), len(self.of("ask_closed"))), ([], 1))
+        self.assertFalse(self.sb.answer(first["request"], True)["ok"])
+        self.ask("把结果发给小王那边")
+        self.line.session.proc.tells(hook(rid="r9", tool_use_id="tu9", tool_input=message("小王")))
+        self.assertTrue(until(open_ones))
+        self.assertIn("小王", open_ones()[0])
+        self.assertTrue(self.sb.answer(self.of("ask")[-1]["request"], True)["ok"])
+        self.assertTrue(until(lambda: self.line.session.proc.heard))
+        self.assertEqual(([h["request_id"] for h in self.line.session.proc.heard], procs[-2].heard), (["r9"], []))
+
+    def test_what_the_program_itself_asks_stays(self):
+        self.ask("一")
+        self.answered()
+        threading.Thread(target=self.sb.phrase, args=("transparent_on",), daemon=True).start()
+        self.assertTrue(until(self.sb.open_questions))
+        self.pick("最深")
+        self.assertEqual([q["action"] for q in self.sb.open_questions()], ["transparent"])
+        self.assertTrue(self.sb.answer(self.of("ask")[-1]["request"], False)["ok"])
+
+    def test_what_it_asks_while_it_goes(self):
+        self.patch(mock.patch.object(Proc, "leaves", 0.5))
+        self.ask("一")
+        self.answered()
+        own = self.line.session.proc
+        own.tells({"type": "system", "subtype": "init", "session_id": "s-1", "uuid": "u"})
+        threading.Timer(0.2, lambda: own.tells(hook(tool_input={"to": "论文写作辅助", "message": "表做好了"}))).start()
+        self.pick("最深")
+        self.assertIsNot(self.line.session.proc, own)
+        time.sleep(0.3)
+        self.assertEqual((self.sb.open_questions(), self.of("ask")), ([], []))
 
     def test_two_sentences_bring_it_back_once(self):
         self.ask()

@@ -40,6 +40,8 @@ class FakeAppServer:
         rid = msg.get("id")
         if m == "initialize":
             self._reply(rid, {"userAgent": "fake", "codexHome": "x"})
+        elif m == "thread/start" and self.script.pop("start_fails", False):
+            self.out.put(json.dumps({"id": rid, "error": {"code": -32600, "message": "The model is not supported"}}))
         elif m == "thread/start":
             self._reply(rid, {"thread": {"id": "thread-new"}, "model": msg["params"].get("model")})
             self._emit("thread/started", {"thread": {"id": "thread-new"}})
@@ -289,6 +291,27 @@ class CodexSessionTests(unittest.TestCase):
         self.assertEqual(s.base_turn, "turn-b")
         s.close()
 
+    def test_replaced_while_its_handshake_is_told(self):
+        """Another model is picked in that moment: `ready` would have opened the next one before its thread is there, `exit` would have
+        marked the conversation dead while the next one is up."""
+        for told, before, after in (("ready", {}, {"resume_hangs": True}), ("done", {"start_fails": True}, {})):
+            with self.subTest(told):
+                script, seen, first = dict(before), [], []
+
+                def on_event(kind, data):
+                    seen.append(kind)
+                    if kind == told and not first:
+                        first.append(threading.current_thread())
+                        script.update(after)
+                        s.restart("gpt-6-luna")
+                s = CodexSession(self.cfg, "x", on_event, line_id="l3", exe=r"C:\codex\codex.exe", transport_factory=lambda a, c, e: FakeAppServer(a, c, e, script))
+                s.start()
+                self.assertTrue(wait_for(lambda: first))
+                first[0].join(10)
+                self.assertTrue(wait_for(lambda: s.ready.is_set()) if told == "done" else not s.ready.is_set())
+                self.assertNotIn("exit", seen)
+                s.close()
+
     def test_a_fork_that_does_not_come_up_goes_back_to_the_old_thread(self):
         self.s.start()
         self.assertTrue(wait_for(lambda: self.s.ready.is_set()))
@@ -368,6 +391,23 @@ class CodexSessionTests(unittest.TestCase):
         self.s.send("dir")
         self.assertTrue(wait_for(lambda: self.dones()))
         self.assertEqual(self.script["decision"], "decline")
+
+    def test_a_yes_when_the_app_server_that_asked_is_gone(self):
+        """Each one numbers its questions from 0: the next would have taken it for a yes to what it asks itself."""
+        asked, said = threading.Event(), threading.Event()
+        self.s.ask = lambda *a: (asked.set(), said.wait(10), (True, ""))[-1]
+        self.s.start()
+        self.assertTrue(wait_for(self.s.ready.is_set))
+        old = self.fake
+        old.out.put(json.dumps({"id": 0, "method": "item/commandExecution/requestApproval", "params": {"command": "rmdir x"}}))
+        self.assertTrue(asked.wait(10))
+        self.s.restart()
+        self.assertTrue(wait_for(lambda: self.fake is not old and self.s.ready.is_set()))
+        said.set()
+        for t in threading.enumerate():
+            if t.name == "codex-ask-l1":
+                t.join(5)
+        self.assertNotIn("answers", self.script)
 
     def test_mcp_elicitation_accepts_ours_and_declines_others(self):
         self.s.start()

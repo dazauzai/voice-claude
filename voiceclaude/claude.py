@@ -113,6 +113,8 @@ class ClaudeSession:
         self.allowed = allowed
         self.extra_env = dict(extra_env or {})
         self.proc: subprocess.Popen | None = None
+        self._leaving: subprocess.Popen | None = None  # the one being closed: it may still end what it is at
+        self._reader: threading.Thread | None = None
         self.port = 0  # the control endpoint, handed to the MCP tool servers
         self.session_id = ""
         self.turn_active = False
@@ -254,7 +256,8 @@ class ClaudeSession:
         self.resume_failed = False
         self._seed_baseline()
         self.turn_done.set()
-        threading.Thread(target=self._read, args=(proc,), daemon=True, name=f"claude-out-{self.line_id}").start()
+        self._reader = threading.Thread(target=self._read, args=(proc,), daemon=True, name=f"claude-out-{self.line_id}")
+        self._reader.start()
         err = threading.Thread(target=self._read_err, args=(proc,), daemon=True, name=f"claude-err-{self.line_id}")
         self._err_threads = {id(proc): err}
         err.start()
@@ -302,9 +305,9 @@ class ClaudeSession:
         self.close()
         self.start()
 
-    def _answer_control(self, d: dict) -> None:
+    def _answer_control(self, d: dict, asker: Any = None) -> None:
         """A control request from Claude Code. hook_callback for a gated tool: the spoken gate decides; anything
-        else is refused. Runs on its own thread (the question waits for the user)."""
+        else is refused. Runs on its own thread (the question waits for the user). asker: the process that asks."""
         rid = d.get("request_id")
         req = d.get("request") if isinstance(d.get("request"), dict) else {}
         if req.get("subtype") != "hook_callback":
@@ -335,6 +338,9 @@ class ClaudeSession:
             t.start()
             t.join(self.GATE_DEADLINE)
             allow, why = out.get("v") or (False, "等用户批准等得太久，没有执行。")
+        if self.proc is not asker:
+            log.info("[%s] gate %s: the process that asked is gone", self.line_id, tool or req.get("callback_id"))
+            return  # nothing for the next one
         if allow:
             self._gated[tool_use_id] = tool
         log.info("[%s] gate %s: %s", self.line_id, tool or req.get("callback_id"), "allow" if allow else "deny")
@@ -467,13 +473,17 @@ class ClaudeSession:
 
     def close(self):
         self._writing_done()  # a call half written goes with the process
-        proc, self.proc = self.proc, None  # the reader sees proc is not self.proc and stays quiet
+        proc, self.proc = self.proc, None  # the reader sees proc is not self.proc and stays quiet about its end
         if proc and proc.poll() is None:
+            self._leaving = proc
             try:
                 proc.stdin.close()
                 proc.wait(timeout=3)
             except Exception:
                 proc.kill()
+            if self._reader not in (None, threading.current_thread()):
+                self._reader.join(1)  # its last lines
+            self._leaving = None
 
     def kill(self):
         """The emergency brake: the whole process tree (claude, its tool servers, any command it is running)."""
@@ -506,10 +516,10 @@ class ClaudeSession:
 
     def _read_err(self, proc):
         for line in proc.stderr:
-            text = line.rstrip()
-            if "No conversation found" in text:
+            text, own = line.rstrip(), proc is self.proc  # (one that was closed says nothing about the next)
+            if own and "No conversation found" in text:
                 self.resume_failed = True  # the id given to --resume is not a Claude Code conversation here
-            if "Resume rejected by --resume-drops-turn" in text:
+            if own and "Resume rejected by --resume-drops-turn" in text:
                 self.fork_rejected = True  # the rewound range holds something we did not see: resume plainly
             if "unrecognized_model" in text:
                 # Claude Code noting that the model name is not one of its own: expected on a DeepSeek / GPT line
@@ -520,7 +530,7 @@ class ClaudeSession:
     def _read(self, proc):
         for line in proc.stdout:
             line = line.strip()
-            if not line:
+            if not line or proc is not self.proc and proc is not self._leaving:  # it was closed, and what it still says is not the next one's
                 continue
             try:
                 d = json.loads(line)
@@ -656,7 +666,9 @@ class ClaudeSession:
     def _handle(self, d: dict):
         t = d.get("type")
         if t == "control_request":
-            threading.Thread(target=self._answer_control, args=(d,), daemon=True,
+            if self._leaving is not None:
+                return  # nobody is asked for one that is going
+            threading.Thread(target=self._answer_control, args=(d, self.proc), daemon=True,
                              name=f"claude-control-{self.line_id}").start()
             return
         if t == "user" and self._gated:
