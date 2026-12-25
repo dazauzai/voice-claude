@@ -489,7 +489,7 @@ class DaemonServer:
             log.exception("command %s (id %s) failed", cmd.get("cmd"), cid)  # never the payload: it may hold a key
             result = {"ok": False, "message": f"出错了：{e}"}
         if cid is not None:
-            fe.send({"id": cid, **result})
+            fe.send({**result, "id": cid})  # the id is the command's, whatever the answer holds
 
     def handle(self, cmd: dict) -> dict:
         sb = self.sb
@@ -613,6 +613,8 @@ class DaemonServer:
             return sb.save_shortcut(str(cmd.get("name", "") or ""), str(cmd.get("text", "") or ""), str(cmd.get("was", "") or ""))
         if name == "drop_shortcut":
             return sb.drop_shortcut(str(cmd.get("name", "") or ""))
+        if name == "own":
+            return sb.own.page(cmd)
         if name == "tasks":
             return {"ok": True, "tasks": sb.tasks.look(), "more": sb.tasks.unreadable(), "closed": bool(sb.tasks.table.when_closed),
                     "startup": sb.tasks.startup()}

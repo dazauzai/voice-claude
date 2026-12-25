@@ -49,6 +49,7 @@ OVERWRITES = "会覆盖已有文件"
 CLAUDE = "claude"
 AUTOSTART = "autostart"
 AUTOSTART_WHY = "以后每次开机都会自动运行"
+OUTSIDE = "outside"  # a tool of the user's own that sends, posts, pays: whatever comes of it is not on this computer
 AWAY = "away"
 AWAY_WHY = "会放到别的电脑上"
 # The broad rule (the user's choice): the word claude on its own anywhere in a command line, or in text typed as a
@@ -710,11 +711,16 @@ def _runs_what_is_piped(text: str) -> list[int]:
     return out
 
 
-def _sends(text: str) -> list[int]:
-    """Where the line sends something to another computer. A server on this one does not count."""
+def posts(text: str) -> list[int]:
+    """Where a command or a piece of code gives something to an address. A server on this computer does not count."""
     hosts = [h.lower() for h in _HOSTS.findall(text)]
     here = bool(hosts) and all(h in ("localhost", "127.0.0.1", "[::1]", "0.0.0.0") for h in hosts)
-    return [m.start() for m in _SENDS.finditer(text)] + ([] if here else [m.start() for m in _SENDS_HTTP.finditer(text)])
+    return [] if here else [m.start() for m in _SENDS_HTTP.finditer(text)]
+
+
+def _sends(text: str) -> list[int]:
+    """Where the line sends something to another computer."""
+    return [m.start() for m in _SENDS.finditer(text)] + posts(text)
 
 
 def dangers(command: str, exists: Callable[[str], bool] | None = None, cwd: str = "", depth: int = 0) -> list[tuple[str | None, str, list[int]]]:
@@ -895,6 +901,9 @@ def classify(action: str, question: str = "", detail: str = "", facts: dict | No
         found = [r for r in (classify(action, "", "", f, exists) for f in facts.get("steps") or []) if r[0]]
         rank = (SEND, CLAUDE, DELETE, OVERWRITE, AUTOSTART, AWAY)
         return min(found, key=lambda r: rank.index(r[0]), default=(None, ""))
+    if kind == "own_tool":
+        strong = str(facts.get("strong") or "")
+        return (DELETE if strong == "删除" else OUTSIDE, strong) if strong else (None, "")
     if kind in ("job_stop", "kill_process", "foreground"):  # nothing deleted or overwritten, whatever the words are
         return None, ""
     if kind == "update":  # applying replaces the program's own files (a backup is kept); staging touches nothing

@@ -18,6 +18,7 @@ REQUEST_PATHS = {
     "set_silence_seconds": "_req_set_silence_seconds",
     "open_board": "_req_open_board",
     "open_settings": "_req_open_settings",
+    "add_own": "_req_add_own",
     "check_update": "_req_check_update",
     "update": "_req_update",
     "standby": "_req_standby",
@@ -118,10 +119,13 @@ class RequestsMixin:
         if page == "access":
             self.ui_q.put(("call", self._open_access))
             return {"ok": True, "message": "AI 服务商页打开了"}
-        if page == "tasks":
-            return {"ok": False, "message": "小窗口里没有这一页：用 schedule_list 看了说给用户。"}
+        if page in ("tasks", "own"):
+            return {"ok": False, "message": f"小窗口里没有这一页：用 {'schedule_list' if page == 'tasks' else 'own_tools'} 看了说给用户。"}
         self.ui_q.put(("call", self._open_settings))
         return {"ok": True, "message": "设置页打开了"}
+
+    def _req_add_own(self, args: dict) -> dict:  # one that needs something typed in; the workbench has a place for it
+        return {"ok": False, "message": "小窗口里没有地方填：让用户打开工作台，在设置的「技能和工具」里加。"}
 
     def _req_check_update(self, args: dict) -> dict:  # read-only
         return {"ok": True, "message": update.words(self._check_update())}

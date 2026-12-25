@@ -170,6 +170,10 @@ class DaemonClient:
         """do: on / off / now / delete, or seen (知道了); closed_on / closed_off, for all of them (task "")."""
         return self._call("task", task=task, do=do)
 
+    def own(self, do: str, timeout: float = COMMAND_TIMEOUT, **kw: Any) -> dict:
+        """The user's own skills and MCP servers: do = list / look / shown / add / cancel / change / see (docs/protocol.md)."""
+        return self._call("own", timeout=timeout, do=do, **kw)
+
     def list_chats(self) -> dict:
         return self._call("list_chats")
 
@@ -328,7 +332,7 @@ class DaemonClient:
             slot = {"event": threading.Event(), "result": None}
             self.waiting[cid] = slot
         try:
-            self._send({"id": cid, "cmd": cmd, **kw})
+            self._send({**kw, "id": cid, "cmd": cmd})
             if not slot["event"].wait(timeout):
                 raise TimeoutError(f"后台服务 {timeout:.0f} 秒没有回应（{cmd}）")
         finally:

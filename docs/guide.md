@@ -103,6 +103,7 @@
 | "后台怎么样了" | 念各个对话和后台任务的情况 |
 | "回到总机" | 接到总机，见下 |
 | "放到后台" | 正在做的事留在后台，你回到总机 |
+| "有哪些自己加的工具" | 念加过的技能和 MCP 工具 |
 | "接杂项" | 不属于任何项目的那个对话 |
 | "退回上一版" | 换回更新前的程序 |
 | "关掉后台服务" | 停掉后台服务 |
@@ -227,6 +228,35 @@ DeepSeek 的 `deepseek-v4-pro` 只看文字：给它图片，它拿到的是电�
 
 最多 50 条，存在 `~/.voice-claude/shortcuts.json`。密码和 key 存不进去。
 
+## 自己加的技能和 MCP 工具
+
+别处现成的技能和 MCP 工具，装一次，每个对话、每一家模型都能用。
+
+- **技能**是一个文件夹，里面的 SKILL.md 写着一类事怎么做。
+- **MCP 工具**是别的程序或网站给的能力：查地图、读数据库、发消息。
+
+**在页面上加**：设置 → 技能和工具。技能点「选文件夹」或「选 zip」；MCP 工具把它的说明里那段配置（`{"mcpServers": …}`）、网址或 `npx …` 一行贴进去，点「加」。先给你看这几样，点「装上」才装：
+
+- 来源；说明；
+- 它会运行的命令，会删除、会往外发东西的标出来；MCP 工具会连到哪里；
+- 要哪些权限；技能的每个文件都点得开。
+
+要 key 的在这里填，只存在你电脑上，不经过模型。装 MCP 工具时先连一次，连上了才算装好；连不上写着为什么，填过的不用再填。
+
+**让它装**：把文件夹拖进来说"把这个技能装上"，"帮我接上高德地图的 MCP"，"把刚才这套做法做成一个技能"。卡片上写的和页面上一样，文件只写有几个；也是你点头才装。
+
+**什么时候问你**：MCP 工具每次用之前问；它自己说只查看的不问。卡片上有「都允许」，会删除、会发出去、会付款的没有。在页面上把它改成「允许」，以后都不问；「权限」里的「使用自己加的工具」管全部。技能里的命令和别的命令一样，有风险的才问。
+
+**看、停、移除**：点名字展开，看它有哪些工具、用了哪个 key，key 也在这里换。开关是停用和启用。移除的技能在回收站里；移除 MCP 工具时，填过的 key 一起删掉。装好以后，技能的文件被别人改过，它就停下来，等你看过再启用。
+
+- MCP 工具是在你电脑上运行的程序时，它能做你能做的一切，只装信得过的。它自己改了什么，交付单里没有，也撤不回。
+- 填过的 key 不给模型看，它给回来的内容里有也盖住；`root`、`123456` 这样太常见的密码盖不住。
+- 要登录网页授权（OAuth）的服务接不了。
+- npm 和 PyPI 连不上时，自动改从国内镜像下载。`npx`、`uvx` 开头的要先装好 Node.js、uv。
+- 技能一个最多 500 个文件、30 MB。
+
+存在 `~/.voice-claude/`：`skills/` 和 `skills.json` 是技能，`mcp.json` 是 MCP 工具和它们的 key（只有你能读）。
+
 ## 定时任务
 
 到点它自己做，或者到点叫你一声。说出来就行：
@@ -322,6 +352,7 @@ run.bat --classic
 | 发消息给别的 Claude 会话 | 见[下面](#发给别的-claude-会话) | 询问，通透模式也问 |
 | 自我修改并重启 | 见[让它改自己](#让它改自己) | 询问，通透模式也问 |
 | 定时任务 | 定下、改动一个到点自己做的任务，或者要 voice-claude 关着时也做（设成允许也问）；只是提醒的不问，设成禁止时也不行 | 询问，通透模式也问 |
+| 使用自己加的工具 | [自己加的 MCP 工具](#自己加的技能和-mcp-工具)每次用之前；只查看的不问，禁止对它也有效。装技能和 MCP 工具、启用、移除，每次都问，不看这张表 | 询问，通透模式只问会删、会往外发、会付款的 |
 | 更新 voice-claude | 换程序文件 | 询问 |
 | 一次批准一串步骤 | "打开记事本并输入 hello"问一次还是每步问 | 允许 |
 | 账号里的其他连接器 | Claude 的对话挂不挂 Docs、Drive、Chrome 插件；它们动起来不经过这张表 | 禁止 |
@@ -548,8 +579,9 @@ API key 不在这个文件里，在 `~/.voice-claude/auth.json`（只有你能�
 - 识别出来的文字、它读到的文件和网页、命令的输出、它记着的你的习惯和情况、它替你翻以前的对话时看到的内容，发给回答你的那一家。
 - 模型看屏幕时，截图发给那一家。装了 ok-use 时看窗口不先问；不想让它看，把「看屏幕」设成禁止。
 - 搜索词发给 Bing 中国、百度，或你填了 key 的博查。
+- 用自己加的 MCP 工具时，交给它的内容到它那里：装的时候写着会连到哪。
 - 总机为了听懂"去哪个项目"，提示词里带着项目索引：`~/.claude/projects` 里每个项目的路径、最近使用时间、别名和 `MEMORY.md` 的前几行。
-- 留在本机、可以随时删的（`~/.voice-claude/` 里）：`sessions/` 对话、工具的输出、看过的图、它改过的文件的旧内容；`memory.json` 记忆；`shortcuts.json` 常用语；`words.json` 认错的词；`tasks.json` 定时任务；`records/` 记录；`boards/` 白板；`clips/` 粘贴的截图；`daemon.log`、`alarm.log`、`manager/log/`、`jobs/`、`gateway.log`、`lines/`；程序文件夹里的 `voice-claude.log`、`desktop.log`。
+- 留在本机、可以随时删的（`~/.voice-claude/` 里）：`sessions/` 对话、工具的输出、看过的图、它改过的文件的旧内容；`memory.json` 记忆；`shortcuts.json` 常用语；`words.json` 认错的词；`tasks.json` 定时任务；`skills/`、`skills.json`、`mcp.json` 自己加的技能和 MCP 工具；`records/` 记录；`boards/` 白板；`clips/` 粘贴的截图；`daemon.log`、`alarm.log`、`manager/log/`、`jobs/`、`gateway.log`、`lines/`；程序文件夹里的 `voice-claude.log`、`desktop.log`。
 - key 不进日志和窗口；对话里出现的像 key 的内容，存下来时会抹掉。
 
 ## 自带技能
@@ -558,7 +590,7 @@ API key 不在这个文件里，在 `~/.voice-claude/auth.json`（只有你能�
 
 Claude 的对话用 `--plugin-dir` 直接加载它们（要求 Claude Code 2.0.13 以上），名字是 `voice-claude:<名字>`；其他几家的提示词里有清单和路径，需要时自己读。技能文件只在程序文件夹里，不往 `~/.claude` 写。
 
-有哪些：tts-online（在线朗读）、model-switch（换模型、换厂商、思考深浅）、settings-and-config（设置）、permissions-and-transparent（权限和通透模式）、background-jobs（后台任务）、scheduled-tasks（定时任务）、desktop-pitfalls（操作桌面）、web-search（上网）、file-changes（文件改动和改回去）、self-modification（让它改自己）、tidy-files（整理、删除文件）、relay-to-desktop-claude（转给别的 Claude 会话）、whiteboard（白板）、plan-and-progress（列步骤、报进度）、records-and-memory（记忆、记录、以前的对话）、shortcuts（常用语）、misheard-words（认错的词）、attachments（附件）、office-files（Word、Excel、PPT、PDF）、china-network（国内网络）、wake-and-standby（唤醒词和守卫）、update（更新）。
+有哪些：tts-online（在线朗读）、model-switch（换模型、换厂商、思考深浅）、settings-and-config（设置）、permissions-and-transparent（权限和通透模式）、background-jobs（后台任务）、scheduled-tasks（定时任务）、desktop-pitfalls（操作桌面）、web-search（上网）、file-changes（文件改动和改回去）、self-modification（让它改自己）、tidy-files（整理、删除文件）、relay-to-desktop-claude（转给别的 Claude 会话）、whiteboard（白板）、plan-and-progress（列步骤、报进度）、records-and-memory（记忆、记录、以前的对话）、shortcuts（常用语）、misheard-words（认错的词）、add-skills-and-tools（自己加的技能和 MCP 工具）、attachments（附件）、office-files（Word、Excel、PPT、PDF）、china-network（国内网络）、wake-and-standby（唤醒词和守卫）、update（更新）。
 
 ## 测试
 
@@ -604,6 +636,8 @@ voiceclaude/
     vendor/                    pypdf，原样
     claude.py / engine_codex.py  Claude Code / Codex
     mcp_client.py              自己的引擎用来接工具服务器
+    own.py / own_skills.py     自己加的技能和 MCP 工具：看、装、停、用 / 技能的文件
+    own_config.py / own_tools.py / mcp_links.py   读懂贴进来的 MCP 配置，哪些是 key / 加过的 MCP 工具 / 怎么连上它
     session_store.py           每个对话的记录、文件改动和改回去
     files.py / native_files.py 安全地写文件 / 命令改了哪些文件
     delivery.py / opening.py   交付单 / 打开文件（程序和脚本只显示在哪）

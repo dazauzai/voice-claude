@@ -1,5 +1,5 @@
 """「都允许」: what one yes may cover for the rest of a conversation: the files of one folder, moving files about within it, one
-command word for word, one kind of desktop step. Deleting, sending, another Claude and voice-claude itself are asked about every time."""
+command word for word, one kind of desktop step, one MCP server of the user's own. Deleting, sending, another Claude and voice-claude itself are asked about every time."""
 from __future__ import annotations
 
 import os
@@ -90,10 +90,18 @@ def offer(action: str, facts: dict | None, cwd: str) -> dict | None:
     if action in COMMANDS:
         what = _command(action, facts)
         return {"kind": "command", "what": what, "name": f"运行 {' '.join(str(facts['command']).split())[:60]}", "button": "这条命令都允许"} if what else None
+    if action == "own_tool" and facts.get("server") and not facts.get("strong"):
+        name = str(facts["server"])
+        return {"kind": "own", "what": _own(facts), "name": f"用「{name}」", "button": f"「{name}」都允许"}
     if action in STEPS and not risk.classify(action, "", "", facts)[0]:
         label = PERMISSION_LABELS[action]
         return {"kind": "step", "what": action, "name": label, "button": f"{label}都允许"}
     return None
+
+
+def _own(facts: dict) -> str:
+    """What you said yes to is the one that was there then, not another that was put in its place under the same name."""
+    return f"{facts.get('server')} {facts.get('since') or ''}"
 
 
 def covers(given: list[dict], action: str, facts: dict | None) -> bool:
@@ -109,4 +117,6 @@ def covers(given: list[dict], action: str, facts: dict | None) -> bool:
     if action in COMMANDS:
         what = _command(action, facts)
         return bool(what) and any(g["kind"] == "command" and g["what"] == what for g in given)
+    if action == "own_tool":
+        return not facts.get("strong") and any(g["kind"] == "own" and g["what"] == _own(facts) for g in given)
     return action in STEPS and any(g["kind"] == "step" and g["what"] == action for g in given) and not risk.classify(action, "", "", facts)[0]

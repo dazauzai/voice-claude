@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, board, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words
+from . import access as accessmod, allowed, attachments, board, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, own, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -68,7 +68,7 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
-           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "delivery", "memories", "export_chat", "shortcuts", "words", "tasks", *depths.PHRASES}
+           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "delivery", "memories", "export_chat", "shortcuts", "words", "own", "tasks", *depths.PHRASES}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
@@ -140,6 +140,7 @@ class Switchboard:
         self.usage = usage.Ledger(paths.USAGE_FILE)  # tokens and money per day and provider; the latest quota snapshots
         self.balances = money.Balances(cfg, self.usage, self._balance_came)
         self.tasks = task_runs.Runs(self, paths.TASKS_FILE, clock)  # 定时任务
+        self.own = own.Own(self)  # the user's own skills and MCP servers
         self.boards = board.Boards(paths.BOARDS_DIR)  # the shared whiteboard, one per project (board.py)
         self.boards.on_user_snapshot = self.board_shown_by_user
         self.last_usage: dict[str, dict] = {}  # line -> its latest "usage" event
@@ -933,6 +934,10 @@ class Switchboard:
                 prompt += records.prompt_block(name, key)
             except Exception:  # a records problem never stops a line
                 log.exception("[%s] could not read the records", line.id)
+        try:
+            prompt += self.own.prompt()
+        except Exception:  # nor does a file that somebody has edited by hand
+            log.exception("[%s] could not read the user's own skills and tools", line.id)
         return prompt + personas.style_block() + self._memory_block(line.cwd)
 
     def set_answer_style(self, markdown: bool) -> dict:
@@ -1154,7 +1159,7 @@ class Switchboard:
         left = []
         for note in re.split(r"\n(?=（)", line.pending_note):
             m = _PUT_RIGHT.fullmatch(note)
-            if any(set(m[1].split("\n")) <= lines for lines in there) if m else not gone or note.startswith(MEMORY_CHANGED):
+            if any(set(m[1].split("\n")) <= lines for lines in there) if m else not gone or note.startswith((MEMORY_CHANGED, own.CHANGED)):
                 left.append(note)
         return "\n".join(left)
 
@@ -1997,6 +2002,8 @@ class Switchboard:
             return {"ok": True, "spoken": shortcuts.spoken()}
         if key == "words":
             return {"ok": True, "spoken": words.spoken(self.cfg.replacements)}
+        if key == "own":
+            return {"ok": True, "spoken": self.own.spoken()}
         if key == "tasks":
             return {"ok": True, "spoken": self.tasks.words()}
         if key == "shutdown_daemon":
@@ -2519,6 +2526,7 @@ class Switchboard:
         return {"ok": True, "message": ""}
 
     def _cancel_pending(self, line_id: str | None) -> None:
+        self.own.stop(line_id)
         with self.lock:
             for slot in self.pending.values():
                 if (line_id is None or slot["line"] == line_id) and not slot["event"].is_set():
@@ -2577,6 +2585,8 @@ class Switchboard:
             return self._shortcut_tool(line_id, path, data)
         if path == "fix_word":
             return self._word_tool(line_id, data)
+        if path in ("own_tools", "use_own_tool", "add_own", "change_own"):
+            return self.own.tool(line_id, path, data)
         if path in ("board_show", "board_look", "board_clear", "board_focus", "board_pan", "board_zoom",
                     "board_page_list", "board_page_new", "board_page_switch", "board_page_delete"):
             return self.board_tool(line_id, path, data)
@@ -3465,6 +3475,7 @@ class Switchboard:
             some = list(self.lines.values())
         for l in some:  # outside the lock: a switch may start the gateway, which takes seconds
             self._apply_pending(l)
+        self.own.tidy()
         self._save_lines()
 
     def _write_lines(self, data: dict) -> None:
@@ -3533,6 +3544,10 @@ class Switchboard:
             self.gateway.stop()
         except Exception:
             log.exception("gateway stop failed")
+        try:
+            self.own.close()
+        except Exception:
+            log.exception("the user's own tools could not be closed")
         try:
             from . import engine_codex
             engine_codex.stop_login()

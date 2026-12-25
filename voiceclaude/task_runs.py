@@ -23,7 +23,7 @@ NOT_HERE = "这是定时任务自己在做，用户可能不在：不能动桌�
 ALONE = {  # what a task at work by itself may have of the service. Not on it: the window, the settings, what is remembered, the timetable
     "ask", "ask_user", "present_plan", "desktop_check", "brake", "point", "frontend_pid", *native_tools.OF_THE_SERVER, "web_search", "web_fetch",
     "delivery_note", "session_diffs", "rollback_diffs", "run_in_background", "job_status", "job_cancel", "record", "memories", "search_chats", "read_chat",
-    "export_chat", "shortcuts", "schedule_list", "board_show", "board_look", "board_clear", "board_focus", "board_pan", "board_zoom",
+    "export_chat", "shortcuts", "own_tools", "use_own_tool", "schedule_list", "board_show", "board_look", "board_clear", "board_focus", "board_pan", "board_zoom",
     "board_page_list", "board_page_new", "board_page_switch", "board_page_delete", "board_status", "usage_status", "get_permissions",
     "list_projects", "background_status", "provider_ready", "tts_ready", "persona_list", "self_dev_diff"}
 CLOSED_TOO = {"closed_on": True, "closed_off": False}  # do: voice-claude 关着的时候也做

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -13,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, paths, plan, session_store, skills, testing
+from . import access, own_skills, paths, plan, session_store, skills, testing
 from .config import ROOT, Config
 
 log = logging.getLogger(__name__)
@@ -64,6 +65,12 @@ def find_claude(command: str) -> str:
 def server_spec(script: str) -> dict:
     """An MCP server entry for one of our tool scripts (env is filled in per line by ClaudeSession)."""
     return {"command": sys.executable, "args": ["-X", "utf8", str(ROOT / "voiceclaude" / script)], "env": {}}
+
+
+def _own_skills_rule() -> list[str]:
+    """What the user has added lies outside the project: reading it needs no question. (//c/… is Claude Code's way to write a path on drive C.)"""
+    at = paths.OWN_SKILLS_DIR.as_posix()
+    return [f"Read(//{at[0].lower()}{at[2:]}/**)"] if re.fullmatch(r"[A-Za-z]:/[^(),*?!\[\]{}]+", at) and own_skills.in_use() else []
 
 
 def _block_text(content: Any) -> str:
@@ -173,7 +180,7 @@ class ClaudeSession:
         # Our MCP servers gate their actions through the user's spoken approval, so they are allow-listed
         # (otherwise auto mode's checker could reject them before the user ever hears the request).
         servers = self.servers if self.servers is not None else self.default_servers()
-        allowed = self.allowed if self.allowed is not None else [f"mcp__{n}" for n in servers]
+        allowed = self.allowed if self.allowed is not None else [f"mcp__{n}" for n in servers] + _own_skills_rule()
         exe = find_claude(self.cfg.command)
         args = [exe, "-p",
                 "--input-format", "stream-json", "--output-format", "stream-json",

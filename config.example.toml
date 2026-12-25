@@ -111,6 +111,7 @@ fish_model = "s2.1-pro-free"
 # 也可以口头改："把截图权限改成不用问"——改权限本身会先口头向你确认。"现在的权限设置是什么"可以查。
 native_write = "ask"      # 修改已有文件（新建文件不问）
 native_shell = "ask"      # 运行高危系统命令：删除、结束程序、安装卸载、改系统设置……平常的命令不问
+own_tool = "ask"          # 使用自己加的 MCP 工具（每一个还能单独设：设置的「技能和工具」）
 # 桌面控制，用 ok-use 时：平常的点击、打字、看窗口不问，只问这几样
 ok_use_command = "ask"    # ok-use 运行系统命令
 ok_use_kill = "ask"       # ok-use 结束进程

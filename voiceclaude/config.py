@@ -54,7 +54,7 @@ PERMISSION_LABELS = {
     "other_connectors": "账号里的其他连接器", "background_job": "后台运行命令", "switch_provider": "切换服务商",
     "codex_shell": "Codex 在沙箱外运行命令", "codex_edit": "Codex 改工作区外的文件",
     "ok_use_command": "ok-use 运行系统命令", "ok_use_kill": "ok-use 结束进程", "ok_use_delete": "ok-use 删除或覆盖文件",
-    "ok_use_foreground": "占用鼠标键盘", "native_shell": "运行高危系统命令", "native_write": "修改已有文件",
+    "ok_use_foreground": "占用鼠标键盘", "native_shell": "运行高危系统命令", "native_write": "修改已有文件", "own_tool": "使用自己加的工具",
     "self_dev_apply": "自我修改并重启",
     "send_to_session": "发消息给别的 Claude 会话", "update": "更新 voice-claude", "schedule": "定时任务",
 }

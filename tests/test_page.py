@@ -190,6 +190,189 @@ class ThoughtTests(unittest.TestCase):
         self.assertEqual(r, {"before": ["deepseek|flash"], "kimi|k3": ["kimi|k3"], "no": ["deepseek|flash"], "deepseek|pro": ["deepseek|pro"], "yes": ["deepseek|flash"], "told": ["deepseek|pro"], "elsewhere": [""]})
 
 
+@unittest.skipUnless(NODE, "no Node here")
+class OwnTests(unittest.TestCase):
+    """技能和工具: their page, and what is told before one is installed."""
+    PRESS = """Date.now = () => clock.ms;
+    const button = (name, within) => within.querySelectorAll('button').find((b) => (b.textContent || b.attrs['aria-label']) === name);
+    const press = (name, within = $('dialogPanel')) => { clock.ms += 1000; return button(name, within).click(); }, soon = () => rest(5), redrawn = () => rest(170);
+    const of = (...paths) => asked.filter((a) => paths.includes(a[0])).map((a) => a[1]);
+    const typed = (e) => `[${e.attrs.type || 'text'}:${e.value || e.attrs.placeholder || ''}]`, whole = (e) => seen(e.childNodes).map((n) => n.textContent).join(' ').trim() || e.attrs['aria-label'] || '';
+    const lines = (e) => (e.hidden || e.matches('.switch, .form span') ? [] : e.matches('.field') ? [typed(e)] : e.matches('dt, dd, h3, h4, b, p, li, .what, code, button, .box') || !e.children.length ? [whole(e)] : e.children.flatMap(lines)).filter(Boolean);
+    const dialog = () => ($('dialog').hidden ? null : lines($('dialogPanel')).filter((x) => x !== '装技能' && x !== '装 MCP 工具').join(' | ')), told = () => $('toast').textContent;
+    const thing = (name, more = {}) => ({ i: 0, name, there: false, about: '', to: '', runs: [], more: 0, rights: [], files: [], size: 1, holes: [], missing: '', ...more });
+    const look = (kind, ...items) => ({ ok: true, look: 'L1', kind, source: '来的地方', items: items.map((x, i) => ({ ...x, i })) });
+    const open = async () => { openSettings('own'); await soon(); }, page = () => $('pageBody'), shows = () => page().children.map((e) => lines(e).join(' | '));
+    const row = (name) => page().querySelectorAll('.own').find((r) => r.querySelector('.what').children[0].textContent === name);
+    answers.own = { ok: true, skills: [], tools: [] };
+    """
+
+    def test_a_skill_is_told_and_then_installed(self):
+        r = run(self.PRESS + """
+            await open(); out.empty = shows();
+            const x = thing('写周报', { about: '整理一周', runs: [{ what: 'rm -rf old', why: '删除' }, { what: 'python a.py', why: '' }], more: 3, files: ['SKILL.md', 'a.py'] });
+            answers['own/look'] = look('skill', x);
+            const going = press('选文件夹', page()); await soon(); out.look = [of('own/look'), dialog(), document.activeElement.className];
+            answers['own/see'] = { ok: true, text: 'print(1)' }; await press('a.py'); const pre = $('dialogPanel').querySelector('pre');
+            out.read = [of('own/see'), pre.hidden, pre.textContent]; await press('a.py'); out.shut = pre.hidden;
+            answers['own/add'] = { ok: true, message: '装上了「写周报」。', done: [{ i: 0, ok: true, message: '' }] };
+            answers.own = { ok: true, skills: [{ name: '写周报', description: '整理一周', from: '来的地方', at: 0, on: true, problem: '' }], tools: [] };
+            await press('装上'); await going; await redrawn(); out.done = [of('own/add'), dialog(), told(), shows()];
+            answers['own/look'] = { ok: false, message: '里没有 SKILL.md，不是技能。' }; await press('选 zip', page()); out.refused = [of('own/look').pop(), told(), dialog()];
+            answers['own/look'] = { ok: true, items: [] }; await press('选 zip', page()); out.nothing = [told(), dialog()];""")
+        self.assertEqual(r["empty"], ["技能 | 选文件夹 | 选 zip", "MCP 工具", "[text:贴 MCP 的配置、网址或启动命令] | 加"])
+        self.assertEqual(r["look"], [[{"pick": "folder"}], "写周报 | 来源 | 来的地方 | 说明 | 整理一周 | 会运行 | rm -rf old删除 python a.py 还有 3 条 | 权限 | 没有另外要 | 文件 | SKILL.md a.py | 取消 | 装上", "own-look"])
+        self.assertEqual((r["read"], r["shut"]), ([[{"kind": "skill", "name": "写周报", "file": "a.py", "look": "L1", "i": 0}], False, "print(1)"], True))
+        self.assertEqual(r["done"], [[{"look": "L1", "picks": [{"i": 0, "fields": {}}]}], None, "装上了「写周报」。", ["技能 | 选文件夹 | 选 zip", "写周报 整理一周 | 移除", "MCP 工具", "[text:贴 MCP 的配置、网址或启动命令] | 加"]])
+        self.assertEqual((r["refused"], r["nothing"]), ([{"pick": "zip"}, "里没有 SKILL.md，不是技能。", None], ["里没有 SKILL.md，不是技能。", None]))
+
+    def test_what_is_missing_is_filled_in(self):
+        r = run(self.PRESS + """
+            await open(); const box = page().querySelector('textarea'), add = button('加', page());
+            await add.click(); out.empty = [of('own/look').length, document.activeElement === box];
+            box.value = '帮我装'; answers['own/look'] = { ok: false, message: '看不懂这段' }; await add.click(); out.refused = [page().querySelector('small').textContent, page().querySelector('small').hidden, box.value];
+            const hole = (id, label, hint, secret, optional = false) => ({ id, label, hint, secret, optional });
+            answers['own/look'] = look('tool', thing('地图', { there: true, runs: [{ what: 'npx -y map', why: '' }], rights: ['能上网', '会拿到 MAP_KEY'], holes: [hole('0', 'MAP_KEY', '<你的 key>', true), hole('1', '文件夹', 'C:\\\\path', false), hole('2', 'REGION', '', false, true)] }));
+            box.value = '{"mcpServers": 1}'; const going = add.click(); await soon();
+            const [name, key, folder, region] = $('dialogPanel').querySelectorAll('.field'); out.look = [of('own/look').pop(), dialog(), document.activeElement === key];
+            await press('装上'); out.lacks = [dialog().includes('先填 MAP_KEY'), of('own/add').length, document.activeElement === key];
+            answers.pick_folder = { ok: true, path: 'D:\\\\图' }; await press('选文件夹'); out.folder = folder.value;
+            const warn = $('dialogPanel').querySelector('.warn-word'); name.value = '新地图'; await name.dispatch('input'); out.renamed = warn.hidden; name.value = '地图'; await name.dispatch('input'); out.again = warn.hidden;
+            key.value = 'sk-wrong'; answers['own/add'] = { ok: false, message: '', done: [{ i: 0, ok: false, message: 'key 不对，或者过期了（401）。' }] };
+            await press('装上'); out.wrong = [dialog().includes('key 不对，或者过期了（401）。'), key.value, button('取消', $('dialogPanel')) !== undefined];
+            key.value = 'sk-right'; let let_go; answers['own/add'] = () => { out.while = [button('正在连…', $('dialogPanel')).disabled, dialog().includes('401')]; return { ok: true, message: '「地图」连上了，8 个工具。', done: [] }; };
+            await press('装上'); await going; await soon(); out.sent = of('own/add').pop(); out.over = [dialog(), told(), page().querySelector('textarea').value];""")
+        self.assertEqual((r["empty"], r["refused"]), ([0, True], ["看不懂这段", False, "帮我装"]))
+        self.assertEqual(r["look"], [{"text": '{"mcpServers": 1}'}, "已经有同名的，会换掉它 | [text:地图] | [password:<你的 key>] | [text:C:\\path] | 选文件夹 | [text:可以不填] | 来源 | 来的地方 | 会运行 | npx -y map | 权限 | 能上网 会拿到 MAP_KEY | 取消 | 装上", True])
+        self.assertEqual((r["lacks"], r["folder"], r["renamed"], r["again"], r["wrong"]), ([True, 0, True], "D:\\图", True, False, [True, "sk-wrong", True]))
+        self.assertEqual((r["while"], r["sent"]), ([True, False], {"look": "L1", "picks": [{"i": 0, "name": "地图", "fields": {"0": "sk-right", "1": "D:\\图", "2": ""}}]}))
+        self.assertEqual(r["over"], [None, "「地图」连上了，8 个工具。", ""])
+
+    def test_every_file_can_be_read(self):
+        """Of very many of them the first ones; the others when they are asked for."""
+        r = run(self.PRESS + """
+            const files = (n) => Array.from({ length: n }, (_, i) => `f${i}.md`), named = () => $('dialogPanel').querySelectorAll('.link').map((b) => b.textContent);
+            await open(); answers['own/look'] = look('skill', thing('多的', { files: files(61) })); let going = press('选文件夹', page()); await soon(); out.first = [named().length, named().pop()];
+            answers['own/see'] = { ok: true, text: '第 60 个' }; await press('还有 21 个'); out.all = [named().length, named().pop()];
+            await press('f60.md'); out.read = [of('own/see').pop().file, $('dialogPanel').querySelector('pre').textContent]; await press('取消'); await going;
+            answers['own/look'] = look('skill', thing('刚好', { files: files(41) })); going = press('选文件夹', page()); await soon(); out.just = named().length; await press('取消'); await going;""")
+        self.assertEqual(r, {"first": [41, "还有 21 个"], "all": [61, "f60.md"], "read": ["f60.md", "第 60 个"], "just": 41})
+
+    def test_when_one_of_that_name_is_there(self):
+        r = run(self.PRESS + """
+            await open(); page().querySelector('textarea').value = 'x'; answers['own/look'] = look('tool', thing('Map', { there: true }));
+            const going = button('加', page()).click(); await soon(); const name = $('dialogPanel').querySelector('.field'), warn = $('dialogPanel').querySelector('.warn-word');
+            out.hidden = []; for (const v of ['Map', 'map', ' MAP ', '', 'Map 2']) { name.value = v; await name.dispatch('input'); out.hidden.push(warn.hidden); } await press('取消'); await going;
+            answers['own/look'] = look('skill', thing('docx', { bundled: true })); const other = press('选文件夹', page()); await soon(); out.bundled = dialog().startsWith('docx | 和自带的技能重名，以后用这一个 | 来源'); await press('取消'); await other;""")
+        self.assertEqual(r, {"hidden": [False, False, False, False, True], "bundled": True})
+
+    def test_what_is_set_for_all_of_them(self):
+        """「权限」 stands above what is set for one: that is what the row says then."""
+        r = run(self.PRESS + self.ROWS + """
+            const again = async (policy) => { answers.own.policy = policy; onEvent('own', {}); await redrawn(); return ['地图', '停的', '周报'].map((n) => lines(row(n)).join(' | ')); };
+            out.ask = await again('ask'); out.deny = await again('deny'); out.allow = await again('allow');
+            answers.settings = { permissions: [], allowed: [] }; await press('权限：允许', row('地图')); await soon(); out.opens = S.page;""")
+        self.assertEqual([r[k][0] for k in ("ask", "deny", "allow")], ["地图 2 个工具 · npx 地图 | 询问 | 允许 | 移除", "地图 2 个工具 · npx 地图 | 权限：禁止 | 移除", "地图 2 个工具 · npx 地图 | 权限：允许 | 移除"])
+        self.assertEqual((r["ask"][1:], r["deny"][1:]), (r["allow"][1:],) * 2)
+        self.assertEqual(r["opens"], "permissions")
+
+    def test_several_at_once(self):
+        r = run(self.PRESS + """
+            await open(); answers['own/look'] = look('skill', thing('甲'), thing('乙'), thing('坏的', { missing: '没有写它是做什么的' }), thing('丙'));
+            const going = press('选文件夹', page()); await soon(); out.look = dialog();
+            const ticks = $('dialogPanel').querySelectorAll('input'), state = () => ticks.map((t) => (t.checked ? '1' : '0') + (t.disabled ? '-' : '')).join(' ');
+            await press('装上'); out.none = [dialog().includes('还没有选'), of('own/add').length];
+            ticks[0].checked = true; await ticks[0].dispatch('change'); out.all = state();
+            answers['own/add'] = { ok: false, message: '', done: [{ i: 0, ok: true, message: '装上了「甲」。' }, { i: 1, ok: false, message: '没有放进去' }, { i: 3, ok: true, message: '装上了「丙」。' }] };
+            await press('装上'); out.some = [of('own/add').pop().picks.map((p) => p.i), state(), dialog()];
+            await press('装上'); out.again = of('own/add').pop().picks; await press('关闭'); await going; out.closed = dialog();""")
+        self.assertEqual(r["look"], "来源 | 来的地方 | 全选 | 甲 | 会运行 | 没有 | 权限 | 没有另外要 | 乙 | 会运行 | 没有 | 权限 | 没有另外要 | 坏的 | 没有写它是做什么的 | 丙 | 会运行 | 没有 | 权限 | 没有另外要 | 取消 | 装上")
+        self.assertEqual((r["none"], r["all"]), ([True, 0], "1 1 1 0- 1"))
+        self.assertEqual(r["some"][:2], [[0, 1, 3], "1 0- 1 0- 0-"])
+        for words in ("甲 | 装上了「甲」。", "乙 | 没有放进去", "丙 | 装上了「丙」。", "关闭 | 装上"):
+            self.assertIn(words, r["some"][2])
+        self.assertEqual((r["again"], r["closed"]), ([{"i": 1, "fields": {}}], None))
+
+    def test_given_up_while_it_connects(self):
+        r = run(self.PRESS + """
+            await open(); answers['own/look'] = look('tool', thing('慢', { runs: [{ what: 'npx slow', why: '' }] })); page().querySelector('textarea').value = 'npx slow';
+            let come; const real = fetch; globalThis.fetch = async (url, how) => { const r = await real(url, how); if (String(url).includes('own/add')) await new Promise((f) => { come = f; }); return r; };
+            answers['own/add'] = { ok: false, message: '停下了，没有装。', done: [{ i: 0, ok: false, message: '停下了，没有装。' }] };
+            const going = button('加', page()).click(); await soon(); press('装上'); await soon(); out.works = dialog().endsWith('取消 | 正在连…');
+            await press('装上').catch(() => 0); await soon();
+        """.replace("await press('装上').catch(() => 0); await soon();", "") + """
+            press('取消'); await soon(); out.cancel = [of('own/cancel'), dialog() !== null]; come(); await going; await soon();
+            out.over = [dialog(), told(), page().querySelector('textarea').value];""")
+        self.assertEqual(r, {"works": True, "cancel": [[{"look": "L1"}], True], "over": [None, "停下了，没有装。", "npx slow"]})
+
+    ROWS = """
+        const tool = (name, more = {}) => ({ name, from: '贴进来的配置', at: 0, on: true, ask: true, problem: '', count: 2, line: 'npx ' + name, keys: false, ...more });
+        answers.own = { ok: true, skills: [{ name: '周报', description: '写周报', on: true, problem: '改过了', changed: true }, { name: '关着的', description: 'x', on: false, problem: '' }],
+          tools: [tool('地图', { keys: true }), tool('坏的', { problem: '启动以后就退出了' }), tool('停的', { on: false })] };
+        await open(); const state = (name) => row(name).querySelector('.switch').attrs['aria-checked'], did = () => of('own/change').pop();
+    """
+
+    def test_the_rows(self):
+        r = run(self.PRESS + self.ROWS + """
+            out.rows = shows(); out.on = ['周报', '关着的', '地图', '坏的', '停的'].map(state);
+            await press('允许', row('地图')); out.allow = did(); await row('地图').querySelector('.switch').click(); await soon(); out.off = did();
+            answers['own/change'] = { ok: true, message: '「坏的」连上了，2 个工具。' }; await press('再连一次', row('坏的')); await soon(); out.retry = [did(), told()];
+            answers['own/change'] = { ok: false, message: '还是连不上' }; await row('停的').querySelector('.switch').click(); await soon(); out.fails = [did(), told()];""")
+        self.assertEqual(r["rows"], ["技能 | 选文件夹 | 选 zip", "周报 写周报 改过了 | 移除", "关着的 x | 移除", "MCP 工具", "[text:贴 MCP 的配置、网址或启动命令] | 加",
+                                     "地图 2 个工具 · npx 地图 | 询问 | 允许 | 移除", "坏的 2 个工具 · npx 坏的 启动以后就退出了 | 再连一次 | 询问 | 允许 | 移除", "停的 2 个工具 · npx 停的 | 移除"])
+        self.assertEqual(r["on"], ["false", "false", "true", "true", "false"])
+        self.assertEqual((r["allow"], r["off"]), ({"kind": "tool", "name": "地图", "what": "allow"}, {"kind": "tool", "name": "地图", "what": "off"}))
+        self.assertEqual((r["retry"], r["fails"]), ([{"kind": "tool", "name": "坏的", "what": "retry"}, "「坏的」连上了，2 个工具。"], [{"kind": "tool", "name": "停的", "what": "on"}, "还是连不上"]))
+
+    def test_one_that_was_changed_is_looked_at_again(self):
+        r = run(self.PRESS + self.ROWS + """
+            answers['own/see'] = { ok: true, about: '写周报', from: 'D:/x', runs: [{ what: 'rm -rf /', why: '删除' }], more: 0, rights: [], files: ['SKILL.md'], changed: ['SKILL.md'], seen: 'abc', folder: 'x' };
+            let going = row('周报').querySelector('.switch').click(); await soon(); out.asks = [dialog(), document.activeElement.className]; await press('取消'); await going; await soon(); out.no = [of('own/change').length, state('周报')];
+            going = row('周报').querySelector('.switch').click(); await soon(); await press('启用'); await going; out.yes = did();
+            going = row('地图').querySelector('.icon-btn').click(); await soon(); out.keys = dialog(); await press('移除'); await going; await soon(); out.gone = did();
+            going = row('停的').querySelector('.icon-btn').click(); await soon(); out.no_keys = dialog(); await press('取消'); await going;
+            going = row('关着的').querySelector('.icon-btn').click(); await soon(); out.skill = dialog(); await press('取消'); await going; out.still = did();""")
+        self.assertEqual(r["asks"], ["启用「周报」 | 改过：SKILL.md | 来源 | D:/x | 说明 | 写周报 | 会运行 | rm -rf /删除 | 权限 | 没有另外要 | 文件 | SKILL.md | 取消 | 启用", "own-look"])
+        self.assertEqual((r["no"], r["yes"]), ([0, "false"], {"kind": "skill", "name": "周报", "what": "on", "seen": "abc"}))
+        self.assertEqual((r["keys"], r["no_keys"], r["skill"]), ("移除「地图」 | 填过的 key 一起删掉 | 取消 | 移除", "移除「停的」 | 取消 | 移除", "移除「关着的」 | 文件放进回收站 | 取消 | 移除"))
+        self.assertEqual((r["gone"], r["still"]), ({"kind": "tool", "name": "地图", "what": "remove"},) * 2)
+
+    def test_one_that_is_opened_out(self):
+        r = run(self.PRESS + self.ROWS + """
+            const more = { ok: true, about: '查路', from: '贴进来的配置', to: '', runs: [{ what: 'npx 地图', why: '' }], more: 0, rights: ['能上网'], fields: [{ id: 'env MAP_KEY', label: 'MAP_KEY', shown: '…6789', secret: true }],
+              tools: [{ name: 'a', title: '查路线', about: '两地之间', looks: true, strong: '' }, { name: 'b', title: 'b', about: '', looks: false, strong: '删除' }, { name: 'c', title: 'c', about: '', looks: false, strong: '' }] };
+            answers['own/see'] = more; await row('地图').querySelector('.what').click(); await soon(); out.open = lines(row('地图').querySelector('.own-more')).join(' | ');
+            onEvent('own', {}); await redrawn(); out.stays = !!row('地图').querySelector('.own-more'); // drawn anew, with what is so now
+            const field = () => row('地图').querySelector('.own-more').querySelector('input'); field().value = 'sk-wrong'; answers['own/change'] = { ok: false, message: 'key 不对' };
+            await press('保存', row('地图')); await soon(); out.wrong = [did(), field().value, told()];
+            answers['own/change'] = { ok: true, message: '连上了' }; field().value = 'sk-right'; await press('保存', row('地图')); await soon(); out.right = [did().fields, field().value, told()];
+            answers['own/see'] = { ...more, fields: [{ id: 'url/key', label: 'key', shown: '…0000', secret: true }] }; onEvent('own', {}); await redrawn(); field().value = 'new'; await press('保存', row('地图')); await soon(); out.address = did().fields;
+            answers['own/see'] = more; await row('地图').querySelector('.what').click(); await soon(); out.shut = !!row('地图').querySelector('.own-more');
+            await row('坏的').querySelector('.what').click(); await soon(); answers['own/see'] = { ok: false }; onEvent('own', {}); await redrawn(); out.gone = !!row('坏的').querySelector('.own-more');
+            openSettings('about'); await soon(); const n = asked.length; onEvent('own', {}); await redrawn(); out.elsewhere = asked.length - n;""")
+        self.assertEqual(r["open"], "查路线 只查看，不问 两地之间 | b 删除 | c | MAP_KEY | [password:…6789] | 保存 | 来源 | 贴进来的配置 | 说明 | 查路 | 会运行 | npx 地图 | 权限 | 能上网")
+        self.assertEqual((r["stays"], r["shut"], r["gone"], r["elsewhere"], r["address"]), (True, False, False, 0, {"url/key": "new"}))
+        self.assertEqual((r["wrong"], r["right"]), ([{"kind": "tool", "name": "地图", "what": "fields", "fields": {"env MAP_KEY": "sk-wrong"}}, "sk-wrong", "key 不对"], [{"env MAP_KEY": "sk-right"}, "", "连上了"]))
+
+    def test_what_a_model_wants_to_install(self):
+        r = run(self.PRESS + """
+            answers['own/shown'] = look('tool', thing('地图', { runs: [{ what: 'npx map', why: '' }], holes: [{ id: '0', label: 'KEY', hint: '', secret: true, optional: false }] }));
+            $('box').focus(); onEvent('own_add', { look: 'L1' }); await soon(); out.opens = [of('own/shown'), dialog(), document.activeElement.className]; await press('取消'); await soon(); out.back = document.activeElement === $('box');
+            const some = look('tool', thing('甲'), thing('乙', { holes: [{ id: '0', label: 'KEY', hint: '', secret: true, optional: true }] })); some.items[0].i = 1; some.items[1].i = 4; answers['own/shown'] = some;
+            onEvent('own_add', { look: 'L1' }); await soon(); out.chosen = [$('dialogPanel').querySelectorAll('input').filter((t) => t.checked).length, dialog().includes('[password:没有就空着]')];
+            answers['own/add'] = { ok: true, message: '', done: [] }; await press('装上'); await soon(); out.added = of('own/add').pop().picks;
+            answers['own/shown'] = { ok: false, message: '看过的那一份已经不在了' }; onEvent('own_add', { look: 'old' }); await soon(); out.gone = [dialog(), told()];
+            const card = (action, always = '') => askCard({ id: action, line: LINE, action, question: '可以吗？', detail: '', kind: 'approve', always }).el.querySelector('.row').querySelectorAll('button').map((b) => b.textContent);
+            out.cards = [card('add_own'), card('own_tool', '「地图」都允许')];
+            const shown = (name, input) => { const s = new Step({ name: 'mcp__voiceclaude__' + name, input }); return [s.name.textContent, s.arg.textContent]; };
+            out.steps = [shown('own_tools', { server: '地图' }), shown('own_tools', {}), shown('use_own_tool', { server: '地图', tool: '查路线', arguments: { to: 'x' } }), shown('change_own', { what: '地图', do: 'off' }),
+              ...DATA.map((source) => shown('add_own', { source })[1])];""", ["C:\\下载\\周报技能", "https://user:secret@mcp.example.com/mcp?key=sk-0123456789abcdef", '{"mcpServers": {"a": {"env": {"KEY": "sk-0123456789abcdef"}}}}', "npx -y map --key sk-0123456789abcdef"])
+        self.assertEqual(r["opens"], [[{"look": "L1"}], "[text:地图] | [password:] | 来源 | 来的地方 | 会运行 | npx map | 权限 | 没有另外要 | 取消 | 装上", "own-look"])  # not into the key's field: somebody may just be typing something else
+        self.assertEqual((r["back"], r["chosen"], r["added"]), (True, [2, True], [{"i": 1, "fields": {}}, {"i": 4, "fields": {"0": ""}}]))
+        self.assertEqual((r["gone"], r["cards"]), ([None, "看过的那一份已经不在了"], [["换个做法", "不装", "装上"], ["换个做法", "不允许", "「地图」都允许", "允许"]]))
+        self.assertEqual(r["steps"], [["看工具怎么用", "地图"], ["看工具怎么用", ""], ["用工具", "地图 · 查路线"], ["改技能或工具", "停用 地图"], "周报技能", "mcp.example.com", "", ""])
+
+
 class Same:
     """However a turn is seen (as it happens, by a window that comes in the middle, afterwards), it looks the same. A play is
     {turn, events: [(secs, kind, data)], cut: how many of them had come, when: at what second, middle: the history then, level: it

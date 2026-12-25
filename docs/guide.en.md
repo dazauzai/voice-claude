@@ -128,6 +128,17 @@ What you ask for again and again is kept once (常用语), and from then on its 
 
 There can be 50 of them, in `~/.voice-claude/shortcuts.json`. Passwords and keys are not accepted.
 
+## Your own skills and MCP servers
+
+A skill or an MCP server from elsewhere is installed once and then serves every conversation, whichever model answers. A skill is a folder whose SKILL.md says how a kind of work is done; an MCP server (MCP 工具) is what another program or a website offers: maps, databases, messages.
+
+- **On the page**: settings, 技能和工具. For a skill choose 选文件夹 (a folder) or 选 zip; for an MCP server paste the configuration from its manual (`{"mcpServers": …}`), an address or a line that begins with `npx`, and click 加. You then see where it comes from, what it is for, the commands it runs (those that delete something or send something out are marked) or the address it connects to, and what it may do; every file of a skill opens on a click. 装上 installs it. A key is typed in here: it stays on this computer and does not pass through the model. An MCP server is connected to first and kept only when it answers; when it does not, the reason is there and what you typed stays.
+- **Or have it done**: drop a folder on the window and say "把这个技能装上" (install this skill), or "帮我接上高德地图的 MCP", or "把刚才这套做法做成一个技能" (make a skill of what we just did). The card says the same as the page, of the files only how many there are, and it is installed after your yes.
+- **When it asks**: before every use of an MCP tool, except one that says of itself that it only looks. The card has 都允许 for this conversation, but not for tools that delete, send or pay; 允许 on the page stops the questions for good, and 使用自己加的工具 on the 权限 page stands above all of them. The commands of a skill are treated like any others: the risky ones are asked about.
+- **Look, switch off, remove**: a click on the name shows its tools, its commands and its key, which can be changed there. A removed skill is in the recycle bin; with a removed MCP server its key is gone. A skill whose files somebody has changed since stops working until you have looked at it again.
+
+An MCP server that runs as a program on your computer can do whatever you can: install only what you trust. What it changes itself is not in the delivery note and cannot be taken back. The model does not get to see the keys you typed in, not in what the server answers either; a password as common as `root` or `123456` cannot be covered there. Services that want a login in the browser (OAuth) cannot be connected. When npm or PyPI is out of reach, the package comes from a mirror in China; `npx` and `uvx` need Node.js and uv on the computer. A skill may have 500 files and 30 MB. They are kept in `~/.voice-claude/`: `skills/` and `skills.json`, and `mcp.json` with the keys, readable only by you.
+
 ## Scheduled tasks
 
 It does something at a time you name (定时任务), or just reminds you. Say it: "每天早上九点告诉我上海的天气和三条新闻" (every morning at nine, the weather in Shanghai and three news items), "每周五下午四点，把这个文件夹里的日报合成周报" (Fridays at four, make the weekly report from the daily ones in this folder), "明天下午三点提醒我交表" (remind me tomorrow at three to hand in the form), "半小时以后叫我" (call me in half an hour). It asks for the hour when you gave none. Work for it is shown to you first, with the next time, and set after your yes; a reminder is set at once.
@@ -181,6 +192,7 @@ Reading files, listing folders, the web, ordinary commands and new files it simp
 | 发消息给别的 Claude 会话 | see [below](#messages-to-other-claude-sessions) | ask, in transparent mode too |
 | 自我修改并重启 | see [changing itself](#changing-itself) | ask, in transparent mode too |
 | 定时任务 | setting or changing a scheduled task, or having them done while voice-claude is closed (asked about even when set to allow); reminders are not asked about, but deny holds for them too | ask, in transparent mode too |
+| 使用自己加的工具 | every use of [an MCP server of yours](#your-own-skills-and-mcp-servers), except tools that only look (deny holds for them too). Installing, switching on and removing a skill or a server is always asked about, whatever this table says | ask; in transparent mode only what deletes, sends or pays |
 | 更新 voice-claude | replacing the program files | ask |
 | 一次批准一串步骤 | "open Notepad and type hello" is one question instead of two | allow |
 | 账号里的其他连接器 | whether Claude conversations get your account's Docs, Drive and Chrome connectors, which do not go through this table | deny |
@@ -312,8 +324,9 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 - What you say, the files and pages it reads, the output of commands, what it remembers about you and what it finds in earlier conversations for you go to the provider that answers.
 - Screenshots the model takes go to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 to deny if you don't want it.
 - Searches go to Bing China or Baidu, or to Bocha if you entered a key.
+- What is given to an MCP server of yours goes where it runs; the address is shown before you install it.
 - The manager's prompt includes the project index from `~/.claude/projects`: paths, last use, aliases and the first lines of each `MEMORY.md`.
-- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `shortcuts.json`, `words.json`, `tasks.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `alarm.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
+- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `shortcuts.json`, `words.json`, `tasks.json`, `skills/`, `skills.json`, `mcp.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `alarm.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
 
 ## Bundled skills
 

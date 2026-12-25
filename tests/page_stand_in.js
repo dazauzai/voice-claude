@@ -6,7 +6,7 @@ class TextNode {
 }
 class Element {
   constructor(tag) {
-    Object.assign(this, { tag, childNodes: [], parent: null, attrs: {}, on: {}, dataset: {}, className: '', hidden: false, disabled: false, selected: false, value: '', scrollTop: 0, scrollHeight: 0, clientHeight: 0, offsetHeight: 0 });
+    Object.assign(this, { tag, childNodes: [], parent: null, attrs: {}, on: {}, dataset: {}, className: '', hidden: false, disabled: false, selected: false, checked: false, value: '', scrollTop: 0, scrollHeight: 0, clientHeight: 0, offsetHeight: 0 });
     this.style = { setProperty() {} };
     const names = () => this.className.split(/\s+/).filter(Boolean), set = (some) => { this.className = [...new Set(some)].join(' '); };
     this.classList = { contains: (c) => names().includes(c), add: (...c) => set([...names(), ...c]), remove: (...c) => set(names().filter((n) => !c.includes(n))),
@@ -38,14 +38,14 @@ class Element {
   setAttribute(k, v) { this.attrs[k] = String(v); }
   getAttribute(k) { return k in this.attrs ? this.attrs[k] : null; }
   addEventListener(kind, fn) { (this.on[kind] = this.on[kind] || []).push(fn); }
-  dispatch(kind) { const e = { target: this, preventDefault() {}, stopPropagation() {} }; return Promise.all([...(this.on[kind] || []), this['on' + kind]].filter(Boolean).map((fn) => fn(e))); }
+  dispatch(kind) { const e = { target: this, currentTarget: this, preventDefault() {}, stopPropagation() {} }; return Promise.all([...(this.on[kind] || []), this['on' + kind]].filter(Boolean).map((fn) => fn(e))); }
   click() { return this.dispatch('click'); }
   focus() { document.activeElement = this; }
   blur() { if (document.activeElement === this) { document.activeElement = document.body; this.dispatch('blur'); } }
   matches(selector) {
     return selector.split(',').some((one) => {
       const [last, ...up] = one.trim().split(/\s+/).reverse();
-      const is = (e, s) => s.match(/[.#]?[\w-]+/g).every((p) => (p[0] === '.' ? e.classList.contains(p.slice(1)) : p[0] === '#' ? e.id === p.slice(1) : e.tag === p));
+      const is = (e, s) => s.match(/[.#:]?[\w-]+/g).every((p) => (p[0] === '.' ? e.classList.contains(p.slice(1)) : p[0] === '#' ? e.id === p.slice(1) : p === ':last-child' ? e.parent && e.parent.children.pop() === e : e.tag === p));
       let at = this;
       return is(this, last) && up.every((s) => { do at = at.parent; while (at && !is(at, s)); return !!at; });
     });

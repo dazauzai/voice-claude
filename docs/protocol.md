@@ -10,7 +10,7 @@
 - `DaemonClient.connect(start_if_missing=True)`：读这个文件，连 `127.0.0.1:port`，第一行发 `{"hello": token, "role": "frontend", "pid": 窗口的进程号, "markdown": bool, "by_alarm": bool}`。文件不存在或连不上，就脱离启动后台服务（`pythonw -m voiceclaude.daemon`，没有终端、独立进程组），等它写好文件再连。
 - `markdown`：真 = 回答写给人看（列表、表格、代码块），假 = 写给人听（短句，不用符号）。以后改用 `answer_style`。
 - 同一时间只允许一个窗口连着；新连接会把旧的挤掉（旧的收到 `bye`）。`by_alarm` 为真（定时任务到点前自己开的窗口）时不挤：已经有窗口连着，就回 `{"ok": false}`，它自己关掉。
-- 连接是一条 TCP 长连接，UTF-8，一行一个 JSON。窗口发**命令**（带 `id`，后台一定回一行同 `id` 的应答），后台随时推**事件**（带 `event`，没有 `id`）。
+- 连接是一条 TCP 长连接，UTF-8，一行一个 JSON。窗口发**命令**（带 `id`，后台一定回一行同 `id` 的应答；`id` 和 `cmd` 归这条线自己用，命令和应答里的内容不能叫这两个名字），后台随时推**事件**（带 `event`，没有 `id`）。
 
 ## 2. `DaemonClient`（窗口用的全部命令）
 
@@ -69,10 +69,24 @@ client.tasks()                           # 定时任务：{"more": "还有 1 个
 client.task(task, do)                    # do：on / off / now / skip（跳过下一次）/ delete；提醒的「知道了」是 seen；task 写 ""，closed_on / closed_off = 关着的时候也做 / 不做，应答里 "problem" 为真 = 改了，但开机启动项有问题（见 message）
 client.forget_allowed(what="", line="")  # 收回「都允许」：what = 其中一项的 what，空 = 全部
 client.set_search_provider(provider)     # auto / bing_cn / baidu / bocha
+client.own(do, **字段)                    # 自己加的技能和 MCP 工具，do 见下表
 client.answer_style(markdown)            # 回答写给人看还是写给人听；开着的线路从下一句起照新的来
 client.persona_switch(name)
 client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a）
 ```
+
+`client.own(do, …)`：看过的东西有一个编号 `look`，装的就是看过的那一份。只留最近看过的 5 份，更早的编号回 `ok: false`。
+
+| do | 给什么 | 返回什么 |
+|---|---|---|
+| `list` | | `policy`：「权限」里「使用自己加的工具」是 ask / allow / deny；`skills`：`name`、`description`、`from`（来源）、`at`、`on`、`problem`、`changed`（装好以后被改过）；`tools`：`name`、`from`、`at`、`on`、`ask`（用之前问）、`problem`、`count`（几个工具）、`line`（命令或网址）、`keys`（有没有 key） |
+| `look` | `text`：文件夹、zip、SKILL.md 的路径，或 MCP 的配置、网址、启动命令 | `look`、`kind`：skill / tool、`source`、`items`：`i`、`name`、`there`（已经有同名的）、`bundled`（和自带的技能重名）、`about`、`to`（会连到）、`runs`：`what`、`why`（为什么要留意）、`more`（还有几条命令没列）、`rights`、`files`、`size`、`holes`（要用户填的：`id`、`label`、`hint`、`secret`、`optional`）、`missing`（不空 = 装不了，为什么） |
+| `shown` | `look` | 和 `look` 一样；模型说好了只要其中几个的，只有那几个，`i` 不变 |
+| `add` | `look`、`picks`：`i`、`name`（换个名字）、`fields`（空的编号 → 填的值） | `done`：`i`、`ok`、`name`、`message`，一项一项算 |
+| `cancel` | `look` | 停下正在连的那次 `add` |
+| `change` | `kind`、`name`、`what`：on / off / remove，MCP 工具还有 ask / allow / retry / fields（带 `fields`）；改过的技能 on 时带 `seen`，和现在的文件对不上就不启用 | |
+| `see` | `kind`、`name` | 技能：`about`、`from`、`runs`、`more`、`rights`、`files`、`changed`（改过的文件）、`seen`（这一刻的文件的指纹）、`folder`；MCP 工具：`about`、`from`、`to`、`runs`、`more`、`rights`、`tools`（`name`、`title`、`about`、`looks` 只查看、`strong` 删除 / 发出去 / 付款）、`fields`（`id`：环境变量或请求头的名字，在参数、网址里的是 `args/3/…`、`url/…`，改的时候原样送回；`label`、`shown` 是 key 的只有最后几位、`secret`） |
+| `see` | `kind: "skill"`、`name`、`file`；或 `look`、`i`、`file` | 这个文件的 `text` |
 
 接入和服务商的命令在 7a、7b。每个命令都阻塞到后台应答（一般 15 秒，`say` 和撤回 120 秒，超时抛 `TimeoutError`；后台不在了抛 `ConnectionError`）。应答都是 `{"ok": bool, "message": str, ...}`。
 
@@ -108,6 +122,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `remind` | `{"task", "text", "time"}` | 到点的提醒：出卡片、念一遍，直到用户说知道了（`client.task(task, "seen")`）。刚连上时，还没说知道了的重新发一遍 |
 | `remind_over` | `{"task"}` | 那张提醒卡片收起来 |
 | `task_over` | `{"task", "line", "line_name", "turn", "how": "ok"/"asks"/"failed"/"stopped", "why", "text"}` | 一个定时任务做完了一次：`text` 是它的回答，`asks` = 它以问句结束。`turn` 为空 = 一轮也没开始。窗口有空时念出来；那一轮正在前面、已经边答边念过的就不再念 |
+| `own` | `{}` | 自己加的技能或 MCP 工具变了：重新取一遍 `own("list")` |
 | `goto` | `{"line", "turn"}` | 用户要看以前的一处（模型用 `open_chat`）：那个对话已经在前面了，滚到这一轮 |
 | `rewound` | `{"line", "turn", "text"}` | 对话退回到这一句之前了，不管是谁发起的 |
 | `rolled_back` | `{"line", "turn"}` | 这一轮改的文件改回去了，移动的、删掉的放回原处了，或者其中一部分（对话不变） |
@@ -125,11 +140,11 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 工具服务器在后台服务那边，有些事只有窗口能做，后台就把它们原样转过来。`data` 是工具调用的参数，`reply` 返回 `{"ok", "message"}`：
 
-`get_settings`、`list_devices`、`set_microphone`、`set_speaker`、`set_font_size`、`set_theme`、`set_silence_seconds`、`set_end_by`、`set_read_aloud`、`set_notify`、`set_tts_engine`、`list_voices`、`set_voice`、`set_speed`、`apply_persona`、`open_settings`、`open_board`、`standby`、`set_wake_word`、`check_update`、`update`、`clipboard`。
+`get_settings`、`list_devices`、`set_microphone`、`set_speaker`、`set_font_size`、`set_theme`、`set_silence_seconds`、`set_end_by`、`set_read_aloud`、`set_notify`、`set_tts_engine`、`list_voices`、`set_voice`、`set_speed`、`apply_persona`、`open_settings`、`open_board`、`standby`、`set_wake_word`、`check_update`、`update`、`clipboard`、`add_own`（`{look}`：模型要加一个还差 key 的 MCP 工具，打开填的那一页；小窗口没有地方填，回 `ok: false`）。
 
 窗口 15 秒不回（`check_update` 40 秒，`update` 240 秒），后台替它回"语音端没有响应"；没有窗口连着时回"语音端没有连接，这件事做不了"。
 
-其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`move_files`、`delete_files`、`search_chats` / `read_chat` / `open_chat` / `export_chat`、`save_shortcut` / `shortcuts`、`fix_word`、`delivery_note`、`schedule_create` / `schedule_list` / `schedule_change`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
+其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`move_files`、`delete_files`、`search_chats` / `read_chat` / `open_chat` / `export_chat`、`save_shortcut` / `shortcuts`、`fix_word`、`delivery_note`、`own_tools` / `use_own_tool` / `add_own` / `change_own`、`schedule_create` / `schedule_list` / `schedule_change`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
 
 ## 5. 固定说法（窗口听，后台做）
 
@@ -151,6 +166,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `memories` | 你都记得我什么 | 念记着用户的哪些事 |
 | `export_chat` | 导出这个对话 | 当前线的对话存成 Word，`spoken` 说叫什么、在哪 |
 | `shortcuts` | 有哪些常用语 | 念出名字 |
+| `own` | 有哪些自己加的工具 | 念出加过的技能和 MCP 工具 |
 | `words` | 有哪些认错的词 | 念出写成什么 |
 | `tasks` | 有哪些定时任务 | 念出每个任务的时间、下一次、上次怎样 |
 | `transparent_on` / `transparent_off` | 打开 / 关闭通透模式 | 见 5a |
@@ -278,8 +294,8 @@ provider（谁答话）是每条线路的属性，默认值在 `[providers] defa
 工作台的窗口是一个 Edge WebView2 页面（`voiceclaude/workbench_ui/`）。网页不直接连后台服务，它和窗口进程里的 `workbench_server.py` 说话：只听 127.0.0.1 的一个随机端口，每次启动换一个口令。
 
 - 页面在 `/?token=口令` 打开；之后每个请求带 `X-VC-Token` 头。没有口令一律 403。
-- `GET /api/state`、`/api/history?line=…`（`&earlier=1` = 更早的那些轮）、`/api/settings`、`/api/devices`、`/api/usage`、`/api/tasks`：取现状。
-- `POST /api/send`、`/api/stop`、`/api/answer`、`/api/rewind`、`/api/rollback`、`/api/chats/…`、`/api/providers/…`、`/api/voice/…`、`/api/attach/…`、`/api/settings`、`/api/tasks`、`/api/action` 等：做一件事，收发都是 JSON，应答 `{"ok", "message", …}`。全部列在 `WorkbenchController.routes()`。
-- `GET /api/events?token=…`：一条 server-sent events 流。第 3 节里属于对话的事件（`text`、`thought`、`tool`、`tool_result`、`diff`、`writing`、`done`）原样转过来，其余的变成网页自己的事件（`chats`、`ask`、`ask_heard`、`ask_over`、`voice`、`note`、`tasks`、`reminders`、`reload` 等；`state` 里的 `asks` 是还没答的卡片）。每个事件有递增的 `seq`；网页落后太多就收到 `reload`，重新取一遍现状。
+- `GET /api/state`、`/api/history?line=…`（`&earlier=1` = 更早的那些轮）、`/api/settings`、`/api/devices`、`/api/usage`、`/api/tasks`、`/api/own`：取现状。
+- `POST /api/send`、`/api/stop`、`/api/answer`、`/api/rewind`、`/api/rollback`、`/api/chats/…`、`/api/providers/…`、`/api/voice/…`、`/api/attach/…`、`/api/settings`、`/api/tasks`、`/api/own/…`（`look` 也收 `{pick: "folder" / "zip"}`，由窗口开选择框）、`/api/action` 等：做一件事，收发都是 JSON，应答 `{"ok", "message", …}`。全部列在 `WorkbenchController.routes()`。
+- `GET /api/events?token=…`：一条 server-sent events 流。第 3 节里属于对话的事件（`text`、`thought`、`tool`、`tool_result`、`diff`、`writing`、`done`）原样转过来，其余的变成网页自己的事件（`chats`、`ask`、`ask_heard`、`ask_over`、`voice`、`note`、`tasks`、`reminders`、`own`、`own_add`（`{look}`：打开要填的那一页）、`reload` 等；`state` 里的 `asks` 是还没答的卡片）。每个事件有递增的 `seq`；网页落后太多就收到 `reload`，重新取一遍现状。
 - 发出去的话先放在 `WorkbenchController.outbox`，后台收下了才拿掉；没发出去的留在里面，算进那个对话的 `history`，网页重新加载也还在。网页收到 `turn_failed` 后给两个选择：改了再发（`POST /api/unsent/take`，话和附件放回输入框）、去掉。
 - 白板的页面在后台服务那边（`control_port`，口令是 `board_token`），见 `board.py`。

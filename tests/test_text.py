@@ -1,5 +1,6 @@
 import re
 import unittest
+from pathlib import Path
 
 from voiceclaude import text
 
@@ -148,6 +149,13 @@ class ExitPhraseTests(unittest.TestCase):
         for t in ["确定", "允许", "继续", "当然", "执行吧", "alright", "proceed", "可以吧", "好的好的", "行行行", "OK, go ahead",
                   "yes please", "嗯，确定", "对对对", "好嘞", "好，开始吧", "请继续", "对，就这个", "Sure thing"]:
             self.assertIs(yes_or_no(t), True, t)
+
+    def test_every_phrase_of_the_guide_is_one(self):
+        guide = (Path(__file__).parent.parent / "docs" / "guide.md").read_text("utf-8")
+        table = guide[guide.index("## 固定说法"):].split("\n## ")[0]
+        said = [p for row in table.splitlines() if row.startswith('| "') for p in re.findall(r'"([^"]+)"', row.split("|")[1])]
+        self.assertGreater(len(said), 40)
+        self.assertEqual([p for p in said if not fixed_phrase(p)], [])
 
     def test_fixed_phrases(self):
         cases = {"回到总机。": "back_to_manager", "好，回到 manager": "back_to_manager", "接杂项": "scratch",

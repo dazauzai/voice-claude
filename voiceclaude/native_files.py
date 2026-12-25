@@ -168,7 +168,7 @@ def secret_file(path: Path | str) -> bool:
         return True
     claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude")
     codex = Path(os.environ.get("CODEX_HOME") or home / ".codex")
-    files = [paths.AUTH_FILE, paths.AUTH_FILE.with_suffix(".tmp"), paths.DAEMON_INFO, codex / "auth.json", home / ".claude.json",
+    files = [paths.AUTH_FILE, paths.AUTH_FILE.with_suffix(".tmp"), paths.OWN_TOOLS_FILE, paths.OWN_TOOLS_FILE.with_suffix(".tmp"), paths.OWN_TOOLS_FILE.with_suffix(".bad"), paths.DAEMON_INFO, codex / "auth.json", home / ".claude.json",
              home / ".aws" / "credentials", home / ".docker" / "config.json", home / ".npmrc", home / ".pypirc"]
     if any(p == _norm(f) for f in files):
         return True
@@ -221,7 +221,7 @@ def outside(path: Path | str, cwd: str) -> bool:
 
 # the same files named in a command line (the shell could read them without the file tools)
 _SECRET_IN_COMMAND = re.compile(
-    r"\.voice-claude[\\/]+(?:auth|daemon)\.(?:json|tmp)|(?<![\w-])auth\.json|\.credentials\.json|\.git-credentials|"
+    r"\.voice-claude[\\/]+(?:auth|daemon|mcp)\.(?:json|tmp|bad)|(?<![\w-])auth\.json|\.credentials\.json|\.git-credentials|"
     r"[\\/]\.ssh[\\/]+(?!config\b|known_hosts\b)[\w.-]+(?<!\.pub)(?=[\s\"']|$)|(?<![\w-])id_(?:rsa|dsa|ecdsa|ed25519)(?![\w.-])|"
     r"\.claude[\\/]+sessions[\\/]+[^\s\"']*\.key|\bgit\s+credential(?:-[\w-]+)?\s+(?:fill|get)\b", re.I)
 # what opens, copies or packs a file (dir and Test-Path only say that it is there)

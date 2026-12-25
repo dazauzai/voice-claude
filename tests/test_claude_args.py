@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import config, ok_use_mcp, paths
+from voiceclaude import config, ok_use_mcp, own_skills, paths
 from voiceclaude.claude import ClaudeSession
 
 
@@ -37,6 +37,13 @@ class ArgsTests(unittest.TestCase):
         self.assertEqual((env["VOICECLAUDE_LINE"], env["VOICECLAUDE_PORT"]), ("l1", "4242"))
         self.assertEqual(args[args.index("--allowedTools") + 1], "mcp__manager")
         self.assertEqual(s.cwd, "C:/x")
+
+    def test_it_may_read_the_skills_the_user_has_added(self):
+        for where, there, rule in (("C:/Users/张 三/.voice-claude/skills", True, ",Read(//c/Users/张 三/.voice-claude/skills/**)"), ("C:/Users/x/.voice-claude/skills", False, ""),
+                                   ("C:/a (1)/skills", True, ""), ("//server/share/skills", True, "")):
+            with mock.patch.object(paths, "OWN_SKILLS_DIR", Path(where)), mock.patch.object(own_skills, "in_use", return_value=[{"name": "周报"}] if there else []):
+                args = ClaudeSession(config.Config(), "P", lambda k, d: None).build_args()
+            self.assertEqual(args[args.index("--allowedTools") + 1], "mcp__voiceclaude,mcp__desktop" + rule, where)
 
     def test_defaults_are_a_single_line_with_our_two_servers(self):
         cfg = config.Config()

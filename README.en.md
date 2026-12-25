@@ -83,6 +83,7 @@ More, with the details in the [manual](docs/guide.en.md):
 - [Earlier conversations](docs/guide.en.md#earlier-conversations): everything said can be searched, or just ask "上周那个表格放哪了" (where did that table go); a whole conversation exports to Word.
 - [Shortcuts](docs/guide.en.md#shortcuts): keep a request you make again and again; after that its name, spoken or picked with `/`, is enough.
 - [Misheard words](docs/guide.en.md#misheard-words): a name, a product or a term that was heard wrongly is corrected once and written right from then on.
+- [Your own skills and MCP servers](docs/guide.en.md#your-own-skills-and-mcp-servers): pick a folder, paste a configuration, or say "帮我接上高德地图的 MCP" (connect me to the MCP server of this map service), and every model can use it; before it is installed you see where it comes from, what it runs and what it may do.
 - [Scheduled tasks](docs/guide.en.md#scheduled-tasks): "every morning at nine, the weather and the news", and it does it by itself, also while voice-claude is closed if you switch that on; "call me in half an hour", and it reminds you.
 - [Memory](docs/guide.en.md#memory): say "from now on, reports in SimSun 12" once and every conversation does so; see, change and delete what it remembers in the settings.
 - [Records](docs/guide.en.md#records): each folder keeps notes of what was done, why and how it turned out, read back next time.

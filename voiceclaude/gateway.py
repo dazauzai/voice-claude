@@ -28,7 +28,7 @@ import urllib.request
 from pathlib import Path
 from typing import Callable
 
-from . import access, paths, testing
+from . import access, paths, testing, win_job
 
 log = logging.getLogger(__name__)
 
@@ -92,38 +92,8 @@ def _http_ok(url: str) -> bool:
 
 def _bind_to_us(proc) -> None:
     """Put the proxy in a job object that dies with this process (Windows): no orphan holding a vendor key."""
-    handle = getattr(proc, "_handle", None)
-    if handle is None or os.name != "nt":
-        return
-    try:
-        import ctypes
-        from ctypes import wintypes
-        k32 = ctypes.windll.kernel32
-        k32.CreateJobObjectW.restype = ctypes.c_void_p
-        job = k32.CreateJobObjectW(None, None)
-        if not job:
-            return
-
-        class LIMIT(ctypes.Structure):
-            _fields_ = [("PerProcessUserTimeLimit", ctypes.c_longlong), ("PerJobUserTimeLimit", ctypes.c_longlong),
-                        ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                        ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                        ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD), ("SchedulingClass", wintypes.DWORD)]
-
-        class IO(ctypes.Structure):
-            _fields_ = [(n, ctypes.c_ulonglong) for n in ("a", "b", "c", "d", "e", "f")]
-
-        class EXT(ctypes.Structure):
-            _fields_ = [("BasicLimitInformation", LIMIT), ("IoInfo", IO), ("ProcessMemoryLimit", ctypes.c_size_t),
-                        ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                        ("PeakJobMemoryUsed", ctypes.c_size_t)]
-        info = EXT()
-        info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        k32.SetInformationJobObject(ctypes.c_void_p(job), 9, ctypes.byref(info), ctypes.sizeof(info))
-        k32.AssignProcessToJobObject(ctypes.c_void_p(job), ctypes.c_void_p(int(handle)))
+    if job := win_job.bind(proc):
         _JOBS.append(job)  # keep the handle alive: closing it is what kills the proxy
-    except Exception:
-        log.debug("could not bind the gateway to a job object", exc_info=True)
 
 
 _JOBS: list = []

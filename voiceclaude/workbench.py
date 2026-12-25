@@ -34,7 +34,7 @@ MANAGER = "manager"  # its line id
 LINE_EVENTS = {"thought", "text", "writing", "tool", "tool_result", "todos", "diff", "done", "delivery"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
 SETTINGS_PAGES = {"access": "AI 服务商", "look": "外观和通知", "listen": "麦克风和断句", "aloud": "朗读", "wake": "唤醒和值守", "persona": "人设",
-                  "tasks": "定时任务", "memory": "记忆", "words": "认错的词", "permissions": "权限", "search": "搜索", "usage": "用量", "about": "更新和文件"}  # as in app.js
+                  "tasks": "定时任务", "own": "技能和工具", "memory": "记忆", "words": "认错的词", "permissions": "权限", "search": "搜索", "usage": "用量", "about": "更新和文件"}  # as in app.js
 HALF_SAID = "（没说完）"
 # what the voice side also writes as notes for the classic window; the page shows each of these in its own way
 SHOWN_OTHERWISE = ("· ", "——", "附件：", "出错：", "（撤销了排队", "提醒：", "定时任务 · ")
@@ -319,6 +319,11 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self.bus.publish("show_page", {"page": page})
         return {"ok": True, "message": f"设置的「{SETTINGS_PAGES[page]}」打开了"}
 
+    def _req_add_own(self, args: dict) -> dict:
+        """A model has looked at something to install, and the user has to fill something in."""
+        self.bus.publish("own_add", {"look": str(args.get("look") or "")})
+        return {"ok": True, "message": "窗口打开了"}
+
     def _show_reminders(self) -> None:
         self.bus.publish("reminders", {"reminders": list(self.reminders.values())})
 
@@ -461,6 +466,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             return
         elif kind == "words":
             self.bus.publish("words", {"list": data.get("list") or []})
+            return
+        elif kind == "own":
+            self.bus.publish("own", {})
             return
         elif kind == "word":
             self.bus.publish("word", {"heard": str(data.get("heard") or ""), "means": str(data.get("means") or ""), "kept": bool(data.get("kept")),
@@ -930,6 +938,23 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         got = self._file_dialog("FOLDER")
         return {"ok": True, "path": got[0] if got else ""}
 
+    # ---------- the user's own skills and MCP servers (own.py) ----------
+
+    OWN_SECONDS = 900.0  # a package may have to be downloaded before its server can answer
+
+    def own_look(self, d: dict) -> dict:
+        """What is to be added: text, or a folder or a zip picked in Windows' own window."""
+        text = str(d.get("text") or "")
+        if pick := str(d.get("pick") or ""):
+            got = self._file_dialog("FOLDER") if pick == "folder" else self._file_dialog("OPEN", file_types=("技能 (*.zip;*.skill;*.md)",))
+            if not got:
+                return {"ok": True, "items": []}
+            text = got[0]
+        return self.client.own("look", 60.0, text=text)
+
+    def own_change(self, d: dict) -> dict:
+        return self.client.own("change", self.OWN_SECONDS, kind=str(d.get("kind") or ""), name=str(d.get("name") or ""), what=str(d.get("what") or ""), fields=d.get("fields") or {}, seen=str(d.get("seen") or ""))
+
     def _file_dialog(self, kind: str, **kw) -> list[str]:
         if self.window is None:
             return []
@@ -1151,6 +1176,13 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "GET /api/usage": self.usage,
             "GET /api/tasks": lambda d: self.client.tasks(),
             "POST /api/tasks": lambda d: self.client.task(str(d.get("task") or ""), str(d.get("do") or "")),
+            "GET /api/own": lambda d: self.client.own("list"),
+            "POST /api/own/look": self.own_look,
+            "POST /api/own/shown": lambda d: self.client.own("shown", look=str(d.get("look") or "")),
+            "POST /api/own/add": lambda d: self.client.own("add", self.OWN_SECONDS, look=str(d.get("look") or ""), picks=d.get("picks") or []),
+            "POST /api/own/cancel": lambda d: self.client.own("cancel", look=str(d.get("look") or "")),
+            "POST /api/own/change": self.own_change,
+            "POST /api/own/see": lambda d: self.client.own("see", 60.0, **{k: d[k] for k in ("kind", "name", "look", "i", "file") if k in d}),
             "POST /api/send": self.send,
             "POST /api/stop": self.stop,
             "POST /api/stop_all": self.stop_all,

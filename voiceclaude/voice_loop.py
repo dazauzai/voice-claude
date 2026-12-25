@@ -1186,7 +1186,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             if data.get("kept"):
                 self._note(f"（{data.get('message')}）")
             return
-        if kind in ("thought", "memory", "goto", "shortcuts", "words"):  # for the page (workbench)
+        if kind in ("thought", "memory", "goto", "shortcuts", "words", "own"):  # for the page (workbench)
             return
         if kind == "delivery":  # what the work has come to; its turn is over
             if data.get("note") and data.get("line") == self.client.active:

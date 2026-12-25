@@ -16,10 +16,20 @@ log = logging.getLogger(__name__)
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 PROTOCOL = "2024-11-05"
+GONE, SILENT = -5, -6  # codes of Lost: it is not there any more; it is there, and did not answer in time (mcp_links.py has more)
 
 
 class McpError(RuntimeError):
-    pass
+    """What the server says instead of a result. code: its number for that."""
+    asked = False  # it came for a call that had been sent already
+
+    def __init__(self, message: str = "", code: int = 0):
+        super().__init__(message)
+        self.code = code
+
+
+class Lost(McpError):
+    """No answer came: it is gone, silent or not to be reached. code: see mcp_links.py; 0 when there is nothing more to say."""
 
 
 class Stopped(McpError):
@@ -28,6 +38,7 @@ class Stopped(McpError):
 
 class McpClient:
     """One tool server as a child process. Thread-safe; started on first use, and again if it went away."""
+    protocol = PROTOCOL
 
     def __init__(self, command: list[str] | None, env: dict[str, str] | None = None, name: str = "mcp"):
         self.command = command
@@ -53,6 +64,10 @@ class McpClient:
     def _started(self) -> None:
         """A new process is about to run: nothing the last one said (ids, handles) holds any more."""
 
+    def _gone(self) -> bool:
+        """It is known that no answer will come."""
+        return False
+
     def start(self) -> bool:
         with self._start_lock:
             if self.alive:
@@ -73,9 +88,7 @@ class McpClient:
                 return False
             threading.Thread(target=self._read, args=(proc,), daemon=True, name=f"{self.name}-out").start()
             try:
-                self._rpc("initialize", {"protocolVersion": PROTOCOL, "capabilities": {},
-                                         "clientInfo": {"name": "voice-claude", "version": "2"}}, timeout=30.0)
-                self._send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+                self._hello(30.0)
                 if self._closed:  # closed while it was starting: nobody else would end it
                     self._end()
                 return not self._closed
@@ -83,6 +96,12 @@ class McpClient:
                 log.warning("%s: initialize failed (%s)", self.name, e)
                 self._end()
                 return False
+
+    def _hello(self, timeout: float, stop: threading.Event | None = None) -> dict[str, Any]:
+        said = self._rpc("initialize", {"protocolVersion": self.protocol, "capabilities": {},
+                                        "clientInfo": {"name": "voice-claude", "version": "2"}}, timeout=timeout, stop=stop)
+        self._send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
+        return said
 
     def _end(self) -> None:
         proc, self.proc = self.proc, None
@@ -105,33 +124,38 @@ class McpClient:
     def _send(self, msg: dict) -> None:
         proc = self.proc
         if proc is None or proc.stdin is None:
-            raise McpError(f"{self.name} 没有在运行")
+            raise Lost(f"{self.name} 没有在运行")
         try:
             with self._write_lock:
                 proc.stdin.write(json.dumps(msg, ensure_ascii=False) + "\n")
                 proc.stdin.flush()
         except (OSError, ValueError) as e:
-            raise McpError(f"{self.name} 退出了") from e
+            raise Lost(f"{self.name} 退出了") from e
 
-    def _rpc(self, method: str, params: dict, timeout: float = 60.0, stop: threading.Event | None = None) -> dict[str, Any]:
-        slot: dict[str, Any] = {"event": threading.Event(), "result": None, "error": None}
+    def _rpc(self, method: str, params: dict, timeout: float = 60.0, stop: threading.Event | None = None, progress: bool = False) -> dict[str, Any]:
+        """progress: the server may say that it is still at it, and is given its time again whenever it does."""
+        slot: dict[str, Any] = {"event": threading.Event(), "result": None, "error": None, "seen": time.monotonic()}
         with self._write_lock:
             self._next_id += 1
             rid = self._next_id
             self._pending[rid] = slot
         try:
-            self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": params})
-            deadline = time.monotonic() + timeout
-            while not slot["event"].wait(0.1 if stop is not None else min(timeout, 5.0)):
+            self._send({"jsonrpc": "2.0", "id": rid, "method": method, "params": {**params, "_meta": {"progressToken": rid}} if progress else params})
+            while not slot["event"].wait(0.1 if stop is not None else min(timeout, 0.5)):
                 if stop is not None and stop.is_set():
                     self._cancel(rid)
                     raise Stopped("已停止")
-                if time.monotonic() > deadline:
+                if self._gone():
+                    raise Lost(f"{self.name} 退出了", GONE)
+                if time.monotonic() - slot["seen"] > timeout:
                     self._cancel(rid)
-                    raise McpError(f"{self.name} {method} 等了 {timeout:g} 秒没有回应")
+                    raise Lost(f"{self.name} {method} 等了 {timeout:g} 秒没有回应", SILENT)
             if slot["error"] is not None:
                 e = slot["error"]
-                raise McpError(str(e.get("message") if isinstance(e, dict) else e))
+                if isinstance(e, McpError):
+                    raise e
+                code = e.get("code") if isinstance(e, dict) else 0
+                raise McpError(str(e.get("message") or e if isinstance(e, dict) else e), code if isinstance(code, int) else 0)
             return slot["result"] or {}
         finally:
             self._pending.pop(rid, None)
@@ -142,41 +166,55 @@ class McpClient:
         except (McpError, OSError, ValueError):
             pass
 
-    def _read(self, proc: subprocess.Popen) -> None:
+    def _read(self, proc: subprocess.Popen) -> bool:
+        """Until its output ends. Has it gone by itself then?"""
         for raw in proc.stdout:
             try:
-                msg = json.loads(raw)
+                msg = json.loads(raw.lstrip("\ufeff"))
             except ValueError:
                 continue
-            if not isinstance(msg, dict):
-                continue
-            rid = msg.get("id")
-            if "method" in msg:
-                if rid is not None:  # the server asks us something: only a ping has an answer here
-                    try:
-                        self._send({"jsonrpc": "2.0", "id": rid, "result": {}} if msg["method"] == "ping" else
-                                   {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "not supported"}})
-                    except (McpError, OSError, ValueError):
-                        pass
-                continue
-            slot = self._pending.get(rid)
-            if slot is not None:
-                if "error" in msg:
-                    slot["error"] = msg["error"]
-                else:
-                    slot["result"] = msg.get("result")
-                slot["event"].set()
+            if isinstance(msg, dict):
+                self._take(msg)
         if self.proc is proc or self.proc is None:  # its output ended: it is gone, or as good as
             if self.proc is proc:
                 self.proc = None
             for slot in list(self._pending.values()):
                 if not slot["event"].is_set():
-                    slot["error"] = f"{self.name} 退出了"
+                    slot["error"] = Lost(f"{self.name} 退出了", GONE)
                     slot["event"].set()
         try:
             proc.wait(timeout=2)
+            return True
         except subprocess.TimeoutExpired:
             proc.kill()
+            return False
+
+    def _take(self, msg: dict) -> None:
+        """One message of the server's."""
+        rid = msg.get("id")
+        if "method" in msg:
+            if rid is not None:  # the server asks us something: only a ping has an answer here
+                try:
+                    self._send({"jsonrpc": "2.0", "id": rid, "result": {}} if msg["method"] == "ping" else
+                               {"jsonrpc": "2.0", "id": rid, "error": {"code": -32601, "message": "not supported"}})
+                except (McpError, OSError, ValueError):
+                    pass
+            else:
+                self._told(str(msg["method"]), msg.get("params") if isinstance(msg.get("params"), dict) else {})
+            return
+        slot = self._pending.get(int(rid) if isinstance(rid, str) and rid.isdecimal() else rid) if isinstance(rid, (int, float, str)) else None  # (some send 1 back as 1.0)
+        if slot is not None:
+            if msg.get("error") is not None:  # (some write an empty one beside the result)
+                slot["error"] = msg["error"] or "error"
+            else:
+                slot["result"] = msg.get("result")
+            slot["event"].set()
+
+    def _told(self, method: str, params: dict) -> None:
+        """What it says by itself."""
+        slot = self._pending.get(params.get("progressToken")) if method == "notifications/progress" and isinstance(params.get("progressToken"), (int, float)) else None
+        if slot is not None:
+            slot["seen"] = time.monotonic()
 
     # ---------- tools ----------
 

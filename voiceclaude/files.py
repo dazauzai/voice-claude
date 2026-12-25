@@ -42,6 +42,11 @@ def remove(path: Path) -> None:
     _patiently(lambda: Path(path).unlink(missing_ok=True))
 
 
+def move(folder: Path, to: Path) -> None:
+    """A folder of ours to another place on the same drive."""
+    _patiently(lambda: os.replace(folder, to))
+
+
 def write(path: Path, data: str | bytes) -> None:
     """A temp file in the same folder, then swapped in: a reader never sees half a file. Text gets the system's line ends."""
     path = Path(path)
@@ -87,6 +92,10 @@ def read_rows(path: Path) -> list[dict]:
             Path(path).replace(Path(path).with_suffix(".bad"))
         return []
     return [r for r in data if isinstance(r, dict)] if isinstance(data, list) else []
+
+
+def json_line(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False)
 
 
 def write_json(path: Path, data: Any) -> None:

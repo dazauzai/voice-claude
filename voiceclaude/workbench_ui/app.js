@@ -275,6 +275,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^remember$/, '记一条', 'keep'], [/^forget$/, '不记了', 'keep'], [/^memories$/, '看记忆', 'keep'],
   [/^search_chats$/, '找以前的对话', 'look'], [/^read_chat$/, '看以前的对话', 'look'], [/^export_chat$/, '导出对话', 'save'],
   [/^save_shortcut$/, '存常用语', 'quick'], [/^shortcuts$/, '看常用语', 'quick'], [/^fix_word$/, '记一个词', 'keep'],
+  [/^own_tools$/, '看工具怎么用', 'file'], [/^use_own_tool$/, '用工具', 'tool'], [/^add_own$/, '装技能或工具', 'save'], [/^change_own$/, '改技能或工具', 'tool'],
   [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'],
   [/^read_document$/, '读文件', 'file'], [/^write_document$/, '写文件', 'pen'], [/^edit_(document|sheet)$/, '改文件', 'pen'], [/^move_files$/, '整理文件', 'folder'],
   [/^delete_files$/, '删除文件', 'trash'], [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
@@ -292,8 +293,14 @@ function toolWords(name) {
 }
 const DO = { on: '打开', off: '停着', now: '现在做', skip: '跳过一次', delete: '删除', closed_on: '关着的时候也做', closed_off: '关着的时候不做' }; // schedule_change
 const baseName = (p) => String(p).split(/[\\/]/).filter(Boolean).pop() || String(p);
+const OWN_DO = { on: '启用', off: '停用', remove: '移除', ask: '先问', allow: '不用问', retry: '再连一次' }; // change_own
+/** What is to be installed, without a key that stands in it: a file's name, an address's host. */
+const sourceName = (s) => (/^\s*https?:/i.test(s) ? (s.match(/^\s*https?:\/\/(?:[^/@\s]*@)?([^/?#\s]+)/i) || [])[1] || '' : /^\s*(?:[a-z]:|\\\\|[/~])/i.test(s) ? baseName(s) : '');
 function toolArg(input) {
   if (input === null || typeof input !== 'object') return String(input ?? '');
+  if (input.server) return [input.server, input.tool].filter(Boolean).join(' · ');
+  if (input.source) return sourceName(String(input.source));
+  if (input.what && OWN_DO[input.do]) return `${OWN_DO[input.do]} ${input.what}`;
   let path = input.file_path || input.path || input.notebook_path;
   if (path === '.' && S.chat && S.chat.cwd) path = S.chat.cwd;
   if (path) return baseName(path);
@@ -1283,7 +1290,7 @@ function drawVoice() {
 }
 
 // ---------- what waits for your answer ----------
-const ANSWERS = { rewind_files: ['不改', '改回去'], stop_jobs: ['不停', '停掉'], shutdown: ['不关', '关掉'], switch_to: ['不接', '接过去'], delete_files: ['不删', '删除'], fix_word: ['不改', '都改'] };
+const ANSWERS = { rewind_files: ['不改', '改回去'], stop_jobs: ['不停', '停掉'], shutdown: ['不关', '关掉'], switch_to: ['不接', '接过去'], delete_files: ['不删', '删除'], fix_word: ['不改', '都改'], add_own: ['不装', '装上'] };
 const askCards = new Map(); // a question's id -> its card
 const TOO_SOON = 600; // ms: a click on a yes that comes so soon after the cards have moved was meant for what was there before, as the second of two
 let cardsMoved = 0, cardsShown = '';
@@ -1307,7 +1314,7 @@ function askCard(a) {
     kids.push(planBox(detail), ...rows('改一改', '改哪里', true, btn('算了', () => give({ yes: true, text: '算了' })), btn('就这么做', () => yes({ text: '就这么做' }), '.primary')));
   } else if (a.kind === 'approve') {
     const words = a.action === 'rewind_files' && !a.question.includes('改回') ? ['不动', '放回去'] : ANSWERS[a.action] || ['不允许', '允许'];
-    const [other, hint] = LISTS.includes(a.action) ? ['改一改', '改哪里'] : [!ANSWERS[a.action] && '换个做法', '换成怎么做'];
+    const [other, hint] = LISTS.includes(a.action) ? ['改一改', '改哪里'] : [(!ANSWERS[a.action] || a.action === 'add_own') && '换个做法', '换成怎么做'];
     kids.push(...rows(other, hint, false, btn(words[0], () => give({ yes: false })),
       a.always && btn(a.always, () => yes({ always: true })), btn(words[1], () => yes(), '.primary')));
   } else {
@@ -1391,8 +1398,9 @@ function nextQuestion() {
   const q = question, back = document.activeElement;
   const tick = q.check ? el('input', { type: 'checkbox' }) : null;
   const end = async (button) => {
-    if (question !== q || q.asked) return;
-    q.asked = !!button && !!q.before; // a second click meanwhile does nothing
+    if (question !== q) return;
+    if (q.asked) { if (q.stop && (!button || button === q.buttons[0][0])) q.stop(); return; } // a second click meanwhile does nothing, or gives it up
+    q.asked = !!button && !!q.before;
     const stays = q.asked && !(await q.before(button));
     q.asked = false;
     if (stays || question !== q) return;
@@ -1416,7 +1424,7 @@ async function serverQuestion(d) {
 }
 
 // ---------- settings ----------
-const PAGES = { access: 'AI 服务商', look: '外观和通知', listen: '麦克风和断句', aloud: '朗读', wake: '唤醒和值守', persona: '人设', tasks: '定时任务', memory: '记忆', words: '认错的词', permissions: '权限', search: '搜索', usage: '用量', about: '更新和文件' };
+const PAGES = { access: 'AI 服务商', look: '外观和通知', listen: '麦克风和断句', aloud: '朗读', wake: '唤醒和值守', persona: '人设', tasks: '定时任务', own: '技能和工具', memory: '记忆', words: '认错的词', permissions: '权限', search: '搜索', usage: '用量', about: '更新和文件' };
 let set = {}; // the last GET /api/settings
 async function openSettings(page) {
   S.page = page && PAGES[page] ? page : S.page || 'access';
@@ -1434,7 +1442,7 @@ async function drawPage(fresh) {
   const page = S.page;
   if (!page) return;
   if (page === 'access') { if (fresh) api('providers/refresh', {}); } // what is known already is shown at once; the rest comes as an event
-  else if (page !== 'tasks' && (page !== 'usage' || fresh)) set = await api('settings');
+  else if (page !== 'tasks' && page !== 'own' && (page !== 'usage' || fresh)) set = await api('settings');
   if (S.page !== page) return;
   const body = $('pageBody'), typing = body.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),textarea');
   if (typing && !fresh) return; // not under your fingers
@@ -1538,6 +1546,159 @@ function taskRow(t) {
 }
 const action = async (name, more = {}) => { const r = await act('action', { name, ...more }); return r; };
 
+// ---------- the user's own skills and MCP tools (own.py) ----------
+const openOwn = new Map(); // what is opened out on the page: its kind and name -> all there is to it
+const connecting = new Set(); // servers that are being connected to
+/** From where it is, what it would run, what it may do; and its files, each to be read. look: the look it is of, while it is not installed. */
+function ownFacts(x, from, look) {
+  const pair = (name, what) => (what ? [el('dt', {}, name), el('dd', {}, what)] : []), each = (list) => list.map((t) => el('div', {}, t));
+  const runs = x.runs.map((r) => el('div', {}, el('code', {}, r.what), r.why && el('span.bad-word', {}, r.why)));
+  const page = el('pre', { hidden: true, tabIndex: 0 });
+  const read = (file) => el('button.link', { 'aria-pressed': 'false', onclick: async (e) => {
+    const b = e.currentTarget, was = b.getAttribute('aria-pressed') === 'true';
+    b.parentElement.querySelectorAll('button').forEach((o) => o.setAttribute('aria-pressed', 'false'));
+    page.hidden = true;
+    if (was) return;
+    const r = await act('own/see', { kind: 'skill', name: x.name || '', file, ...look });
+    if (!r.ok) return;
+    b.setAttribute('aria-pressed', 'true');
+    page.textContent = r.text;
+    page.hidden = false;
+    page.scrollTop = 0;
+  } }, file);
+  const files = x.files || [], some = files.length > 41 ? 40 : files.length;
+  const rest = some < files.length && el('button.link', { onclick: (e) => e.currentTarget.replaceWith(...files.slice(some).map(read)) }, `还有 ${files.length - some} 个`);
+  return el('div.own-facts', {}, el('dl', {}, pair('来源', from), pair('说明', x.about), pair('会连到', x.to),
+    pair('会运行', runs.length ? [...runs, x.more > 0 && el('div', {}, `还有 ${x.more} 条`)] : !x.to && '没有'), pair('权限', x.rights.length ? each(x.rights) : '没有另外要'),
+    pair('文件', files.length && [...files.slice(0, some).map(read), rest])), page);
+}
+/** One thing that was looked at: what it is, what is still to be filled in, and what became of it. wanted: a model has asked for it. */
+function ownItem(r, x, many, wanted) {
+  const tool = r.kind === 'tool', field = (label, props, more) => { const f = el('input.field', { autocomplete: 'off', spellcheck: false, ...props }); return { f, el: el('label', {}, label, el('div.how', {}, f, more && more(f))) }; };
+  const tick = many && el('input', { type: 'checkbox', 'aria-label': x.name, disabled: !!x.missing, checked: !!wanted && !x.missing });
+  const name = tool && !many && field('名字', { value: x.name, maxLength: 40 });
+  const folder = (f) => el('button.btn', { onclick: async () => { const p = await act('pick_folder'); if (p.path) f.value = p.path; } }, '选文件夹');
+  const holes = x.holes.map((h) => ({ ...h, ...field(h.label, { type: h.secret ? 'password' : 'text', placeholder: !h.optional ? h.hint : h.secret ? '没有就空着' : '可以不填' }, /[\\/]/.test(h.hint) && !h.secret && !/:\/\//.test(h.hint) ? folder : null) }));
+  const said = el('p.bad-word', { hidden: !x.missing, role: 'status' }, x.missing), there = x.there && el('p.warn-word', {}, '已经有同名的，会换掉它');
+  if (name && there) name.f.addEventListener('input', () => { const n = name.f.value.trim().toLowerCase(); there.hidden = !!n && n !== x.name.toLowerCase(); }); // as the service takes them
+  const facts = (tool || !x.missing) && ownFacts({ ...x, about: tool ? '' : x.about }, many ? '' : r.source, { look: r.look, i: x.i });
+  const say = (text, good) => { said.textContent = text; said.className = good ? 'good-word' : 'bad-word'; said.hidden = !text; };
+  return { i: x.i, tick, holes, say, done: false, missing: x.missing,
+    empty: () => holes.find((h) => !h.optional && !h.f.value.trim()),
+    pick: () => ({ i: x.i, ...(name && { name: name.f.value }), fields: Object.fromEntries(holes.map((h) => [h.id, h.f.value])) }),
+    el: el('section', {}, many ? el('label.box', {}, tick, el('b', {}, x.name)) : !tool && el('b', {}, x.name), there, x.bundled && el('p.warn-word', {}, '和自带的技能重名，以后用这一个'),
+      (name || holes.length > 0) && el('div.form', {}, name && name.el, holes.map((h) => h.el)), said, facts) };
+}
+/** What it is, before anything of it is installed; it stays until all that was picked is, or you give it up. True when all is. */
+async function ownDialog(r, wanted) {
+  const many = r.items.length > 1, parts = r.items.map((x) => ownItem(r, x, many, wanted)), tool = r.kind === 'tool';
+  const all = many && el('input', { type: 'checkbox', onchange: () => parts.forEach((p) => { if (!p.tick.disabled) p.tick.checked = all.checked; }) });
+  const said = el('p.bad-word', { hidden: true, role: 'status' }), say = (text) => { said.textContent = text; said.hidden = !text; };
+  let left = false, added = false;
+  const body = el('div.own-look', { tabIndex: 0 }, many && [el('div.own-facts', {}, el('dl', {}, el('dt', {}, '来源'), el('dd', {}, r.source))), el('label.box', {}, all, '全选')], parts.map((p) => p.el), said);
+  // nothing is installed by an Enter that was meant for the window before; and one that opens by itself does not take what is just being typed
+  await ask({ title: tool ? '装 MCP 工具' : '装技能', first: (!many && !wanted && (parts[0].empty() || {}).f) || body, buttons: [['no', '取消'], ['yes', '装上']], body,
+    stop: () => { left = true; api('own/cancel', { look: r.look }); },
+    before: async (b) => {
+      if (b !== 'yes') return true;
+      const picks = parts.filter((p) => !p.done && (!many || p.tick.checked));
+      say(picks.length ? '' : '还没有选');
+      picks.forEach((p) => { const h = p.empty(); p.say(h ? `先填 ${h.label}` : ''); });
+      const lacks = picks.map((p) => p.empty()).find(Boolean);
+      if (lacks) lacks.f.focus();
+      if (!picks.length || lacks) return false;
+      const [no, go] = $('dialogPanel').querySelectorAll('.row button');
+      go.disabled = true;
+      go.textContent = tool ? '正在连…' : '正在装…';
+      const a = await api('own/add', { look: r.look, picks: picks.map((p) => p.pick()) });
+      go.disabled = false;
+      go.textContent = '装上';
+      if (a.ok) { toast(a.message); return (added = true); }
+      if (left) { if (a.message) toast(a.message); return true; }
+      if (!a.done) say(a.message || '没有装上');
+      for (const d of a.done || []) {
+        const p = parts.find((o) => o.i === d.i);
+        p.say(d.message, d.ok);
+        p.done = d.ok;
+        if (p.tick) { p.tick.checked = !d.ok; p.tick.disabled = d.ok; }
+      }
+      if (parts.some((p) => p.done)) no.textContent = '关闭';
+      return false;
+    } });
+  return added;
+}
+async function ownLook(d, b) {
+  b.disabled = true;
+  const r = await api('own/look', d);
+  b.disabled = false;
+  if (!r.ok || !r.items.length) return r;
+  return { ok: true, added: await ownDialog(r) };
+}
+const ownDo = async (kind, x, what, more) => {
+  const slow = kind === 'tool' && ['on', 'retry', 'fields'].includes(what);
+  if (slow) { connecting.add(x.name); drawPage(false); }
+  const r = await api('own/change', { kind, name: x.name, what, ...more });
+  connecting.delete(x.name);
+  if (r.message && (!r.ok || slow)) toast(r.message);
+  await drawPage(false);
+  return r;
+};
+/** policy: what 「权限」 says of all of them: 'ask' leaves it to each. */
+function ownRow(kind, x, policy) {
+  const key = `${kind} ${x.name}`, more = openOwn.get(key), tool = kind === 'tool', busy = connecting.has(x.name);
+  const open = async () => {
+    if (!openOwn.delete(key)) { const r = await act('own/see', { kind, name: x.name }); if (!r.ok) return; openOwn.set(key, r); }
+    drawPage(false);
+  };
+  const on = async () => {
+    let seen;
+    if (x.changed) { // by somebody, after the yes: a new yes
+      const r = await act('own/see', { kind, name: x.name });
+      if (!r.ok) return drawPage(false);
+      const body = el('div.own-look', { tabIndex: 0 }, el('p.warn-word', {}, `改过：${r.changed.join('、')}`), ownFacts({ ...r, name: x.name }, r.from));
+      const a = await ask({ title: `启用「${x.name}」`, body, first: body, buttons: [['no', '取消'], ['yes', '启用']] });
+      if (!a || a.button !== 'yes') return drawPage(false);
+      seen = r.seen;
+    }
+    return ownDo(kind, x, 'on', { seen });
+  };
+  const drop = async () => {
+    const a = await ask({ title: `移除「${x.name}」`, text: !tool ? '文件放进回收站' : x.keys && '填过的 key 一起删掉', buttons: [['no', '取消'], ['yes', '移除']] });
+    if (a && a.button === 'yes') { openOwn.delete(key); ownDo(kind, x, 'remove'); }
+  };
+  const runs = x.on && !x.changed;
+  return el('div.set.own', {}, el('button.what', { 'aria-expanded': String(!!more), onclick: open }, el('span', {}, x.name), el('small', {}, tool ? `${x.count} 个工具 · ${x.line}` : x.description),
+    (busy || x.problem) && el('small' + (busy ? '' : '.bad-word'), {}, busy ? '正在连…' : x.problem)),
+  el('div.how', {}, tool && x.problem && x.on && !busy && el('button.btn', { onclick: () => ownDo(kind, x, 'retry') }, '再连一次'),
+    tool && x.on && (policy === 'allow' || policy === 'deny' ? el('button.link', { onclick: () => openSettings('permissions') }, `权限：${policy === 'deny' ? '禁止' : '允许'}`)
+      : seg(x.ask ? 'ask' : 'allow', [['ask', '询问'], ['allow', '允许']], (v) => ownDo(kind, x, v))),
+    flip(runs, x.name, () => (runs ? ownDo(kind, x, 'off') : on())), iconBtn('trash', '移除', drop)),
+  more && el('div.own-more', {}, tool && ownTools(more), tool && more.fields.map((f) => ownField(x, f)), ownFacts({ ...more, name: x.name }, [more.from, x.at && new Date(x.at * 1000).toLocaleDateString('zh-CN')].filter(Boolean).join(' · '))));
+}
+const ownTools = (more) => el('ul', {}, more.tools.map((t) => el('li', {}, el('b', {}, t.title), (t.looks || t.strong) && el('span' + (t.strong ? '.bad-word' : '.good-word'), {}, t.looks ? '只查看，不问' : t.strong), t.about && el('small', {}, t.about))));
+/** What it is given by us; another value counts once it has answered with it. */
+const ownField = (x, f) => typedIn(`own ${x.name} ${f.id}`, () => {
+  const box = el('input.field', { type: f.secret ? 'password' : 'text', placeholder: f.shown, 'aria-label': f.label, autocomplete: 'off', spellcheck: false });
+  const save = async (e) => { if (!box.value.trim()) return box.focus(); const b = e.currentTarget; b.disabled = true; const r = await ownDo('tool', x, 'fields', { fields: { [f.id]: box.value } }); b.disabled = false; if (r.ok) { box.blur(); S.forms.delete(`own ${x.name} ${f.id}`); drawPage(false); } };
+  const btn = el('button.btn', { onclick: save }, '保存');
+  box.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) btn.click(); });
+  return el('div.how', {}, el('span', {}, f.label), box, btn);
+});
+/** Where a configuration, an address or a command goes in. */
+const ownBox = () => {
+  const said = el('small.bad-word', { hidden: true, role: 'status' });
+  const f = el('textarea.field', { rows: 2, maxLength: 60000, placeholder: '贴 MCP 的配置、网址或启动命令', 'aria-label': 'MCP 工具', spellcheck: false });
+  const b = el('button.btn', { onclick: async () => {
+    if (!f.value.trim()) return f.focus();
+    said.hidden = true;
+    const r = await ownLook({ text: f.value }, b);
+    if (!r.ok) { said.textContent = r.message; said.hidden = false; f.focus(); }
+    if (r.added) { f.value = ''; f.blur(); }
+    return pageChanged();
+  } }, '加');
+  return el('div.set.stack', {}, el('div.how', {}, f, b), said);
+};
+
 const DRAW = {
   access() {
     const any = () => S.providers.providers.some((x) => x.ok);
@@ -1606,6 +1767,18 @@ const DRAW = {
     return [r.ok === false && row(r.message, null, '', true), ...(r.tasks || []).map(taskRow), r.more && row(r.more, null, '', true),
       (r.closed || (r.tasks || []).length > 0) && row(too, flip(r.closed, too, () => taskDo('', r.closed ? 'closed_off' : 'closed_on')), r.closed ? r.startup : '会加一个开机启动项', r.closed),
       el('div.set.stack', {}, el('div.how', {}, el('button.btn', { onclick: add }, '加一个')))];
+  },
+  async own() {
+    const r = await api('own'), keys = new Set([...(r.skills || []).map((x) => `skill ${x.name}`), ...(r.tools || []).map((x) => `tool ${x.name}`)]);
+    await Promise.all([...openOwn.keys()].map(async (key) => {
+      const at = key.indexOf(' '), d = keys.has(key) ? await api('own/see', { kind: key.slice(0, at), name: key.slice(at + 1) }) : { ok: false };
+      if (!openOwn.has(key)) return;
+      if (d.ok) openOwn.set(key, d); else openOwn.delete(key);
+    }));
+    const from = (word, pick) => el('button.btn', { onclick: async (e) => { const a = await ownLook({ pick }, e.currentTarget); if (!a.ok) toast(a.message); pageChanged(); } }, word);
+    if (!r.ok) return [row(r.message, null, '', true)];
+    return [el('div.set.part', {}, el('h4.what', {}, '技能'), el('div.how', {}, from('选文件夹', 'folder'), from('选 zip', 'zip'))), ...r.skills.map((x) => ownRow('skill', x)),
+      el('div.set.part', {}, el('h4.what', {}, 'MCP 工具')), typedIn('own', ownBox), ...r.tools.map((x) => ownRow('tool', x, r.policy))];
   },
   memory() {
     const m = set.memory, box = () => {
@@ -1715,6 +1888,8 @@ function onEvent(name, d) {
       wordNote(d);
       break;
     case 'words': if (S.page === 'words') pageChanged(); break;
+    case 'own': if (S.page === 'own') pageChanged(); break;
+    case 'own_add': act('own/shown', { look: d.look }).then((r) => r.ok && ownDialog(r, true)); break;
     case 'shortcuts': S.shortcuts = d.list; drawQuick(); drawHello(); S.turns.forEach((t) => t.drawTail()); break;
     case 'goto': S.goto = d; arrive(); break;
     case 'usage_changed': if (S.page === 'usage') drawPage(true); break;
@@ -1752,7 +1927,7 @@ function connect() {
   events = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
   events.addEventListener('hello', () => { clearTimeout(lost); lost = 0; reloadAll(); });
   for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_heard', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'tasks', 'reminders', 'draft', 'font', 'theme', 'saved', 'show_page',
-    'usage_changed', 'memory', 'shortcuts', 'word', 'words', 'goto', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
+    'usage_changed', 'memory', 'shortcuts', 'word', 'words', 'own', 'own_add', 'goto', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
   events.onerror = () => { if (!lost) lost = setTimeout(() => gone('连不上 voice-claude'), 2500); };
 }
 
