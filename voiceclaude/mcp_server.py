@@ -465,8 +465,8 @@ def set_theme(theme: str) -> str:
 
 @tool
 def set_search(provider: str) -> str:
-    """换上网搜索用的引擎：provider 是 auto（自动）、bing_cn（必应中国）、baidu（百度）、parallel（国外的，不用 key）或 bocha（博查，要先在设置的「搜索」里填 key）。
-    用户说"用百度搜""搜索换成必应"才调用；没搜成时不要自己换。立即生效，不用确认。"""
+    """换上网搜索用的引擎：provider 是 auto（自动，会用到国外的 Parallel）、bing_cn（必应中国）、baidu（百度）、parallel（国外的，不用 key）或 bocha（博查，要先在设置的「搜索」里填 key）。
+    用户说"用百度搜""搜索换成必应"才调用，说"别用国外的"就换成 bing_cn；没搜成时不要自己换。立即生效；从不用国外的换成会用国外的，程序会先问用户。"""
     return call("set_search", provider=provider)
 
 

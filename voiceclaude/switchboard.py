@@ -2673,7 +2673,7 @@ class Switchboard:
             r = self.create_chat(str(data.get("title") or ""), folder)
             return {"ok": True, "message": "新对话开好了，用户已经在那边了。"} if r["ok"] else r
         if path == "set_search":
-            return self.set_search_provider(str(data.get("provider", "")))
+            return self.set_search_provider(str(data.get("provider", "")), line_id)
         if path == "web_fetch":
             res = web_search.fetch_url(str(data.get("url", "")), part=int(data.get("part") or 1))
             return {"ok": bool(res.get("ok")), "message": str(res.get("message") or "")}
@@ -2911,15 +2911,18 @@ class Switchboard:
         line.pending_model = model  # applied once the turn is over; Claude's default model is untouched
         return {"ok": True, "message": f"用户同意了。这一轮回答结束后会切换到 {t}，对话内容会保留。"}
 
-    def set_search_provider(self, name: str) -> dict:
-        """Where web_search looks: a name in web_search.PROVIDER_NAMES, or its Chinese name as said."""
-        t = str(name).strip().lower().replace(" ", "")
-        pid = next((k for k, n in web_search.PROVIDER_NAMES.items() if t in (k, n.lower().replace(" ", ""))), None) \
-            or {"bing": "bing_cn", "必应": "bing_cn", "bocha搜索": "bocha", "博查搜索": "bocha"}.get(t)
+    def set_search_provider(self, name: str, line_id: str = "") -> dict:
+        """Where web_search looks. line_id: the conversation whose model asks for it; who has kept the words in China is asked before they leave."""
+        pid = web_search.which(name)
         if pid is None:
             return {"ok": False, "message": "搜索只能用：" + "、".join(web_search.PROVIDER_NAMES.values())}
         if pid == "bocha" and not accessmod.search_api_key():
             return {"ok": False, "message": "博查搜索要先有 key：让用户在设置的「搜索」里填，不要在对话里念出来。"}
+        now = str((self.cfg.search or {}).get("provider") or "auto")
+        if line_id and "parallel" in web_search.order(pid) and "parallel" not in web_search.order(now):
+            ok, why = self.gate(line_id, "switch_provider", f"要把搜索换成{web_search.PROVIDER_NAMES[pid]}吗？搜索词会发给一家美国公司 Parallel。")
+            if not ok:
+                return {"ok": False, "message": why}
         self.cfg.search = {**(self.cfg.search or {}), "provider": pid}
         config_save("search", "provider", pid)
         return {"ok": True, "message": f"搜索换成{web_search.PROVIDER_NAMES[pid]}了"}

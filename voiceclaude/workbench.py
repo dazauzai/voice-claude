@@ -986,7 +986,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 "end_by": self.cfg.end_by, "silence": self.cfg.silence_seconds,
                 "keys": {"fish": access.mask(fish) if fish else "", "minimax": access.mask(minimax) if minimax else "", "group": group,
                          "search": access.mask(search) if search else ""},
-                "search": str(service.get("search") or "auto"),
+                "search": web_search.which(service.get("search") or "auto") or str(service.get("search")),
                 "searches": [{"id": k, "name": n} for k, n in web_search.PROVIDER_NAMES.items()],
                 "search_order": "、".join(web_search.PROVIDER_NAMES[p] for p in web_search.order(key=bool(search))),
                 "persona": personas.current()[0], "personas": personas.names(),

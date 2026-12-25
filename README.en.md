@@ -123,7 +123,7 @@ Everything lives in `~/.voice-claude/config.toml`, created from `config.example.
 
 - Audio stays on your computer. Recordings are not stored or uploaded.
 - The recognized text, the files and pages it reads and what it remembers about you go to the provider you chose.
-- Searches go to Bing China and Baidu, and to Parallel when those give nothing of use. Parallel is a US company whose terms allow it to train its models on them; pick Bing 中国 or 百度 in settings → 搜索 to leave it out. With a Bocha key they go to Bocha first. Pages are opened directly from your computer.
+- Searches go to Bing China and Baidu, and to Parallel when those give nothing of use; after two such searches in a row, to Parallel first for half an hour. Parallel is a US company whose terms allow it to train its models on them; pick Bing 中国 or 百度 in settings → 搜索 to leave it out. With a Bocha key they go to Bocha first. Pages are opened directly from your computer.
 - When the model looks at the screen, the screenshot goes to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 (look at the screen) to deny if you don't want it.
 - The manager's prompt includes a project index: each project's path from `~/.claude/projects`, when it was last used, its aliases and the first lines of its `MEMORY.md`.
 - Conversations, the old contents of files it changed, and logs are local files you can delete: `sessions/`, `memory.json`, `words.json`, `records/`, `daemon.log`, `manager/log/` and `jobs/` in `~/.voice-claude/`; `voice-claude.log` and `desktop.log` in the program folder. API keys never appear in logs.

@@ -122,7 +122,7 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 
 - 声音只在你的电脑上处理，录音不保存、不上传。
 - 识别出的文字、它读到的文件和网页、它记着的你的习惯，发给你选的那家服务商。
-- 上网时，搜索词先发给 Bing 中国、百度，没有可用的结果再发给 Parallel。Parallel 是美国公司，条款允许它拿搜索词训练自己的模型；不想发给它，在设置 → 搜索里选 Bing 中国或百度。填了博查的 key 就先发给博查。网页由你的电脑直接打开。
+- 上网时，搜索词先发给 Bing 中国、百度，没有可用的结果再发给 Parallel；接连两次没有，之后半小时先发给 Parallel。Parallel 是美国公司，条款允许它拿搜索词训练自己的模型；不想发给它，在设置 → 搜索里选 Bing 中国或百度。填了博查的 key 就先发给博查。网页由你的电脑直接打开。
 - 模型看屏幕时，截图会发给那家服务商。装了 ok-use 时看窗口不先问；不想让它看，把「看屏幕」设成禁止。
 - 总机的提示词里带着项目索引：`~/.claude/projects` 里每个项目的路径、最近使用时间、别名和 `MEMORY.md` 的前几行。
 - 对话、它改过的文件的旧内容、日志都是本地文件，可以删：`~/.voice-claude/` 里的 `sessions/`、`memory.json`、`words.json`、`records/`、`daemon.log`、`manager/log/`、`jobs/`，程序文件夹里的 `voice-claude.log`、`desktop.log`。API key 不会写进日志。

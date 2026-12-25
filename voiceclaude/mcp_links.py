@@ -5,6 +5,7 @@ what a program has written before it went."""
 from __future__ import annotations
 
 import collections
+import email.utils
 import http.client
 import json
 import logging
@@ -57,19 +58,27 @@ class Link(McpClient):
         return said
 
     def connect(self, seconds: float = ANSWER_S, stop: threading.Event | None = None) -> None:
-        with self._start_lock:
+        until = time.monotonic() + seconds
+        while not self._start_lock.acquire(timeout=0.1):  # another conversation is opening it
+            if stop is not None and stop.is_set():
+                raise Stopped("已停止")
+            if time.monotonic() > until:
+                raise Lost(f"{self.name} 没有回应", SILENT)
+        try:
             if self.alive:
                 return
             if self._closed:
                 raise Lost(f"{self.name} 已关闭", GONE)
             self._tools = None
             try:
-                self._open(seconds, stop)
+                self._open(max(1.0, until - time.monotonic()), stop)
                 if self._closed:
                     raise Lost(f"{self.name} 已关闭", GONE)
             except BaseException:
                 self._end()
                 raise
+        finally:
+            self._start_lock.release()
 
     def start(self) -> bool:
         try:
@@ -353,6 +362,15 @@ def _messages(text: str) -> list[dict]:
     return [m for m in (got if isinstance(got, list) else [got]) if isinstance(m, dict)]
 
 
+def told_to_wait(headers) -> float:
+    """The seconds a server wants to be left alone for: Retry-After is a number or a date. 0: it has not said."""
+    said = str((headers or {}).get("Retry-After") or "").strip()
+    try:
+        return float(said) if said.isdecimal() else max(0.0, email.utils.parsedate_to_datetime(said).timestamp() - time.time())
+    except (ValueError, TypeError, OverflowError, OSError):
+        return 0.0
+
+
 def _refusal(e: urllib.error.HTTPError, expired: bool = False) -> McpError:
     """What the server says with a status that is not a good one. expired: it may be that it only does not know our session any more."""
     try:
@@ -376,8 +394,8 @@ def _refusal(e: urllib.error.HTTPError, expired: bool = False) -> McpError:
         return Lost(said, LOGIN)
     if expired and (e.code == 404 or e.code == 400 and re.search(r"session|initiali[sz]ed", said, re.I)):  # (it was started anew, and many say 400 then)
         return Lost(said, EXPIRED)
-    lost, wait = Lost(said, e.code), str((e.headers or {}).get("Retry-After") or "")
-    lost.wait = float(wait) if wait.isdigit() else 0.0
+    lost = Lost(said, e.code)
+    lost.wait = told_to_wait(e.headers)
     return lost
 
 

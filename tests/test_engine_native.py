@@ -1277,6 +1277,14 @@ class ServerToolTests(Case):
         self.assertEqual(fake.calls, [("record", {"what": "x"})])
         self.assertEqual(self.result()["output"], "记好了")
 
+    def test_a_search_is_of_its_conversation_and_ends_with_its_turn(self):
+        got, job = {}, en.native_tools.Job("1")
+        with mock.patch("voiceclaude.web_search.search", lambda query, **k: got.update(k) or {"ok": True, "message": "有"}), \
+                mock.patch("voiceclaude.web_search.fetch_url", lambda url, **k: got.update(fetch=k["stop"]) or {"ok": True, "message": "有"}):
+            self.s.toolbox.run(job, "web_search", {"query": "天气"})
+            self.s.toolbox.run(job, "web_fetch", {"url": "https://a.example/"})
+        self.assertEqual((got["who"], got["stop"], got["fetch"]), (self.s.store.line_id, job.stop, job.stop))
+
 
 if __name__ == "__main__":
     unittest.main()

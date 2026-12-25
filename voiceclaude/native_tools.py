@@ -579,5 +579,5 @@ class Toolbox:
         return bool(res.get("ok")), str(res.get("message") or "")
 
     def _web_fetch(self, job: Job, args: dict) -> tuple:
-        res = web_search.fetch_url(str(args.get("url") or ""), part=int(args.get("part") or 1))
+        res = web_search.fetch_url(str(args.get("url") or ""), part=int(args.get("part") or 1), stop=job.stop)
         return bool(res.get("ok")), str(res.get("message") or "")

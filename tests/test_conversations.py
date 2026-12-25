@@ -834,6 +834,24 @@ class PermissionTests(Case):
         access.set_search_api_key("sk-bocha-0123456789abcdef")
         self.assertTrue(self.sb.set_search_provider("bocha")["ok"])
 
+    def test_a_model_does_not_send_the_words_abroad_by_itself(self):
+        line, asked = self.sb.create_chat()["line"], []
+
+        def gate(line_id, action, question, *more):
+            asked.append((action, question))
+            return False, "用户没有同意"
+        with mock.patch.object(self.sb, "gate", gate):
+            self.assertTrue(self.sb.control_request(line, "set_search", {"provider": "baidu"})["ok"])  # from 自动
+            self.assertTrue(self.sb.control_request(line, "set_search", {"provider": "bing_cn"})["ok"])
+            self.assertEqual(asked, [])
+            for one, name in (("auto", "自动"), ("parallel", "Parallel（国外）")):
+                self.assertEqual(self.sb.control_request(line, "set_search", {"provider": one}), {"ok": False, "message": "用户没有同意"})
+                self.assertEqual(asked.pop(), ("switch_provider", f"要把搜索换成{name}吗？搜索词会发给一家美国公司 Parallel。"))
+            self.assertEqual(self.sb.cfg.search["provider"], "bing_cn")
+            self.assertTrue(self.sb.set_search_provider("auto")["ok"])  # the user's own click
+            self.assertTrue(self.sb.control_request(line, "set_search", {"provider": "parallel"})["ok"])  # it was asked already
+        self.assertEqual(asked, [])
+
 
 class SelfDevTests(Case):
     READY = {"ok": True, "files": ["voiceclaude/app.py", "voiceclaude/risk.py"], "sensitive": ["voiceclaude/risk.py"], "fingerprint": "f1"}

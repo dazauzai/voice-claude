@@ -1312,6 +1312,8 @@ class SettingsTests(Case):
         for one in web_search.PROVIDER_NAMES:  # the ones on the page, the last with the key just given
             self.assertTrue(self.page("settings", {"name": "search", "value": one})["ok"], one)
         self.assertEqual(self.page("settings")["search"], "bocha")
+        self.sb.cfg.search = {"provider": "百度"}  # written into config.toml by hand
+        self.assertEqual(self.page("settings")["search"], "baidu")
         self.assertTrue(self.page("settings", {"name": "search_key", "value": ""})["ok"])
         self.assertEqual(self.page("settings")["keys"]["search"], "")
 

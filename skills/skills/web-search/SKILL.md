@@ -11,7 +11,8 @@ description: 用户说"查一下""上网搜搜""这个网页讲了什么""最新
 |---|---|
 | "查一下 XX / 最近 XX 怎么样了" | `web_search` query → 挑一两条 `web_fetch` 读正文再答 |
 | "这个网页讲了什么" + 网址 | `web_fetch` 那个网址 |
-| "用百度搜 / 换成必应 / 别用国外的" | `set_search` baidu / bing_cn / auto。只有用户说要换才换 |
+| "用百度搜 / 换成必应 / 搜索改回自动" | `set_search` baidu / bing_cn / auto。只有用户说要换才换 |
+| "别用国外的搜" | `set_search` bing_cn（自动会用到国外的 Parallel） |
 | "搜得不准" | 换词再搜一次；还不行说博查（见摊牌） |
 
 ## 摊牌
