@@ -136,7 +136,7 @@ class ApiError(RuntimeError):
 
     @property
     def too_long(self) -> bool:
-        return self.status in (400, 413) and not self.picture and bool(re.search(r"context|too (?:long|large)|maximum|token", self.raw, re.I))
+        return self.status in (400, 413) and not self.picture and "schema" not in self.raw.lower() and bool(re.search(r"context|too (?:long|large)|maximum|token", self.raw, re.I))
 
     @property
     def sealed(self) -> bool:

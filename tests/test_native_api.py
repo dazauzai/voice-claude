@@ -79,7 +79,7 @@ class StreamTests(unittest.TestCase):
         self.assertEqual([api.request_options("kimi", "kimi-k2.6", "low", on) for on in (True, False)], [{}, {"thinking": {"type": "disabled"}}])
 
     def test_what_a_code_means_and_what_only_a_word_does(self):
-        e = api.ApiError(400, "Invalid schema for function 'mcp__aws__put_bucket_policy'", "invalid_request_error")
+        e = api.ApiError(400, "Invalid schema for function 'mcp__aws__put_bucket_policy': In context=('properties', 'tokens'), no type", "invalid_request_error")
         self.assertEqual((e.refused, e.picture, e.too_long), (False, False, False))
         self.assertTrue(api.ApiError(400, "no", "invalid_request_error bio_policy").refused)
         e = api.ApiError(400, "The image is too large: the maximum is 30000 patches", "invalid_request_error image_too_large")
