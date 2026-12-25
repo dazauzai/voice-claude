@@ -259,6 +259,32 @@ class StartTests(only_fixture(tcv.Case)):
         self.answered("二，好的")
         self.assertEqual((self.line.store.turns[-1]["assistant"], self.left()), ("二，好的", [("max", "opus")]))
 
+    def test_what_the_old_one_still_says_while_another_is_started(self):
+        """A turn that Claude Code began itself, as it begins and as it ends. The line looked free by that: the next sentence went to the process
+        that was about to be ended, and the line stayed at work for good."""
+        self.slow()
+        again = claude.ClaudeSession.restart
+        for i, (says, level, depth) in enumerate(((lambda own: own.answers("后台那件事做完了"), "最深", "max"),
+                                                  (lambda own: own.tells({"type": "system", "subtype": "init", "session_id": "s-1", "uuid": "u"}), "浅", "low"))):
+            self.ask("一")
+            self.answered()
+            own, said = self.line.session.proc, threading.Thread(target=self.sb.say, args=(self.id, "二"))
+            heard = list(own.asked)
+
+            def meanwhile(session, *a, **k):
+                says(own)
+                time.sleep(.1)
+                said.start()
+                time.sleep(.1)
+                return again(session, *a, **k)
+            with mock.patch.object(claude.ClaudeSession, "restart", meanwhile):
+                self.pick(level)
+            said.join(20)
+            self.assertTrue(until(lambda: self.line.session.proc.asked))
+            self.assertEqual((own.asked, self.line.session.proc.asked, self.line.state), (heard, ["二"], "working"), i)
+            self.answered("二，好的")
+            self.assertEqual((self.line.store.turns[-1]["assistant"], self.left(), self.line.state), ("二，好的", [(depth, "opus")], IDLE), i)
+
     def test_two_sentences_bring_it_back_once(self):
         self.ask()
         self.answered()

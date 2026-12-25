@@ -173,6 +173,12 @@ class Line:
             if closed and self.session is not None:
                 self.session.close()
 
+    def _over(self, state: str) -> None:
+        """Its turn is over. Not while its engine is being started anew: that is still the old one speaking, and a sentence waits for the new one."""
+        with self._life:
+            if self.state not in (DEAD, CLOSED, STARTING):
+                self.state = state
+
     END_WAIT = 30.0
 
     def _let_it_end(self, stops: int) -> str:
@@ -488,7 +494,7 @@ class Line:
         if self.quiet and kind == "done":
             self.quiet = False
             if self.state != DEAD and not self.sending:  # (the user may have spoken meanwhile: their turn is next)
-                self.state = IDLE
+                self._over(IDLE)
                 self.busy_since = None
             self.on_event(self.id, "done", {"status": data.get("status", "ok"), "last": "", "kind": None, "quiet": True})
             return
@@ -502,8 +508,6 @@ class Line:
                     and not any(e.get("codex_turn") for e in self.turn_log):
                 # where a resumed Codex thread stood; a sentence said while it was being resumed has no Codex turn yet
                 self.base_point = {"codex_turn": data["base_turn"]}
-            if self.state == STARTING:
-                self.state = IDLE
             self.on_event(self.id, "ready", {"session_id": self.session_id, "first": first})
         elif kind == "text":
             at = len(self.reply)  # where it goes in the answer: a page that loaded the answer so far knows what it has
@@ -579,8 +583,7 @@ class Line:
             last = why or last_sentence(message or self.reply)
             what = None if data.get("goes_on") else classify_done(status, message or self.reply)
             self._end_store_turn(self.reply or ("" if why else message), status, why, bool(data.get("goes_on")))
-            if self.state != DEAD:  # a turn ending after its process went away: the line stays dead (and reconnects)
-                self.state = WAITING if what == "needs_you" else IDLE
+            self._over(WAITING if what == "needs_you" else IDLE)  # (one that ends after its process went away: the line stays dead, and reconnects)
             self.busy_since = None
             if self.turn_log:  # how the files this turn wrote look now: later edits by anyone else can be told apart
                 e = self.turn_log[-1]
