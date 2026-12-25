@@ -828,7 +828,8 @@ class PermissionTests(Case):
     def test_which_search(self):
         self.assertFalse(self.sb.set_search_provider("google")["ok"])
         self.assertFalse(self.sb.set_search_provider("bocha")["ok"])  # no key
-        self.assertTrue(self.sb.set_search_provider("baidu")["ok"])
+        for said in ("Parallel", "Parallel（国外）", "必应", "baidu"):
+            self.assertTrue(self.sb.set_search_provider(said)["ok"], said)
         self.assertEqual(self.sb.cfg.search["provider"], "baidu")
         access.set_search_api_key("sk-bocha-0123456789abcdef")
         self.assertTrue(self.sb.set_search_provider("bocha")["ok"])

@@ -231,7 +231,7 @@ Without ok-use, or with `[desktop] backend = "legacy"`, voice-claude's own tools
 
 ## The web
 
-Ask it to look something up, or give it an address. It searches Bing China, then Baidu; both work from mainland China with nothing to set up. A [Bocha](https://open.bochaai.com) key (settings → 搜索) gives cleaner results and is then used first. Pages that need a login cannot be read.
+Ask it to look something up, or give it an address. No key and nothing to set up. With 自动 (settings → 搜索) it asks in this order and takes the first results that have to do with the question: [Bocha](https://open.bochaai.com) if you entered a key; Bing China and Baidu, which work from mainland China but often turn programs away with an empty page, unrelated results or a check for humans (it never tries to pass one, and asks the others first for half an hour); then [Parallel](https://parallel.ai), abroad, free and without a key. When none has an answer it says which one failed and why, and gives you a link to search yourself. Pages that need a login or a check for humans cannot be read.
 
 ## Background jobs
 
@@ -323,7 +323,7 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 - Recognition and the local voice run on your computer; recordings are not stored or uploaded. With an online voice, the text to be read goes to that company.
 - What you say, the files and pages it reads, the output of commands, what it remembers about you and what it finds in earlier conversations for you go to the provider that answers.
 - Screenshots the model takes go to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 to deny if you don't want it.
-- Searches go to Bing China or Baidu, or to Bocha if you entered a key.
+- Searches go to Bing China and Baidu, to Parallel when those give nothing of use, and to Bocha first if you entered a key. Parallel is a US company whose [terms](https://parallel.ai/customer-terms) allow it to train its models on them. Pick Bing 中国 or 百度 in settings → 搜索 to leave it out.
 - What is given to an MCP server of yours goes where it runs; the address is shown before you install it.
 - The manager's prompt includes the project index from `~/.claude/projects`: paths, last use, aliases and the first lines of each `MEMORY.md`.
 - Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `shortcuts.json`, `words.json`, `tasks.json`, `skills/`, `skills.json`, `mcp.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `alarm.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.

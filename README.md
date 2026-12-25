@@ -76,7 +76,7 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 还有这些，细节都在[使用手册](docs/guide.md)：
 
 - [Word、Excel、PPT、PDF](docs/guide.md#wordexcelpptpdf)：看合同和扫描件、做表格、出 PPT、改一处不动别处，不用装 Office。
-- [上网](docs/guide.md#上网)：搜索和读网页都走国内能直连的 Bing 中国和百度，不用另外配置。
+- [上网](docs/guide.md#上网)：搜索依次用 Bing 中国、百度、Parallel（国外），不用 key；没搜成会说明原因。
 - [操作桌面](docs/guide.md#桌面控制)：装了 [ok-use](https://github.com/ok-oldking/ok-use) 就在后台操作窗口和浏览器，不占你的鼠标键盘。
 - [朗读](docs/guide.md#朗读)：默认本机声音；要真人语调换 DeepSeek（和回答用同一个 key，每千字约 0.3 元）、MiniMax、OpenAI 或 Fish Audio（公开音色库，报个名字就能搜）。切过去先试念一句，不能用就不换；读不出来时自动换回本机声音并说原因。
 - [白板](docs/guide.md#白板)：每个文件夹一块 Excalidraw 画布，鼠标、触屏、笔都能画。
@@ -122,7 +122,7 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 
 - 声音只在你的电脑上处理，录音不保存、不上传。
 - 识别出的文字、它读到的文件和网页、它记着的你的习惯，发给你选的那家服务商。
-- 上网时，搜索词发给 Bing 中国或百度（填了博查的 key 就先发给博查），网页由你的电脑直接打开。
+- 上网时，搜索词先发给 Bing 中国、百度，没有可用的结果再发给 Parallel。Parallel 是美国公司，条款允许它拿搜索词训练自己的模型；不想发给它，在设置 → 搜索里选 Bing 中国或百度。填了博查的 key 就先发给博查。网页由你的电脑直接打开。
 - 模型看屏幕时，截图会发给那家服务商。装了 ok-use 时看窗口不先问；不想让它看，把「看屏幕」设成禁止。
 - 总机的提示词里带着项目索引：`~/.claude/projects` 里每个项目的路径、最近使用时间、别名和 `MEMORY.md` 的前几行。
 - 对话、它改过的文件的旧内容、日志都是本地文件，可以删：`~/.voice-claude/` 里的 `sessions/`、`memory.json`、`words.json`、`records/`、`daemon.log`、`manager/log/`、`jobs/`，程序文件夹里的 `voice-claude.log`、`desktop.log`。API key 不会写进日志。

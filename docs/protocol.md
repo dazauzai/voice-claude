@@ -68,7 +68,7 @@ client.set_permission(name, value)       # 在窗口里点的，不再问
 client.tasks()                           # 定时任务：{"more": "还有 1 个这一版读不懂……"（没有就空）, "closed": voice-claude 关着的时候也做, "startup": 开机启动项有什么问题（没有就空）, "tasks": [{"task": 编号, "title", "what", "when": "每天上午9点", "next": 下一次的说法, "at": 它的时间（0 = 没有了）, "state": 正在做 / 等你回答 / 为什么还没开始, "last": 上次怎样, "bad": 上次没成, "cny": 上次花的钱, "on", "running", "remind": 只是提醒, "once": 只做一次, "line": 它的对话（空 = 还没做过）, "unseen"}]}，看过就不再算没看过的失败
 client.task(task, do)                    # do：on / off / now / skip（跳过下一次）/ delete；提醒的「知道了」是 seen；task 写 ""，closed_on / closed_off = 关着的时候也做 / 不做，应答里 "problem" 为真 = 改了，但开机启动项有问题（见 message）
 client.forget_allowed(what="", line="")  # 收回「都允许」：what = 其中一项的 what，空 = 全部
-client.set_search_provider(provider)     # auto / bing_cn / baidu / bocha
+client.set_search_provider(provider)     # auto / bing_cn / baidu / parallel / bocha
 client.own(do, **字段)                    # 自己加的技能和 MCP 工具，do 见下表
 client.answer_style(markdown)            # 回答写给人看还是写给人听；开着的线路从下一句起照新的来
 client.persona_switch(name)

@@ -1793,7 +1793,7 @@ const DRAW = {
   permissions: () => [row('通透模式', toggle(set.transparent, 'transparent', '通透模式'), '只问删除、修改或覆盖已有文件'),
     ...set.allowed.map((a) => row(a.name, el('button.btn', { onclick: () => change('forget_allowed', a.what) }, '收回'), '这个对话里都允许')),
     ...set.permissions.map((p) => row(p.name, seg(p.value, [['ask', '询问'], ['allow', '允许'], ['deny', '禁止']], (v) => change('permission', { id: p.id, value: v }))))],
-  search: () => [row('搜索引擎', pick(set.search, set.searches, (v) => change('search', v), '搜索引擎')),
+  search: () => [row('搜索引擎', pick(set.search, set.searches, (v) => change('search', v), '搜索引擎'), set.search === 'auto' && `依次用 ${set.search_order}`),
     keyRow('博查', set.keys.search, (key) => change('search_key', key), () => change('search_key', ''))],
   async usage() {
     const u = await api('usage');

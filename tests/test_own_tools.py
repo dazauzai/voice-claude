@@ -651,7 +651,7 @@ class WebTests(Case):
         for e, words in ((urllib.error.URLError(socket.gaierror(11001, "getaddrinfo failed")), "没有联网"), (urllib.error.URLError(ConnectionRefusedError(10061, "refused")), "没有在运行"),
                          (OSError("[WinError 10061] x"), "没有在运行"), (TimeoutError("timed out"), "等了很久"), (urllib.error.URLError(ssl.SSLCertVerificationError("CERTIFICATE_VERIFY_FAILED")), "证书不对"),
                          (urllib.error.URLError(OSError("Tunnel connection failed: 403")), "代理"), (ConnectionResetError(10054, "reset"), "连接断了")):
-            self.assertIn(words, str(mcp_links._unreached(e)))
+            self.assertIn(words, str(mcp_links.unreached(e)))
 
     def test_a_session_that_has_ended(self):
         for words in ((), ("forgets:400",)):  # what the standard wants, and what many servers do

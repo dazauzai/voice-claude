@@ -158,7 +158,7 @@ standby_on_quit = "ask"
 on = true
 
 [search]
-# 上网搜索用谁：auto（有博查的 key 就先用博查，否则 Bing 中国，再百度）/ bing_cn / baidu / bocha。
+# 上网搜索用谁：auto（依次用博查、Bing 中国、百度、Parallel，博查有 key 才用）/ bing_cn / baidu / parallel / bocha。
 # 博查的 key 在设置的「搜索」里填，不写在这个文件里。
 provider = "auto"
 

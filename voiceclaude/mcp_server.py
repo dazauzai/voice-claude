@@ -465,8 +465,8 @@ def set_theme(theme: str) -> str:
 
 @tool
 def set_search(provider: str) -> str:
-    """换上网搜索用的引擎：provider 是 auto（自动）、bing_cn（必应中国）、baidu（百度）或 bocha（博查，要先在设置的「搜索」里填 key）。
-    用户说"用百度搜""搜索换成必应"就调用。立即生效，不用确认。"""
+    """换上网搜索用的引擎：provider 是 auto（自动）、bing_cn（必应中国）、baidu（百度）、parallel（国外的，不用 key）或 bocha（博查，要先在设置的「搜索」里填 key）。
+    用户说"用百度搜""搜索换成必应"才调用；没搜成时不要自己换。立即生效，不用确认。"""
     return call("set_search", provider=provider)
 
 
@@ -571,7 +571,7 @@ def persona_delete(name: str) -> str:
 
 @tool
 def web_search(query: str, limit: int = 5) -> str:
-    """国内直连网页搜索（Bing 中国 / 百度 / 可选 Bocha），不需要翻墙，返回标题、网址与摘要。"""
+    """上网搜索，返回标题、网址和摘要。没搜成会说原因，那不等于没有这回事。"""
     return call("web_search", query=query, limit=limit)
 
 

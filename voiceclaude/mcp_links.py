@@ -376,10 +376,12 @@ def _refusal(e: urllib.error.HTTPError, expired: bool = False) -> McpError:
         return Lost(said, LOGIN)
     if expired and (e.code == 404 or e.code == 400 and re.search(r"session|initiali[sz]ed", said, re.I)):  # (it was started anew, and many say 400 then)
         return Lost(said, EXPIRED)
-    return Lost(said, e.code)
+    lost, wait = Lost(said, e.code), str((e.headers or {}).get("Retry-After") or "")
+    lost.wait = float(wait) if wait.isdigit() else 0.0
+    return lost
 
 
-def _unreached(e: Exception) -> McpError:
+def unreached(e: Exception) -> McpError:
     """No answer at all: in words, as far as they are known."""
     why = getattr(e, "reason", None) or e
     text = str(why)
@@ -466,7 +468,7 @@ class Web(Link):
         except McpError as e:
             why = e
         except Exception as e:
-            why = _unreached(e)
+            why = unreached(e)
         finally:
             self._calls.pop(rid, None)
         slot = self._pending.get(rid)
@@ -544,7 +546,7 @@ class Sse(Link):
         except McpError as e:
             why = e
         except Exception as e:
-            why = _unreached(e)
+            why = unreached(e)
         first.put(why)
         if self._stream is stream:
             self._stream, self._to = None, ""
@@ -575,7 +577,7 @@ class Sse(Link):
         except McpError as e:
             why = e
         except Exception as e:
-            why = _unreached(e)
+            why = unreached(e)
         slot = self._pending.get(msg.get("id")) if "method" in msg else None
         if slot is not None and not slot["event"].is_set():
             slot["error"] = why

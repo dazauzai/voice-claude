@@ -570,6 +570,14 @@ class WordTests(unittest.TestCase):
             await openSettings('memory'); out.again = fields();""")
         self.assertEqual(r, {"words": ["沉知微", "沈知微", "飞数", "飞书"], "saved": ["沉知微", "沈知微"], "kept": ["", ""], "memory": ["三", "一一"], "left": ["三"], "again": [""]})
 
+    def test_who_is_asked_when_searching(self):
+        r = run("""
+            const now = { ok: true, search: 'auto', searches: [{ id: 'auto', name: '自动' }, { id: 'baidu', name: '百度' }], search_order: 'Bing 中国、百度', keys: { search: '' } };
+            answers.settings = () => now; const first = () => $('pageBody').children[0].textContent;
+            await openSettings('search'); out.auto = first(); now.search = 'baidu'; await openSettings('search'); out.one = first();""")
+        self.assertIn("依次用 Bing 中国、百度", r["auto"])
+        self.assertNotIn("依次用", r["one"])
+
     def test_the_words_on_their_page(self):
         r = run(self.PRESS + """
             const words = [{ heard: '飞叔', means: '飞书', at: 1766600000 }, { heard: '苹果', means: '苹果' }, { heard: 'Cloud', means: 'Claude', given: true }];

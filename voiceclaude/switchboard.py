@@ -2664,7 +2664,7 @@ class Switchboard:
         if path == "web_search":
             scfg = getattr(self.cfg, "search", {}) or {}
             res = web_search.search(str(data.get("query", "")), limit=int(data.get("limit") or 5),
-                                    provider=str(scfg.get("provider") or "auto"), api_key=accessmod.search_api_key())
+                                    provider=str(scfg.get("provider") or "auto"), api_key=accessmod.search_api_key(), who=line_id)
             return {"ok": bool(res.get("ok")), "message": str(res.get("message") or ""), "results": res.get("results", [])}
         if path == "new_chat":
             folder = str(data.get("folder") or "").strip()

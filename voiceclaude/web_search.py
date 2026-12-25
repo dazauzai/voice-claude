@@ -1,13 +1,13 @@
-"""Web search and page reading that work in mainland China, with the standard library only.
+"""Web search and page reading, with the standard library only.
 
-Used both directly by NativeSession (DeepSeek / Kimi / OpenAI API key) and via mcp_server.py so every
-engine can search the web reliably from mainland China without relying on Anthropic's server-side WebSearch.
-
-Provider order:
+Used directly by NativeSession (DeepSeek / Kimi / OpenAI API key) and via mcp_server.py, so that no engine depends on the search of its
+vendor. [search] provider in config.toml picks one of these; "auto" asks them one after the other until one has an answer:
 1. Bocha (https://open.bochaai.com), when it has a key.
-2. Bing China (https://cn.bing.com/search).
-3. Baidu (https://www.baidu.com/s).
-[search] provider in config.toml picks one of them; "auto" tries them in that order.
+2. Bing China (https://cn.bing.com/search) and Baidu (https://www.baidu.com/s): the pages people get. Both may turn a program away, Baidu
+   with a check that a person has to pass, Bing without a word: with nothing, or with ten results of something else. That is
+   respected, and noticed: what has nothing to do with the question is not taken for an answer.
+3. Parallel (https://docs.parallel.ai/integrations/mcp/quickstart), which is open to agents without a key or an account, a few questions at a time.
+Nothing found is never told as "there is nothing": the model hears who was asked, what came of it, and what is left to do.
 """
 from __future__ import annotations
 
@@ -17,7 +17,10 @@ import ipaddress
 import json
 import logging
 import re
+import string
+import threading
 import time
+import unicodedata
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -25,7 +28,8 @@ from dataclasses import asdict, dataclass
 from html.parser import HTMLParser
 from typing import Callable
 
-from . import access, pdf, testing
+from . import access, mcp_links, pdf, testing
+from .mcp_client import SILENT, Lost, McpError
 
 log = logging.getLogger(__name__)
 
@@ -36,7 +40,13 @@ USER_AGENT = (
 DEFAULT_TIMEOUT = 10.0
 MAX_PAGE_BYTES = 3 * 1024 * 1024  # of a page; the rest is not read
 MAX_PDF_BYTES = 40 * 1024 * 1024
-PROVIDER_NAMES = {"auto": "自动", "bing_cn": "Bing 中国", "baidu": "百度", "bocha": "博查"}
+PROVIDER_NAMES = {"auto": "自动", "bing_cn": "Bing 中国", "baidu": "百度", "parallel": "Parallel（国外）", "bocha": "博查"}
+AUTO = ("bocha", "bing_cn", "baidu", "parallel")  # who is asked, in this order
+PARALLEL = "https://mcp.parallel.ai/mcp"
+REST_S = 1800.0  # who had nothing of use is asked after the others for so long
+SNIPPET_CHARS = 600  # of Parallel's excerpts: often the answer is in them
+A_CHECK = "要先做人工验证，程序做不了"
+NOTHING = "没有找到相关的网页"
 LOCAL_ADDRESS = "本机和局域网的地址不从这里读，用命令行"
 FAKE_IPS = ipaddress.ip_network("198.18.0.0/15")  # what a proxy program's DNS answers for every site (Clash and the like)
 
@@ -119,6 +129,14 @@ class _Pdf(Exception):
     """The address leads to a PDF: here are its bytes."""
 
 
+def _on_the_wire(url: str) -> str:
+    """https://zh.wikipedia.org/wiki/韶山, as people write it, in the letters a request may be made of."""
+    parts = urllib.parse.urlsplit(url)
+    if (host := parts.hostname) and not host.isascii():
+        parts = parts._replace(netloc=parts.netloc.lower().replace(host, host.encode("idna").decode("ascii")))
+    return urllib.parse.quote(urllib.parse.urlunsplit(parts), safe=string.punctuation)
+
+
 def _http_get(url: str, timeout: float = DEFAULT_TIMEOUT, headers: dict[str, str] | None = None) -> str:
     if testing.under_test_runner():
         raise RuntimeError(testing.REFUSAL)
@@ -129,7 +147,7 @@ def _http_get(url: str, timeout: float = DEFAULT_TIMEOUT, headers: dict[str, str
     }
     if headers:
         hdrs.update(headers)
-    req = urllib.request.Request(url, headers=hdrs, method="GET")
+    req = urllib.request.Request(_on_the_wire(url), headers=hdrs, method="GET")
     with urllib.request.build_opener(_HTTPHandler, _HTTPSHandler).open(req, timeout=timeout) as resp:
         kind = resp.headers.get_content_type()
         if kind in ("application/pdf", "application/octet-stream", "application/x-pdf", "binary/octet-stream") and (raw := resp.read(MAX_PDF_BYTES))[:5] == b"%PDF-":
@@ -287,16 +305,114 @@ def extract_page_text(html_body: str, max_chars: int = 6000) -> str:
     return text
 
 
+class NoUse(Exception):
+    """It has answered, and not the question. In words that can follow its name; `found` is what it gave instead."""
+
+    def __init__(self, why: str, found: list[SearchResult] | None = None):
+        super().__init__(why)
+        self.found = found or []
+
+
+_CHECK = re.compile(r"<title>[^<]{0,40}(?:安全验证|验证码|人机验证|滑动验证|captcha|just a moment)[^<]{0,40}</title>", re.I)
+
+
+def for_a_person(body: str) -> bool:
+    """A page that a person has to click through before the real one comes. It is left alone."""
+    return bool(_CHECK.search(body[:20_000])) and len(extract_page_text(body, max_chars=500)) < 500
+
+
+_SMALL = re.compile("怎么样|怎么|怎样|如何|为什么|为何|什么|多少|多久|哪里|哪儿|哪个|哪些|哪家|请问|可以|能不能|是不是|有没有|一下|最新|最近|今天|现在|目前|"
+                    "[的了吗呢吧啊在是有和与及或到把被给让用我你他她它这那要会能做]")
+_SMALL_EN = frozenset("a an and are as at be by can do does for from how i if in is it its me my no not of on or site that the this to was what when where "
+                      "which while who why with without you your".split())
+
+
+def _words(question: str) -> list[str]:
+    """What it is about, in its order: names and numbers, and of Chinese every two characters that stand together."""
+    out: list[str] = []
+    for run in re.findall(r"[a-z0-9][a-z0-9.+#-]*[a-z0-9+#]|[a-z0-9]|[\u4e00-\u9fff]+", _SMALL.sub(" ", unicodedata.normalize("NFKC", question).lower())):
+        if run[0] >= "\u4e00":
+            out += [run[i:i + 2] for i in range(max(1, len(run) - 1))]
+        elif run not in _SMALL_EN:
+            out.append(run)
+    return list(dict.fromkeys(out))
+
+
+def about(question: str, results: list[SearchResult]) -> bool:
+    """Do they have to do with the question? What Bing gives a program goes by the first word at most (成都 of 成都天气): so a third of them
+    must hold one of the others. (Of 17 such pages none had that in more than two of ten, of 7 right ones none in less than three of four.)"""
+    words = _words(question)
+    words = [w for w in words[1:] if len(w) > 1] or words[1:] or words
+    if not words:
+        return True
+
+    def holds(word: str, text: str) -> bool:
+        return word in text if len(word) > 3 or not word.isascii() else bool(re.search(rf"(?<![a-z0-9]){re.escape(word)}(?![a-z0-9])", text))
+    texts = [unicodedata.normalize("NFKC", f"{r.title} {r.snippet} {urllib.parse.unquote(r.url)}").lower() for r in results]
+    return 3 * sum(any(holds(w, t) for w in words) for t in texts) >= len(texts)
+
+
+def _of_page(question: str, body: str, parse: Callable[[str, int], list[SearchResult]]) -> list[SearchResult]:
+    found = parse(body, 10)
+    if not found:
+        raise NoUse(A_CHECK if for_a_person(body) else "没有给结果")
+    if not about(question, found):
+        raise NoUse("给的结果和要搜的对不上", found)
+    return found
+
+
 def search_bing_cn(query: str, limit: int = 5, *, getter: Callable[[str], str] = _http_get) -> list[SearchResult]:
-    url = "https://cn.bing.com/search?" + urllib.parse.urlencode({"q": query, "count": str(max(limit, 5))})
-    body = getter(url)
-    return parse_bing_html(body, limit=limit)
+    return _of_page(query, getter("https://cn.bing.com/search?" + urllib.parse.urlencode({"q": query, "count": "10"})), parse_bing_html)[:limit]
 
 
 def search_baidu(query: str, limit: int = 5, *, getter: Callable[[str], str] = _http_get) -> list[SearchResult]:
-    url = "https://www.baidu.com/s?" + urllib.parse.urlencode({"wd": query, "rn": str(max(limit, 5))})
-    body = getter(url)
-    return parse_baidu_html(body, limit=limit)
+    return _of_page(query, getter("https://www.baidu.com/s?" + urllib.parse.urlencode({"wd": query, "rn": "10"})), parse_baidu_html)[:limit]
+
+
+class _Nameless(mcp_links.Web):
+    """Says of us that a program is asking, and no more."""
+    me = {"name": "mcp-client", "version": "1"}
+
+
+_parallel = _Nameless("Parallel", PARALLEL, {"User-Agent": "mcp-client/1"})
+_talks: dict[str, str] = {}  # conversation -> the number Parallel has given it, which it asks to be told with the next question
+
+
+def _ask_parallel(arguments: dict, stop: threading.Event | None = None) -> dict:
+    if testing.under_test_runner():
+        raise RuntimeError(testing.REFUSAL)
+    _parallel.connect(6.0, stop)
+    return _parallel.use("web_search", arguments, stop, seconds=15.0)
+
+
+def _plain(text: str) -> str:
+    """The words of a piece of Markdown, in one line."""
+    text = re.sub(r"!?\[([^\]]*)\]\([^)\s]*\)", r"\1", text)
+    return _clean_text(re.sub(r"(?m)^\s*(?:#{1,6}|>)\s+|\*\*|`{3,}\w*|\|[\s:|-]*", " ", text))
+
+
+def search_parallel(query: str, limit: int = 5, *, who: str = "", stop: threading.Event | None = None, asker: Callable[..., dict] = _ask_parallel) -> list[SearchResult]:
+    chinese = re.search(r"[\u4e00-\u9fff]", query)
+    question = {"objective": query[:1000] + ("。优先中文网页和官方来源。" if chinese else ""), "search_queries": [" ".join(query.replace('"', " ").split())[:200]]}
+    if who in _talks:
+        question["session_id"] = _talks[who]
+    said = asker(question, stop)
+    text = "\n".join(str(c.get("text") or "") for c in said.get("content") or [] if isinstance(c, dict))
+    if said.get("isError"):
+        raise McpError(" ".join(text.split())[:200], 429 if re.search(r"rate.?limit|too many|quota", text, re.I) else 0)
+    data = said.get("structuredContent") or json.loads(text)
+    if who and data.get("session_id"):
+        if len(_talks) > 200:
+            _talks.clear()
+        _talks[who] = str(data["session_id"])
+    out = []
+    for r in data["results"]:
+        if str(r.get("url") or "").startswith("http"):
+            words = _plain(" … ".join(map(str, r.get("excerpts") or [])))
+            words = words[:SNIPPET_CHARS] + ("…" if len(words) > SNIPPET_CHARS else "")
+            out.append(SearchResult(title=_plain(str(r.get("title") or "")) or str(r["url"]), url=str(r["url"]),
+                                    snippet=f"（{r['publish_date']}）{words}" if r.get("publish_date") else words, source="parallel"))
+    return out[:limit]
 
 
 def search_bocha(query: str, api_key: str, limit: int = 5, *, poster: Callable = _http_post_json) -> list[SearchResult]:
@@ -319,50 +435,99 @@ def search_bocha(query: str, api_key: str, limit: int = 5, *, poster: Callable =
     return out
 
 
-def search(query: str, limit: int = 5, *, provider: str = "auto", api_key: str = "",
-           getter: Callable[[str], str] = _http_get, poster: Callable = _http_post_json) -> dict:
-    """{'ok': bool, 'results': [...], 'source': str, 'message': str}."""
-    q = (query or "").strip()
+_odd: set[str] = set()  # who had nothing of use the last time it was asked
+_rest: dict[str, float] = {}  # who had that twice in a row -> until when the others are asked first
+_shut: dict[str, float] = {}  # who has said that it is too much -> until when it is not asked at all
+
+
+def order(provider: str = "auto", key: bool = False) -> list[str]:
+    """Who is asked, one after the other. key: is there one for Bocha?"""
+    provider = "bing_cn" if provider == "bing" else provider
+    return [provider] if provider in AUTO else [p for p in AUTO if p != "bocha" or key]
+
+
+def _why(who: str, e: Exception) -> str:
+    """What came of it, in words that can follow its name. What the other side writes is for the log."""
+    code = getattr(e, "code", 0)
+    if isinstance(e, NoUse):
+        return str(e)
+    if code == 429:
+        return "说问得太多了"
+    if code in (401, 402, 403):
+        return f"不让搜（HTTP {code}{'，看看 key 和余额' if who == 'bocha' else ''}）"
+    if code >= 400:
+        return f"出错了（HTTP {code}）"
+    if isinstance(e, McpError):
+        return "没有回应" if code == SILENT else str(e) if isinstance(e, Lost) and str(e) else "出错了"
+    if isinstance(e, (KeyError, TypeError, AttributeError, json.JSONDecodeError)):
+        return "给的东西看不懂"
+    return str(e) if isinstance(e, (LocalAddress, ValueError, RuntimeError)) else str(mcp_links.unreached(e))
+
+
+def _by_the_clock(seconds: float) -> str:
+    at = time.localtime(time.time() + seconds + 59)
+    return ("" if at.tm_yday == time.localtime().tm_yday else "明天 ") + time.strftime("%H:%M", at)
+
+
+def _in_vain(question: str, why: dict[str, str], instead: list[SearchResult], auto: bool, key: bool) -> str:
+    """What the model is told when nothing was found: not that there is nothing, and what is left to do for it and for the user."""
+    look = "https://cn.bing.com/search?q=" + "".join(c if ord(c) > 127 else urllib.parse.quote(c, safe="") for c in question)
+    lines = [f"没搜成。{'；'.join(f'{PROVIDER_NAMES[p]}：{w}' for p, w in why.items())}。",
+             "这不说明没有这回事：照实告诉用户没搜成和原因，不要凭记忆补事实、编网址。"]
+    if instead:
+        lines += [f"{PROVIDER_NAMES[instead[0].source]}给的是这些，标题对得上的可以用 web_fetch 打开看：", *(f"{i}. {r.title}\n   URL: {r.url}" for i, r in enumerate(instead[:5], 1))]
+    lines.append(f"你能做的：{'换个说法再搜一次' if NOTHING in why.values() else '先不要再搜，换个说法也一样'}；知道官网的，用 web_fetch 打开官网。"
+                 "不要用 web_fetch 或命令去开搜索网站，程序打开的一样没有用。")
+    lines.append(f"用户能做的：自己点开看：[在浏览器里搜]({look})" + ("" if auto else "；把设置 → 搜索 换成「自动」") + ("" if key else "；在设置 → 搜索 里填博查的 key") + "。")
+    return "\n".join(lines)
+
+
+def search(query: str, limit: int = 5, *, provider: str = "auto", api_key: str = "", who: str = "", stop: threading.Event | None = None,
+           getter: Callable[[str], str] = _http_get, poster: Callable = _http_post_json, asker: Callable[..., dict] = _ask_parallel) -> dict:
+    """{'ok': bool, 'results': [...], 'source': str, 'message': str}. who: the conversation that asks."""
+    q = " ".join(str(query or "").split())
     if not q:
         return {"ok": False, "results": [], "source": "", "message": "搜索关键词不能为空。"}
     limit = max(1, min(10, int(limit or 5)))
     if provider == "bocha" and not api_key:
-        return {"ok": False, "results": [], "source": "", "message": "博查搜索还没有 key：在设置的「搜索」里填，或者换成 Bing、百度。"}
-    errors: list[str] = []
-
-    order = []
-    if provider == "bocha" or (provider == "auto" and api_key):
-        order.append("bocha")
-    if provider in ("auto", "bing", "bing_cn"):
-        order.append("bing_cn")
-    if provider in ("auto", "baidu"):
-        order.append("baidu")
-    if not order:
-        order = ["bing_cn", "baidu"]
-
-    for src in order:
-        try:
-            if src == "bocha" and api_key:
-                res = search_bocha(q, api_key, limit=limit, poster=poster)
-            elif src == "bing_cn":
-                res = search_bing_cn(q, limit=limit, getter=getter)
-            elif src == "baidu":
-                res = search_baidu(q, limit=limit, getter=getter)
-            else:
-                continue
-            if res:
-                return {
-                    "ok": True,
-                    "source": src,
-                    "results": [r.as_dict() for r in res],
-                    "message": format_results(res),
-                }
-            errors.append(f"{PROVIDER_NAMES[src]}没有结果")
-        except Exception as e:
-            log.debug("web search %s failed: %s", src, e)
-            errors.append(f"{PROVIDER_NAMES[src]}：{e}")
-
-    return {"ok": False, "results": [], "source": "", "message": "没搜到：" + "；".join(errors)}
+        return {"ok": False, "results": [], "source": "", "message": "博查搜索还没有 key：在设置的「搜索」里填，或者换成「自动」。"}
+    ask: dict[str, Callable[[], list[SearchResult]]] = {
+        "bocha": lambda: search_bocha(q, api_key, limit, poster=poster), "bing_cn": lambda: search_bing_cn(q, limit, getter=getter),
+        "baidu": lambda: search_baidu(q, limit, getter=getter), "parallel": lambda: search_parallel(q, limit, who=who, stop=stop, asker=asker)}
+    now, asked = time.monotonic(), order(provider, bool(api_key))
+    asked.sort(key=lambda p: _rest.get(p, 0.0) > now)  # (those who rest come last, and all of them in their order when all of them do)
+    why: dict[str, str] = {}
+    instead: list[SearchResult] = []
+    for p in asked:
+        for again in (True, False):
+            if (left := _shut.get(p, 0.0) - time.monotonic()) > 0:
+                why[p] = f"说问得太多了，{_by_the_clock(left)} 以后再问"
+                break
+            try:
+                if not (found := ask[p]()):
+                    raise NoUse(NOTHING)
+            except Exception as e:
+                if stop is not None and stop.is_set():
+                    return {"ok": False, "results": [], "source": "", "message": "已停止"}
+                why[p] = _why(p, e)
+                log.info("web search: %s: %s (%s)", p, why[p], e)
+                instead = instead or (e.found if isinstance(e, NoUse) else [])
+                if getattr(e, "code", 0) == 429:
+                    wait = e.wait if isinstance(e, McpError) else 0.0
+                    if again and isinstance(e, McpError) and wait <= 10:  # a short breath, as asked, and once more
+                        (stop or threading.Event()).wait(wait or 6.0)
+                        continue
+                    _shut[p] = time.monotonic() + (min(wait, 86_400.0) or 60.0)
+                elif p != "bocha":  # (whoever pays for it wants it first, also after a bad moment)
+                    if p in _odd or not isinstance(e, NoUse) or str(e) == A_CHECK:  # (else it may have been the question)
+                        _rest[p] = time.monotonic() + REST_S
+                    _odd.add(p)
+                break
+            _odd.discard(p)
+            _rest.pop(p, None)
+            return {"ok": True, "source": p, "results": [r.as_dict() for r in found],
+                    "message": f"{PROVIDER_NAMES[p]}搜到 {len(found)} 条：\n{format_results(found)}"}
+    return {"ok": False, "results": [], "source": "", "message": _in_vain(q, why, instead, len(order(provider, True)) > 1, bool(api_key))}
 
 
 def format_results(results: list[SearchResult]) -> str:
@@ -372,6 +537,18 @@ def format_results(results: list[SearchResult]) -> str:
         if r.snippet:
             lines.append(f"   摘要: {r.snippet}")
     return "\n".join(lines)
+
+
+def _unread(e: Exception) -> str:
+    """Why a page was not read, and what is left to do."""
+    code = getattr(e, "code", 0)
+    if code in (401, 402, 403, 429, 451):
+        return f"这个网站不让程序读（HTTP {code}）。让用户自己在浏览器里打开，把要看的复制过来。"
+    if code in (404, 410):
+        return f"没有这个网页（HTTP {code}）。"
+    if code:
+        return f"抓取网页失败：网站出错了（HTTP {code}）。"
+    return f"抓取网页失败：{e if isinstance(e, (LocalAddress, ValueError, RuntimeError)) else mcp_links.unreached(e)}。"
 
 
 PART_CHARS = 12_000
@@ -387,7 +564,9 @@ def fetch_url(url: str, max_chars: int = PART_CHARS, *, part: int = 1, getter: C
         at, text = _pages.get(u, (0.0, ""))
         if part <= 1 or time.time() - at > 600:
             try:
-                text = extract_page_text(getter(u), max_chars=2_000_000)
+                if for_a_person(body := getter(u)):
+                    return {"ok": False, "text": "", "message": "这个网站要先做人工验证，程序读不了。让用户自己在浏览器里打开，把要看的复制过来。"}
+                text = extract_page_text(body, max_chars=2_000_000)
             except _Pdf as e:
                 text = pdf.read(e.args[0], limit=2_000_000, go_on="，后面的没有读")[0]
             for old in [k for k, (t, _) in _pages.items() if time.time() - t > 600]:
@@ -403,4 +582,5 @@ def fetch_url(url: str, max_chars: int = PART_CHARS, *, part: int = 1, getter: C
     except pdf.Unreadable as e:
         return {"ok": False, "text": "", "message": f"这是个 PDF 文件，{e}。"}
     except Exception as e:
-        return {"ok": False, "text": "", "message": f"抓取网页失败：{e}"}
+        log.info("web page: %s", e)
+        return {"ok": False, "text": "", "message": _unread(e)}

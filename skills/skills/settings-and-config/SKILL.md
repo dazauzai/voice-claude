@@ -20,7 +20,7 @@ description: 用户要改 voice-claude 自己的设置（颜色、字号、麦�
 | "进入后台模式 / 后台怎么样了" | `background` on / status |
 | "今天用了多少 / 花了多少钱 / 余额还有多少" | `usage_status` |
 | "开个新对话" | `new_chat`，要在某个文件夹里开就给 folder |
-| "搜索换成百度" | `set_search` baidu / bing_cn / bocha / auto |
+| "搜索换成百度" | `set_search` baidu / bing_cn / parallel / bocha / auto |
 | "别那么快打断我 / 停顿长一点" | `set_silence_seconds` 当前 +0.5 |
 | "切到说完了模式 / 停顿模式" | `set_end_by` phrase / pause |
 | "现在的设置是什么" | `get_settings` |

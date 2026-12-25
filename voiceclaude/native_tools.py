@@ -99,7 +99,7 @@ def schemas() -> list[dict[str, Any]]:
               "用 ; 隔开）；要用 cmd 的写法就给 shell=\"cmd\"。删除、覆盖、结束程序、改系统、往外发东西的命令会先自动问用户，被拒绝就不要换个写法再试。"
               "看文件、改文件、移动、改名、删除用上面的工具，不要用命令。要跑超过两分钟的用 run_in_background。", ("command",),
               command=("string", "命令"), shell=("string", "powershell（默认）或 cmd"), timeout=("integer", "最多等多少秒，默认 120，最多 600")),
-        _tool("web_search", "上网搜索（国内直连），返回标题、网址和摘要。", ("query",), query=("string", "搜什么"), limit=("integer", "几条，1 到 10，默认 5")),
+        _tool("web_search", "上网搜索，返回标题、网址和摘要。没搜成会说原因，那不等于没有这回事。", ("query",), query=("string", "搜什么"), limit=("integer", "几条，1 到 10，默认 5")),
         _tool("web_fetch", "读一个网页的正文。长的分几部分给，接着读下一部分用 part。", ("url",), url=("string", "http:// 或 https:// 开头的网址"),
               part=("integer", "第几部分，默认 1")),
         {"type": "function", "function": {"name": "todo_write", "description":
@@ -574,7 +574,8 @@ class Toolbox:
 
     def _web_search(self, job: Job, args: dict) -> tuple:
         res = web_search.search(str(args.get("query") or ""), limit=int(args.get("limit") or 5),
-                                provider=str((getattr(self.cfg, "search", {}) or {}).get("provider") or "auto"), api_key=access.search_api_key())
+                                provider=str((getattr(self.cfg, "search", {}) or {}).get("provider") or "auto"), api_key=access.search_api_key(),
+                                who=self.store.line_id, stop=job.stop)
         return bool(res.get("ok")), str(res.get("message") or "")
 
     def _web_fetch(self, job: Job, args: dict) -> tuple:

@@ -134,7 +134,7 @@ class Config:
     desktop_beat_seconds: float = 0.0  # [desktop] beat_seconds: optional pause before legacy desktop steps (0 = off)
     desktop_apps: dict[str, str] = field(default_factory=dict)  # [desktop.apps]: name -> command, added to the built-in list
     memory: bool = True  # [memory] on: what the user said about themselves goes into every conversation (memory.py)
-    search: dict[str, str] = field(default_factory=dict)  # [search]: provider ("auto" | "bing_cn" | "baidu" | "bocha")
+    search: dict[str, str] = field(default_factory=dict)  # [search]: provider ("auto" | "bing_cn" | "baidu" | "parallel" | "bocha")
     replacements: dict[str, str] = field(default_factory=dict)
     update_proxy: list[str] = field(default_factory=lambda: list(UPDATE_PROXIES))  # [update] proxy: prefixes put before a GitHub url
     update_mirror: str = ""  # [update] mirror: "user/voice-claude" on gitee.com, a mirror of the repository ("" = none)

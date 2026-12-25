@@ -22,6 +22,7 @@ GONE, SILENT = -5, -6  # codes of Lost: it is not there any more; it is there, a
 class McpError(RuntimeError):
     """What the server says instead of a result. code: its number for that."""
     asked = False  # it came for a call that had been sent already
+    wait = 0.0  # seconds it wants to be left alone for, if it has said so
 
     def __init__(self, message: str = "", code: int = 0):
         super().__init__(message)
@@ -39,6 +40,7 @@ class Stopped(McpError):
 class McpClient:
     """One tool server as a child process. Thread-safe; started on first use, and again if it went away."""
     protocol = PROTOCOL
+    me = {"name": "voice-claude", "version": "2"}  # as we say it when greeting
 
     def __init__(self, command: list[str] | None, env: dict[str, str] | None = None, name: str = "mcp"):
         self.command = command
@@ -99,7 +101,7 @@ class McpClient:
 
     def _hello(self, timeout: float, stop: threading.Event | None = None) -> dict[str, Any]:
         said = self._rpc("initialize", {"protocolVersion": self.protocol, "capabilities": {},
-                                        "clientInfo": {"name": "voice-claude", "version": "2"}}, timeout=timeout, stop=stop)
+                                        "clientInfo": self.me}, timeout=timeout, stop=stop)
         self._send({"jsonrpc": "2.0", "method": "notifications/initialized", "params": {}})
         return said
 

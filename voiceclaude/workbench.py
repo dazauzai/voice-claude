@@ -988,6 +988,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                          "search": access.mask(search) if search else ""},
                 "search": str(service.get("search") or "auto"),
                 "searches": [{"id": k, "name": n} for k, n in web_search.PROVIDER_NAMES.items()],
+                "search_order": "、".join(web_search.PROVIDER_NAMES[p] for p in web_search.order(key=bool(search))),
                 "persona": personas.current()[0], "personas": personas.names(),
                 "permissions": [{"id": k, "name": label, "value": (service.get("permissions") or {}).get(k, "ask")}
                                 for k, label in config.PERMISSION_LABELS.items()],

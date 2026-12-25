@@ -19,7 +19,7 @@ from unittest import mock
 from tests import test_deletes, word_lists
 from tests.test_task_runs import Clock
 from tests.test_voice_asks import SAMPLES, Mouth
-from voiceclaude import access, alarm, config, daemon, native_api, notify, paths, session_store, testing, tts, webwindow, words, workbench, workbench_server
+from voiceclaude import access, alarm, config, daemon, native_api, notify, paths, session_store, testing, tts, web_search, webwindow, words, workbench, workbench_server
 from voiceclaude.switchboard import MANAGER
 
 KEY = "sk-test-0123456789abcdef0123456789abcd"
@@ -1304,10 +1304,13 @@ class SettingsTests(Case):
         self.assertTrue(until(lambda: self.page.of("show_page")[-1]["page"] == "settings"))
 
     def test_search(self):
+        self.assertEqual(self.page("settings")["search_order"], "Bing 中国、百度、Parallel（国外）")
         self.assertFalse(self.page("settings", {"name": "search", "value": "bocha"})["ok"])  # no key yet
         self.assertFalse(self.page("settings", {"name": "search_key", "value": "x"})["ok"])
         self.assertTrue(self.page("settings", {"name": "search_key", "value": "sk-bocha-0123456789abcdef"})["ok"])
-        self.assertTrue(self.page("settings", {"name": "search", "value": "bocha"})["ok"])
+        self.assertEqual(self.page("settings")["search_order"], "博查、Bing 中国、百度、Parallel（国外）")
+        for one in web_search.PROVIDER_NAMES:  # the ones on the page, the last with the key just given
+            self.assertTrue(self.page("settings", {"name": "search", "value": one})["ok"], one)
         self.assertEqual(self.page("settings")["search"], "bocha")
         self.assertTrue(self.page("settings", {"name": "search_key", "value": ""})["ok"])
         self.assertEqual(self.page("settings")["keys"]["search"], "")
