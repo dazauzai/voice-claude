@@ -1096,6 +1096,20 @@ class ConversationTests(Case):
         self.assertEqual([(t["user"], t["status"]) for t in r["history"]["turns"]], [("给A的", "failed")])
         self.assertNotEqual(other, self.first)
 
+    def test_a_refused_one_keeps_its_reason_and_its_buttons_when_the_page_is_loaded_again(self):
+        """The record has it, too, as not sent: that one was shown."""
+        self.say("第一句").done()
+        self.voice(busy=False)
+        with mock.patch.object(self.model(), "send", side_effect=RuntimeError("程序退出了，这句没有发出去")):
+            self.page("send", {"text": "第二句", "line": self.first})
+            d = self.page.got("turn_failed")
+        self.assertEqual(self.sb.lines[self.first].store.turns[-1]["assistant"], "（没有发出去）")
+        self.voice(busy=False)
+        self.say("第三句").done()
+        now = self.page("state")["history"]["turns"]
+        self.assertEqual([(t["user"], t["status"], t.get("message", "")) for t in now], [("第一句", "ok", ""), ("第二句", "failed", "程序退出了，这句没有发出去"), ("第三句", "ok", "")])
+        self.assertEqual(now[1]["id"], d["turn"])
+
     def test_a_new_one_is_empty(self):
         with mock.patch.object(self.ctrl.client, "say", return_value={"ok": False, "message": "没有余额"}):
             self.page("send", {"text": "你好", "line": self.first})

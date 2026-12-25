@@ -796,7 +796,11 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             t["used"] = usage_view.turn_line(t["used"]) if isinstance(t.get("used"), dict) else ""
             turns.append(t)
         for m in [] if earlier else out:
-            if all(t["id"] != m["id"] for t in turns):  # else it has got there meanwhile
+            there = next((t for t in turns if t["id"] == m["id"]), None)
+            if there and m["status"] == "failed" and there.get("status") == "error":  # it is on record as not sent
+                turns.remove(there)
+                there = None
+            if there is None:  # else it has got there meanwhile
                 i = next((i for i, t in enumerate(turns) if float(t.get("timestamp") or 0) > m["at"]), len(turns))
                 turns.insert(i, {**m, "files": [Path(f).name for f in m["files"]], "timestamp": m["at"], "heard": bool(m["heard"])})
         return {"ok": True, "line": line, "chat": r.get("chat"), "turns": turns, "seq": seq, "earlier": int(r.get("earlier") or 0),

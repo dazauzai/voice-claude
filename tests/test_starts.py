@@ -1,5 +1,6 @@
 """Claude Code is started again for another model, another depth, a rewind, after the emergency brake: one start at a time, a sentence
-waits for it, and in the end one process is left, with what was picked last. All real but the process (Proc)."""
+waits for it, and in the end one process is left, with what was picked last. And it does not come up: the sentence goes to the one that
+takes its place, or is told as not sent. All real but the process (Proc)."""
 from __future__ import annotations
 
 import json
@@ -16,6 +17,7 @@ from tests.test_conversations import until
 from tests.test_plan import only_fixture
 from tests.test_tool_gate import hook
 from voiceclaude import access, claude, native_api as api, relay
+from voiceclaude.line import GONE, STOPPED
 from voiceclaude.switchboard import DEAD, IDLE, MANAGER
 
 procs: list["Proc"] = []
@@ -86,7 +88,35 @@ class Proc:
         return self.args[self.args.index(option) + 1] if option in self.args else ""
 
 
-class StartTests(only_fixture(tcv.Case)):
+class Deaf(Pipe):
+    """Of one that does not come up: what it is sent is taken, and nothing comes back."""
+
+    def write(self, s):
+        if self.proc.poll() is not None:
+            raise OSError(22, "Invalid argument")
+        d = json.loads(s)
+        if d["type"] == "user":
+            self.proc.asked.append(d["message"]["content"])
+
+
+class Falling(Proc):
+    """fails(args): None, or (the seconds after which it goes by itself, its last words on stderr)."""
+    fails = staticmethod(lambda args: None)
+
+    def __init__(self, args, **_):
+        super().__init__(args)
+        self.err, self.at_work, how = queue.Queue(), threading.Semaphore(0), Falling.fails(args)
+        self.stderr = iter(self.err.get, None)
+        if how:
+            self.stdin = Deaf(self)
+            threading.Timer(how[0], lambda: (self.err.put(how[1] + "\n"), self.kill())).start()
+
+    def kill(self):
+        super().kill()
+        self.err.put(None)
+
+
+class Starting(only_fixture(tcv.Case)):
     llm = tcv.NativeTests.llm
     asks_first = 0.02  # `claude auth status`
 
@@ -142,6 +172,9 @@ class StartTests(only_fixture(tcv.Case)):
 
     def page(self):
         return self.sb._chat_record(self.line)["effort"]
+
+
+class StartTests(Starting):
 
     def test_two_picks_in_a_row(self):
         self.slow()
@@ -463,6 +496,260 @@ class StartTests(only_fixture(tcv.Case)):
             left = self.left()
             self.assertEqual(([d for d, _ in left], self.line.state in (IDLE, "waiting")), ([self.page()], True), (i, some, left, self.line.state))
             self.assertEqual(self.line.session.model, left[0][1], (i, some))
+
+
+NOT_THERE = "No conversation found with session ID: s-1"
+
+
+class OnItsWayTests(Starting):
+    """A sentence is said, and the process that was to get it goes away. It was taken for sent, and nobody had it."""
+
+    def setUp(self):
+        self.falls(lambda args: None)
+        super().setUp()
+        self.patch(mock.patch.object(claude.subprocess, "Popen", Falling))
+        self.line.session.restart()
+        self.ask("一")
+        self.answered("一，好的")
+
+    def falls(self, how):
+        Falling.fails = staticmethod(how)
+
+    def away(self):
+        self.line.session.proc.kill()
+        self.assertTrue(until(lambda: self.line.state == DEAD))
+        procs.clear()
+
+    def said_on_the_side(self, words="二"):
+        """It is being said; what comes of it, once it is over."""
+        got, t = [], threading.Thread(target=lambda: got.append(self.sb.say(self.id, words)))
+        t.start()
+        self.assertTrue(until(lambda: self.line.sending))
+        time.sleep(0.15)
+
+        def result():
+            t.join(20)
+            self.assertFalse(t.is_alive())
+            return got[0]
+        return result
+
+    def heard(self):
+        """What each process was given; a sentence without what the model was told with it."""
+        return [[a.rsplit("\n", 1)[-1] for a in p.asked] for p in procs]
+
+    def record(self):
+        return [(t["user"], t["assistant"], t["status"]) for t in self.line.store.turns]
+
+    def goes_on(self, words="二", before=1):
+        """The answer comes, one, to these words."""
+        self.assertEqual((self.line.state, len(self.of("done"))), ("working", before))
+        self.answered(f"{words}，好的")
+        self.assertEqual((self.record()[-1], self.line.state, len(self.of("done"))), ((words, f"{words}，好的", "ok"), IDLE, before + 1))
+        self.assertEqual([e["text"] for e in self.line.turn_log][-1:], [words])
+
+    def test_the_conversation_is_not_there_any_more(self):
+        """The dead process is brought back by the sentence itself: this happened every time."""
+        for self.asks_first, after in ((.02, .3), (.3, .3), (.02, .02), (.3, .02)):
+            self.away()
+            self.falls(lambda args: (after, NOT_THERE) if "--resume" in args else None)
+            n = len(self.of("done"))
+            r = self.sb.say(self.id, "二")
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(self.heard()[-1], ["二"], (self.asks_first, after))
+            self.assertEqual([len(h) for h in self.heard()[:-1]], [0] * (len(procs) - 1))
+            self.assertIn("一，好的", procs[-1].asked[0])  # what was said before comes along
+            self.assertEqual((self.line.session.hooks_unsupported, self.left()), (False, [("low", "opus")]))
+            self.assertEqual(self.of("notice")[-1]["text"], f"{self.line.name}接不上上次的对话，对话重新开始。")
+            self.goes_on(before=n)
+
+    def test_a_rewind_made_before_it_was_closed_is_refused(self):
+        self.ask("二")
+        self.answered()
+        self.assertTrue(self.sb.rewind(self.id)["ok"])
+        self.sb._close_line(self.line, "test")
+        procs.clear()
+        self.falls(lambda args: (.3, "Resume rejected by --resume-drops-turn: more than one turn") if any(a.startswith("--resume-drops-turn") for a in args) else None)
+        self.sb.select_chat(self.id)
+        self.line = self.sb.lines[self.id]
+        self.assertTrue(self.sb.say(self.id, "三")["ok"])
+        self.assertEqual((self.heard(), procs[1].told("--resume")), ([[], ["三"]], "s-1"))
+        self.goes_on("三", 2)
+
+    def test_and_it_cannot_be_started_again_either(self):
+        self.ask("二")
+        self.answered()
+        self.assertTrue(self.sb.rewind(self.id)["ok"])
+        self.sb._close_line(self.line, "test")
+        procs.clear()
+        self.falls(lambda args: (.3, "Resume rejected by --resume-drops-turn: more than one turn"))
+        self.sb.select_chat(self.id)
+        self.line = self.sb.lines[self.id]
+        with mock.patch.object(claude.ClaudeSession, "build_env", side_effect=RuntimeError("没有登录")):
+            self.assertEqual((self.sb.say(self.id, "三"), self.line.state), ({"ok": False, "message": GONE}, DEAD))
+
+    def test_it_goes_and_nothing_takes_its_place(self):
+        """The window is told, and keeps the words; the next ones bring it back."""
+        for args, line_is_new in ((lambda args: (.2, "error: something else"), True), (lambda args: (.2, NOT_THERE if "--resume" in args else "error: no"), False)):
+            if line_is_new:
+                self.falls(args)
+                self.id = self.sb.create_chat(provider="claude")["line"]
+                self.line = self.sb.lines[self.id]
+            else:
+                self.away()
+                self.falls(args)
+            n = len(self.of("done"))
+            r = self.sb.say(self.id, "二", heard="贰")
+            self.assertEqual((r, self.line.state, self.line.sending, len(self.of("done"))), ({"ok": False, "message": GONE}, DEAD, False, n))
+            self.assertEqual((self.heard()[-1], self.record()[-1], self.line.turn_log), ([], ("二", "（没有发出去）", "error"), []))
+            self.falls(lambda args: None)
+            self.ask("还在吗")
+            self.assertEqual(self.heard()[-1], ["还在吗"])
+            self.goes_on("还在吗", n)
+            self.assertEqual(self.line.store.turns[-2].get("heard"), "贰")
+
+    def test_the_first_sentence_after_a_switch(self):
+        """A new one takes its place, once. It was told nothing, and the page stayed at 思考中."""
+        for self.asks_first in (.02, .3):
+            self.falls(lambda args: None)
+            self.id = self.sb.create_chat(provider="deepseek")["line"]
+            self.line = self.sb.lines[self.id]
+            self.script = ["零，好的"]
+            self.sb.say(self.id, "零")
+            self.assertTrue(until(lambda: self.line.store.turns and self.line.store.turns[-1]["status"] == "ok" and self.line.state == IDLE))
+            procs.clear()
+            self.falls(lambda args: (.3, "error: no") if len(procs) == 1 else None)
+            self.assertTrue(self.sb.switch_provider("claude", self.id)["ok"])
+            n = len(self.of("done"))
+            self.assertTrue(self.sb.say(self.id, "二")["ok"])
+            self.assertEqual((self.heard(), procs[1].asked[0].count("零，好的")), ([[], ["二"]], 1))
+            self.assertRegex(self.of("notice")[-1]["text"], "换到.*后接不上上次的对话，对话重新开始。$")
+            self.goes_on(before=n)
+
+    def test_given_to_it_and_never_begun(self):
+        """It has the words when it goes, and has not said that it is at them: the new one gets them."""
+        real = Pipe.write
+
+        def deaf(pipe, s):
+            if json.loads(s)["type"] != "user" or "--resume" not in pipe.proc.args:
+                return real(pipe, s)
+            pipe.proc.asked.append(json.loads(s)["message"]["content"])
+            threading.Timer(.05, lambda: (pipe.proc.err.put(NOT_THERE + "\n"), pipe.proc.kill())).start()
+        self.away()
+        self.line.pending_note = "（说明：一个文件已改回去。）"
+        with mock.patch.object(Pipe, "write", deaf):
+            self.assertTrue(self.sb.say(self.id, "二")["ok"])
+            self.assertTrue(until(lambda: len(procs) == 2 and procs[1].asked))
+        self.assertEqual(self.heard(), [["二"], ["二"]])
+        self.assertEqual([procs[1].asked[0].count(x) for x in ("一，好的", "（说明：一个文件已改回去。）")], [1, 1])
+        self.goes_on()
+
+    def test_begun_after_a_switch(self):
+        """It may have done a part of it: the turn ends, and the user is asked to say it again."""
+        self.assertTrue(self.sb.switch_provider("deepseek", self.id)["ok"])
+        self.assertTrue(self.sb.switch_provider("claude", self.id)["ok"])
+        self.ask("二")
+        own = self.line.session.proc
+        self.assertTrue(until(lambda: self.line.turn_log[-1]["prompt"]))
+        own.kill()
+        self.assertTrue(until(lambda: self.line.session.proc not in (None, own) and self.line.state == IDLE))
+        self.assertEqual(([(d["status"], d["last"]) for d in self.of("done")][1:], procs[-1].asked), ([("error", "程序退出了")], []))
+        self.assertIn("请再说一遍", self.of("notice")[-1]["text"])
+        self.ask("三")
+        self.assertIn("一，好的", procs[-1].asked[0])
+        self.goes_on("三", 2)
+
+    def test_stopped_while_it_starts(self):
+        """It went out all the same."""
+        real = Pipe.write
+
+        def slowly(pipe, s):
+            if (json.loads(s).get("request") or {}).get("subtype") == "initialize":
+                threading.Timer(.6, real, (pipe, s)).start()
+            else:
+                real(pipe, s)
+        for stop in (lambda: self.sb.interrupt(self.id), self.sb.stop_all):
+            self.away()
+            with mock.patch.object(Pipe, "write", slowly):
+                r = self.said_on_the_side()
+                stop()
+                self.assertEqual(r(), {"ok": False, "message": STOPPED})
+                time.sleep(.7)
+            self.assertEqual((self.heard(), self.line.state, self.line.sending, len(self.left())), ([[]], IDLE, False, 1))
+            self.assertNotIn("强制重启", self.of("notice")[-1]["text"])
+            n = len(self.of("done"))
+            self.ask("还在吗")
+            self.goes_on("还在吗", n)
+
+    def test_stopped_while_a_new_one_takes_its_place(self):
+        self.away()
+        self.asks_first = .4
+        self.falls(lambda args: (.3, NOT_THERE) if "--resume" in args else None)
+        got, t = [], threading.Thread(target=lambda: got.append(self.sb.say(self.id, "二")))
+        t.start()
+        self.assertTrue(until(lambda: self.line.sending and procs and procs[0].poll() is not None))
+        self.sb.interrupt(self.id)
+        t.join(20)
+        self.assertTrue(until(lambda: self.line.state == IDLE))
+        self.assertEqual((got, self.heard(), self.line.sending), ([{"ok": False, "message": STOPPED}], [[], []], False))
+
+    def test_what_the_service_said_itself(self):
+        """The process goes at a turn of the service's own, or after an answer that ends with a question: nobody waits for an answer."""
+        self.line.nudge("记一条")
+        self.assertTrue(until(lambda: len(self.line.session.proc.asked) == 2))
+        self.away()
+        self.ask("二")
+        self.answered("二，要接着做吗？")
+        self.assertEqual(self.line.state, "waiting")
+        self.away()
+        self.assertEqual((len(self.of("done")), [t[2] for t in self.record()]), (2, ["ok", "ok"]))
+
+    def test_no_sentence_is_lost_or_sent_twice(self, seed=20261226, days=30):
+        """Processes that go at any moment, before the hook is in place, or with the words in hand; a stop, other picks and a record nudge
+        meanwhile. A sentence that was taken is begun by one process, or its turn ends with an error; one that was not is begun by none."""
+        rnd, begun, real = random.Random(seed), [], Pipe.write
+
+        def write(pipe, s):
+            d, p = json.loads(s), pipe.proc
+            if d["type"] != "user":
+                if (d.get("request") or {}).get("subtype") != "interrupt" or p.at_work.acquire(blocking=False):
+                    real(pipe, s)
+            elif not Falling.fails(p.args) or rnd.random() < .5:
+                begun.append(d["message"]["content"])
+                p.at_work.release()
+                real(pipe, s)
+                threading.Timer(.03, lambda: p.at_work.acquire(blocking=False) and p.answers()).start()
+            else:  # it goes with the words in hand
+                threading.Timer(.01, lambda: (p.err.put(NOT_THERE + "\n"), p.kill())).start()
+
+        def how(args):
+            if rnd.random() < .45:
+                return rnd.choice((.0, .01, .03, .08)), rnd.choice((NOT_THERE, "error: no")) if "--resume" in args else "error: no"
+        self.patch(mock.patch.object(Pipe, "write", write))
+        told = []
+        for i in range(days):
+            self.asks_first = rnd.choice((0, .01, .05))
+            if rnd.random() < .6 and self.line.state != DEAD:
+                self.away()
+            other = rnd.choice((lambda: None, lambda: None, lambda: self.sb.interrupt(self.id), self.sb.stop_all, lambda: self.pick(rnd.choice(("浅", "中", "深"))),
+                                lambda: self.sb.choose_model(self.id, rnd.choice(("opus", "sonnet")))))
+            t = threading.Timer(rnd.choice((0, .02, .06, .1)), other)
+            begun.clear()
+            self.falls(how)
+            t.start()
+            words = f"第 {i} 句"
+            r = self.sb.say(self.id, words)
+            t.join(20)
+            self.falls(lambda args: None)
+            still = lambda: self.line.sending or self.line._ending or self.line._running is not None or self.line.state not in (IDLE, DEAD)
+            self.assertFalse(until(lambda: not still()) and still(), (i, r, self.line.state))
+            until(lambda: not r["ok"] or any(d["turn"] == r["turn"] for d in self.of("done")), 5)
+            ends = [d["status"] for d in self.of("done") if r["ok"] and d["turn"] == r["turn"]]
+            n = sum(x.endswith(words) for x in begun)
+            told.append((r["ok"], n, ends))
+            self.assertIn(told[-1], ((True, 1, ["ok"]), (True, 1, ["interrupted"]), (True, 0, ["error"]), (True, 0, ["interrupted"]), (False, 0, [])),
+                          (i, r, self.events[-14:]))
+            self.assertNotIn("running", [t["status"] for t in self.line.store.turns], i)
+        self.assertGreater(len({x[0] for x in told}), 1)
 
 
 if __name__ == "__main__":

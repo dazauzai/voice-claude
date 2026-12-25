@@ -90,7 +90,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 接入和服务商的命令在 7a、7b。每个命令都阻塞到后台应答（一般 15 秒，`say` 和撤回 120 秒，超时抛 `TimeoutError`；后台不在了抛 `ConnectionError`）。应答都是 `{"ok": bool, "message": str, ...}`。
 
-**每一轮有一个编号**，窗口起的（`voice_loop.Sending`），随 `say` 发过去；没给或已经用过就由后台另起。这一轮的事件都带着它，窗口只认自己正在等的那一个：被叫停的一轮后面还会来的东西，不会当成下一句的回答。叫停之后马上说的下一句，后台等上一轮真正结束再送出（最多 30 秒）；等的时候又被叫停，就不送，应答是"停了，这句没有发出去"。
+**每一轮有一个编号**，窗口起的（`voice_loop.Sending`），随 `say` 发过去；没给或已经用过就由后台另起。这一轮的事件都带着它，窗口只认自己正在等的那一个：被叫停的一轮后面还会来的东西，不会当成下一句的回答。叫停之后马上说的下一句，后台等上一轮真正结束再送出（最多 30 秒）；等的时候又被叫停，就不送，应答是"停了，这句没有发出去"。引擎的程序还没收到这句就退出了：有新的程序接上，后台自己把这句送给新的；没有接上，`say` 回 `ok: false`。回 `ok: false` 的句子模型没见过，也不会有 `done`，窗口留着它，写明原因。
 
 `chats` 的一项：`line`、`title`、`cwd`、`provider`、`engine`、`model`、`state`、`unread`、`active`、`planning`（先出方案开着）、`task`（是哪个定时任务的对话，空 = 不是）、`kind`、`updated_at`、`turn_count`、`effort`（想多深）和 `efforts`（能选的 `[[level, 名字], …]`）。`turns` 的一项是 `session_store.py` 里存的一轮：`id`、`user`、`assistant`、`status`、`tool_calls`、`diffs` 等；`note` = 这件活的交付单（`delivery` 事件里的那一份），在它的最后一轮；`thoughts` = 它想过什么（`id`、`text`、`secs`、`at` = 想的时候回答写到第几个字、`after` = 用过几个工具以后）；`plan` = 这一轮开始时先出方案的状态，没开就没有。
 

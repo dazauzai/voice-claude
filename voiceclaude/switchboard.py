@@ -20,7 +20,7 @@ from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SE
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
 from .jobs import Job, Jobs, looks_endless
-from .line import CLOSED, DEAD, IDLE, WAITING, WORKING, Line, file_hash, for_how_long
+from .line import CLOSED, DEAD, IDLE, STOPPED, WAITING, WORKING, Line, file_hash, for_how_long
 from .projects import Project
 
 log = logging.getLogger(__name__)
@@ -782,6 +782,7 @@ class Switchboard:
         s.baseline_lookup = self.usage.baseline  # a resumed session's spend so far is not counted again
         s.tool_gate = lambda tool, data, tool_use_id, _id=line.id: self.gate_tool(_id, tool, data, tool_use_id)
         s.looks_only = lambda: bool(line.store.plan)
+        s.still_goes = line.still_goes
         if resume and getattr(line, "resume_fork", None):
             s.fork_at = tuple(line.resume_fork)  # the rewind made before the line was closed, still to be made real
         s.port = self.control_port
@@ -3169,7 +3170,7 @@ class Switchboard:
             # sign the old conversation does not resume on the new side: it is kept
             vendor_side = data.get("api_status") in accessmod.LASTING_API_STATUSES or int(data.get("api_status") or 0) == 429 \
                 or int(data.get("api_status") or 0) >= 500
-            if first and data.get("kind") == "error" and not vendor_side and self._fresh_after_switch(line):
+            if first and data.get("kind") == "error" and not vendor_side and self._fresh_after_switch(line, self._turn_now(line)):
                 return
             self._tell_todos(line)
             self._apply_pending(line)
@@ -3219,14 +3220,16 @@ class Switchboard:
         if kind == "dead":
             if self.stopping:
                 return
-            if getattr(line, "first_turn_after_switch", False) and self._fresh_after_switch(line):
+            busy = bool(data.get("busy")) and not data.get("on_way")  # (words on their way: whoever is at sending them sees to them)
+            begun = busy and (line.taken or line.engine != "claude")  # a part of it may be done: it is not said again
+            turn, task = self._turn_now(line) if busy else "", self.tasks.running_in(line_id)
+            if begun:
+                self._turn_lost(line, turn)
+            fresh = self._fresh_after_switch if getattr(line, "first_turn_after_switch", False) else self._fresh_after_failed_resume
+            if fresh(line, turn, begun):
                 return
-            if self._fresh_after_failed_resume(line, bool(data.get("busy"))):
-                return
-            task = self.tasks.running_in(line_id)
-            if data.get("busy"):
-                # the turn the window is waiting on will never finish: end it, or it stays on 思考中
-                self.emit("done", {"line": line_id, "turn": self._turn_now(line), "status": "error", "last": "程序退出了", **({"task": task} if task else {})})
+            if busy and not begun:
+                self._turn_lost(line, turn)
             if not task:  # (task_over says it)
                 self.emit("notice", {"text": f"{line.name}的程序退出了，下次说话时会重新连接。"})
             self._emit_line(line)
@@ -3321,29 +3324,52 @@ class Switchboard:
             self.emit("notice", {"text": why})
         return why
 
-    def _fresh_after_switch(self, line: Line) -> bool:
+    def _turn_lost(self, line: Line, turn: str, why: str = "程序退出了", how: str = "error") -> None:
+        """The turn that the window is waiting on will never finish: end it, or it stays on 思考中."""
+        task = self.tasks.running_in(line.id)
+        self.emit("done", {"line": line.id, "turn": turn, "status": how, "last": why, **({"task": task} if task else {})})
+
+    def _fresh_after_switch(self, line: Line, turn: str, begun: bool = True) -> bool:
         """The first turn after a provider switch may fail because the old conversation does not resume on the
-        new side (Claude's signed thinking blocks, for one). Then start it afresh once and say so."""
+        new side (Claude's signed thinking blocks, for one). Then start it afresh once and say so. turn, begun: see _begin_anew."""
         if line.session is None or line.engine == "native":  # native starts from the words: nothing that could not resume
             return False
         line.first_turn_after_switch = False
         name = accessmod.provider_for(line.provider, self.cfg).name
+        return self._begin_anew(line, f"{line.name}换到{name}后接不上上次的对话，" + ("已重新开始，请再说一遍。" if begun else "对话重新开始。"), turn, begun)
+
+    def _begin_anew(self, line: Line, why: str, turn: str, begun: bool) -> bool:
+        """A new conversation takes the place of one that cannot be gone on with, and is told what was said before. turn: the last one, when it
+        got no answer. Its words are said again, under the same id, unless it was begun."""
+        words, about, said_at = line.last_said, line.last_about, line.said_at
         try:
             self._fresh_prompt(line)
             with line.anew():
                 line.session.restart(fresh=True)
-            failed = line.turn_log[-1]["turn"] if line.turn_log else ""
-            line.turn_log.clear()
-            line.log_from_start, line.base_point = True, None
-            line.pending_note = line.store.export_handoff_context(skip=failed)  # what was said before, in words
+                line.turn_log.clear()
+                line.log_from_start, line.base_point = True, None
+                before = line.store.export_handoff_context(skip=turn)
+                line.pending_note = "\n".join(x for x in (before, line.pending_note.replace(before, "").strip("\n")) if x)
         except Exception:
-            log.exception("[%s] fresh restart failed", line.id)
+            log.exception("[%s] fresh start failed", line.id)
             return False
-        self.emit("notice", {"text": f"{line.name}换到{name}后接不上上次的对话，已重新开始，请再说一遍。"})
+        self.emit("notice", {"text": why})
+        if turn and not begun:
+            line.then = lambda: self._say_again(line, words, turn, about.replace(before, "").strip("\n"), said_at)
         self._emit_line(line)
         return True
 
-    def _fresh_after_failed_resume(self, line: Line, busy: bool) -> bool:
+    def _say_again(self, line: Line, words: str, turn: str, about: str, said_at: int) -> None:
+        """What the old process never answered, to the one that has taken its place."""
+        try:
+            line.say(words, turn, about, said_at)
+            self.turn_started[line.id] = time.time()
+        except RuntimeError as e:
+            self._turn_lost(line, turn, str(e), "interrupted" if str(e) == STOPPED else "error")
+            self.tasks.check()
+        self._emit_line(line)
+
+    def _fresh_after_failed_resume(self, line: Line, turn: str, begun: bool) -> bool:
         """The process was started to continue a saved conversation and went away before accepting a message ("No
         conversation found"): the id is no good here. Forget it, start a new conversation, and hand the waiting words
         to it."""
@@ -3356,28 +3382,11 @@ class Switchboard:
                  " (no such conversation)" if getattr(s, "resume_failed", False) else "")
         self._forget_session(line)
         line.started_resume, line.session_id = "", ""
-        waiting = line.turn_log[-1]["turn"] if busy and line.turn_log else None
-        in_flight = busy and line.sending  # a Codex send still waiting for its thread: it goes to the fresh one itself
-        kept = [line.turn_log[-1]] if in_flight and line.turn_log else []
-        try:
-            with line.anew():
-                s.restart(fresh=True)
-            line.state = WORKING if in_flight else IDLE
-            line.turn_log[:] = kept
-            line.log_from_start, line.base_point = True, None
-            line.pending_note = line.store.export_handoff_context(skip=waiting or "")
-        except Exception:
-            log.exception("[%s] fresh start failed", line.id)
-            return False
-        self.emit("notice", {"text": f"{line.name}接不上上次的对话，对话重新开始。"})
-        if busy and line.last_said and not in_flight:
-            line.say(line.last_said, waiting)  # the words the old process never answered, under the same id
-            self.turn_started[line.id] = time.time()
-        self._emit_line(line)
-        return True
+        return self._begin_anew(line, f"{line.name}接不上上次的对话，对话重新开始。", turn, begun)
 
     def _reconnect(self, line: Line) -> str:
         """Start a dead line's process again, continuing its own conversation; '' on success, else why not."""
+        line.dealt_with()  # (another one may just be taking its place)
         with line.starts:
             if line.state != DEAD:
                 return ""  # another sentence has brought it back
@@ -3390,7 +3399,8 @@ class Switchboard:
                 log.exception("[%s] reconnect failed", line.id)
                 return f"{line.name}重新连接不上：{e}"
         self.emit("notice", {"text": f"{line.name}已重新连接"})
-        return ""
+        line.dealt_with()  # it may have gone again already
+        return f"{line.name}重新连接不上：程序退出了" if line.state == DEAD else ""
 
     def _on_limits(self, info: dict) -> None:
         now = time.time()

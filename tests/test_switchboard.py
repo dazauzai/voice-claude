@@ -10,7 +10,7 @@ from unittest import mock
 
 from tests import test_deletes
 from voiceclaude import access, config, jobs, paths, records, self_dev, switchboard
-from voiceclaude.line import WORKING
+from voiceclaude.line import WORKING, Unsent
 from voiceclaude.projects import Project
 from voiceclaude.switchboard import MANAGER, SCRATCH, Switchboard
 
@@ -974,17 +974,19 @@ class SwitchboardTests(unittest.TestCase):
         self.assertIn(self.projects[0].key, json.loads(paths.LINES_FILE.read_text("utf-8")))
 
     def test_no_double_send_when_the_fresh_start_comes_while_a_send_waits(self):
-        """A Codex sentence waiting for its thread when the app-server dies: the fresh thread gets it once (the waiting
-        send goes there itself), and its record entry is kept."""
+        """The process goes while a sentence is on its way to it: whoever says it gives it to the one that takes its place, once, and
+        its record entry is kept."""
         self.sb.switch_to_project("Atlas")  # resumed from old-atlas
         line = self.sb.active()
         self.assertEqual(line.started_resume, "old-atlas")
-        sent_before = len(line.session.sent)
+        sent_before, send = len(line.session.sent), line.session.send
+
+        def goes(text):
+            line.session.send, line.session.resume_failed = send, True
+            line.on_session("exit", 1)
+            raise Unsent("")
+        line.session.send, line.ready_seen = goes, False  # (it never came up)
         line.say("第一句", "t1")
-        line.sending = True  # still inside CodexSession.send, waiting on ready
-        line.ready_seen = False  # the thread never came up
-        line.session.resume_failed = True
-        line.on_session("exit", 1)
         self.assertIn(("restart", None, None, True), line.session.calls)
         self.assertEqual(line.session.sent[sent_before:], ["第一句"])  # not sent a second time
         self.assertEqual(([e["turn"] for e in line.turn_log], line.state), (["t1"], switchboard.WORKING))

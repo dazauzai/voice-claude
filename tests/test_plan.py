@@ -345,7 +345,7 @@ class ClaudeTests(only_fixture(ttg.ToolGateTests)):
             self.assertEqual(self.decision()[1:], ("deny", plan.REFUSED), tool)
 
     def test_a_claude_code_without_the_hook_does_not_get_the_words(self):
-        self.s.proc, self.s.hooks_unsupported = mock.Mock(), True
+        self.s.proc, self.s.hooks_unsupported = mock.Mock(**{"poll.return_value": None}), True
         self.s.send("你好")
         self.s.turn_done.set()
         self.s.looks_only = lambda: True

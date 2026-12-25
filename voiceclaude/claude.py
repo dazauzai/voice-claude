@@ -16,6 +16,7 @@ from typing import Any, Callable
 
 from . import access, own_skills, paths, plan, session_store, skills, testing
 from .config import ROOT, Config
+from .line import GONE, Unsent
 
 log = logging.getLogger(__name__)
 
@@ -115,6 +116,9 @@ class ClaudeSession:
         self.proc: subprocess.Popen | None = None
         self._leaving: subprocess.Popen | None = None  # the one being closed: it may still end what it is at
         self._reader: threading.Thread | None = None
+        self._up: tuple[Any, threading.Thread | None, dict | None] | None = None  # the process, its reader, where the answer to its initialize request comes
+        self._going = threading.Lock()  # a message goes to it, or is stopped: who comes first
+        self.still_goes: Callable[[], None] = lambda: None  # raises when the message on its way is not to go out any more
         self.port = 0  # the control endpoint, handed to the MCP tool servers
         self.session_id = ""
         self.turn_active = False
@@ -141,7 +145,6 @@ class ClaudeSession:
         self.tool_gate: Callable[[str, dict, str], tuple[bool, str]] | None = None
         self.looks_only: Callable[[], bool] = lambda: False  # 先出方案 is on
         self.hooks_unsupported = False  # the CLI refused the hook: GATED_TOOLS are disallowed instead
-        self._init_slot: dict | None = None  # the initialize request of the current process, until send() checks it
         self._gated: dict[str, str] = {}  # tool_use_id -> tool: allowed by the gate, its result not seen yet
         self._calls: dict[str, tuple[str, float]] = {}  # tool_use_id -> (tool, when): shown, its result not seen yet
         self._thinking = False  # it is telling what it thinks
@@ -248,20 +251,23 @@ class ClaudeSession:
         args = self.build_args()
         log.info("[%s] starting claude in %s: %s", self.line_id, self.cwd, " ".join(args[:12]))
         env = self.build_env()
-        self.proc = proc = subprocess.Popen(
+        proc = subprocess.Popen(
             args, cwd=self.cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
             text=True, encoding="utf-8", errors="replace", bufsize=1,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        slot = None if self.hooks_unsupported else {"id": "init_" + uuid.uuid4().hex[:10], "event": threading.Event(), "response": None}
+        self._reader = reader = threading.Thread(target=self._read, args=(proc,), daemon=True, name=f"claude-out-{self.line_id}")
+        self.proc, self._up = proc, (proc, reader, slot)  # (it may go at once, and its reader start another one, before this is through)
         self.turn_active = False
         self.resume_failed = False
         self._seed_baseline()
         self.turn_done.set()
-        self._reader = threading.Thread(target=self._read, args=(proc,), daemon=True, name=f"claude-out-{self.line_id}")
-        self._reader.start()
         err = threading.Thread(target=self._read_err, args=(proc,), daemon=True, name=f"claude-err-{self.line_id}")
         self._err_threads = {id(proc): err}
         err.start()
-        self._initialize()
+        reader.start()
+        if slot is not None:
+            self._initialize(proc, slot)
 
     # ---------- the gate for Claude Code's own outward tools ----------
 
@@ -269,41 +275,40 @@ class ClaudeSession:
     GATE_DEADLINE = HOOK_TIMEOUT - 30  # we answer "no" by then ourselves
     INIT_TIMEOUT = 60.0
 
-    def _initialize(self) -> None:
+    def _initialize(self, proc: Any, slot: dict) -> None:
         """Before the first message: register the PreToolUse hook for GATED_TOOLS (answered in _answer_control)."""
-        self._init_slot = None
-        if self.hooks_unsupported:
-            return
-        rid = "init_" + uuid.uuid4().hex[:10]
-        slot = {"event": threading.Event(), "response": None}
-        self.control_waits[rid] = slot
-        self._init_slot = slot
-        self._write({"type": "control_request", "request_id": rid, "request": {
+        self.control_waits[slot["id"]] = slot
+        self._write({"type": "control_request", "request_id": slot["id"], "request": {
             "subtype": "initialize",
             "hooks": {"PreToolUse": [{"matcher": "|".join(GATED_TOOLS), "hookCallbackIds": [HOOK_ID],
-                                      "timeout": self.HOOK_TIMEOUT}, {"hookCallbackIds": [LOOK_ID], "timeout": 60}]}}})
+                                      "timeout": self.HOOK_TIMEOUT}, {"hookCallbackIds": [LOOK_ID], "timeout": 60}]}}}, proc)
 
-    def _await_init(self) -> None:
-        """The first message waits for the hook to be in place. Refused or no answer: start again with the gated
-        tools switched off, so they can never run unasked."""
-        slot, self._init_slot = self._init_slot, None
-        if slot is None:
-            return
+    def _await_init(self) -> tuple[Any, threading.Thread | None]:
+        """The process for a message, and its reader. The first one waits for the hook to be in place there. Refused or no answer: start again with the
+        gated tools switched off, so they can never run unasked. Raises as _still does."""
+        proc, reader, slot = self._up or (self.proc, None, None)
         deadline = time.monotonic() + self.INIT_TIMEOUT
-        while not slot["event"].wait(0.1):
-            if not self.alive:
-                return  # the process is gone; _read reports its exit
-            if time.monotonic() > deadline:
-                break
+        while slot is not None and not slot["event"].wait(0.1) and time.monotonic() < deadline:
+            self._still(proc, reader)
+        self._still(proc, reader)
+        if slot is None:
+            return proc, reader
         r = slot["response"] or {}
         body = r.get("response") if isinstance(r.get("response"), dict) else {}
         if r.get("subtype") == "success" and body.get("hooks_applied", True) is not False:
-            return
+            return proc, reader
         log.warning("[%s] Claude Code did not take the tool gate (%s); %s switched off for this line", self.line_id,
                     r.get("error") or ("no answer" if not r else "hooks not applied"), ", ".join(GATED_TOOLS))
         self.hooks_unsupported = True
         self.close()
         self.start()
+        return (self._up or (self.proc, None))[:2]
+
+    def _still(self, proc: Any, reader: threading.Thread | None) -> None:
+        """Raises when the message on its way is not to go to this process any more."""
+        self.still_goes()
+        if proc is None or self.proc is not proc or proc.poll() is not None:
+            raise Unsent(GONE, reader)
 
     def _answer_control(self, d: dict, asker: Any = None) -> None:
         """A control request from Claude Code. hook_callback for a gated tool: the spoken gate decides; anything
@@ -452,24 +457,29 @@ class ClaudeSession:
                 "files": [str(f) for f in files] if isinstance(files, list) else None, "skipped": int(r.get("skippedLinks") or 0)}
 
     def send(self, text: str):
-        if self.proc is None:
-            raise RuntimeError("Claude 正在重启，请稍后再说一遍")
-        self._await_init()
+        """Returns once the process has it. Raises when it does not get there; Unsent when that process went away, or another took its place."""
+        proc, reader = self._await_init()
         if self.hooks_unsupported and self.looks_only():
             raise RuntimeError(plan.TOO_OLD)
         if not self.turn_done.wait(timeout=3):  # (the line has waited for its end: line.py)
             log.warning("[%s] the turn before is still running; sending anyway", self.line_id)
-        self.interrupted = False
-        self.api_status, self.api_retry_said = 0, False
-        self.turn_done.clear()
-        self.turn_active = True
-        self._write({"type": "user", "message": {"role": "user", "content": text}})
+        with self._going:
+            self._still(proc, reader)
+            self.interrupted = False
+            self.api_status, self.api_retry_said = 0, False
+            self.turn_done.clear()
+            self.turn_active = True
+            if self._write({"type": "user", "message": {"role": "user", "content": text}}, proc) is False:
+                self.turn_active = False
+                self.turn_done.set()
+                raise Unsent(GONE, reader)
 
     def interrupt(self):
-        if self.turn_active:
-            self.interrupted = True
-            self._write({"type": "control_request", "request_id": str(uuid.uuid4()),
-                         "request": {"subtype": "interrupt"}})
+        with self._going:
+            if self.turn_active:
+                self.interrupted = True
+                self._write({"type": "control_request", "request_id": str(uuid.uuid4()),
+                             "request": {"subtype": "interrupt"}})
 
     def close(self):
         self._writing_done()  # a call half written goes with the process
@@ -481,7 +491,7 @@ class ClaudeSession:
                 proc.wait(timeout=3)
             except Exception:
                 proc.kill()
-            if self._reader not in (None, threading.current_thread()):
+            if self._reader is not threading.current_thread() and self._reader is not None and self._reader.is_alive():
                 self._reader.join(1)  # its last lines
             self._leaving = None
 
@@ -503,16 +513,20 @@ class ClaudeSession:
     def alive(self) -> bool:
         return self.proc is not None and self.proc.poll() is None
 
-    def _write(self, obj: dict):
+    def _write(self, obj: dict, to: Any = None) -> bool:
+        """to: this process and no other. False: it did not get there."""
         with self.write_lock:
-            if self.proc is None:  # it has just exited (a refused rewind's check, say): nothing to write to
+            proc = self.proc
+            if proc is None or to not in (None, proc):  # it has just exited (a refused rewind's check, say): nothing to write to
                 log.debug("[%s] no claude process to write to", self.line_id)
-                return
+                return False
             try:
-                self.proc.stdin.write(json.dumps(obj, ensure_ascii=False) + "\n")
-                self.proc.stdin.flush()
+                proc.stdin.write(json.dumps(obj, ensure_ascii=False) + "\n")
+                proc.stdin.flush()
+                return True
             except (OSError, ValueError, AttributeError):
-                log.exception("[%s] claude stdin closed", self.line_id)
+                log.warning("[%s] claude stdin closed", self.line_id, exc_info=True)
+                return False
 
     def _read_err(self, proc):
         for line in proc.stderr:
@@ -564,8 +578,11 @@ class ClaudeSession:
             log.warning("[%s] the rewind was refused by Claude Code; continuing the conversation as it was", self.line_id)
             self.fork_at, self.fork_rejected = None, False
             self.on_event("rewind_failed", {})
-            self.start()
-            return
+            try:
+                self.start()
+                return
+            except Exception:
+                log.exception("[%s] could not go on with the conversation as it was", self.line_id)
         self.on_event("exit", code)
 
     WRITING_AFTER = 3.0  # seconds a tool call's arguments have been streaming before the window is told

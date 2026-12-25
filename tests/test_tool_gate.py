@@ -9,6 +9,7 @@ from unittest import mock
 
 from voiceclaude import config, paths
 from voiceclaude.claude import LOOK_ID, GATED_TOOLS, HOOK_ID, ClaudeSession
+from voiceclaude.line import Unsent
 
 
 def hook(tool="SendMessage", tool_input=None, callback=HOOK_ID, rid="r1", tool_use_id="tu1"):
@@ -28,7 +29,7 @@ class ToolGateTests(unittest.TestCase):
         self.events = []
         self.s = ClaudeSession(config.Config(), "P", lambda k, d: self.events.append((k, d)), line_id="l1")
         self.written = []
-        self.s._write = self.written.append
+        self.s._write = lambda obj, to=None: self.written.append(obj)
 
     def tearDown(self):
         mock.patch.stopall()
@@ -132,26 +133,28 @@ class ToolGateTests(unittest.TestCase):
         restarted = []
         self.s.close = lambda: restarted.append("close")
         self.s.start = lambda: restarted.append("start")
+        self.s.proc = there = mock.Mock(**{"poll.return_value": None})
         for response in ({"subtype": "error", "error": "unknown subtype"}, {"subtype": "success", "response": {"hooks_applied": False}}, None):
             self.s.hooks_unsupported, restarted[:] = False, []
             slot = {"event": threading.Event(), "response": response}
             slot["event"].set()
-            self.s._init_slot = slot
+            self.s._up = (there, None, slot)
             self.s.INIT_TIMEOUT = 0.05
             self.s._await_init()
             self.assertEqual((self.s.hooks_unsupported, restarted), (True, ["close", "start"]), response)
         self.s.hooks_unsupported, restarted[:] = False, []
         slot = {"event": threading.Event(), "response": {"subtype": "success", "response": {"hooks_applied": True}}}
         slot["event"].set()
-        self.s._init_slot = slot
-        self.s._await_init()
+        self.s._up = (there, None, slot)
+        self.assertIs(self.s._await_init()[0], there)
         self.assertEqual((self.s.hooks_unsupported, restarted), (False, []))
         self.assertEqual(GATED_TOOLS, ("SendMessage",))
-        # no answer because the process died: not taken for a refusal, and no long wait (its exit is reported)
-        self.s._init_slot = {"event": threading.Event(), "response": None}
+        # no answer because the process died: not taken for a refusal, no long wait, and the words are not taken for sent
+        there.poll.return_value = 1
+        self.s._up = (there, None, {"event": threading.Event(), "response": None})
         self.s.INIT_TIMEOUT = 30
         t0 = time.monotonic()
-        self.s._await_init()
+        self.assertRaises(Unsent, self.s._await_init)
         self.assertLess(time.monotonic() - t0, 1)
         self.assertEqual((self.s.hooks_unsupported, restarted), (False, []))
 

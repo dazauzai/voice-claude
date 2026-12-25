@@ -368,11 +368,13 @@ class SessionStore:
                 self.data["title"] = title_from(user_text) or self.data.get("title")
             if provider:
                 self.data["provider"] = provider
-            if turn_id:  # said again (its first try went to a process that went away)
-                self.data["turns"] = [t for t in self.turns if t["id"] != turn_id]
+            before = self.get_turn(turn_id) if turn_id else None
+            if before:  # said again (its first try went to a process that went away)
+                self.data["turns"] = [t for t in self.turns if t is not before]
+            heard = self._heard.pop(turn_id, "") or (before or {}).get("heard", "")
             entry = {"id": turn_id or "t" + uuid.uuid4().hex[:10], "timestamp": time.time(), "provider": provider, "model": model,
                      "user": user_text, "assistant": "", "status": "running", "tools": [], "diffs": [], **({"plan": self.plan} if self.plan else {}),
-                     **({"heard": heard} if (heard := self._heard.pop(turn_id, "")) else {}),
+                     **({"heard": heard} if heard else {}),
                      **({"since": self.since} if self.since else {})}
             self.turns.append(entry)
             self.save()

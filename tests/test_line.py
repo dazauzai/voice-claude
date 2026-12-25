@@ -1,6 +1,7 @@
 import threading
 import time
 import unittest
+from unittest import mock
 
 from voiceclaude import line as linemod
 from voiceclaude.line import CLOSED, DEAD, IDLE, WAITING, WORKING, Line
@@ -177,7 +178,8 @@ class SayRollbackTests(unittest.TestCase):
         line.start()
         self.assertTrue(wait_for(lambda: line.session.ready.is_set()))
         script["turn_dies"] = True
-        line.say("把 build 目录删掉", "t1")
+        with self.assertRaisesRegex(RuntimeError, "没有发出去"):
+            line.say("把 build 目录删掉", "t1")
         self.assertTrue(wait_for(lambda: line.state == DEAD))
         time.sleep(0.3)
         self.assertEqual(line.state, DEAD)
@@ -301,6 +303,44 @@ class LineTests(unittest.TestCase):
         self.line.on_session("exit", 1)
         self.assertEqual(self.events[-1][1:], ("dead", {"code": 1, "busy": True}))
         self.assertEqual(self.line.last_said, "打开记事本")
+
+    def test_nobody_waits_for_a_turn_that_is_over_or_the_services_own(self):
+        """They were taken for a sentence without an answer: the last one was said again to the new process, or got an error."""
+        self.line.say("q")
+        self.line.on_session("text", "接着做吗？")
+        self.line.on_session("done", {"status": "ok", "message": "接着做吗？"})
+        self.assertEqual(self.line.state, WAITING)
+        self.line.on_session("exit", 1)
+        self.assertEqual(self.events[-1][1:], ("dead", {"code": 1, "busy": False}))
+        self.line.start()
+        self.assertTrue(self.line.nudge("记一条"))
+        self.line.on_session("exit", 1)
+        self.assertEqual((self.events[-1][1:], self.line.quiet), (("dead", {"code": 1, "busy": False}), False))
+        self.line.start()
+        self.line.say("删掉它")
+        self.line.state = WAITING  # it asks in the middle of it
+        self.line.on_session("exit", 1)
+        self.assertEqual(self.events[-1][1:], ("dead", {"code": 1, "busy": True}))
+
+    def test_a_line_whose_program_is_gone_takes_no_words(self):
+        self.line.say("一")
+        self.line.on_session("exit", 1)
+        sent = list(self.line.session.sent)
+        self.assertRaisesRegex(RuntimeError, "没有发出去", self.line.say, "二")
+        self.line.close()
+        self.assertRaises(RuntimeError, self.line.say, "三")
+        self.assertEqual((self.line.state, self.line.session.sent, self.line.sending), (CLOSED, sent, False))
+
+    def test_a_nudge_that_does_not_get_there(self):
+        def goes(text):
+            self.line.on_session("exit", 1)
+            self.line.state = IDLE  # another one has taken its place
+            said.append(self.line.say("你好"))
+            raise RuntimeError("")
+        said, send = [], self.line.session.send
+        with mock.patch.object(self.line.session, "send", lambda text: goes(text) if text == "记一条" else send(text)):
+            self.assertFalse(self.line.nudge("记一条"))
+        self.assertEqual((said, self.line.state, self.line.quiet), ([True], WORKING, False))  # your turn goes on
 
     def test_done_classification(self):
         self.assertEqual(linemod.classify_done("ok", "跑完了。"), "report")
