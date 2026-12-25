@@ -259,10 +259,10 @@ def refuse_command(command: str, cwd: str = "") -> str:
 
 
 def held_now(command: str, cwd: str, room: int) -> list[tuple[Path, bytes]]:
-    """What the files this command names hold before it runs (up to `room` bytes in all), so that what it does to them
-    can be shown and taken back. Not those that are only in the cloud: reading would download them."""
+    """What the files this command names, or copies others over, hold before it runs (up to `room` bytes in all), so that what it does
+    to them can be shown and taken back. Not those that are only in the cloud: reading would download them."""
     out = []
-    for p in map(Path, risk.named_files(command, cwd)[:50]):
+    for p in map(Path, dict.fromkeys([*risk.named_files(command, cwd)[:50], *risk.replaced_files(command, cwd)])):
         try:
             st = p.stat()
             if st.st_size <= room and not getattr(st, "st_file_attributes", 0) & 0x401000 and not secret_file(p):  # offline, recall

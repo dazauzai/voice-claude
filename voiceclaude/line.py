@@ -407,6 +407,14 @@ class Line:
             s += f"，{len(self.unread())} 条没听的消息"
         return s
 
+    def _wrote(self, tool_id: str) -> list[str]:
+        """The files that a call has written, by their full paths, when it was one of the engine's own tools for that."""
+        turn = self.store.get_turn(self.store_turn) or {}
+        call = next((c for c in turn.get("tools") or [] if c.get("id") == tool_id), {})
+        i = call["input"] if call.get("name") in FILE_TOOLS and isinstance(call.get("input"), dict) else {}
+        one = i.get("file_path") or i.get("notebook_path")
+        return [os.path.abspath(os.path.join(self.cwd, str(f))) for f in (i.get("files") if isinstance(i.get("files"), list) else [one] if one else [])]
+
     # ---------- what it thinks ----------
 
     THOUGHT_EVERY = 0.15  # seconds between two pieces that are passed on: a vendor sends hundreds a second
@@ -526,7 +534,7 @@ class Line:
                 if data.get("last"):
                     e["last"] = data["last"]
         elif kind == "tool":
-            inp = data.get("input", {})
+            inp, new = data.get("input", {}), []
             inp = todos.read(str(data.get("name") or ""), inp) or inp
             if data.get("name") in FILE_TOOLS and self.turn_log:
                 path = inp.get("file_path") or inp.get("notebook_path")
@@ -535,6 +543,7 @@ class Line:
                     full = os.path.join(self.cwd, f)
                     if f not in e["files"] and not os.path.exists(full):
                         e.setdefault("created", set()).add(f)  # the tool call comes before it runs: a new file
+                        new.append(f)
                     e["files"].add(f)
                     e.setdefault("at", {}).setdefault(f, full)
             detail = inp.get("command") or inp.get("file_path") or inp.get("path") or inp.get("query") or inp.get("pattern") \
@@ -543,7 +552,7 @@ class Line:
             if self.engine != "native" and self.store_turn:
                 try:
                     self.store.record_tool_call(self.store_turn, tool_id=tool_id, name=str(data.get("name", "")),
-                                                arguments=inp, at=len(self.reply), running=bool(tool_id))
+                                                arguments=inp, at=len(self.reply), running=bool(tool_id), new=new)
                 except Exception:
                     pass
             ev = {"name": data.get("name", ""), "detail": str(detail)[:120], "input": inp}
@@ -555,7 +564,7 @@ class Line:
                 try:
                     self.store.record_tool_call(self.store_turn, tool_id=str(data["id"]), name=str(data.get("name") or ""),
                                                 arguments=data.get("input") or {}, output=str(data.get("output") or ""),
-                                                ok=bool(data.get("ok", True)), duration_ms=int(data.get("duration_ms") or 0))
+                                                ok=bool(data.get("ok", True)), duration_ms=int(data.get("duration_ms") or 0), wrote=self._wrote(str(data["id"])))
                 except Exception:
                     log.debug("[%s] tool result not stored", self.id, exc_info=True)
             self.on_event(self.id, "tool_result", data)

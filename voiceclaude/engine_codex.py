@@ -467,8 +467,10 @@ class CodexSession:
                 changes = [{"path": str(c.get("path", "")), "kind": str(((c.get("kind") or {}).get("type") if isinstance(c.get("kind"), dict) else c.get("kind")) or "")}
                            for c in (item.get("changes") or []) if isinstance(c, dict)]
                 self.file_changes[str(item.get("id", ""))] = changes
+                renamed = {str(c["kind"]["move_path"]): str(c.get("path", "")) for c in (item.get("changes") or [])
+                           if isinstance(c, dict) and isinstance(c.get("kind"), dict) and c["kind"].get("move_path")}  # {its new name: the old one}
                 self.on_event("tool", {"name": "Edit", "input": {"file_path": "、".join(c["path"] for c in changes)[:120],
-                                                                "files": [c["path"] for c in changes if c["path"]]}, "id": iid})
+                                                                "files": [*(c["path"] for c in changes if c["path"]), *renamed], **({"renamed": renamed} if renamed else {})}, "id": iid})
             elif t == "webSearch":
                 self.on_event("tool", {"name": "WebSearch", "input": {"query": str(item.get("query", ""))}, "id": iid})
         elif method == "item/completed":

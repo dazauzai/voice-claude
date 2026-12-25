@@ -11,7 +11,7 @@ import time
 import tkinter as tk
 from pathlib import Path
 
-from . import overlay as overlaymod, text as textmod
+from . import opening, overlay as overlaymod, text as textmod
 from .ui_theme import JOB_WORDS, ask_title, heard_suffix, is_ascii, key_name, parse_job_note, truncate_to_width, wrap_mode
 from .ui_widgets import AnsweredCard, DockedCard, style_button
 from .risk import LISTS
@@ -31,6 +31,8 @@ class TranscriptMixin:
         wanted = [t for t in parts if t.strip()]
         tag = f"turn:{line}:{turn}"
         self._turns[tag] = (line, turn, "\n".join(parts))
+        tb.mark_set("from" + tag, "begins" if "begins" in tb.mark_names() else "end-1c")  # what the turn before it has still to say goes in front of this
+        tb.mark_gravity("from" + tag, "left")
         r = tb.tag_ranges("you")
         ranges = [(str(r[i]), str(r[i + 1])) for i in range(0, len(r), 2)]
         for start, end in reversed(ranges):
@@ -235,6 +237,55 @@ class TranscriptMixin:
         self.textbox.tag_bind(tag, "<Button-1>", lambda e, k=did: self._show_diff_viewer(k))
         self._end_insert(follow)
 
+    def _insert_delivery(self, data: dict) -> None:
+        """交付单, under the answer it belongs to: a click on a file opens it. A later one of the same work takes its place."""
+        note, line, turn = data["note"], str(data.get("line") or ""), str(data.get("turn") or "")
+        code = [r for r in note["files"] if r["code"]]
+        rows = [(n, r["name"] if r["list"] else f"{r['name']}（{r['says']}）") for n, r in enumerate(note["files"]) if not r["code"] or len(code) == 1]
+        more = len(rows) - 6 + note["more"]
+        rows = rows[:6] + ([(None, f"还有 {more} 个")] if more > 0 else []) + ([(None, f"代码和脚本 {len(code)} 个")] if len(code) > 1 else [])
+        for before, k, left in (("", "undone", "没做成的还有 {} 件"), ("要核对：", "check", "要核对的还有 {} 处")):
+            rows += [(None, before + x["text"]) for x in note[k][:6]] + ([(None, left.format(len(note[k]) - 6))] if len(note[k]) > 6 else [])
+        tb, whole, entry, inner = self.textbox, f"delivery:{line}:{turn}", self._last_entry, True
+        if old := tb.tag_ranges(whole):
+            follow, at = self._begin_insert(paragraph=False), tb.index(old[0])
+            tb.delete(old[0], old[-1])
+        elif at := self._end_of(line, turn):
+            follow = self._begin_insert(paragraph=False)
+            tb.insert(at, "\n")
+            at = tb.index(f"{at} +1c")
+        else:
+            follow, at, inner = self._begin_insert(), tb.index("end-1c"), False
+        tb.mark_set("delivery", at)  # (moves along with what is written there)
+        tb.insert("delivery", "交付单", ("tool", whole))
+        for n, words in rows:
+            tag = f"delivered:{line}:{turn}:{n}"
+            tb.insert("delivery", "\n", ("tool", whole), words, ("tool", "slip", whole, tag) if n is not None else ("tool", "slip", whole))
+            if n is not None:
+                tb.tag_config(tag, underline=True)
+                tb.tag_bind(tag, "<Button-1>", lambda e, n=n: threading.Thread(target=self._open_delivered, args=(line, turn, n), daemon=True).start())
+        self._end_insert(follow, entry if inner else "other")
+
+    def _end_of(self, line: str, turn: str) -> str:
+        """Where in the transcript that which came of a turn ends: before the next sentence of its conversation; "" = at the end."""
+        tb, tags = self.textbox, [t for t, (of, *_) in self._turns.items() if of == line]
+        if (later := next(iter(tags[tags.index(f"turn:{line}:{turn}") + 1:]), None) if f"turn:{line}:{turn}" in tags else None) is None:
+            return ""
+        at, r = tb.index("from" + later), tb.tag_ranges(later)
+        for start, end in reversed(list(zip(r[::2], r[1::2]))):
+            if tb.compare(end, "==", at):  # (what was said while the turn ran may stand in the middle of its answer)
+                at = tb.index(f"{start} linestart -1c")
+        return at
+
+    def _open_delivered(self, line: str, turn: str, n: int) -> None:
+        try:
+            r = self.client.delivered(line, turn, n)
+            why = str(r.get("message") or "") or opening.open_file(str(r["path"]))
+        except Exception as e:
+            why = str(e)
+        if why:
+            self._note(f"（{why}）")
+
     def _show_diff_viewer(self, did: str) -> None:
         rec = (getattr(self, "_diff_records", None) or {}).get(did)
         if not rec:
@@ -377,6 +428,8 @@ class TranscriptMixin:
         self._cont = False
         who = self._speaker()
         if s == "":
+            self.textbox.mark_set("begins", "end-1c")  # the turn that _mark_turn names next
+            self.textbox.mark_gravity("begins", "left")
             follow = self._begin_insert()
             self.textbox.insert("end", who + " ", "claude_label")
             self.textbox.insert("end", "…", "pending")

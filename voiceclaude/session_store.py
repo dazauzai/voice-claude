@@ -19,9 +19,9 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
-from . import attachments, files, moves, paths, recycle, shortcuts, todos, undo
+from . import attachments, files, moves, paths, recycle, shortcuts, text as textmod, todos, undo
 from .undo import MAX_SNAPSHOT_BYTES, snapshot
 
 log = logging.getLogger(__name__)
@@ -177,6 +177,7 @@ class SessionStore:
         self.undoing = threading.RLock()  # files are moved, or changes taken back: one at a time
         self.halt = threading.Event()  # ends that between two files
         self.moving = ""  # "moves" or "deleted" while a list of files is carried out
+        self.noting = threading.Lock()  # the note of a piece of work is worked out: one at a time
         self.on_moved: Callable[[Callable[[str], str]], None] = lambda now: None  # files went elsewhere, or home again: where one is by now
         self._written = 0.0
         self._dirty = False
@@ -384,24 +385,68 @@ class SessionStore:
         return self.turns[-1] if self.turns else None
 
     def record_tool_call(self, turn_id: str, *, tool_id: str = "", name: str, arguments: Any, output: str = "", ok: bool = True,
-                         duration_ms: int = 0, at: int = 0, running: bool = False) -> dict[str, Any] | None:
+                         duration_ms: int = 0, at: int = 0, running: bool = False, new: list[str] | None = None, wrote: Iterable[str] = ()) -> dict[str, Any] | None:
         """A tool call (running=True), or (same tool_id) its result. None when the turn is gone (rewound meanwhile). at: how
-        much of the answer had been written when it was called, so the page can show it in its place."""
+        much of the answer had been written when it was called, so the page can show it in its place. new: the files that it is
+        to write and that are not there yet. wrote: those that it has written, by their full paths."""
         with self.lock:
             turn = self.get_turn(turn_id)
             if turn is None:
                 return None
-            out = both_ends(hide_keys(str(output or "")), MAX_TOOL_OUTPUT_CHARS)
+            whole = hide_keys(str(output or ""))
+            out = both_ends(whole, MAX_TOOL_OUTPUT_CHARS)
+            links = sorted(textmod.links(whole) - textmod.links(out))[:300] if len(whole) > len(out) else []  # what is cut out may be asked for (delivery.py)
             rec = next((r for r in turn["tools"] if tool_id and r.get("id") == tool_id), None)
             if rec is None:
                 rec = {"id": tool_id or "c" + uuid.uuid4().hex[:8], "name": name, "input": _tidy(arguments), "duration_ms": 0, "at": int(at),
-                       "timestamp": time.time()}
+                       "timestamp": time.time(), **({"new": list(new)} if new else {})}
                 turn["tools"].append(rec)
             rec.update(output=out, ok=bool(ok), duration_ms=int(duration_ms) or rec["duration_ms"], running=running)
             if not running:
                 del rec["running"]
+                rec["done_at"] = time.time()
+                if links:
+                    rec["links"] = links
+                if ok and (numbers := {p: moves.which(p) for p in wrote}):
+                    rec["numbers"] = numbers  # to find them when they have been renamed (delivery.py)
             self.save(soon=True)
             return rec
+
+    def note_down(self, turn_id: str, what: str, /, **rec: Any) -> None:
+        """Something that a turn did or met with, for its note (delivery.py). what: "read" (a file: path, first, last, of, unit, scan),
+        "asked" (a question you answered: q, yes, said, what), "failed" (a file of a list that stayed: path, why)."""
+        with self.lock:
+            turn = self.get_turn(turn_id)
+            if turn is not None:
+                some = turn.setdefault(what, [])
+                some.append({"call": turn["tools"][-1]["id"] if turn.get("tools") else "", **{k: hide_keys(v) if isinstance(v, str) else v for k, v in rec.items()}})
+                del some[:-400]
+                self.save(soon=True)
+
+    def work_of(self, turn_id: str) -> list[dict[str, Any]]:
+        """The turns of the piece of work that this one belongs to: it stops in between for what you say meanwhile."""
+        with self.lock:
+            first = last = next((i for i, t in enumerate(self.turns) if t["id"] == turn_id), None)
+            if first is None:
+                return []
+            while first and self.turns[first - 1].get("goes_on"):
+                first -= 1
+            while self.turns[last].get("goes_on") and last + 1 < len(self.turns):
+                last += 1
+            return self.turns[first:last + 1]
+
+    def keep_note(self, turn_id: str, note: dict[str, Any]) -> bool:
+        """The note of the work that ended with this turn. False: the turn is gone."""
+        with self.lock:
+            turn = self.get_turn(turn_id)
+            if turn is None:
+                return False
+            if note:
+                turn["note"] = {**note, "at": time.time()}
+            else:
+                turn.pop("note", None)
+            self.save(said=False)  # nothing else may be written for a long time
+            return True
 
     def record_thought(self, turn_id: str, *, text: str, secs: float, at: int = 0, after: int = 0) -> None:
         """What it thought, for whoever opens the conversation again; no part of what was said (in_words) or found. at: how
@@ -522,10 +567,11 @@ class SessionStore:
             pass
 
     def record_file_diff(self, turn_id: str, path: str, before: str | bytes | None, after: str | bytes | None,
-                         *, existed: bool | None = None) -> dict[str, Any]:
+                         *, existed: bool | None = None, was: os.stat_result | None = None) -> dict[str, Any]:
         """A file written, changed or deleted by this turn. before / after: its content, None = not there. existed:
         the file was there although `before` could not be kept (too large). call: the tool call that did it (they run
-        one at a time), so the page can show it in its place."""
+        one at a time), so the page can show it in its place. was: how the file was before; it is known again by its number
+        when it has another name then (delivery.py)."""
         b, a = _as_bytes(before), _as_bytes(after)
         existed = b is not None if existed is None else existed
         with self.lock:
@@ -539,6 +585,8 @@ class SessionStore:
                    "after_hash": hashlib.sha256(a).hexdigest() if a is not None else "",
                    "diff": hide_keys(make_unified_diff(path, old if existed else None, new if a is not None else None)) if readable
                    else "（不是文本，或者太大，不显示改动）", "timestamp": time.time()}
+            if was is not None:
+                rec["number"], rec["born"] = was.st_ino, getattr(was, "st_birthtime", was.st_ctime)
             self._one_more(turn, rec)
             self.save()
             return rec
@@ -609,6 +657,31 @@ class SessionStore:
     def _steps(self, d: dict[str, Any]) -> list[tuple[str, str]]:
         """What a list of moves did: from where to where. Not of what is no longer in the bin: that is in nobody's way."""
         return [(s[0], s[1]) for s in (undo.kept_steps(self._kept(d.get("before_file", ""))) or {"steps": []})["steps"] if not d.get("deleted") or moves.there(s[1])]
+
+    def delivered(self, turn_id: str, n: int) -> dict[str, Any] | None:
+        """The n-th file in the note of this turn, with where it is by now."""
+        with self.lock:
+            turn = self.get_turn(turn_id) or next((t for t in self.earlier() if t["id"] == turn_id), {})
+            note = turn.get("note") or {"files": []}
+            if not 0 <= n < len(note["files"]):
+                return None
+            f = _followed({**note["files"][n], "action": "edit"}, [moves.places(self._steps(d)) for t in self.turns for d in standing(t)
+                                                                   if d["action"] == "move" and d["timestamp"] > note["at"]])
+        if not f.get("in_bin") and not moves.there(f["path"]) and (now := moves.found(f.get("number") or 0, f["path"])):
+            f.update(path=now, name=os.path.basename(now))  # it has another name by now, or lies somewhere else
+        return f
+
+    def changes(self, turn_ids: list[str]) -> list[dict[str, Any]]:
+        """What these turns did to files and what still stands of it, each with where the file is by now."""
+        with self.lock:
+            every = [(d, t["id"] in turn_ids) for t in self.turns for d in standing(t)]
+            out, later = [], []
+            for d, mine in reversed(every if any(mine for _, mine in every) else []):
+                if mine:
+                    out.insert(0, _followed(d, [*later]) if later and d["action"] != "move" else d)
+                if d["action"] == "move":
+                    later.insert(0, moves.places(self._steps(d)))
+        return out
 
     def in_the_bin(self, turn_ids: list[str]) -> bool:
         """Is something that these turns deleted still in there?"""

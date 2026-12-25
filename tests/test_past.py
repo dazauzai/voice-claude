@@ -168,6 +168,16 @@ class DocumentTests(Case):
             self.assertIn(words, read)
         self.assertEqual(past.made(Path("x.md"), text), text.encode("utf-8"))
 
+    def test_with_its_note(self):
+        s = self.chat("a", "工资", ("做一份", "好了。", "工资.docx"))
+        row = {"name": "工资.docx", "path": "D:\\工资.docx", "says": "新建", "there": True, "code": False, "list": False, "call": ""}
+        s.keep_note("a-0", {"files": [row], "undone": [{"text": "命令没跑成：make", "call": ""}], "check": [{"text": "工资.docx 里还有 “待补充”", "call": ""}], "more": 0})
+        s.save()
+        text = past.document("a", "工资", str)
+        self.assertTrue(text.endswith("好了。\n\n**交付单**\n\n文件：\n- D:\\工资.docx（新建）\n\n没做成：\n- 命令没跑成：make\n\n要核对：\n- 工资.docx 里还有 “待补充”\n"), text)
+        self.assertNotIn("改了的文件", text)
+        self.assertIn("没做成：\n", documents.as_text(past.made(Path("x.docx"), text)))
+
     def test_one_that_was_cut_off_and_one_without_words(self):
         s = self.chat("a", "停了", ("写", ""))
         s.finish_turn("a-0", "写到一半 ```py\nprint(1)", "interrupted")

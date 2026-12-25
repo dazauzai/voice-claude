@@ -1262,6 +1262,29 @@ class SettingsTests(Case):
         self.sb.emit("goto", {"line": self.first, "turn": turn["id"]})
         self.assertEqual({k: self.page.got("goto")[k] for k in ("line", "turn")}, {"line": self.first, "turn": turn["id"]})
 
+    def test_what_a_work_has_come_to(self):
+        """交付单: with the turn's end, in the history after that, and a click opens a file wherever it is by now."""
+        m = self.say("写周报")
+        (self.work / "周报.md").write_text("待补充\n", "utf-8")
+        m.tool("c1", "Write", "ok", file_path="周报.md", content="待补充\n")
+        m.says("写好了。")
+        m.done()
+        d = self.page.got("delivery")
+        self.assertEqual((d["line"], [(f["name"], f["there"]) for f in d["note"]["files"]]), (self.first, [("周报.md", True)]))
+        turn = self.page("state")["history"]["turns"][-1]
+        self.assertEqual((turn["id"], {k: turn["note"][k] for k in d["note"]}), (d["turn"], d["note"]))
+        did = []
+        with mock.patch.object(workbench.opening, "open_file", lambda path, folder=False: did.append((path, folder)) or ""):
+            for folder in (False, True):
+                self.assertTrue(self.page("delivered", {"line": self.first, "turn": d["turn"], "n": 0, "folder": folder})["ok"])
+            self.assertFalse(self.page("delivered", {"line": self.first, "turn": d["turn"], "n": 7})["ok"])
+            (self.work / "周报.md").unlink()
+            self.assertEqual(self.page("delivered", {"line": self.first, "turn": d["turn"], "n": 0}), {"ok": False, "message": "周报.md 不在了。"})
+        self.assertEqual(did, [(str(self.work / "周报.md"), False), (str(self.work / "周报.md"), True)])
+        self.page("send", {"text": "交付单", "line": self.first})
+        self.assertTrue(until(lambda: any("1 个文件：周报.md。" in str(e.get("text")) for e in self.page.of("note"))), self.page.of("note"))
+        self.assertEqual(len(m.sent), 1)
+
     def test_the_save_dialog(self):
         asked = []
         self.ctrl.window = object()

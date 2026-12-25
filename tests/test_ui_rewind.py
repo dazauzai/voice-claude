@@ -8,7 +8,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
-from voiceclaude import app as appmod, config
+from voiceclaude import app as appmod, config, opening
 from voiceclaude.text import fixed_phrase
 
 
@@ -42,6 +42,103 @@ class RewindTests(unittest.TestCase):
             self.app.root.destroy()
         except Exception:
             pass
+
+    def test_what_a_work_has_come_to(self):
+        """交付单: its documents by name, the rest counted; a click opens one."""
+        def row(name, **more):
+            return {"path": "D:\\" + name, "name": name, "says": "新建", "there": True, "code": False, "list": False, "call": "", **more}
+        files = [row(f"{n}.md") for n in "一二三四五六七"] + [row("a.py", code=True), row("b.py", code=True), row("移动 3 个文件", says="", list=True)]
+        note = {"files": files, "undone": [{"text": "命令没跑成：make", "call": ""}], "check": [{"text": "一.md 里还有 “待补充”", "call": ""}], "more": 0}
+        a, box = self.app, self.app.textbox
+        for d in ({"note": {}}, {"note": note, "line": "p-2"}, {"note": note}):  # nothing to say; another conversation's; this one's
+            a._on_daemon("delivery", {"line": "p-1", "turn": "t1", **d})
+        self.pump(lambda: "交付单" in box.get("1.0", "end"))
+        text = box.get("1.0", "end")
+        self.assertEqual([x.strip() for x in text[text.index("交付单"):].strip().split("\n")],
+                         ["交付单", *(f"{n}.md（新建）" for n in "一二三四五六"), "还有 2 个", "代码和脚本 2 个", "命令没跑成：make", "要核对：一.md 里还有 “待补充”"])
+        self.assertEqual(text.count("交付单"), 1)
+        opened = []
+        a.client.delivered.side_effect = lambda line, turn, n: {"ok": True, "message": "", "path": files[n]["path"]} if n else {"ok": False, "message": "一.md 不在了。"}
+        with mock.patch.object(opening, "open_file", lambda path: opened.append(path) or ""):
+            for n in (1, 0):
+                a._open_delivered("p-1", "t1", n)
+        self.assertEqual(opened, ["D:\\二.md"])
+        self.assertIn("delivered:p-1:t1:1", box.tag_names())
+        self.pump(lambda: "不在了" in box.get("1.0", "end"))
+        self.assertIn("（一.md 不在了。）", box.get("1.0", "end"))
+
+    def test_a_note_stands_under_its_own_answer(self):
+        """A job that ends later gives the work before another note, which takes the place of the first."""
+        def note(*names, undone=0, check=0):
+            return {"files": [{"path": "D:\\" + n, "name": n, "says": "新建", "there": True, "code": False, "list": False, "call": ""} for n in names], "more": 0,
+                    "undone": [{"text": f"没成 {k}", "call": ""} for k in range(undone)], "check": [{"text": f"看看 {k}", "call": ""} for k in range(check)]}
+        def shown():
+            return [x.strip() for x in box.get("1.0", "end").strip().split("\n")]
+        def comes(turn, *names, **more):
+            n = len(done)
+            a._on_daemon("delivery", {"line": "p-1", "turn": turn, "note": note(*names, **more)})
+            a.ui_q.put(("call", lambda: done.append(1)))
+            self.pump(lambda: len(done) > n)
+        def answered(words):
+            a.ui_q.put(("append", words))
+            self.pump(lambda: words in box.get("1.0", "end"))
+        a, box, done = self.app, self.app.textbox, []
+        self.send("第一件")
+        self.pump(until=lambda: a._turns)
+        answered("好了。")
+        comes("t1", "一.md")
+        first = shown()
+        self.assertEqual(first[-2:], ["交付单", "一.md（新建）"])
+        a.turn_open, a.state, a.splitter = True, appmod.BUSY, None
+        self.send("第二件")  # it waits
+        self.pump(until=lambda: "第二件" in box.get("1.0", "end"))
+        answered("还有一句。")  # of the first
+        a._on_daemon("done", {"line": "p-1", "status": "ok"})
+        self.pump(until=lambda: len(a._turns) == 2)
+        answered("第二件在做")
+        comes("t1", "片子.mp4", "一.md", undone=8, check=7)
+        text = shown()
+        at = text.index("片子.mp4（新建）")
+        self.assertEqual(text[at - 1:at + 16], ["交付单", "片子.mp4（新建）", "一.md（新建）", *(f"没成 {k}" for k in range(6)), "没做成的还有 2 件",
+                                                *(f"要核对：看看 {k}" for k in range(6)), "要核对的还有 1 处"])
+        self.assertEqual(text.count("交付单"), 1)
+        self.assertLess(at, next(k for k, x in enumerate(text) if "第二件" in x))  # where the first stood
+        self.assertEqual(text[-1], text[-1].replace("第二件在做", "") + "第二件在做")
+        answered("，快好了")
+        self.assertTrue(shown()[-1].endswith("第二件在做，快好了"), shown())  # its answer goes on in its own line
+        tag = "delivered:p-1:t1:0"
+        self.assertEqual(box.get(*box.tag_ranges(tag)), "片子.mp4（新建）")
+        comes("t2", "二.md")
+        self.assertEqual(shown()[-2:], ["交付单", "二.md（新建）"])
+
+    def test_a_first_note_that_comes_late(self):
+        """The next sentence was sent, or had been waiting, before the note was worked out."""
+        a, box = self.app, self.app.textbox
+        def note(n):
+            return {"files": [{"path": "D:\\" + n, "name": n, "says": "新建", "there": True, "code": False, "list": False, "call": ""}], "undone": [], "check": [], "more": 0}
+        def lines():
+            return [x.strip() for x in box.get("1.0", "end").strip().split("\n")]
+        self.send("第一件")
+        self.pump(until=lambda: a._turns)
+        a.ui_q.put(("append", "好了。"))
+        a.turn_open, a.state, a.splitter = True, appmod.BUSY, None
+        self.send("第二件")
+        self.send("第三件")
+        self.pump(until=lambda: "第三件" in box.get("1.0", "end"))
+        a.ui_q.put(("append", "一句后来的。"))
+        self.pump(until=lambda: "后来的" in box.get("1.0", "end"))
+        a._on_daemon("done", {"line": "p-1", "status": "ok"})
+        self.pump(until=lambda: len(a._turns) == 2)
+        a._on_daemon("delivery", {"line": "p-1", "turn": "t1", "note": note("一.md")})
+        self.pump(until=lambda: "交付单" in box.get("1.0", "end"))
+        self.assertEqual(lines()[-4:], ["一句后来的。", "交付单", "一.md（新建）", "Claude …"])  # what was said in between stays in between
+        a.turn_open, a.state = False, appmod.IDLE
+        self.send("第四件")  # nothing in between: right after it
+        self.pump(until=lambda: len(a._turns) == 3)
+        a._on_daemon("delivery", {"line": "p-1", "turn": "t2", "note": note("二.md")})
+        self.pump(until=lambda: "二.md" in box.get("1.0", "end"))
+        self.assertEqual(lines()[-4:-2], ["交付单", "二.md（新建）"])
+        self.assertIn("第四件", lines()[-2])
 
     def pump(self, until=None, secs=3.0):
         t = time.time()

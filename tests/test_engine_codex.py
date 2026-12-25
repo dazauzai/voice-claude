@@ -123,6 +123,9 @@ class FakeAppServer:
             ans2 = self._ask("mcpServer/elicitation/request", {**base, "serverName": "cua_repl", "mode": "form", "message": "Allow?"})
             self.script["elicitation_other"] = (ans2 or {}).get("result")
             self._emit("item/started", {**base, "item": {"type": "mcpToolCall", "id": "m1", "server": "voiceclaude", "tool": "get_permissions", "arguments": {}}})
+        if text == "patch":
+            self._emit("item/started", {**base, "item": {"type": "fileChange", "id": "f1", "status": "inProgress", "changes": [
+                {"path": "C:\\w\\a.md", "kind": {"type": "update", "move_path": "C:\\w\\b.md"}, "diff": ""}, {"path": "C:\\w\\c.md", "kind": {"type": "add"}, "diff": "x"}]}})
         if text == "steps":
             self._emit("turn/plan/updated", {**base, "explanation": None, "plan": [{"step": "读表", "status": "completed"}, {"step": "画图", "status": "inProgress"}]})
         if text == "fail":
@@ -182,6 +185,15 @@ class CodexSessionTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.fake.resumed == "thread-fork"))  # the line goes on in the forked thread
         self.assertTrue(wait_for(lambda: ("ready", {"session_id": "thread-fork", "base_turn": "turn-b"}) in self.events))  # lines.json keeps it
         self.assertEqual(self.s.session_id, "thread-fork")
+
+    def test_a_patch_that_renames_a_file(self):
+        self.s.start()
+        self.assertTrue(wait_for(lambda: self.s.ready.is_set()))
+        self.s.send("patch")
+        self.assertTrue(wait_for(lambda: self.dones()))
+        (d,) = [d for k, d in self.events if k == "tool"]
+        self.assertEqual((d["input"]["files"], d["input"]["renamed"]), (["C:\\w\\a.md", "C:\\w\\c.md", "C:\\w\\b.md"], {"C:\\w\\b.md": "C:\\w\\a.md"}))
+        self.assertEqual([c["kind"] for c in self.s.file_changes["f1"]], ["update", "add"])
 
     def test_a_sentence_waiting_for_the_thread_fails_as_soon_as_the_app_server_ends(self):
         """No 90-s wait when the app-server it waits for exits: the send gives up at once with the true reason."""

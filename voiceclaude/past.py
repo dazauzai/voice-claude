@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from . import access, attachments, documents, files, paths, session_store
+from . import access, attachments, delivery, documents, files, paths, session_store
 
 CHATS, PLACES = 20, 3  # conversations in an answer, and places in each
 PAGE = 8000  # characters read() gives at once
@@ -187,7 +187,7 @@ def _deeper(answer: str) -> str:
 
 
 def document(line_id: str, title: str, name_of: Callable[[str], str], now: Callable[[], float] = time.time) -> str:
-    """The whole conversation as Markdown: what you said, the answers, the files; not the steps. "" when nothing was said."""
+    """The whole conversation as Markdown: what you said, the answers, what came of them (delivery.py); not the steps. "" when nothing was said."""
     turns = [t for t in _turns(*_raw(line_id)) if t.get("status") != "running" and (t.get("user") or t.get("assistant"))]
     if not turns:
         return ""
@@ -202,7 +202,7 @@ def document(line_id: str, title: str, name_of: Callable[[str], str], now: Calla
         out += ["附件：" + "、".join(given)] if given else []
         out += [f"**{name_of(str(t.get('provider') or ''))}**", _deeper(answer) if answer.strip() else "（没有回答）"]
         out += ["（没有答完）"] if answer.strip() and t.get("status") in ("interrupted", "error") else []
-        out += ["改了的文件：" + "、".join(changed)] if changed else []
+        out += ["**交付单**", delivery.told(t["note"], "要核对")] if t.get("note") else ["改了的文件：" + "、".join(changed)] if changed else []
     return session_store.hide_keys("\n\n".join(out)) + "\n"
 
 

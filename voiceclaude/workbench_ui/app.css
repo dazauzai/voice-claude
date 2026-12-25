@@ -120,9 +120,23 @@ button.jobs svg, .by-clock svg { display: block; width: 1rem; height: 1rem; }
 .said .with { font-size: .85rem; color: var(--text-2); margin-top: .25rem; display: flex; align-items: center; gap: .3rem; }
 .acts { display: flex; gap: .1rem; opacity: 0; transition: opacity .12s; min-height: 1.9rem; align-items: center; }
 .turn:hover .acts, .acts:focus-within, .turn:last-child > .acts:has(.put-back) { opacity: 1; }
-.act { font-size: .85rem; color: var(--text-3); padding: .15rem .5rem; border-radius: 6px; display: inline-flex; align-items: center; gap: .3rem; }
+.act { font-size: .85rem; color: var(--text-3); padding: .15rem .5rem; border-radius: 6px; display: inline-flex; flex: none; white-space: nowrap; align-items: center; gap: .3rem; }
 .act:hover { background: var(--hover); color: var(--text); }
 .used { font-size: .82rem; color: var(--text-3); padding: 0 .5rem; }
+.slip { border: 1px solid var(--line); border-radius: 10px; background: var(--card); margin: .85rem 0 .3rem; padding: .45rem 0; font-size: .9rem; }
+.slip h5 { font-size: .8rem; color: var(--text-3); font-weight: 600; padding: 0 .85rem .15rem; }
+.slip-row, .slip-more { display: flex; align-items: center; gap: .55rem; width: 100%; min-height: 1.95rem; padding: .15rem .5rem .15rem .85rem; text-align: left; }
+.slip-row > svg, .slip-more > svg { color: var(--text-3); }
+.slip-row > .act { flex: none; padding: .15rem .4rem; }
+.slip-name { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
+.slip-says { flex: 1 1 0; min-width: 4.5em; color: var(--text-3); font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* the name first */
+.slip-row > b { flex: none; align-self: flex-start; font-size: .8rem; line-height: 1.65rem; }
+.slip-row > b + span { min-width: 0; overflow-wrap: anywhere; }
+.slip .bad-word { color: var(--red); }
+.slip .look-word { color: var(--amber); }
+.slip-more { color: var(--text-2); }
+.slip-more[aria-expanded="true"] > svg { transform: rotate(180deg); }
+button.slip-row:hover, .slip-more:hover, button.slip-name:hover { background: var(--hover); }
 .wait { display: flex; align-items: center; gap: .5rem; color: var(--text-2); font-size: .93rem; padding: .2rem 0; }
 .wait i, .now > .thought-head i { flex: none; width: .45rem; height: .45rem; border-radius: 50%; background: var(--accent); animation: pulse 1.3s infinite; }
 .thought { color: var(--text-2); }

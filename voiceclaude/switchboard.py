@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, board, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words
+from . import access as accessmod, allowed, attachments, board, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -68,7 +68,7 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
-           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "memories", "export_chat", "shortcuts", "words", "tasks", *depths.PHRASES}
+           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "delivery", "memories", "export_chat", "shortcuts", "words", "tasks", *depths.PHRASES}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
@@ -666,6 +666,10 @@ class Switchboard:
         if line.state == DEAD:
             return {"ok": False, "message": self._start_failure(line)}
         self.switch(lid)
+        for t in list(line.store.turns):  # a job that has ended while nobody was there to tell
+            if any(x["text"].startswith(delivery.STILL_RUNS) for x in (t.get("note") or {}).get("undone") or []) \
+                    and not any(j.line == lid and j.state == "running" and j.turn in ("", t["id"]) for j in self.jobs.list()):
+                self._note_soon(line, t["id"])
         return {"ok": True, "line": lid, "chat": self._chat_record(line), "turns": list(line.store.turns)}
 
     def rename_chat(self, line_id: str, title: str) -> dict:
@@ -1813,6 +1817,7 @@ class Switchboard:
         said = "\n".join(x for x in (res["message"], res["away"]) if x)  # the user hears three names, the model all of them
         if res["ok"]:
             self.emit("rolled_back", {"line": line_id, "turn": res["turn_id"]})
+            self._note_soon(line, res["turn_id"])
             if may is None:  # not its own doing: it hears of it with the user's next words
                 line.pending_note = "\n".join(x for x in (line.pending_note, f"（说明：用户刚才撤掉了你对文件的改动：{said}）") if x)
         return {**res, "message": said if may else res["message"]}
@@ -1979,6 +1984,9 @@ class Switchboard:
             return {"ok": True, "spoken": self.background_status_text()}
         if key == "progress":
             return {"ok": True, "spoken": self.progress_text(self.active_id or MANAGER)}
+        if key == "delivery":
+            line = self.active()
+            return {"ok": True, "spoken": delivery.spoken(self._last_note(line)[0])} if line else {"ok": False, "spoken": "", "message": "没有打开的对话。"}
         if key == "memories":
             return {"ok": True, "spoken": memory.spoken() if self.cfg.memory else "记忆关着。"}
         if key == "export_chat":
@@ -2097,6 +2105,8 @@ class Switchboard:
             return False, why
         if policy == "deny":
             log.info("gate %s/%s: denied by the permissions table", line_id, action)
+            if line_id in self.lines:
+                self.lines[line_id].store.note_down(self._turn_now(self.lines[line_id]), "asked", q=question, yes=False, said="", what=action, barred=True)
             return False, f"用户把“{label}”设成了禁止，没有执行。不要再试，口头说一句就好。"
         changes = (facts or {}).get("changes") or []
         kind, where = risk.classify(action, question, detail, facts) if action == "native_write" else (None, "")
@@ -2221,6 +2231,8 @@ class Switchboard:
             return {"ok": False, "message": "只有一个选项不用问；要用户同意才能做的步骤，直接做，程序会问。"}
         answer = self.ask_frontend(line_id, "ask_user", question, kind="choose" if options else "question", wait=True, options=options, many=many)
         picked = [options[i] for i in answer.picked if 0 <= i < len(options)]
+        if line_id in self.lines:
+            self.lines[line_id].store.note_down(self._turn_now(self.lines[line_id]), "asked", q=question, yes=True if answer and (picked or answer.text) else None, said=answer.text, what="ask_user")
         if answer and (picked or answer.text):
             said = f"用户选了：{'、'.join(f'「{p}」' for p in picked)}。" if picked else ""
             return {"ok": True, "message": said + (f"用户说：「{answer.text}」" if answer.text else "")}
@@ -2478,6 +2490,8 @@ class Switchboard:
                 if was_working and line.state == WAITING and getattr(line.session, "turn_active", True):
                     line.state = WORKING  # only what this question changed, and only while its turn still runs
             answer: Answer = Answer() if slot["answer"] is None else slot["answer"]
+            if line and wait and kind == "approve" and (slot.get("answered") or answer.yes is None):  # (a question that a stop has closed is no answer)
+                line.store.note_down(self._turn_now(line), "asked", q=question, yes=answer.yes, said=answer.text, what=action)
         if line:
             self._emit_line(line)
         if answer.yes is None:
@@ -2655,6 +2669,8 @@ class Switchboard:
             return {"ok": bool(res.get("ok")), "message": str(res.get("message") or "")}
         if path in native_tools.OF_THE_SERVER:
             return self._document_tool(line_id, path, data)
+        if path == "delivery_note":
+            return self.delivery_note(line_id)
         if path == "session_diffs":
             line = self.lines.get(line_id)
             if line is None:
@@ -2939,7 +2955,7 @@ class Switchboard:
                             {"kind": "shell", "command": command, "cwd": cwd})
         if not ok:
             return {"ok": False, "message": why}
-        job = self.jobs.start(command, cwd, line_id, note)
+        job = self.jobs.start(command, cwd, line_id, note, self._turn_now(line) if line else "")
         return {"ok": True, "message": f"后台任务 {job.id} 已启动（进程 {job.pid}），日志在 {job.log}。用 job_status 看进度；它独立于你运行，你退出也不影响。",
                 "job": job.id}
 
@@ -3025,6 +3041,70 @@ class Switchboard:
         """The id of the user turn a line's events belong to (the same id as in its stored history)."""
         return line.turn_log[-1]["turn"] if line.turn_log else ""
 
+    # ---------- 交付单 (delivery.py): what a piece of work has come to ----------
+
+    def _note_of(self, line: Line, turn: str, at_it: bool = False) -> tuple[str, dict]:
+        """(the turn that the work ends with, its note). at_it: for the model, in the middle of it."""
+        st = line.store
+        work, every = st.work_of(turn), list(st.turns)
+        after = every[every.index(work[-1]) + 1:]
+        until = float(after[0].get("timestamp") or 0) if after else float("inf")
+        ids = {t["id"] for t in work}
+        ran = [j for j in self.jobs.list() if j.line == line.id and (j.turn in ids if j.turn else float(work[0].get("timestamp") or 0) <= j.started < until)]
+        others = [d["path"] for o in list(self.lines.values()) if o is not line for t in list(o.store.turns)[-3:] for d in session_store.standing(t) if d["action"] != "move"]
+        return work[-1]["id"], delivery.made_out(work, every, st.changes([t["id"] for t in work]), line.cwd, st._kept, ran, line.engine == "native", others, at_it)
+
+    def _note_soon(self, line: Line, turn: str) -> None:
+        """In a thread of its own: it looks at the disk."""
+        def go() -> None:
+            try:
+                with line.store.noting:
+                    work = line.store.work_of(turn)
+                    if not work or work[-1].get("status") == "running" or work[-1].get("goes_on"):
+                        return  # its end is still to come
+                    last, note = self._note_of(line, turn)
+                    now = self.lines.get(line.id) or line  # closed and opened again meanwhile: what was said since stands only there
+                    if (note or work[-1].get("note")) and now.store.keep_note(last, note):
+                        self.emit("delivery", {"line": line.id, "turn": last, "note": note})
+            except Exception:
+                log.exception("[%s] the note of turn %s", line.id, turn)
+        threading.Thread(target=go, daemon=True, name="delivery").start()
+
+    def _last_note(self, line: Line, at_it: bool = False, past: bool = False) -> tuple[dict, bool]:
+        """(the note of the last work in which something was done, is it the one that is going on). past: of one before that."""
+        turns = list(line.store.turns)
+        if past:
+            turns = turns[:turns.index(line.store.work_of(turns[-1]["id"])[0])]
+        last = next((t for t in reversed(turns) if t.get("diffs") or any(delivery._tool(c) != "delivery_note" for c in t.get("tools") or [])), None)
+        if last is None:
+            return {}, False
+        now = at_it and last["id"] in {t["id"] for t in line.store.work_of(turns[-1]["id"])}
+        kept = {} if now else line.store.work_of(last["id"])[-1].get("note")
+        return kept or self._note_of(line, last["id"], now)[1], now
+
+    def delivery_note(self, line_id: str) -> dict:
+        """For the model: of the work it is at, or, before it has done anything, of the one before."""
+        line = self.lines.get(line_id)
+        if line is None:
+            return {"ok": False, "message": "找不到当前线路"}
+        note, now = self._last_note(line, line.in_turn)
+        words = [("这件活到现在：\n" if now else "上一件活：\n") + delivery.told(note)] if note or now else [delivery.NOTHING]
+        if now and not note and (before := self._last_note(line, past=True)[0]):  # "把没做成的补上"
+            words.append("上一件活：\n" + delivery.told(before))
+        return {"ok": True, "message": "\n\n".join(words)}
+
+    def delivered(self, line_id: str, turn: str, n: int) -> dict:
+        """The n-th file of a note, for a window to open."""
+        line = self.lines.get(line_id)
+        if line is None and not session_store.session_file(line_id).exists():
+            return {"ok": False, "message": "没有这个对话"}
+        f = (line.store if line else session_store.SessionStore(line_id)).delivered(turn, n)
+        if f is None:
+            return {"ok": False, "message": "这张单子变了，重新打开对话再看。"}
+        if f.get("in_bin") or not moves.there(f["path"]):
+            return {"ok": False, "message": f"{f['name']} {'在回收站里' if f.get('in_bin') else '不在了'}。"}
+        return {"ok": True, "message": "", "path": f["path"]}
+
     def _tell_todos(self, line: Line) -> None:
         now = line.store.steps()
         if now != line.todos_told:
@@ -3063,6 +3143,8 @@ class Switchboard:
             self.emit("done", {"line": line_id, "turn": self._turn_now(line), "status": data.get("status"),
                                "last": data.get("last", ""), "kind": data.get("kind") or "", **({"task": task} if task else {}),
                                **({"why": data["why"]} if data.get("why") else {}), **({"goes_on": True} if data.get("goes_on") else {})})
+            if not data.get("goes_on"):
+                self._note_soon(line, self._turn_now(line))
             if line_id == self.active_id:
                 line.mark_read()  # the user was listening
             elif data.get("kind") in ("needs_you", "error") and not task:  # (task_over says it)
@@ -3364,6 +3446,9 @@ class Switchboard:
                 if line:
                     line.mark_read()  # announced to the user just now
         if line:
+            its = [t["id"] for t in list(line.store.turns) if (t["id"] == job.turn if job.turn else float(t.get("timestamp") or 0) <= job.started)]
+            if job.state != "running" and its:
+                self._note_soon(line, its[-1])  # of the work that has started it
             self._emit_line(line)
 
     # ---------- housekeeping ----------

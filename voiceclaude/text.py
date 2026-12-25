@@ -426,6 +426,8 @@ _FIXED = [
     ("back_to_manager", ("回到总机", "返回总机", "切回总机", "回到manager", "切回manager", "回总机")),
     ("scratch", ("接杂项", "接到杂项", "去杂项", "杂项线")),
     ("background_status", ("后台怎么样了", "后台怎么样", "后台进度", "后台情况", "后台做完了吗")),
+    ("delivery", ("交付单", "看交付单", "看看交付单", "看一下交付单", "念交付单", "念一下交付单", "念一念交付单", "做了哪些文件", "做出了哪些文件", "做好了哪些文件",
+                  "动了哪些文件")),
     ("progress", ("做到哪了", "做到哪儿了", "做到哪里了", "做到哪", "做到哪一步了", "做到第几步了", "到哪了", "到哪一步了", "进度怎么样", "进度怎么样了",
                   "什么进度", "什么进度了", "进度", "进度如何", "进展怎么样", "进展怎么样了", "进展如何", "还剩几步", "还有几步", "还剩多少", "做得怎么样了",
                   "做完了吗", "做完了没", "做完没", "弄完了吗", "弄完了没", "做好了吗", "做好了没", "弄好了吗", "弄好了没", "好了吗", "好了没", "快好了吗",
@@ -602,6 +604,19 @@ def asks(words: str) -> bool:
         if asked or after > 14:
             return after <= 14
     return False
+
+
+_ADDRESS = re.compile(r"https?://[^\s<>\"'`\\|（）()\[\]【】「」『』“”‘’《》，。；、！？\u4e00-\u9fff]+", re.I)
+
+
+def link(url: str) -> str:
+    """One spelling for one address: a.cn/b for https://www.A.cn/b/#c."""
+    host, sep, rest = re.sub(r"^https?://(?:www\.)?", "", url.split("#")[0].rstrip(".,;:!?*_~/"), flags=re.I).partition("/")
+    return host.lower() + sep + rest
+
+
+def links(words: str) -> set[str]:
+    return {link(m) for m in _ADDRESS.findall(words)}
 
 
 def says(text: str, name: str) -> bool:

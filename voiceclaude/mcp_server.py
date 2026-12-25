@@ -610,6 +610,13 @@ def delete_files(path: str, files: str | list[str] = "", dates: str = "", skip: 
 
 
 @tool
+def delivery_note() -> str:
+    """交付单：手上这件活（没有在做的、还没做出什么的，还有上一件）做了哪些文件，命令做出来的也算；哪些没做成；哪些要用户核对。是程序从真实做过的操作和硬盘上的样子算出来的。
+    用户问做了什么、有没有漏、哪里要检查，照它回答。活做完了程序自己会把它显示给用户，不用再念一遍。"""
+    return call("delivery_note")
+
+
+@tool
 def session_diffs(limit: int = 5) -> str:
     """查看当前线路最近的文件改动：改了什么（unified diff），移动、改名、删除了哪些。"""
     return call("session_diffs", limit=limit)

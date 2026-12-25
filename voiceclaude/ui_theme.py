@@ -46,7 +46,7 @@ _TOOL_OWN = (
     (("schedule_",), "正在看定时任务…"), (("run_in_background", "job_", "background"), "正在看后台任务…"), (("usage_",), "正在看用量…"),
     (("read_document",), "正在看文件…"), (("write_document", "edit_document", "edit_sheet"), "正在改文件…"), (("move_files",), "正在移动文件…"),
     (("delete_files",), "正在删除文件…"),
-    (("session_diffs", "rollback_"), "正在看改动…"), (("self_dev",), "正在改 voice-claude…"),
+    (("delivery_note",), "正在看交付单…"), (("session_diffs", "rollback_"), "正在看改动…"), (("self_dev",), "正在改 voice-claude…"),
     (("check_update", "update"), "正在看更新…"), (("clipboard",), "正在看剪贴板…"),
     (("search_chats", "read_chat"), "正在找以前的对话…"), (("export_chat",), "正在导出对话…"),
     (("save_shortcut", "shortcuts"), "正在存常用语…"), (("fix_word",), "正在记一个词…"),

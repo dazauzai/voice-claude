@@ -116,6 +116,34 @@ def which(p: str | Path, looks: bool = False) -> int:
     return -int.from_bytes(hashlib.sha256(repr(seen).encode()).digest()[:6], "big") if seen else 0
 
 
+class _ById(ctypes.Structure):
+    _fields_ = [("size", ctypes.c_uint32), ("kind", ctypes.c_uint32), ("number", ctypes.c_uint64), ("rest", ctypes.c_uint64)]
+
+
+def found(number: int, near: str) -> str:
+    """Where the file that had this number (see which) on the drive of `near` is by now, whoever renamed or moved it. "": it is gone or
+    in the recycle bin, or that drive does not keep numbers."""
+    if os.name != "nt" or not 0 < number < 1 << 64 or not _keeps_numbers(drive := os.path.splitdrive(os.path.abspath(near))[0] + "\\"):
+        return ""
+    k32, buf, open_ = ctypes.WinDLL("kernel32"), ctypes.create_unicode_buffer(32768), []
+    for f in (k32.CreateFileW, k32.OpenFileById):
+        f.restype = ctypes.c_void_p
+    k32.GetFinalPathNameByHandleW.argtypes = [ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_uint32, ctypes.c_uint32]
+    try:
+        for f, *args in ((k32.CreateFileW, drive, 0, 7, None, 3, 0x02000000, None),
+                         (k32.OpenFileById, None, ctypes.byref(_ById(ctypes.sizeof(_ById), 0, number, 0)), 0, 7, None, 0x02000000)):
+            h = f(*((ctypes.c_void_p(open_[0]), *args[1:]) if open_ else args))
+            if h in (None, ctypes.c_void_p(-1).value):
+                return ""
+            open_.append(h)
+        there = buf.value if k32.GetFinalPathNameByHandleW(ctypes.c_void_p(open_[1]), buf, 32768, 0) else ""
+    finally:
+        for h in open_:
+            k32.CloseHandle(ctypes.c_void_p(h))
+    there = re.sub(r"^\\\\\?\\(UNC\\)?", lambda m: "\\\\" if m[1] else "", there)
+    return "" if "$recycle.bin" in there.lower() else there
+
+
 def _keeps_numbers(folder: str) -> bool:
     """Does that number stay when a file is moved or renamed on this drive? On a stick (FAT, exFAT) it does not."""
     k32, root, flags = ctypes.WinDLL("kernel32"), ctypes.create_unicode_buffer(1024), ctypes.c_uint32()

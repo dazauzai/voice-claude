@@ -461,6 +461,17 @@ class DangerousCommandTests(unittest.TestCase):
                          ["a b.txt", "in.csv", "old.txt"])
         self.assertEqual([Path(p).name for p in risk.changed_paths("copy in.csv old.txt; 'x' >> new.log", str(d))], ["new.log", "old.txt"])
 
+    def test_the_files_a_copy_puts_others_in_place_of(self):
+        d = self.folder()
+        for p in ("new/in.csv", "new/old.txt", "new/more.txt", "new/plain", "plain", "back/old.txt"):
+            (d / p).parent.mkdir(exist_ok=True)
+            (d / p).write_text(p)
+        for c, there in (("copy /y new\\*.* .", ["in.csv", "old.txt", "plain"]), ("Copy-Item new\\*.txt -Destination . -Force", ["old.txt"]), ("cp -r new/* .", ["in.csv", "old.txt", "plain"]),
+                         ("robocopy new .", ["in.csv", "old.txt", "plain"]), ("copy /y old.txt back", ["back\\old.txt"]), ("cd new & copy /y *.csv ..", ["in.csv"]), ("copy old.txt b.txt", []),
+                         ("copy /y none\\* .", []), ("copy /y *.txt .", []), ("dir *.txt", []), ("copy /y $x\\*.txt .", [])):
+            self.assertEqual(sorted(os.path.relpath(p, d) for p in risk.replaced_files(c, str(d))), sorted(x.replace("\\", os.sep) for x in there), c)
+        self.assertEqual(len(risk.replaced_files("copy /y new\\*.* .", str(d), most=2)), 2)
+
     def test_an_encoded_command_is_read(self):
         import base64
         for said, asked in (("del a.txt", True), ("Get-Date", True)):  # hidden is asked about whatever it says

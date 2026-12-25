@@ -42,6 +42,7 @@ class Job:
     ended: float | None = None
     exit_code: int | None = None
     state: str = "running"
+    turn: str = ""  # of the conversation, in which it was started
 
     @property
     def spoken(self) -> str:
@@ -136,7 +137,7 @@ class Jobs:
 
     # ---------- starting / stopping ----------
 
-    def start(self, command: str, cwd: str, line: str, note: str = "") -> Job:
+    def start(self, command: str, cwd: str, line: str, note: str = "", turn: str = "") -> Job:
         self.dir.mkdir(parents=True, exist_ok=True)
         jid = secrets.token_hex(2)
         while jid in self.jobs:
@@ -156,7 +157,7 @@ class Jobs:
         finally:
             out.close()  # the child holds its own handle
         job = Job(id=jid, command=command, cwd=cwd, line=line, note=note, pid=proc.pid, log=str(logfile),
-                  started=time.time())
+                  started=time.time(), turn=turn)
         with self.lock:
             self.jobs[jid] = job
             self._procs[jid] = proc

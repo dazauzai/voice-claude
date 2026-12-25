@@ -582,6 +582,8 @@ class DaemonServer:
         if name == "rollback_diffs":
             lid = str(cmd.get("line", "") or sb.active_id or "")
             return sb.roll_back_files(lid, str(cmd.get("turn_id", "") or ""), what=str(cmd.get("what", "") or ""))
+        if name == "delivered":
+            return sb.delivered(str(cmd.get("line", "") or sb.active_id or ""), str(cmd.get("turn", "") or ""), int(cmd.get("n") or 0))
         if name == "list_chats":
             return sb.list_chats()
         if name == "create_chat":

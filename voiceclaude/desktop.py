@@ -33,6 +33,7 @@ import pyautogui  # noqa: E402  (importing it makes this process DPI-aware: coor
 from mcp.server.mcpserver import Image, MCPServer  # noqa: E402
 
 from voiceclaude import config, risk, testing  # noqa: E402
+from voiceclaude.opening import handler, is_program  # noqa: E402
 
 log = logging.getLogger("desktop")
 
@@ -1306,46 +1307,6 @@ def _note_opened(opened: Window, existing: set[int], before_fg: int, before_titl
 
 # Programs never open through open_path: only the open_app allow-list starts programs. A shortcut counts, and so
 # does a script whose type runs when opened (.py with the python.org installer); PATHEXT is added at call time.
-EXECUTABLE_EXTS = {".exe", ".com", ".bat", ".cmd", ".ps1", ".psm1", ".psd1", ".ps1xml", ".psc1", ".vb", ".vbs", ".vbe",
-                   ".js", ".jse", ".ws", ".wsf", ".wsh", ".wsc", ".sct", ".msi", ".msp", ".mst", ".lnk", ".scr", ".pif",
-                   ".reg", ".inf", ".hta", ".chm", ".cpl", ".msc", ".url", ".scf", ".appx", ".appxbundle", ".msix",
-                   ".msixbundle", ".appinstaller", ".application", ".appref-ms", ".gadget", ".settingcontent-ms",
-                   ".jar", ".py", ".pyw", ".pyz", ".pyzw", ".pyc", ".pyo", ".xll", ".diagcab", ".sh", ".bash", ".zsh",
-                   ".ahk", ".au3", ".pl", ".pm", ".rb", ".rbw", ".tcl", ".php", ".lua", ".vsto", ".xbap", ".rdp", ".mjs",
-                   ".cjs", ".ps2", ".psc2", ".workflow", ".action", ".command", ".jnlp", ".msu"}
-# Programs a file's open handler may be that run its content: shells, interpreters, script hosts, installers.
-RUNNER_PROGRAMS = {"bash", "sh", "zsh", "wsl", "git-bash", "mintty", "cmd", "powershell", "pwsh", "wscript", "cscript", "mshta",
-                   "python", "pythonw", "py", "pyw", "perl", "wperl", "ruby", "rubyw", "tclsh", "wish", "php", "php-win",
-                   "lua", "node", "deno", "bun", "java", "javaw", "autohotkey", "autohotkey32", "autohotkey64",
-                   "autohotkeyu32", "autohotkeyu64", "autoit3", "autoit3_x64", "msiexec", "regedit", "mmc", "hh",
-                   "presentationhost", "mstsc", "wt", "conhost", "appinstaller", "javaws", "wusa"}
-
-
-def _handler(suffix: str) -> str:
-    """The program the extension's open verb runs (AssocQueryStringW, ASSOCSTR_EXECUTABLE), '' when unknown."""
-    try:
-        f = ctypes.WinDLL("shlwapi").AssocQueryStringW
-        f.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
-        buf, n = ctypes.create_unicode_buffer(1024), wintypes.DWORD(1024)
-        return buf.value if f(0, 2, suffix, "open", buf, ctypes.byref(n)) == 0 else ""
-    except Exception:
-        return ""
-
-
-def is_program(p: Path) -> bool:
-    """Would opening this file run it? Its extension is a known runnable type or in PATHEXT, or its open handler is a
-    shell, interpreter or installer (Windows ignores trailing dots and spaces in a name)."""
-    suffix = Path(p.name.rstrip(". ")).suffix.lower()
-    if not suffix:
-        return False
-    pathext = {e.strip().lower() for e in os.environ.get("PATHEXT", "").split(";") if e.strip()}
-    if suffix in (EXECUTABLE_EXTS | pathext):
-        return True
-    runner = Path(_handler(suffix)).stem.lower()
-    base = re.sub(r"[\d.]+[a-z]?$", "", runner)  # python3.12 -> python, tclsh86t -> tclsh, lua54 -> lua
-    return bool(runner) and (runner in RUNNER_PROGRAMS or base in RUNNER_PROGRAMS or "install" in runner or "setup" in runner)
-
-
 def plan_open_path(path: str) -> Plan | str:
     """A folder or a document, with its default program: one request, spoken by its last name ("打开文件夹
     figures"), the full path in the window. Nothing is asked when the path does not exist or is a program."""
@@ -1367,7 +1328,7 @@ def plan_open_path(path: str) -> Plan | str:
         time.sleep(1.0)
         _bring_front(before)
         time.sleep(0.2)
-        program = "explorer" if p.is_dir() else _handler(p.suffix.lower())
+        program = "explorer" if p.is_dir() else handler(p.suffix.lower())
         _note_opened(opened, existing, before_fg, before_title, [name], program)
         return f"已打开{kind} {name}。现在的前台窗口：{active_window() or '（无）'}。"
     return Plan("open_app", f"打开{kind} {name}", f"路径：{p}", go, {"kind": "open_path", "path": str(p)}, opened)

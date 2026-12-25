@@ -243,6 +243,47 @@ class Same:
 
 
 @unittest.skipUnless(NODE, "no Node here")
+class DeliveryTests(unittest.TestCase):
+    """交付单, under the answer."""
+    NOTE = """
+    const file = (name, more = {}) => ({ path: 'D:\\\\' + name, name, says: '新建', there: true, code: false, list: false, call: '', ...more }), rows = (text, call = '') => ({ text, call });
+    const shows = (t = S.turns[S.turns.length - 1]) => { const at = (e) => (e.hidden ? [] : e.matches('.slip-row, .slip-more, h5') ? [e.childNodes.map((c) => c.textContent).filter(Boolean).join(' ')] : e.children.flatMap(at)); return at(t.slip); };
+    const name = (text, t = S.turns[S.turns.length - 1]) => t.slip.querySelectorAll('button').find((b) => b.textContent.includes(text));
+    """
+
+    def test_what_it_shows(self):
+        r = run(self.NOTE + """
+            const files = [...'一二三四五六七八'].map((n) => file(n + '.md')).concat(file('a.py', { code: true }), file('b.py', { code: true }), file('移动 3 个文件', { says: '', list: true, call: 'c2' }));
+            const turn = (id, note, more = {}) => ({ id, user: '做', assistant: '好了。', status: 'ok', note, ...more });
+            showHistory({ line: LINE, turns: [turn('t0', { files: files.slice(0, 2), undone: [], check: [], more: 0 }, { old: true }),
+              turn('t1', { files, undone: [rows('命令没跑成：make', 'c1')], check: [rows('一.md 里还有 “待补充”')], more: 3 }, { tools: [{ id: 'c1', name: 'run_shell', input: { command: 'make' }, output: '退出码 2', ok: false }] }), turn('t2')] });
+            const [t0, t1, t2] = S.turns;
+            out.old = shows(t0); out.none = [shows(t2), t2.slip.className]; out.some = shows(t1);
+            await name('还有 3 个', t1).click(); await name('代码和脚本', t1).click(); out.all = shows(t1).length; out.more = shows(t1).slice(7, 12);
+            await name('打开', t1).click(); const last = t1.slip.querySelectorAll('button').filter((b) => b.textContent === '文件夹'); await last[last.length - 1].click();
+            out.asked = asked.filter((a) => a[0] === 'delivered').map((a) => a[1]);
+            await name('命令没跑成', t1).click(); out.step = [t1.steps.get('c1').el.classList.contains('open'), document.activeElement === t1.steps.get('c1').head];
+            ON.delivery({ line: LINE, turn: 't1', note: {} }); out.gone = shows(t1); ON.delivery({ line: LINE, turn: 't2', note: { files: files.slice(8, 9), undone: [], check: [], more: 0 } }); out.came = shows(t2);""")
+        self.assertEqual(r["old"], ["交付单", "一.md 新建", "二.md 新建"])  # put away: nothing to press
+        self.assertEqual((r["none"], r["gone"]), ([[], ""], []))
+        head = ["交付单", *(f"{n}.md 新建 打开 文件夹" for n in "一二三四五六")]
+        self.assertEqual(r["some"], [*head, "还有 3 个", "代码和脚本 2 个", "另外 3 个没有列出", "没做成 命令没跑成：make", "要核对 一.md 里还有 “待补充”"])
+        self.assertEqual((r["all"], r["more"]), (len(r["some"]) + 5, ["还有 3 个", "七.md 新建 打开 文件夹", "八.md 新建 打开 文件夹", "移动 3 个文件 文件夹", "代码和脚本 2 个"]))
+        self.assertEqual(r["asked"], [{"line": "l1", "turn": "t1", "n": 0, "folder": False}, {"line": "l1", "turn": "t1", "n": 9, "folder": True}])
+        self.assertEqual((r["step"], r["came"]), ([True, True], ["交付单", "a.py 新建 文件夹"]))
+
+    def test_it_comes_after_the_end(self):
+        """Of a work of several turns under the last of them; its lines lead to the steps of the others."""
+        r = run(self.NOTE + """
+            at(0); come('turn_start', { parts: ['做'] }); come('tool', { id: 'c1', name: 'run_shell', input: { command: 'make' } });
+            come('tool_result', { id: 'c1', name: 'run_shell', input: { command: 'make' }, output: '退出码 2', ok: false }); come('text', { text: '还差一点。', at: 0 }); come('done', { status: 'ok' });
+            come('turn_start', { turn: 't2', parts: ['接着做'] }); come('text', { turn: 't2', text: '好了。', at: 0 }); come('done', { turn: 't2', status: 'ok' });
+            out.before = shows(); come('delivery', { turn: 't2', note: { files: [], undone: [rows('命令没跑成：make', 'c1')], check: [], more: 0 } }); out.after = shows();
+            await name('命令没跑成').click(); out.step = S.turns[0].steps.get('c1').el.classList.contains('open');
+            come('delivery', { turn: 'gone', note: { files: [], undone: [], check: [rows('x')], more: 0 } }); out.still = shows();""")
+        self.assertEqual(r, {"before": [], "after": ["交付单", "没做成 命令没跑成：make"], "step": True, "still": ["交付单", "没做成 命令没跑成：make"]})
+
+
 @unittest.skipUnless(NODE, "no Node here")
 class WordTests(unittest.TestCase):
     """认错的词: 改错字 under what you have said, the notes about words, and their page in the settings."""

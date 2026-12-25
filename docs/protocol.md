@@ -53,6 +53,7 @@ client.rewind(line="", turn=None, steps=1)          # 撤回到一句话之前�
 client.session_diffs(line="", limit=10)  # 这个对话改过的文件：每项 path、action、name、diff、turn_id、rolled_back
 client.rollback_diffs(line="", turn_id="", what="") # 把一轮改的、移动的、删掉的文件改回去；不给 turn_id = 最近一次还没改回的，
                                          # what="edits" 只找改过内容的，"moves" 只看最后一次移动、改名、删除，"deleted" 只把删掉的拿回来
+client.delivered(line, turn, n)          # 这一轮交付单（`note`）上第 n 个文件现在在哪："path"；窗口自己打开。不在了、在回收站里，"ok" 为假，"message" 说明
 client.board_of(line)                    # 这条线的白板：{"project": 打开白板页要给的编号, "name"}
 
 # 状态和设置
@@ -77,7 +78,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 **每一轮有一个编号**，窗口起的（`voice_loop.Sending`），随 `say` 发过去；没给或已经用过就由后台另起。这一轮的事件都带着它，窗口只认自己正在等的那一个：被叫停的一轮后面还会来的东西，不会当成下一句的回答。叫停之后马上说的下一句，后台等上一轮真正结束再送出（最多 30 秒）；等的时候又被叫停，就不送，应答是"停了，这句没有发出去"。
 
-`chats` 的一项：`line`、`title`、`cwd`、`provider`、`engine`、`model`、`state`、`unread`、`active`、`planning`（先出方案开着）、`task`（是哪个定时任务的对话，空 = 不是）、`kind`、`updated_at`、`turn_count`、`effort`（想多深）和 `efforts`（能选的 `[[level, 名字], …]`）。`turns` 的一项是 `session_store.py` 里存的一轮：`id`、`user`、`assistant`、`status`、`tool_calls`、`diffs` 等；`thoughts` = 它想过什么（`id`、`text`、`secs`、`at` = 想的时候回答写到第几个字、`after` = 用过几个工具以后）；`plan` = 这一轮开始时先出方案的状态，没开就没有。
+`chats` 的一项：`line`、`title`、`cwd`、`provider`、`engine`、`model`、`state`、`unread`、`active`、`planning`（先出方案开着）、`task`（是哪个定时任务的对话，空 = 不是）、`kind`、`updated_at`、`turn_count`、`effort`（想多深）和 `efforts`（能选的 `[[level, 名字], …]`）。`turns` 的一项是 `session_store.py` 里存的一轮：`id`、`user`、`assistant`、`status`、`tool_calls`、`diffs` 等；`note` = 这件活的交付单（`delivery` 事件里的那一份），在它的最后一轮；`thoughts` = 它想过什么（`id`、`text`、`secs`、`at` = 想的时候回答写到第几个字、`after` = 用过几个工具以后）；`plan` = 这一轮开始时先出方案的状态，没开就没有。
 
 ## 3. 事件（后台 → 窗口）
 
@@ -91,6 +92,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `thought` | `{"line", "turn", "id", "text", "from", "secs", "done"}` | 它在想的一小段（最多每 0.15 秒一次）。`id` 在一轮里从 0 数起，`from` = `text` 从这一段想法的第几个字开始，`secs` = 从轮到它起过了几秒，`done` = 想完了。给屏幕看的，不念。小窗口不显示，只数秒 |
 | `writing` | `{"line", "turn", "tool", "chars", "seconds", "done"}` | 一个很长的工具参数还在写（比如写一个大文件），免得人以为卡住了 |
 | `done` | `{"line", "turn", "status": "ok"/"error"/"interrupted", "last": 最后一句, "kind": "needs_you"（它在问你）/"error"/""}` | 这一轮结束：念完剩余，把排队的话 `say` 出去。每一轮一定有一个，而且在下一轮开始之前到。是定时任务自己做的那一轮时带 `"task": 编号`，它的结果由 `task_over` 说。带 `"goes_on": true` 时活还没做完，是为排队的话停下的：队里没有话了，就 `say` 一句"（接着做）" |
+| `delivery` | `{"line", "turn", "note": {"files": [{"path", "name", "says": "新建", "there", "code", "list", "call", "number"}], "undone": [{"text", "call"}], "check": [{"text", "call"}], "more"}}` | 交付单（`delivery.py`）：这件活做了哪些文件、哪些没做成、哪些要核对。在 `done` 之后到，`turn` 是这件活的最后一轮；改回文件、后台任务结束以后会再来一次，`note` 为空 = 没有单子了。`there` = 能打开，`list` = 移动或删除的一批，`call` = 说的是哪一次工具调用（空 = 没有哪一次），`number` = 文件在硬盘上的号，改了名、换了地方也不变，`more` = 还有几个没列出。打开第几个用 `client.delivered`，不用 `path` |
 | `ask` | `{"request", "line", "line_name", "action", "question", "detail", "kind": "approve"/"choose"/"question", "always", "options": […], "many": bool, "seconds", "background": bool}` | 出一张卡片并念 `question`，听答复，`client.answer(request, …)`。`always` 不空 = 多一个按钮，写这几个字（「都允许」）。`choose`：从 `options` 里选（`many` = 能选几个），也可以自己说一句；`question`：把用户整句话作为 `text` 送回；其中 `action` 是 `plan` 的是一份方案，`detail` 是 Markdown，按钮送回的也是话（「就这么做」「算了」）。`approve` 里 `action` 是 `move_files`、`delete_files` 的是一张整理或删除文件的清单：可以、不行以外的话也是答复（"PDF 不要动"），`yes` 为假，整句话作为 `text` 送回；什么算同意见 `text.list_answer`（"删吧"只对删除算）。`seconds` = 后台等多久，0 = 一直等。同时可以有好几个。刚连上时，还没答的重新发一遍，带 `"again": true` |
 | `ask_closed` | `{"request"}` | 那个申请不用答了（过了时间、那条线停了或关了）：收起卡片 |
 | `allowed` | `{"line", "name"}` | 用户点了「都允许」：这个对话里以后不问 `name` |
@@ -127,7 +129,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 窗口 15 秒不回（`check_update` 40 秒，`update` 240 秒），后台替它回"语音端没有响应"；没有窗口连着时回"语音端没有连接，这件事做不了"。
 
-其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`move_files`、`delete_files`、`search_chats` / `read_chat` / `open_chat` / `export_chat`、`save_shortcut` / `shortcuts`、`fix_word`、`schedule_create` / `schedule_list` / `schedule_change`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
+其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`move_files`、`delete_files`、`search_chats` / `read_chat` / `open_chat` / `export_chat`、`save_shortcut` / `shortcuts`、`fix_word`、`delivery_note`、`schedule_create` / `schedule_list` / `schedule_change`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
 
 ## 5. 固定说法（窗口听，后台做）
 
@@ -139,6 +141,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `scratch` | 接杂项 | 换到杂项线 |
 | `background_mode` | 进入后台模式 | 当前线继续干，换到总机；当前线没在干活就只回一句 |
 | `progress` | 做到哪了、还要多久、做完了吗 | 只在当前线有一轮没结束时算口令，平时是发给模型的话。`spoken` = 清单里的第几步、正在用什么工具、多久了 |
+| `delivery` | 交付单、做了哪些文件 | 念当前线最近一张交付单 |
 | `background_status` | 后台怎么样了 | 不换线；`spoken` 是各条线和任务的口头汇总 |
 | `shutdown_daemon` | 关掉后台服务 | 有任务或有线路在忙就先问，然后关掉所有线路退出；窗口随后收到 `bye` |
 | `rewind_last` | 撤回上一句 | `rewind(当前线, steps=1)`，`spoken` 就是那句总结 |

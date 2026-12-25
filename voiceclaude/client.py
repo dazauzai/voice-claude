@@ -158,6 +158,10 @@ class DaemonClient:
     def rollback_diffs(self, line: str = "", turn_id: str = "", what: str = "") -> dict:
         return self._call("rollback_diffs", timeout=self.TAKES, line=line, turn_id=turn_id, what=what)
 
+    def delivered(self, line: str, turn: str, n: int) -> dict:
+        """Where the n-th file in the note of a turn is by now: path (docs/protocol.md)."""
+        return self._call("delivered", line=line, turn=turn, n=n)
+
     def tasks(self) -> dict:
         """定时任务: ok, tasks, closed, startup (docs/protocol.md)."""
         return self._call("tasks")

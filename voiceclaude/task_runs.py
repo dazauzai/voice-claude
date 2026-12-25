@@ -22,7 +22,7 @@ HELD = "定时任务的文件现在读不出来，过一会儿再试。"
 NOT_HERE = "这是定时任务自己在做，用户可能不在：不能动桌面和窗口，不能换对话、改设置、记东西，也不能定、改、删定时任务。需要的话写在结果里，让用户说。"
 ALONE = {  # what a task at work by itself may have of the service. Not on it: the window, the settings, what is remembered, the timetable
     "ask", "ask_user", "present_plan", "desktop_check", "brake", "point", "frontend_pid", *native_tools.OF_THE_SERVER, "web_search", "web_fetch",
-    "session_diffs", "rollback_diffs", "run_in_background", "job_status", "job_cancel", "record", "memories", "search_chats", "read_chat",
+    "delivery_note", "session_diffs", "rollback_diffs", "run_in_background", "job_status", "job_cancel", "record", "memories", "search_chats", "read_chat",
     "export_chat", "shortcuts", "schedule_list", "board_show", "board_look", "board_clear", "board_focus", "board_pan", "board_zoom",
     "board_page_list", "board_page_new", "board_page_switch", "board_page_delete", "board_status", "usage_status", "get_permissions",
     "list_projects", "background_status", "provider_ready", "tts_ready", "persona_list", "self_dev_diff"}

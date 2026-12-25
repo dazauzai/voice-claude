@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 from unittest import mock
 
-from voiceclaude import desktop
+from voiceclaude import desktop, opening
 from voiceclaude.control import ControlServer
 
 APPS = dict(desktop.DEFAULT_APPS)
@@ -537,7 +537,7 @@ class WindowCheckTests(unittest.TestCase):
         self.assertIsInstance(desktop._process_image(h), str)  # read-only probes of the real desktop
         self.assertEqual(desktop._root(0), 0)
         self.assertFalse(desktop._related(0, 0x7FFF0001))
-        self.assertIsInstance(desktop._handler(".txt"), str)
+        self.assertIsInstance(desktop.handler(".txt"), str)
         self.assertEqual(desktop.dialog_folder(0), "")  # reading a window's address bar: nothing for no window
 
 
@@ -1050,7 +1050,7 @@ class OpenPathTests(unittest.TestCase):
         handlers = {".xyz": r"C:\Program Files\Git\git-bash.exe", ".abc": r"C:\Tools\FooInstaller.exe",
                     ".doc2": r"C:\Program Files\Office\WINWORD.EXE", ".p3": r"C:\Store\python3.12.exe",
                     ".tk": r"C:\Tcl\bin\tclsh86t.exe", ".l5": r"C:\Lua\lua54.exe"}
-        with mock.patch.object(desktop, "_handler", lambda s: handlers.get(s, "")):
+        with mock.patch.object(opening, "handler", lambda s: handlers.get(s, "")):
             for name, refused in (("a.xyz", True), ("b.abc", True), ("c.doc2", False), ("noext", False), ("d.p3", True),
                                   ("e.tk", True), ("f.l5", True), ("g.jnlp", True), ("h.msu", True)):
                 self.assertEqual(desktop.is_program(self.tmp / name), refused, name)

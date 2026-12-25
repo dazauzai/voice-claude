@@ -17,7 +17,7 @@ from collections import deque
 from pathlib import Path
 from typing import Any
 
-from . import __version__, access, attachments, audio, board_window, config, money, notify, past, paths, personas, shortcuts, standby, testing, \
+from . import __version__, access, attachments, audio, board_window, config, money, notify, opening, past, paths, personas, shortcuts, standby, testing, \
     text as textmod, tts, update, usage_view, voices, web_search, webwindow
 from .app_attachments import AttachmentsMixin
 from .app_quit import APPROVING, BUSY, CLOSED_TOO, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin, closed_question
@@ -31,7 +31,7 @@ from .workbench_server import EventBus, make_http_server
 log = logging.getLogger("voiceclaude.workbench")
 
 MANAGER = "manager"  # its line id
-LINE_EVENTS = {"thought", "text", "writing", "tool", "tool_result", "todos", "diff", "done"}  # shown in the conversation they belong to
+LINE_EVENTS = {"thought", "text", "writing", "tool", "tool_result", "todos", "diff", "done", "delivery"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
 SETTINGS_PAGES = {"access": "AI 服务商", "look": "外观和通知", "listen": "麦克风和断句", "aloud": "朗读", "wake": "唤醒和值守", "persona": "人设",
                   "tasks": "定时任务", "memory": "记忆", "words": "认错的词", "permissions": "权限", "search": "搜索", "usage": "用量", "about": "更新和文件"}  # as in app.js
@@ -337,7 +337,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def _record_tool_event(self, item: dict) -> None:
         """Shown from the event itself (_line_event); likewise a result and a file change."""
 
-    _record_tool_result = _insert_diff_notice = _record_tool_event
+    _record_tool_result = _insert_diff_notice = _insert_delivery = _record_tool_event
 
     def _refresh_lines(self) -> None:
         active = self.client.active
@@ -1132,6 +1132,11 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         os.startfile(cwd)
         return {"ok": True}
 
+    def _open_delivered(self, d: dict) -> dict:
+        r = self.client.delivered(str(d.get("line") or ""), str(d.get("turn") or ""), int(d.get("n") or 0))
+        why = str(r.get("message") or "") or opening.open_file(str(r["path"]), bool(d.get("folder")))
+        return {"ok": not why, "message": why}
+
     def _running_jobs(self) -> list[dict]:
         return [j for j in list(self.jobs.values()) if j.get("state") == "running"]
 
@@ -1158,6 +1163,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/unsent/take": self.take_unsent,
             "POST /api/rewind": self.rewind,
             "POST /api/rollback": self.roll_back,
+            "POST /api/delivered": self._open_delivered,
             "POST /api/chats/new": self.create_chat,
             "POST /api/chats/select": self.select_chat,
             "POST /api/chats/rename": self.rename_chat,

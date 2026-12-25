@@ -26,6 +26,13 @@ MAX_COMMAND_CHARS = 20_000
 KEEP_OUTPUTS = 60
 
 
+def _stat(p: Path) -> os.stat_result | None:
+    try:
+        return p.stat()
+    except OSError:
+        return None
+
+
 def _tool(name: str, description: str, required: tuple = (), **props: tuple[str, str]) -> dict[str, Any]:
     return {"type": "function", "function": {"name": name, "description": description, "parameters": {
         "type": "object", "properties": {k: {"type": t, "description": d} for k, (t, d) in props.items()}, "required": list(required)}}}
@@ -206,11 +213,15 @@ class Toolbox:
                 words = pdf.recognised(p)
             except documents.Unreadable:
                 words = ""
+            if words:
+                self.store.note_down(job.id, "read", path=str(p), first=1, last=1, of=1, unit="张", scan=True)
             return (True, f"图片 {p}。{READ_OFF}\n{words}") if words else (False, f"没有打开 {p.name}：{NO_EYES}")
         doc = documents.kind(p)
         try:
             if doc == "pdf":
-                text, pictures = pdf.read(p, str(args.get("pages") or ""), eyes=self.eyes())
+                seen: dict[str, Any] = {}
+                text, pictures = pdf.read(p, str(args.get("pages") or ""), eyes=self.eyes(), seen=seen)
+                self.store.note_down(job.id, "read", path=str(p), **seen)
                 return True, f"{p}（PDF 文件，" + text.replace("\n", "）\n", 1), pictures
             text = documents.text(p) if doc else native_files.read_text(p).text
         except documents.Unreadable as e:
@@ -232,6 +243,7 @@ class Toolbox:
             if size > MAX_RESULT_CHARS - 1500:
                 end = i
                 break
+        self.store.note_down(job.id, "read", path=str(p), first=start, last=end, of=len(lines), unit="行", scan=False)
         more = f"\n（到第 {end} 行，共 {len(lines)} 行；接着读用 start_line={end + 1}）" if end < len(lines) else ""
         return True, f"{p}（{documents.NAMES[doc] + ' 文件，' if doc else ''}共 {len(lines)} 行）\n" + "\n".join(out) + more
 
@@ -356,9 +368,10 @@ class Toolbox:
     def _changed(self, job: Job, p: Path, before: bytes | None, after: bytes, existed: bool) -> str:
         """Keep what it was, write it, and show the difference."""
         p.parent.mkdir(parents=True, exist_ok=True)
-        rec = self.store.record_file_diff(job.id, str(p), before, after, existed=existed)
+        rec = self.store.record_file_diff(job.id, str(p), before, after, existed=existed, was=_stat(p))
         try:
             files.overwrite(p, after, before)
+            rec["number"] = moves.which(p)
         except OSError as e:
             self.store.forget_file_diff(job.id, rec["id"])
             if existed and isinstance(e, PermissionError) and os.access(p, os.W_OK) and p.suffix.lower() in documents.office.TYPES:
@@ -408,6 +421,8 @@ class Toolbox:
             else:
                 self.store.forget_file_diff(job.id, rec["id"])
             wanted_back = self.store.halt.is_set()
+        for p, why in m.failed.items():
+            self.store.note_down(job.id, "failed", path=p, why=why, deleted=m.deleted)
         failed = [f"{Path(p).name}：{why}" for p, why in m.failed.items()]
         said = "没动成：\n" + "\n".join(failed[:20] + ([f"…还有 {len(failed) - 20} 个"] if len(failed) > 20 else [])) if failed else ""
         said += "\n请用户把正开着的关掉，再调一次，files 只写这几个文件" if any("开着" in why for why in m.failed.values()) else ""
@@ -537,12 +552,12 @@ class Toolbox:
             if not ok:
                 return False, why or "用户没有同意，没有运行。"
         timeout = max(5, min(600, int(args.get("timeout") or 120)))
-        held = native_files.held_now(cmd, self.cwd, 3 * session_store.MAX_SNAPSHOT_BYTES)
+        held = [(p, before, _stat(p)) for p, before in native_files.held_now(cmd, self.cwd, 3 * session_store.MAX_SNAPSHOT_BYTES)]
         code, out, ended = native_files.run_command(cmd, self.cwd, timeout, job.stop, str(args.get("shell") or ""))
-        for p, before in held:  # what it did to the files it names is shown and can be taken back, like an edit
+        for p, before, was in held:  # what it did to the files it names is shown and can be taken back, like an edit
             there, now = session_store.snapshot(p)
             if now != before and (now is not None or not there):
-                self._noted(job, p, self.store.record_file_diff(job.id, str(p), before, now, existed=True))
+                self._noted(job, p, self.store.record_file_diff(job.id, str(p), before, now, existed=True, was=was))
         out = shorten(access.redact(out), MAX_COMMAND_CHARS)
         if ended == "stopped":
             return False, "（被用户打断，命令已经停掉）\n" + out

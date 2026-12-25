@@ -94,6 +94,16 @@ It keeps the old contents of every file it changes (up to 20 MB). 改回文件 u
 
 "撤回上一句" goes back in the conversation: that sentence and its answer no longer count. If those turns changed, moved or deleted files, it asks whether to put them back too.
 
+## The delivery note
+
+When a piece of work is done, a note stands under the answer (交付单), for the whole of the work, also when you put in a word on the way:
+
+- **Files** that it made, changed, renamed, moved or deleted, also those that a command or a script made; on the desktop, in Documents and so on only those whose names a command, a script or the answer has mentioned. 打开 opens one in its usual program, 文件夹 shows it in its folder, wherever it has been moved since. Code and scripts are one line that unfolds; they are never run from here, only shown.
+- **Not done** (没做成): commands that failed and were not made up for, files it could not open and attachments it never looked at, what you said no to or did not answer, steps left on its list, files that you named and that are nowhere, background jobs that are still running.
+- **To check** (要核对): what it asked you and then decided itself, because no answer came, blanks left in a document (待补充, [姓名]) and cells that came out wrong (#REF!), words recognized on scans, documents that were read in part, addresses that no search has brought, files that the answer says are saved and that are nowhere.
+
+A click on a line of the last two goes to its step, where it has one. Say 交付单 to have it read out; an exported conversation has it too. The program works it out from what was really done and from the files as they are on the disk, never from what the model says. It cannot tell whether numbers are right; whether a formula came out wrong it knows once Excel or WPS has worked it out and saved it; it does not see files that one command has renamed or moved with a `*`, and it counts a file that another program saves into the same folder while a command runs.
+
 ## Tidying files
 
 "把下载文件夹按类型分好" (sort my Downloads by kind), "照片按月份分开" (photos by month), "这些照片改名叫旅行，按拍的先后编号" (call these photos 旅行 and number them by the day they were taken): it first shows the whole list, every file with its new place or name and what stays, and moves nothing before you say yes; say or type what should be different ("PDF 不要动", leave the PDFs alone) and it shows the list again. "工作那个文件夹别动" leaves a folder alone with all that is in it. No file is ever written over, a name that is taken gets (2). 放回原处 under the answer, or saying it, puts everything back where it was and as it was called; where another file has taken the place meanwhile, that one stays and is named. The day of a photo is when it was taken, else the date in the name, else when the file was changed. Unfinished downloads, shortcuts, hidden files, code projects and the folders in which WeChat and QQ keep their things stay unless you name them, and it does not touch the folders of Windows and of programs. A file that is open cannot be moved: it says which one, and takes the rest up once it is closed. Up to 5000 files at a time, to another drive too. It converts nothing: a png renamed to jpg is still a png.

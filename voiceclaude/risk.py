@@ -430,6 +430,30 @@ def named_files(command: str, cwd: str = "") -> list[str]:
     return [p for p in _named(command, cwd) if os.path.isfile(p)]
 
 
+def replaced_files(command: str, cwd: str = "", most: int = 50) -> list[str]:
+    """The files that are there and that a copy into a folder puts others in place of, without naming them: copy /y 新\\*.* ."""
+    out: list[str] = []
+    for f in places(command, cwd) or [cwd]:
+        for name, copied in writes_to(command):
+            if not copied or not (folder := at(name, f)) or not os.path.isdir(folder):
+                continue
+            for c in copied:
+                head, base = os.path.split(c.rstrip("\\/"))
+                src = at(head, f) if head else f
+                if src and not re.search(r"[*?]", base) and os.path.isdir(os.path.join(src, base)):  # robocopy 新 旧
+                    src, base = os.path.join(src, base), "*"
+                try:
+                    names = fnmatch.filter(os.listdir(src), re.sub(r"\*\.\*$", "*", base)) if src and not _same(src, folder) else []
+                except OSError:
+                    continue
+                out += [os.path.normpath(p) for n in names if os.path.isfile(p := os.path.join(folder, n))]
+    return list(dict.fromkeys(out))[:most]
+
+
+def _same(a: str, b: str) -> bool:
+    return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
+
+
 def read_files(command: str, cwd: str = "", most: int = 500) -> list[str]:
     """Every path this command names, there or not, and what its wildcards stand for."""
     cmd, out = _filled_in(command), _named(command, cwd)

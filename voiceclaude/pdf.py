@@ -99,6 +99,12 @@ def _open(source: Path | bytes) -> _Pdf:
     return _opened(str(source), st.st_mtime_ns, st.st_size)
 
 
+def count(source: Path | bytes) -> int:
+    """How many pages it has. Unreadable: it cannot be opened."""
+    with _busy:
+        return _open(source).count
+
+
 def _page_text(page: Any) -> str:
     text = page.extract_text() or ""
     if sum(len(re.findall(r"\d[\d,.]*", x)) > 1 for x in text.splitlines()) > 2:  # numbers side by side: perhaps a table
@@ -139,9 +145,9 @@ def wanted(pages: str, count: int) -> tuple[int, int]:
 
 
 def read(source: Path | bytes, pages: str = "", limit: int = 28_000, eyes: bool = False,
-         go_on: str = '；接着读用 pages="{}-"') -> tuple[str, list[str]]:
+         go_on: str = '；接着读用 pages="{}-"', seen: dict[str, Any] | None = None) -> tuple[str, list[str]]:
     """These pages as text, as far as `limit` letters go, and how to go on. With eyes: pages that are pictures come as
-    pictures too (data: URLs)."""
+    pictures too (data: URLs). seen: told which pages that were (first, last, of) and whether words were recognized (scan)."""
     end = time.monotonic() + SECONDS
     with _busy:
         pdf = _open(source)
@@ -161,6 +167,8 @@ def read(source: Path | bytes, pages: str = "", limit: int = 28_000, eyes: bool 
         found, shown = _scanned(source, scans, SHOWN if eyes else 0)
         for i in scans:
             out[i] = f"（这一页是图，下面是认出来的字：数字、“一”和标点可能有错）\n{found[i]}" if found.get(i) else out[i] or "（这一页是图，没有认出字）" if i in found else out[i]
+    if seen is not None:
+        seen.update(first=first, last=n - 1, of=pdf.count, unit="页", scan=bool(scans) and not shown and any(w and not w.startswith("（") for w in found.values()))
     text = "\n\n".join(f"## 第 {i} 页\n{t}".rstrip() for i, t in out.items())
     if len(text) > limit * 1.5:  # one enormous page
         text = text[:int(limit * 1.5)] + "\n…（这一页太长，没有显示完）"

@@ -338,6 +338,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         cont = bold.measure("Claude ") + gap
         tb.tag_config("claude_cont", font=body, foreground=COLORS["text_primary"], lmargin1=cont, lmargin2=cont, spacing1=px(4))
         tb.tag_config("tool", foreground=COLORS["text_secondary"], font=cap, lmargin1=plain, lmargin2=plain, spacing1=px(4))
+        tb.tag_config("slip", lmargin1=plain + px(14), lmargin2=plain + px(14))  # a line of 交付单
         tb.tag_config("tool_arg", foreground=COLORS["text_secondary"], font=code)
         tb.tag_config("note", foreground=COLORS["text_secondary"], font=cap, lmargin1=plain, lmargin2=plain, spacing1=px(4))
         tb.tag_config("section", foreground=COLORS["text_secondary"], font=cap, justify="center", spacing1=px(16))

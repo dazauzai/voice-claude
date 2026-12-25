@@ -5,7 +5,7 @@ workbench (workbench.py) are both this class with a face of their own.
 What it wants to show goes through `self.ui_q` as ("status" | "line" | "append" | "note" | "level" | "devices" |
 "lines" | "font" | "call", …); the window takes it from there on its own thread. A window also provides:
 _show_transparent, _open_board, _open_access, _insert_labelled, _step_aside, _record_tool_event, _record_tool_result,
-_insert_diff_notice, _mark_turn, _rewound_here, _settings_undo_update, _usage_changed, _focus_back, _unfold, _restart_audio,
+_insert_diff_notice, _insert_delivery, _mark_turn, _rewound_here, _settings_undo_update, _usage_changed, _focus_back, _unfold, _restart_audio,
 quit, and what voice_asks.py needs."""
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ def missing_note(name: str) -> str:
 
 NEW_CHAT = "新对话"
 GO_ON = "（接着做）"  # said for you when you took back the words it had stopped for
-ABOUT_ANYTHING = ("progress", "money", "usage_status")  # fixed phrases that are as well a question about your files ...
+ABOUT_ANYTHING = ("progress", "delivery", "money", "usage_status")  # fixed phrases that are as well a question about your files ...
 EVERYDAY = (*ABOUT_ANYTHING, "stop", "hush", "got_it", "put_back_files", "bring_back_files")  # ... or a part of what you dictate
 
 
@@ -1187,6 +1187,10 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                 self._note(f"（{data.get('message')}）")
             return
         if kind in ("thought", "memory", "goto", "shortcuts", "words"):  # for the page (workbench)
+            return
+        if kind == "delivery":  # what the work has come to; its turn is over
+            if data.get("note") and data.get("line") == self.client.active:
+                self.ui_q.put(("call", lambda: self._insert_delivery(data)))
             return
         if kind == "relay_waiting":
             self._relays_waiting.add(self._relay_key(data))

@@ -278,7 +278,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'],
   [/^read_document$/, '读文件', 'file'], [/^write_document$/, '写文件', 'pen'], [/^edit_(document|sheet)$/, '改文件', 'pen'], [/^move_files$/, '整理文件', 'folder'],
   [/^delete_files$/, '删除文件', 'trash'], [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
-  [/^schedule_/, '定时任务', 'clock'], [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
+  [/^schedule_/, '定时任务', 'clock'], [/^delivery_note$/, '看交付单', 'list'], [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
   [/^usage_/, '看用量', 'tool'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],
   [/^(switch_model|switch_provider)$/, '换模型', 'tool'], [/^(switch_line|switch_to|new_chat|open_chat|new_project|list_projects)$/, '换对话', 'tool'],
   [/^ask_user$/, '问你', 'tool'], [/^present_plan$/, '交方案', 'list'], [/^open_settings$/, '打开设置', 'tool'], [/^(get_|list_|tts_ready|provider_ready)/, '看设置', 'tool'], [/./, '改设置', 'tool'],
@@ -354,6 +354,12 @@ class Step {
     const open = this.el.classList.toggle('open');
     this.head.setAttribute('aria-expanded', String(open));
     if (open) this.fill();
+  }
+  show() {
+    this.el.hidden = false; // (it may be among those that are folded away)
+    if (!this.el.classList.contains('open')) this.toggle();
+    this.el.scrollIntoView({ block: 'center' });
+    this.head.focus({ preventScroll: true });
   }
   update(rec) {
     Object.assign(this.rec, rec, { input: rec.input && Object.keys(rec.input).length ? rec.input : this.rec.input });
@@ -475,6 +481,7 @@ class Turn {
     this.heard = !!rec.heard; // spoken: some of it may have been misheard
     this.body = el('div.body');
     this.tail = el('div');
+    this.slip = el('div');
     this.used = el('span.used', {}, rec.used || '');
     this.saidActs = el('div.acts');
     this.acts = el('div.acts');
@@ -483,7 +490,7 @@ class Turn {
     const more = long && el('button.act.more-said', { onclick: () => { more.textContent = words.classList.toggle('cut') ? '展开' : '收起'; } }, '展开');
     this.words = words;
     this.el = el('section.turn', {}, this.said || (rec.files || []).length ? el('div.said', {}, this.said && el('div.bubble', {}, words), more,
-      (rec.files || []).length > 0 && el('div.with', {}, svg('clip'), rec.files.join('、')), this.saidActs) : null, this.body, this.tail, this.acts);
+      (rec.files || []).length > 0 && el('div.with', {}, svg('clip'), rec.files.join('、')), this.saidActs) : null, this.body, this.tail, this.slip, this.acts);
     this.el.dataset.turn = this.id;
     this.status = rec.status || 'running';
     this.message = '';
@@ -510,6 +517,7 @@ class Turn {
     if (at < text.length) t.write(at, text.slice(at).join(''));
     changes(() => true);  // kept before calls were noted with them
     if (!t.running) t.finished(rec.status, rec.why, rec.message);
+    t.delivered(rec.note);
     t.since = performance.now() - (now.secs || 0) * 1000;
     t.flush();
     if (t.running) t.tick();
@@ -668,6 +676,26 @@ class Turn {
     this.mine = mine.join();
     const how = { 改错字: ['pen', () => this.putRight()], 存成常用语: ['quick', () => editShortcut({ name: '', text: this.said })], 撤回重说: ['back', () => this.rewind(), '从这一句起撤回，文字回到输入框'] };
     this.saidActs.replaceChildren(...mine.map((w) => el('button.act', { title: how[w][2] || null, onclick: how[w][1] }, svg(how[w][0]), w)));
+  }
+  /** 交付单 (delivery.py): the files that the work made, what was not done, what is for you to check. */
+  delivered(note) {
+    const all = ((note && note.files) || []).map((f, n) => ({ ...f, n })), code = all.filter((f) => f.code), many = code.length > 1;
+    const stepOf = (call) => call && [this, ...S.turns].map((t) => t.steps.get(call)).find(Boolean); // (of an earlier turn, when the work took several)
+    const open = (n, folder) => act('delivered', { line: S.active, turn: this.id, n, folder });
+    const file = (f) => el('div.slip-row', {}, svg(f.list ? 'folder' : 'file'),
+      f.list && stepOf(f.call) ? el('button.slip-name', { onclick: () => stepOf(f.call).show() }, f.name) : el('span.slip-name', { title: f.path }, f.name), el('span.slip-says', { title: f.says.length > 8 ? f.says : null }, f.says),
+      f.there && !this.old && !f.code && !f.list && el('button.act', { onclick: () => open(f.n, false) }, '打开'), f.there && !this.old && el('button.act', { onclick: () => open(f.n, true) }, '文件夹'));
+    const folded = (rows, shown, words) => {
+      if (rows.length <= shown + (shown ? 1 : 0)) return rows; // (a button for one more row takes as much room as the row)
+      const rest = el('div', { hidden: true }, rows.slice(shown)), b = el('button.slip-more', { 'aria-expanded': 'false', onclick: () => { rest.hidden = !rest.hidden; b.setAttribute('aria-expanded', String(!rest.hidden)); } }, words, svg('open'));
+      return [...rows.slice(0, shown), b, rest];
+    };
+    const line = (word, kind) => (x) => el(stepOf(x.call) ? 'button.slip-row' : 'div.slip-row', stepOf(x.call) ? { onclick: () => stepOf(x.call).show() } : {}, el('b.' + kind, {}, word), el('span', {}, x.text));
+    const docs = all.filter((f) => !f.code || !many), more = (note && note.more) || 0, undone = ((note && note.undone) || []).map(line('没做成', 'bad-word')), check = ((note && note.check) || []).map(line('要核对', 'look-word'));
+    const rows = [...folded(docs.map(file), 6, `还有 ${docs.length - 6} 个`), ...(many ? folded(code.map(file), 0, `代码和脚本 ${code.length} 个`) : []), more > 0 && el('div.slip-row', {}, `另外 ${more} 个没有列出`),
+      ...folded(undone, 6, `没做成的还有 ${undone.length - 6} 件`), ...folded(check, 6, `要核对的还有 ${check.length - 6} 处`)].filter(Boolean);
+    this.slip.className = rows.length ? 'slip' : '';
+    this.slip.replaceChildren(...(rows.length ? [el('h5', {}, '交付单'), ...rows] : []));
   }
   drop() { S.turns = S.turns.filter((t) => t !== this); this.el.remove(); drawHello(); }
   /** 改了再发: the words go back into the box, their files above it. */
@@ -881,6 +909,7 @@ const ON = {
     if (!t) return;
     t.finished(d.status, d.why, d.status === 'error' && !t.text.length ? d.last : '');
   },
+  delivery(d) { const t = S.turns.find((x) => x.id === d.turn); if (t) t.delivered(d.note); },
   usage(d) { const t = S.turns.find((x) => x.id === d.turn); if (t) t.used.textContent = d.text; drawSpent(d.spent); },
   spent(d) { drawSpent(d.spent); },
   note(d) { aside(el('div.note', {}, d.text), d.text); },
@@ -1627,7 +1656,7 @@ const tight = () => document.documentElement.classList.contains('tight'); // the
 const showList = (on) => $('app').classList.toggle(tight() ? 'peek' : 'folded', on === undefined ? undefined : tight() ? on : !on);
 
 // ---------- events ----------
-const OF_TURNS = new Set(['turn_start', 'turn_failed', 'thought', 'text', 'writing', 'tool', 'tool_result', 'todos', 'diff', 'done', 'usage', 'spent']);
+const OF_TURNS = new Set(['turn_start', 'turn_failed', 'thought', 'text', 'writing', 'tool', 'tool_result', 'todos', 'diff', 'done', 'delivery', 'usage', 'spent']);
 let recent = []; // the latest of these: a history that is just on its way may be older than they are
 function onEvent(name, d) {
   if (!S.loaded) { early.push([name, d]); return; }
