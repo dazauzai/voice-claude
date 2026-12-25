@@ -14,9 +14,10 @@ from unittest import mock
 
 from tests import test_conversations as tcv
 from tests.test_conversations import until
+from tests.test_engine_codex import FakeAppServer
 from tests.test_plan import only_fixture
 from tests.test_tool_gate import hook
-from voiceclaude import access, claude, native_api as api, relay
+from voiceclaude import access, claude, engine_codex, native_api as api, plan, relay
 from voiceclaude.line import GONE, STOPPED
 from voiceclaude.session_store import HANDOFF
 from voiceclaude.switchboard import DEAD, IDLE, MANAGER
@@ -521,12 +522,12 @@ class OnItsWayTests(Starting):
         self.assertTrue(until(lambda: self.line.state == DEAD))
         procs.clear()
 
-    def with_it_in_hand(self, last_words=NOT_THERE):
+    def with_it_in_hand(self, last_words=NOT_THERE, how_many=1):
         """The first process takes a sentence, and goes before it begins with it."""
         real = Pipe.write
 
         def deaf(pipe, s):
-            if json.loads(s)["type"] != "user" or pipe.proc is not procs[0]:
+            if json.loads(s)["type"] != "user" or pipe.proc not in procs[:how_many]:
                 return real(pipe, s)
             pipe.proc.asked.append(json.loads(s)["message"]["content"])
             threading.Timer(.05, lambda: (pipe.proc.err.put(last_words + "\n"), pipe.proc.kill())).start()
@@ -607,7 +608,7 @@ class OnItsWayTests(Starting):
 
     def test_it_goes_and_nothing_takes_its_place(self):
         """The window is told, and keeps the words; the next ones bring it back."""
-        for args, line_is_new in ((lambda args: (.2, "error: something else"), True), (lambda args: (.2, NOT_THERE if "--resume" in args else "error: no"), False)):
+        for args, line_is_new in ((lambda args: (1, "error: something else"), True), (lambda args: (.2, NOT_THERE if "--resume" in args else "error: no"), False)):
             if line_is_new:
                 self.falls(args)
                 self.id = self.sb.create_chat(provider="claude")["line"]
@@ -662,6 +663,22 @@ class OnItsWayTests(Starting):
             self.assertTrue(until(lambda: len(self.of("done")) > 1 and self.line.state == DEAD))
         self.assertEqual([(d["turn"], d["status"], d["last"]) for d in self.of("done")][1:], [(r["turn"], "error", GONE)])
         self.assertEqual((self.heard(), self.record()[-1]), ([["二"], []], ("二", "（没有发出去）", "error")))
+
+    def test_given_to_two_that_go_with_it(self):
+        """Whoever comes after them is told what was said before, that nothing is held back any more, and what else waited for your words."""
+        self.line.store.set_plan("on")
+        self.ask("想个办法")
+        self.answered("方案：……")
+        self.line.store.set_plan("")
+        self.line.pending_note = "（说明：一个文件已改回去。）"
+        self.away()
+        with self.with_it_in_hand(how_many=2):
+            r = self.sb.say(self.id, "二")
+            self.assertTrue(until(lambda: len(self.of("done")) > 2 and self.line.state == DEAD))
+        self.assertEqual([(d["turn"], d["status"]) for d in self.of("done")][2:], [(r["turn"], "error")])
+        self.ask("三")
+        self.assertEqual([[p.asked[0].count(x) for x in (HANDOFF, "一，好的", plan.OVER, "（说明：一个文件已改回去。）")] for p in procs], [[0, 0, 1, 1], [1, 1, 1, 1], [1, 1, 1, 1]])
+        self.goes_on("三", 3)
 
     def test_given_to_one_that_refuses_the_rewind(self):
         """The conversation went on as it was, without it, and the line stayed at work for good."""
@@ -763,6 +780,33 @@ class OnItsWayTests(Starting):
             self.asks_first, n = .02, len(self.of("done"))
             self.ask("还在吗")
             self.goes_on("还在吗", n)
+
+    def test_stopped_while_codex_makes_its_thread(self):
+        made, real = [], self.sb.detect_provider
+
+        class Late(FakeAppServer):
+            def __init__(self, args, cwd, env, err=None):
+                super().__init__(args, cwd, env)
+                made.append(self)
+
+            def send(self, line):
+                if json.loads(line).get("method") == "thread/start":
+                    threading.Timer(.8, super().send, (line,)).start()
+                else:
+                    super().send(line)
+        self.patch(mock.patch.object(engine_codex, "testing", types.SimpleNamespace(under_test_runner=lambda: False)))
+        self.patch(mock.patch.object(engine_codex, "StdioTransport", Late))
+        self.sb.detect_provider = lambda pid, cmd="claude", **k: access.AccessStatus(True, "codex_login", "x", "codex.exe", provider="openai") if pid == "openai" else real(pid, cmd, **k)
+        for stop in (lambda: self.sb.interrupt(self.id), self.sb.stop_all):
+            made.clear()
+            self.id = self.sb.create_chat(provider="openai")["line"]
+            self.line = self.sb.lines[self.id]
+            r = self.said_on_the_side()
+            stop()
+            self.assertEqual((r(), self.line.engine, self.line.state), ({"ok": False, "message": STOPPED}, "codex", IDLE))
+            self.assertTrue(self.sb.say(self.id, "还在吗")["ok"])
+            self.assertTrue(until(lambda: self.line.store.turns[-1]["status"] == "ok"))
+            self.assertEqual([[m["params"]["input"][0]["text"] for m in s.received if m.get("method") == "turn/start"] for s in made], [["还在吗"]])
 
     def test_the_brake_while_another_one_is_started_for_it(self):
         """Its start takes longer than the brake waits. The next model is not told of the sentence as one that was cut off."""
@@ -894,8 +938,8 @@ class OnItsWayTests(Starting):
     def test_no_sentence_is_lost_or_sent_twice(self, seed=20261226, days=30):
         """Processes that go at any moment, before the hook is in place, or with the words in hand; a rewind that is refused; a stop, other
         picks and a record nudge meanwhile. A sentence that was taken is begun by one process, or its turn ends with an error; one that was
-        not is begun by none."""
-        rnd, begun, real = random.Random(seed), [], Pipe.write
+        not is begun by none. A new conversation is told what was said and answered before."""
+        rnd, begun, untold, real = random.Random(seed), [], [], Pipe.write
         no_rewind = lambda args: any(a.startswith("--resume-drops-turn") for a in args) and "Resume rejected by --resume-drops-turn: more than one turn"
 
         def write(pipe, s):
@@ -903,7 +947,13 @@ class OnItsWayTests(Starting):
             if d["type"] != "user":
                 if (d.get("request") or {}).get("subtype") != "interrupt" or p.at_work.acquire(blocking=False):
                     real(pipe, s)
-            elif not Falling.fails(p.args) or rnd.random() < .5:
+                return
+            p.knows = getattr(p, "knows", "--resume" in p.args or bool(p.asked)) or HANDOFF in d["message"]["content"]
+            if d["message"]["content"].endswith("句"):
+                if not p.knows and any(t["status"] == "ok" for t in self.line.store.handed_on()):
+                    untold.append(d["message"]["content"])
+                p.knows = True
+            if not Falling.fails(p.args) or rnd.random() < .5:
                 begun.append(d["message"]["content"])
                 p.at_work.release()
                 real(pipe, s)
@@ -945,6 +995,7 @@ class OnItsWayTests(Starting):
             self.assertIn(told[-1], ((True, 1, ["ok"]), (True, 1, ["interrupted"]), (True, 0, ["error"]), (True, 0, ["interrupted"]), (False, 0, [])),
                           (i, r, self.events[-14:]))
             self.assertNotIn("running", [t["status"] for t in self.line.store.turns], i)
+            self.assertEqual(untold, [], i)
         self.assertGreater(len({x[0] for x in told}), 1)
 
 

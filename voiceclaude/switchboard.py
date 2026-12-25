@@ -755,6 +755,7 @@ class Switchboard:
                              ask=lambda action, question, detail, facts=None, _id=line.id: self.gate(_id, action, question, detail, facts),
                              looks_only=lambda: bool(line.store.plan),
                              exe=st.claude or None, stderr_path=paths.LINES_DIR / line.id / "codex-stderr.log")
+            s.still_goes = line.not_stopped
             s.port = self.control_port
             return s
         if line.provider != "claude" and accessmod.provider_for(line.provider, self.cfg).via == "native":
@@ -3229,6 +3230,8 @@ class Switchboard:
             turn, task = self._turn_now(line) if busy else "", self.tasks.running_in(line_id)
             if begun:
                 self._turn_lost(line, turn)
+            elif busy:
+                line.unheard()
             refused, line.refused = line.refused, False
             if refused:  # the rewind: on with the conversation as it was
                 goes_on = self._begin_anew(line, turn, begun, fresh=False)
@@ -3357,7 +3360,7 @@ class Switchboard:
                 if fresh:  # (first: when it cannot be started just now, the next one is to know, too)
                     line.turn_log.clear()
                     line.log_from_start, line.base_point = True, None
-                    about, left = (session_store.without_handoff(x) for x in (about, line.pending_note))
+                    left = session_store.without_handoff(line.pending_note)
                     line.pending_note = "\n".join(x for x in (line.store.export_handoff_context(skip=turn), left) if x)
                 elif turn:
                     line.turn_log[:] = [e for e in line.turn_log if e["turn"] != turn]

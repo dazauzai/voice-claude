@@ -129,6 +129,7 @@ class CodexSession:
                  ask: Callable[[str, str, str], tuple[bool, str]] | None = None, looks_only: Callable[[], bool] = lambda: False,
                  exe: str | None = None, transport_factory: Callable[..., Any] | None = None, stderr_path: Path | None = None):
         self.looks_only = looks_only  # 先出方案 is on (plan.py)
+        self.still_goes: Callable[[], None] = lambda: None  # raises when the sentence that waits for the thread was stopped
         self.cfg = cfg
         self.system_prompt = system_prompt
         self.on_event = on_event
@@ -243,7 +244,7 @@ class CodexSession:
         if self.transport is None:
             raise RuntimeError("Codex 正在重启，请稍后再说一遍")
         gen = self.generation
-        waited = self._wait_ready(gen, READY_TIMEOUT)
+        waited = self._wait_ready(gen, READY_TIMEOUT, self.still_goes)
         if waited == "gone":
             raise RuntimeError("Codex 进程已结束，这句没有发出去")
         if waited == "timeout":
@@ -253,7 +254,12 @@ class CodexSession:
             # so it is not sent now behind their back (they may well have said it again)
             raise RuntimeError("Codex 重新启动过，这句没有发出去，请再说一遍")
         self.interrupted = False
-        self.turn_active = True
+        self.turn_active = True  # (a stop from here on is told to it)
+        try:
+            self.still_goes()
+        except RuntimeError:
+            self.turn_active = False
+            raise
         self.text, self.last_error, self.turn_id = "", "", None
         params = {"threadId": self.session_id, "input": [{"type": "text", "text": text}],
                   "sandboxPolicy": {"type": "readOnly"} if self.looks_only() else
@@ -336,11 +342,12 @@ class CodexSession:
         self.restart()
         raise RuntimeError("撤回后的对话没有接上")
 
-    def _wait_ready(self, gen: int, timeout: float) -> str:
+    def _wait_ready(self, gen: int, timeout: float, still: Callable[[], None] = lambda: None) -> str:
         """Wait for this app-server's thread: "ready", "gone" as soon as that app-server ended or was replaced (its
-        generation retired: no waiting out the full timeout), or "timeout"."""
+        generation retired: no waiting out the full timeout), or "timeout". still: raises when there is no need any more."""
         deadline = time.monotonic() + timeout
         while True:
+            still()
             if gen != self.generation or self.transport is None:
                 return "gone"
             if self.ready.wait(timeout=min(0.2, max(0.0, deadline - time.monotonic()))):

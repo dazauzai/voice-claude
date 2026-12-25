@@ -113,7 +113,7 @@ class Line:
         self.ready_seen = False  # the process has accepted a message since it was started
         self.started_at = 0.0
         self.last_said = ""  # the user's latest words, sent again if the process died before answering them
-        self.last_about = ""  # what the model was told with them
+        self.last_about, self.last_notes = "", ""  # what the model was told with them: what belongs to them, and what had waited for the user's words
         self.taken = False  # the engine has begun with them
         self.refused = False  # its process does not take the rewind it was started with: the conversation goes on as it was
         # One record per user turn of the current conversation, for rewinding: our id, the words, the engine's ids
@@ -249,10 +249,14 @@ class Line:
         finally:
             self._waiting.discard(me)
 
-    def still_goes(self) -> None:
-        """The sentence that has set out is to go out still, to the process that was there then. Raises when it is not."""
+    def not_stopped(self) -> None:
+        """Raises when the user has stopped the line since the sentence on its way was said."""
         if self.stops != self.said_at:
             raise RuntimeError(STOPPED)
+
+    def still_goes(self) -> None:
+        """The sentence that has set out is to go out still, to the process that was there then. Raises when it is not."""
+        self.not_stopped()
         if self._exits != self._exits_then:
             raise Unsent(GONE)
 
@@ -296,7 +300,7 @@ class Line:
         try:
             self.still_goes()
             kept = self.pending_note
-            note = "\n".join(x for x in (about, kept, about_plan) if x)
+            note = "\n".join(x for x in (about, kept, "" if about_plan in kept else about_plan) if x)
             if self.engine == "native":  # it keeps the conversation itself, under the same id: the note is not the user's words
                 self.session.send(text, turn_id=entry["turn"], **({"note": note} if note else {}))
             else:
@@ -304,7 +308,8 @@ class Line:
             with self._life:
                 if self._exits != exits:  # it went as it was given them
                     raise Unsent(GONE)
-                self.sending, self.last_about = False, "\n".join(x for x in (about, kept) if x)
+                self.sending, self.last_about = False, about
+                self.last_notes = "\n".join(x for x in (kept, "" if about_plan in kept or about_plan == plan.NOTE else about_plan) if x)
                 self.pending_note = self.pending_note.removeprefix(kept).lstrip("\n")  # one that came meanwhile waits for the next
         except Exception as e:
             if isinstance(e, Unsent):  # what follows from that first
@@ -344,6 +349,10 @@ class Line:
             return plan.NOTE
         last = next((t for t in reversed(self.store.turns) if t.get("status") != "error"), {})  # (one that failed may not have got there)
         return plan.OVER if last.get("plan") and not self.store.plan else ""
+
+    def unheard(self) -> None:
+        """Its process went away before it began with the sentence: what else it was told waits for the user's next words again."""
+        self.pending_note, self.last_notes = "\n".join(x for x in (self.last_notes, self.pending_note) if x), ""
 
     def words_wait(self, turn: str) -> None:
         """You have said more while it works on `turn` ("" = nothing waits any more). The native engine ends the turn after
