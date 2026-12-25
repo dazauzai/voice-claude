@@ -134,8 +134,9 @@
 | Kimi | 浅、深、最深 |
 | Claude | 浅、中、深、很深、最深 |
 | GPT（ChatGPT 订阅） | 浅、中、深、很深 |
+| GPT（API key） | 浅、中、深、很深、最深；luna 还能不思考。用中转站时，地址写到 `/v1/responses` 才能选 |
 
-DeepSeek、Kimi 马上生效，正在做的事也算；Claude 等这一轮回答完，GPT 从你的下一句起。没选过的对话按[配置](#配置)里的 `effort` 来，出厂是「浅」。
+用 API key 的 DeepSeek、Kimi、GPT 马上生效，正在做的事也算；Claude 等这一轮回答完，ChatGPT 订阅的 GPT 从你的下一句起。没选过的对话按[配置](#配置)里的 `effort` 来，出厂是「浅」。
 
 想了什么能点开看：DeepSeek、Kimi 是原文，Claude 和 GPT 给的是摘要；很长的只存开头和结尾。这些不念出来，也不进导出的文件。
 
@@ -634,6 +635,7 @@ voiceclaude/
     schedule.py / task_runs.py / alarm.py   定时任务：时间表 / 到点开始、收尾 / 关着时到点前打开窗口
     engine_native.py           DeepSeek、Kimi、OpenAI key：自己的引擎（一轮对话怎么走）
     native_api.py              问服务商：流式回答、断线重试、接着写
+    native_responses.py        OpenAI 的接口（Responses）和我们自己的写法互相换
     native_context.py          给过模型的原文：存盘、太长时换成摘要
     native_calls.py            读懂写得不规整的工具调用，发现原地打转
     native_tools.py            自己的引擎带的工具（文件、命令、上网）

@@ -29,7 +29,7 @@ class DepthTests(unittest.TestCase):
     def test_what_can_be_picked(self):
         cfg = config.Config()
         for want, *where in ((DEEPSEEK, "native", "deepseek", "deepseek-flash"), (KIMI, "native", "kimi", "kimi-k3.1-pro"), ((), "native", "kimi", "kimi-k2-turbo"),
-                             ((), "native", "openai", "gpt-6.1-sol"), (CODEX, "codex", "openai", "gpt-6.1-sol"), (CLAUDE, "claude", "claude", "opus"),
+                             (CLAUDE, "native", "openai", "gpt-6.1-sol"), (CODEX, "codex", "openai", "gpt-6.1-sol"), (CLAUDE, "claude", "claude", "opus"),
                              ((), "claude", "deepseek", "deepseek-flash")):
             self.assertEqual(depths.levels(*where, cfg), want, where)
             self.assertLessEqual(set(want), set(depths.NAMES))

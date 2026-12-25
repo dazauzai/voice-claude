@@ -11,11 +11,12 @@ from __future__ import annotations
 import itertools
 import json
 import logging
+import re
 import threading
 from pathlib import Path
-from typing import Callable, Iterable
+from typing import Any, Callable, Iterable
 
-from . import files, session_store
+from . import files, native_responses, session_store
 
 log = logging.getLogger(__name__)
 
@@ -26,6 +27,7 @@ PICTURES, LATEST_PICTURES = 12, 4  # with more than 12 every question carries me
 TRIM_TO = 0.6  # without a summary it is cut to this share, so the cache is broken rarely and not on every turn
 STOPPED = "（被用户打断了，没有执行）"
 WENT_AWAY = "（程序中途关掉了，不知道有没有执行完，要紧的先看一眼）"
+_SEALED = re.compile(r'("encrypted_content": "[^"\\]*")')
 
 
 def tokens(text: str) -> int:
@@ -38,12 +40,15 @@ def weight(m: dict) -> int:
     c = m.get("content")
     n = sum(IMAGE_TOKENS if part.get("type") == "image_url" else tokens(str(part.get("text") or "")) for part in c) \
         if isinstance(c, list) else tokens(c or "")
-    return 8 + n + tokens(m.get("reasoning_content") or "") + sum(tokens(tc["function"]["arguments"]) + 20 for tc in m.get("tool_calls") or [])
+    return 8 + n + tokens(m.get("reasoning_content") or "") + int(m.get("reasoning_tokens") or 0) \
+        + sum(tokens(tc["function"]["arguments"]) + 20 for tc in m.get("tool_calls") or [])
 
 
-def thought(reasoning: str) -> dict[str, str]:
-    """The thinking goes back with its message: DeepSeek and Kimi want it there while tools are in use."""
-    return {"reasoning_content": reasoning} if reasoning else {}
+def thought(reasoning: str, res: dict | None = None) -> dict[str, Any]:
+    """The thinking goes back with its message: DeepSeek and Kimi want it there while tools are in use. OpenAI's comes sealed,
+    among the items the answer `res` was made of; those go back then (native_responses.py)."""
+    own = {k: res[k] for k in native_responses.OWN if res.get(k)} if res else {}
+    return own or ({"reasoning_content": reasoning} if reasoning else {})
 
 
 class Context:
@@ -100,7 +105,9 @@ class Context:
 
     @staticmethod
     def _line(turn: str, m: dict) -> str:
-        return session_store.hide_keys(json.dumps({"t": turn, "m": m}, ensure_ascii=False)) + "\n"
+        """(In what is sealed a few letters may look like a key: changed it could not be opened any more.)"""
+        parts = _SEALED.split(json.dumps({"t": turn, "m": m}, ensure_ascii=False))
+        return "".join(p if k % 2 else session_store.hide_keys(p) for k, p in enumerate(parts)) + "\n"
 
     def save(self) -> None:
         """All of it anew."""
@@ -150,16 +157,21 @@ class Context:
     def settle(self, why: str) -> None:
         """Every tool call has a result (a turn that was stopped left some without): the vendors refuse it otherwise."""
         with self._lock:
-            i = len(self.items)
-            while i and self.items[i - 1][1].get("role") == "tool":
-                i -= 1
-            if not i:
-                return
-            turn, m = self.items[i - 1]
-            have = {r.get("tool_call_id") for _, r in self.items[i:]}
-            for tc in m.get("tool_calls") or []:
-                if tc["id"] not in have:
-                    self.add(turn, {"role": "tool", "tool_call_id": tc["id"], "content": why})
+            for i in range(len(self.items) - 1, -1, -1) if not self._closed else ():
+                turn, m = self.items[i]
+                if not m.get("tool_calls"):
+                    continue
+                end = i + 1
+                while end < len(self.items) and self.items[end][1].get("role") == "tool":
+                    end += 1
+                have = {r.get("tool_call_id") for _, r in self.items[i + 1:end]}
+                left = [(turn, {"role": "tool", "tool_call_id": tc["id"], "content": why}) for tc in m["tool_calls"] if tc["id"] not in have]
+                if left and end < len(self.items):  # a picture that one of them gave stands behind them already
+                    self.items[end:end] = left
+                    self.save()
+                else:
+                    for t, r in left:
+                        self.add(t, r)
 
     def _last_answer(self) -> int:
         """Everything before it the vendor has taken: it answered that. -1: there is none."""
@@ -176,16 +188,18 @@ class Context:
             self.save()
             return True
 
-    def withdraw(self, instead: str) -> Callable[[], None] | None:
+    def withdraw(self, instead: str, picture: bool = False) -> Callable[[], None] | None:
         """The vendor does not take what is in here now, and it took all that it answered: so the results it has not
-        answered yet give way to `instead`, or, before a new sentence of the user's, its last answer does. Returns how to
-        put that answer back, for when it was not to blame; None: there is nothing but the user's own words."""
+        answered yet give way to `instead`, or, before a new sentence of the user's, its last answer does. (picture: only
+        the pictures among them, or else the older ones, which another model took.) Returns how to put that back, for when
+        it was not to blame; None: there is nothing but the user's own words."""
         with self._lock:
             i, before = self._last_answer(), list(self.items)
-            results = [k for k in range(i + 1, len(self.items)) if self.items[k][1].get("role") == "tool" or isinstance(self.items[k][1].get("content"), list)]
-            for k in results or ([i] if i >= 0 and self.items[i][1].get("content") else []):
+            shown = [k for k, (_, m) in enumerate(before) if isinstance(m.get("content"), list)]
+            results = [k for k in range(i + 1, len(before)) if k in shown or not picture and before[k][1].get("role") == "tool"]
+            for k in results or (shown if picture else [i] if i >= 0 and before[i][1].get("content") else []):
                 turn, m = self.items[k]
-                self.items[k] = (turn, {**{x: y for x, y in m.items() if x != "reasoning_content"}, "content": instead})
+                self.items[k] = (turn, {**{x: y for x, y in m.items() if x not in ("reasoning_content", *native_responses.OWN)}, "content": instead})
             if self.items == before:
                 return None
             self.save()
@@ -196,6 +210,12 @@ class Context:
                         self.items = before
                         self.save()
             return back
+
+    def forget_sealed(self) -> None:
+        """The vendor cannot open what it had sealed (it was for another account, say): the answers stay, in their words."""
+        with self._lock:
+            self.items = list(zip(self.turns, native_responses.without_own(self.messages)))
+            self.save()
 
     def refuse(self, turn: str) -> bool:
         """What the vendor has not taken leaves, or it would refuse every later sentence too: the turn's latest calls and
@@ -270,7 +290,9 @@ class Context:
                 if size <= target:
                     break
                 said = [m["content"] for _, m in g if m.get("role") == "assistant" and m.get("content")]
-                short = [g[0], (g[0][0], {"role": "assistant", "content": said[-1] if said else "（做了几步，细节省略了）"})]
+                short = [(g[0][0], {"role": "assistant", "content": said[-1] if said else "（做了几步，细节省略了）"})]
+                if g[0][1].get("role") == "user":  # (the summary before it may tell of what was asked: then it begins with a step)
+                    short.insert(0, g[0])
                 if len(g) > 1:
                     size -= heavy(g) - heavy(short)
                     old[k] = short

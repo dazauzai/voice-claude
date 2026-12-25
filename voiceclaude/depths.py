@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 
-from . import access
+from . import access, native_api, native_responses
 from .config import Config
 
 ORDER = ("off", "low", "medium", "high", "xhigh", "max")
@@ -24,13 +24,16 @@ _FEWER = ("浅一点", "浅一些", "浅点", "浅些", "再浅一点", "再浅�
 def levels(engine: str, provider: str, model: str, cfg: Config) -> tuple[str, ...]:
     """What can be chosen here. (): nothing, this model takes no such thing, or not from us."""
     over = (cfg.providers or {}).get(provider, {}).get("extra_body")
-    if isinstance(over, dict) and {"reasoning_effort", "thinking"} & set(over):
+    if isinstance(over, dict) and {"reasoning_effort", "reasoning", "thinking"} & set(over):
         return ()  # settled in config.toml
     if engine == "codex":
         return ("low", "medium", "high", "xhigh")
     if engine == "native":
         if provider == "deepseek":
             return ("off", "low", "high", "max")
+        if provider == "openai":  # (at an address asked by Chat Completions GPT does not think harder and use tools)
+            some = native_responses.efforts(model) if native_api.by_responses(native_api.chat_url(provider, cfg)) else ()
+            return tuple("off" if k == "none" else k for k in some)
         return ("low", "high", "max") if provider == "kimi" and model.lower().startswith("kimi-k3") else ()  # it cannot not think
     return ("low", "medium", "high", "xhigh", "max") if provider == "claude" else ()
 

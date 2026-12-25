@@ -81,8 +81,9 @@ A model thinks before it answers. Thinking deeper does better at hard things, an
 | Kimi | low, high, max |
 | Claude | low, 中 (medium), high, 很深 (xhigh), max |
 | GPT (ChatGPT plan) | low, medium, high, xhigh |
+| GPT (API key) | low, medium, high, xhigh, max; luna can also be off. Through a relay only when its address ends in `/v1/responses` |
 
-With DeepSeek and Kimi it holds at once, for the work it is at too; with Claude after this turn, with GPT from your next message on. A conversation for which nothing was picked goes by `effort` in the [configuration](#configuration): low, unless you change it.
+With an API key for DeepSeek, Kimi or GPT it holds at once, for the work it is at too; with Claude after this turn, with a ChatGPT plan from your next message on. A conversation for which nothing was picked goes by `effort` in the [configuration](#configuration): low, unless you change it.
 
 What it thought is there word for word with DeepSeek and Kimi, as a summary with Claude and GPT; of a very long one the beginning and the end are kept. It is never read out and not in exported files.
 

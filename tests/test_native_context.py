@@ -103,6 +103,10 @@ class DiskTests(Case):
         with mock.patch.object(nc.session_store, "hide_keys", lambda s: s.replace("sk-secret", "sk-…")):
             ctx = self.context(("t1", user("sk-secret")))
         self.assertNotIn(b"sk-secret", self.file.read_bytes())
+        key = "sk-0123456789abcdef0123456789"
+        call = {"id": "c1", "type": "function", "function": {"name": "write_file", "arguments": json.dumps({"content": f"KEY=\n{key}\n\t{key}"})}}
+        self.context(("t1", user(f"我的 key：\n{key}"), {**says("好\r\n" + key), "tool_calls": [call]}, result("c1", f"\t{key}")))
+        self.assertNotIn(key.encode(), self.file.read_bytes())  # at the beginning of a line too
         self.assertEqual(ctx.messages[0]["content"], "sk-secret")
 
     def test_a_session_that_starts_anew_goes_on_with_it_and_the_old_one_is_silent(self):
@@ -196,6 +200,30 @@ class LongTests(Case):
         self.assertEqual((ctx.items[0], ctx.items[-4:]), (("", user("摘要")), self.long(turns=30).items[-4:]))
         self.sound(ctx)
         self.assertFalse(ctx.trim(limit))
+
+    def test_every_call_has_a_result_also_behind_a_picture(self):
+        """Three calls, the first gave a picture, and then it was stopped."""
+        told = (user("看三张"), says("", "c1", "c2", "c3"), result("c1"), picture())
+        ctx = self.context(("t1", *told))
+        ctx.settle("没有执行")
+        self.assertEqual([m.get("tool_call_id") or m["role"] for m in ctx.messages], ["user", "assistant", "c1", "c2", "c3", "user"])
+        self.sound(ctx)
+        self.assertEqual(nc.Context.load(self.file, "deepseek").items, ctx.items)
+        before = list(ctx.items)
+        ctx.settle("没有执行")
+        self.assertEqual(ctx.items, before)
+        self.context(("t1", *told), ("t2", user("接着"), says("", "d1")))  # as an earlier version left it
+        ctx = nc.Context.load(self.file, "deepseek")
+        self.sound(ctx)
+        self.assertEqual([m["tool_call_id"] for m in ctx.messages if m.get("content") == nc.WENT_AWAY], ["c2", "c3", "d1"])
+
+    def test_and_after_a_summary_that_ended_in_the_middle_of_a_turn(self):
+        ctx = self.long()
+        at = next(i for i, (_, m) in enumerate(ctx.items) if m.get("tool_calls"))
+        ctx.replace_before(at, "摘要")
+        self.assertTrue(ctx.trim(ctx.size() - 1))
+        self.assertEqual(ctx.messages[0], user("摘要"))
+        self.sound(ctx)
 
     def test_the_turn_at_work_keeps_its_latest_results(self):
         ctx = self.context(("t1", user("做一件大事"), *[m for i in range(12) for m in (says("", f"c{i}"), result(f"c{i}", f"{i} " + "字" * 5000))], says("快好了")))

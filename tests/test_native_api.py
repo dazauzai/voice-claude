@@ -69,10 +69,25 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(api.chat_model("kimi-k3[1m]"), "kimi-k3")
         self.assertEqual(api.request_options("deepseek", "deepseek-flash", "low", True), {"reasoning_effort": "low"})
         self.assertEqual(api.request_options("deepseek", "deepseek-flash", "low", False), {"thinking": {"type": "disabled"}, "max_tokens": 65536})
-        self.assertEqual(api.request_options("kimi", "kimi-k3[1m]", "xhigh", True), {"reasoning_effort": "high"})
-        self.assertEqual(api.request_options("openai", "gpt-6", "low", True), {})
+        self.assertEqual([api.request_options("kimi", "kimi-k3[1m]", how, True) for how in ("xhigh", "")], [{"reasoning_effort": "high"}, {"reasoning_effort": "low"}])
+        self.assertEqual(api.request_options("openai", "gpt-6", "low", True), {"reasoning": {"effort": "low", "summary": "auto"}})
         self.assertTrue(api.sees_images("deepseek", "deepseek-flash"))
         self.assertFalse(api.sees_images("deepseek", "deepseek-v4-pro"))
+        cfg = config.Config()
+        cfg.providers = {"deepseek": {"vision": True}}
+        self.assertTrue(api.sees_images("deepseek", "deepseek-v4-pro", cfg))
+        self.assertEqual([api.request_options("kimi", "kimi-k2.6", "low", on) for on in (True, False)], [{}, {"thinking": {"type": "disabled"}}])
+
+    def test_what_a_code_means_and_what_only_a_word_does(self):
+        e = api.ApiError(400, "Invalid schema for function 'mcp__aws__put_bucket_policy'", "invalid_request_error")
+        self.assertEqual((e.refused, e.picture, e.too_long), (False, False, False))
+        self.assertTrue(api.ApiError(400, "no", "invalid_request_error bio_policy").refused)
+        e = api.ApiError(400, "The image is too large: the maximum is 30000 patches", "invalid_request_error image_too_large")
+        self.assertEqual((e.refused, e.picture, e.too_long), (True, True, False))
+        self.assertEqual(api.ApiError(400, "this model does not read an image_url").picture, False)
+
+    def test_a_page_in_place_of_an_error(self):
+        self.assertEqual(api.error_text("<html>Bad gateway</html>"), ("<html>Bad gateway</html>", "", ""))
 
     def test_what_a_refusal_means(self):
         for text, kind, refused, long in (("Content Exists Risk", "invalid_request_error", True, False),

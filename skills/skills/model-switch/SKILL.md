@@ -39,7 +39,7 @@ description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / GP
 | Kimi | 浅 / 深 / 最深（关不掉） |
 | Claude | 浅 / 中 / 深 / 很深 / 最深 |
 | GPT（ChatGPT 订阅） | 浅 / 中 / 深 / 很深 |
-| GPT（API key） | 不能调 |
+| GPT（API key） | 浅 / 中 / 深 / 很深 / 最深（luna 能关掉，别的关不掉）；用中转站时，地址写到 `/v1/responses` 才能调 |
 
 ## 选择
 

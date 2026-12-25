@@ -1,4 +1,5 @@
-"""Asking a vendor's own API (DeepSeek, Kimi, OpenAI: Chat Completions, streamed) for one answer. Standard library only."""
+"""Asking a vendor's own API for one answer, streamed: DeepSeek and Kimi by Chat Completions, OpenAI by its Responses API
+(native_responses.py puts that into the same form). Standard library only."""
 from __future__ import annotations
 
 import http.client
@@ -10,36 +11,51 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from typing import Any, Callable, Iterable
+from email.utils import formatdate, parsedate_to_datetime
+from typing import Any, Callable, Iterable, Iterator
+from urllib.parse import urlsplit
 
-from . import access, native_calls, native_context, testing
+from . import access, native_calls, native_context, native_responses, testing
 from .config import Config
 
+CHAT = "/chat/completions"
 URLS = {
-    "deepseek": "https://api.deepseek.com/v1/chat/completions",
-    "kimi": "https://api.moonshot.cn/v1/chat/completions",
-    "openai": "https://api.openai.com/v1/chat/completions",
+    "deepseek": "https://api.deepseek.com/v1" + CHAT,
+    "kimi": "https://api.moonshot.cn/v1" + CHAT,
+    "openai": "https://api.openai.com/v1" + native_responses.ENDING,
 }
 CONNECT_S = 15.0
 SILENT_S = 300.0  # not a byte for so long: the connection is dead
 SILENT_DEEPSEEK_S = 90.0  # it sends a sign of life while a question waits; the others may think for minutes without one
+SILENT_OPENAI_S = 600.0  # it can be told to think much longer
 RETRY_STATUS = {0, 408, 409, 429, 500, 502, 503, 504, 529}
 PIECES = 4  # an answer that breaks off is taken up so many times
+LONGEST_WAIT = 120.0  # a vendor that asks for more seconds is not waited for: that is told at once
+SILENTLY_S = 5.0  # the first wait goes unsaid when it is no longer than this
+# What an address has refused for a model since the program started, so it is not tried again: "chat" (it wants to be asked
+# the other way), or a word of native_responses.not_taken.
+_TOLD: dict[tuple[str, str], tuple[str, ...]] = {}
+_THE_OTHER_WAY = re.compile(r"v1/responses|responses api", re.I)
 
 
 def chat_url(pid: str, cfg: Config | None = None) -> str:
-    """The address of this vendor's Chat Completions ([providers.<id>] chat_url, openai_base_url or base_url change it)."""
+    """Where this vendor is asked ([providers.<id>] chat_url, openai_base_url or base_url change it). How it is asked goes
+    by the end of the address: an own one is taken for Chat Completions, which every relay has, unless it says /responses."""
     over = dict((getattr(cfg, "providers", None) or {}).get(pid, {})) if cfg is not None else {}
     if over.get("chat_url"):
         return str(over["chat_url"]).strip()
-    if over.get("openai_base_url"):
-        return str(over["openai_base_url"]).rstrip("/") + "/chat/completions"
-    if over.get("base_url"):  # may be the one for Claude Code (https://api.moonshot.ai/anthropic)
-        b = str(over["base_url"]).rstrip("/")
-        if b.endswith("/anthropic"):
-            return b[:-len("/anthropic")] + "/v1/chat/completions"
-        return b if b.endswith("/chat/completions") else b + "/chat/completions"
-    return URLS.get(pid, URLS["deepseek"])
+    b = str(over.get("openai_base_url") or over.get("base_url") or "").strip().rstrip("/")
+    if not b:
+        return URLS.get(pid, URLS["deepseek"])
+    if b.endswith("/anthropic"):  # the one for Claude Code (https://api.moonshot.ai/anthropic)
+        b = b[:-len("/anthropic")] + "/v1"
+    if b.endswith((CHAT, native_responses.ENDING)):
+        return b
+    return b + (native_responses.ENDING if urlsplit(b).hostname == "api.openai.com" else CHAT)
+
+
+def by_responses(url: str) -> bool:
+    return url.rstrip("/").endswith(native_responses.ENDING)
 
 
 def chat_model(model: str) -> str:
@@ -76,6 +92,8 @@ def request_options(provider: str, model: str, effort: str, thinking: bool, cfg:
             out["reasoning_effort"] = level or "low"
         elif m.startswith("kimi-k2.6") and not thinking:
             out["thinking"] = {"type": "disabled"}
+    elif provider == "openai" and by_responses(chat_url(provider, cfg)) and (how := native_responses.reasoning(m, effort, thinking)):
+        out["reasoning"] = how
     over = (getattr(cfg, "providers", None) or {}).get(provider, {}) if cfg is not None else {}
     if isinstance(over.get("extra_body"), dict):
         out.update(over["extra_body"])
@@ -97,31 +115,60 @@ def thoughts_back(messages: list[dict]) -> list[dict]:
 class ApiError(RuntimeError):
     """status 0: no answer at all (no network, a timeout, a dropped connection); -1: not even asked, the message says why."""
 
-    def __init__(self, status: int, message: str, kind: str = "", wait: float = 0.0):
+    def __init__(self, status: int, message: str, kind: str = "", about: str = "", wait: float = 0.0):
         super().__init__(message)
         self.status, self.raw, self.kind = status, message, kind
+        self.about = about  # the field of the request that is wrong
         self.wait = wait  # seconds the vendor asks us to wait
+        self.final = False  # or that it does not want to be asked again
         self.reasoning = ""  # what it had thought when the connection went
         self.said = ""  # and said, in an answer that could not be brought to its end
         self.usage: dict[str, int] = {}
 
     @property
     def refused(self) -> bool:
-        return access.words_refused(self.status, self.kind, self.raw)
+        return self.picture or access.words_refused(self.status, self.kind, self.raw)
+
+    @property
+    def picture(self) -> bool:
+        """It is a picture that is not taken: its kind, or its size (OpenAI says so by a code)."""
+        return self.status in (400, 413) and "image" in self.kind
 
     @property
     def too_long(self) -> bool:
-        return self.status in (400, 413) and bool(re.search(r"context|too (?:long|large)|maximum|token", self.raw, re.I))
+        return self.status in (400, 413) and not self.picture and bool(re.search(r"context|too (?:long|large)|maximum|token", self.raw, re.I))
+
+    @property
+    def sealed(self) -> bool:
+        """OpenAI cannot open what it had sealed of its thinking."""
+        return "invalid_encrypted_content" in self.kind
 
 
-def error_text(raw: str) -> tuple[str, str]:
-    """The vendor's own sentence and its type (or code) out of an error body."""
+def error_text(raw: str) -> tuple[str, str, str]:
+    """The vendor's own sentence, its type and code, and the field it is about, out of an error body."""
     try:
         d = json.loads(raw)
     except ValueError:
-        return raw, ""
-    e = d.get("error", d) if isinstance(d, dict) else d
-    return (str(e.get("message") or raw), str(e.get("type") or e.get("code") or "")) if isinstance(e, dict) else (str(e), "")
+        return raw, "", ""
+    return _told(d.get("error", d) if isinstance(d, dict) else d, raw)
+
+
+def _told(e: Any, raw: str = "") -> tuple[str, str, str]:
+    if not isinstance(e, dict):
+        return str(e), "", ""
+    kind = " ".join(dict.fromkeys(str(e[k]) for k in ("type", "code") if e.get(k)))
+    return str(e.get("message") or raw or kind), kind, str(e.get("param") or "")
+
+
+def _wait(headers: Any) -> float:
+    """So many seconds the vendor asks us to wait. It may say so in milliseconds, or by a date."""
+    ms, s, now = ((headers or {}).get(k) or "" for k in ("Retry-After-Ms", "Retry-After", "Date"))
+    if ms.isdigit() or s.isdigit():
+        return float(ms) / 1000 if ms.isdigit() else float(s)
+    try:
+        return max(0.0, (parsedate_to_datetime(s) - parsedate_to_datetime(now or formatdate(usegmt=True))).total_seconds())
+    except (TypeError, ValueError):
+        return 0.0
 
 
 class _Connection(http.client.HTTPSConnection):
@@ -154,9 +201,10 @@ def _read(req: urllib.request.Request, timeout: float, lines: queue.Queue, held:
             body = e.read().decode("utf-8", errors="replace")[:2000]
         except Exception:
             body = ""
-        said, kind = error_text(body)
-        wait = (e.headers or {}).get("Retry-After") or ""
-        lines.put(ApiError(e.code, said or str(e), kind, float(wait) if wait.isdigit() else 0.0))
+        said, kind, about = error_text(body)
+        err = ApiError(e.code, said or str(e), kind, about, _wait(e.headers))
+        err.final = (e.headers or {}).get("x-should-retry") == "false"
+        lines.put(err)
     except Exception as e:
         lines.put(ApiError(0, str(getattr(e, "reason", "") or e) or type(e).__name__))
 
@@ -180,18 +228,99 @@ def _usage(u: dict) -> dict[str, int]:
 
 def stream(url: str, api_key: str, payload: dict[str, Any], on_delta: Callable[[str], None], stop: threading.Event,
            timeout: float = 0.0) -> dict[str, Any]:
-    """One streamed call: {content, reasoning, tool_calls, usage, finish}."""
+    """One streamed call: {content, reasoning, tool_calls, usage, finish}, and from OpenAI native_responses.OWN."""
     if testing.under_test_runner():
         raise RuntimeError(testing.REFUSAL)
-    body = json.dumps({**payload, "stream": True, "stream_options": {"include_usage": True}}, ensure_ascii=False).encode("utf-8", "replace")
-    req = urllib.request.Request(url, data=body, method="POST", headers={
-        "Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "Accept": "text/event-stream",
-        "User-Agent": "voice-claude/2"})
-    lines: queue.Queue = queue.Queue()
-    held: dict = {}
-    timeout = timeout or (SILENT_DEEPSEEK_S if "api.deepseek.com" in url else SILENT_S)
-    threading.Thread(target=_read, args=(req, timeout, lines, held), daemon=True, name="native-http").start()
-    return parse_stream(lines, on_delta, stop, lambda: _hang_up(held))
+    return _stream(url, api_key, payload, on_delta, stop, timeout)
+
+
+def _stream(url: str, api_key: str, payload: dict[str, Any], on_delta: Callable[[str], None], stop: threading.Event,
+            timeout: float = 0.0) -> dict[str, Any]:
+    """(The tests ask a server of their own with this one.)"""
+    here = (url, str(payload.get("model") or ""))
+    first = None  # what it said when it wanted to be asked the other way
+    while True:
+        told = _TOLD.get(here, ())
+        to = url.rstrip("/")[:-len(CHAT)] + native_responses.ENDING if "chat" in told else url
+        if by_responses(to):
+            body, parse = native_responses.leave_out(native_responses.request({**payload, "stream": True}), told), parse_responses
+        else:
+            body, parse = {**payload, "messages": native_responses.without_own(payload["messages"]), "stream": True,
+                           "stream_options": {"include_usage": True}}, parse_stream
+        lines: queue.Queue = queue.Queue()
+        held: dict = {}
+        req = urllib.request.Request(to, data=json.dumps(body, ensure_ascii=False).encode("utf-8", "replace"), method="POST", headers={
+            "Authorization": f"Bearer {api_key}", "Content-Type": "application/json", "Accept": "text/event-stream",
+            "User-Agent": "voice-claude/2"})
+        patience = timeout or (SILENT_DEEPSEEK_S if "api.deepseek.com" in url else SILENT_OPENAI_S if by_responses(to) else SILENT_S)
+        threading.Thread(target=_read, args=(req, patience, lines, held), daemon=True, name="native-http").start()
+        try:
+            return parse(lines, on_delta, stop, lambda: _hang_up(held))
+        except ApiError as e:
+            if first and (e.status in (404, 405, 501) or "not implemented" in e.raw.lower()):  # a relay that does not have it
+                _TOLD[here] = tuple(w for w in _TOLD.get(here, ()) if w != "chat")
+                first.kind = f"{first.kind} {access.NO_OTHER_WAY}".strip()
+                raise first
+            if parse is parse_responses:
+                what = native_responses.not_taken(body, e.status, e.kind, e.about, e.raw)
+            else:
+                what = "chat" if e.status in (400, 404) and url.rstrip("/").endswith(CHAT) and _THE_OTHER_WAY.search(e.raw) else ""
+            if not what or what in told:
+                raise
+            first = e if what == "chat" else first
+            _TOLD[here] = (*told, what)
+
+
+def _data(lines: queue.Queue, stop: threading.Event, hang_up: Callable[[], None]) -> Iterator[str]:
+    """What the events of a stream carry, as they come, until it ends or the user stops it."""
+    while True:
+        if stop.is_set():
+            hang_up()
+            return
+        try:
+            raw = lines.get(timeout=0.1)
+        except queue.Empty:
+            continue
+        if raw is None:
+            return
+        if isinstance(raw, Exception):
+            raise raw
+        line = raw.decode("utf-8", errors="replace").strip()
+        if line.startswith("data:"):  # else a blank line, its name, or the ": keep-alive" DeepSeek sends while it is busy
+            yield line[5:].strip()
+
+
+def parse_responses(lines: queue.Queue, on_delta: Callable[[str], None], stop: threading.Event,
+                    hang_up: Callable[[], None] = lambda: None) -> dict[str, Any]:
+    """What parse_stream does, for the events of the Responses API."""
+    thoughts: list[str] = []
+
+    def thought(piece: str) -> None:
+        thoughts.append(piece)
+        heard(on_delta, "thought")(piece)
+
+    def events() -> Iterator[dict[str, Any]]:
+        for data in _data(lines, stop, hang_up):
+            try:
+                event = json.loads(data)
+            except ValueError:
+                continue
+            if isinstance(event, dict):
+                yield event
+    try:
+        res = native_responses.read(events(), on_delta, thought, heard(on_delta, "writing"))
+        wrong = res.pop("error")
+        if stop.is_set():
+            res["finish"] = res["finish"] or "stopped"
+        elif wrong is not None:
+            said, kind, about = _told(wrong)
+            raise ApiError(native_responses.status(kind), said, kind, about)
+        elif not res["finish"]:
+            raise ApiError(0, "回答到一半连接断了")
+        return res
+    except ApiError as e:
+        e.reasoning = "".join(thoughts)
+        raise
 
 
 def parse_stream(lines: queue.Queue, on_delta: Callable[[str], None], stop: threading.Event,
@@ -203,62 +332,48 @@ def parse_stream(lines: queue.Queue, on_delta: Callable[[str], None], stop: thre
     finish, ended, thinking = "", False, False
     thought, writing = heard(on_delta, "thought"), heard(on_delta, "writing")
 
-    def broken(e: ApiError) -> ApiError:
-        e.reasoning = "".join(reasoning)
-        return e
-    while not ended:
+    try:
+        for data in _data(lines, stop, hang_up):
+            if data == "[DONE]":
+                ended = True
+                break
+            try:
+                chunk = json.loads(data)
+            except ValueError:
+                continue
+            if isinstance(chunk.get("error"), dict):  # refused in the middle of the stream
+                raise ApiError(int(chunk["error"].get("status") or 500), *error_text(data))
+            if isinstance(chunk.get("usage"), dict):
+                usage = _usage(chunk["usage"])
+            for choice in chunk.get("choices") or []:
+                delta = choice.get("delta") or {}
+                finish = choice.get("finish_reason") or finish
+                if delta.get("reasoning_content"):
+                    reasoning.append(delta["reasoning_content"])
+                    thinking = True
+                    thought(delta["reasoning_content"])
+                if thinking and (delta.get("content") or delta.get("tool_calls")):
+                    thinking = False
+                    thought("")
+                if delta.get("content"):
+                    text.append(delta["content"])
+                    on_delta(delta["content"])
+                for tc in delta.get("tool_calls") or []:
+                    slot = calls.setdefault(int(tc.get("index") or 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+                    slot["id"] = str(tc.get("id") or "") or slot["id"]
+                    fn = tc.get("function") or {}
+                    slot["function"]["name"] += str(fn.get("name") or "")
+                    slot["function"]["arguments"] += str(fn.get("arguments") or "")
+                    writing(slot["function"]["name"], len(slot["function"]["arguments"]))
         if stop.is_set():
-            hang_up()
-            break
-        try:
-            raw = lines.get(timeout=0.1)
-        except queue.Empty:
-            continue
-        if raw is None:
-            break
-        if isinstance(raw, Exception):
-            raise broken(raw)
-        line = raw.decode("utf-8", errors="replace").strip()
-        if not line.startswith("data:"):
-            continue  # a blank line, or the ": keep-alive" DeepSeek sends while it is busy
-        data = line[5:].strip()
-        if data == "[DONE]":
-            ended = True
-            continue
-        try:
-            chunk = json.loads(data)
-        except ValueError:
-            continue
-        if isinstance(chunk.get("error"), dict):  # refused in the middle of the stream
-            raise broken(ApiError(int(chunk["error"].get("status") or 500), *error_text(data)))
-        if isinstance(chunk.get("usage"), dict):
-            usage = _usage(chunk["usage"])
-        for choice in chunk.get("choices") or []:
-            delta = choice.get("delta") or {}
-            finish = choice.get("finish_reason") or finish
-            if delta.get("reasoning_content"):
-                reasoning.append(delta["reasoning_content"])
-                thinking = True
-                thought(delta["reasoning_content"])
-            if thinking and (delta.get("content") or delta.get("tool_calls")):
-                thinking = False
-                thought("")
-            if delta.get("content"):
-                text.append(delta["content"])
-                on_delta(delta["content"])
-            for tc in delta.get("tool_calls") or []:
-                slot = calls.setdefault(int(tc.get("index") or 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
-                slot["id"] = str(tc.get("id") or "") or slot["id"]
-                fn = tc.get("function") or {}
-                slot["function"]["name"] += str(fn.get("name") or "")
-                slot["function"]["arguments"] += str(fn.get("arguments") or "")
-                writing(slot["function"]["name"], len(slot["function"]["arguments"]))
-    if stop.is_set():
-        finish = finish or "stopped"
-    elif finish in ("insufficient_system_resource", "aborted"):
-        raise broken(ApiError(503, "服务器忙"))
-    elif not finish and not ended:
-        raise broken(ApiError(0, "回答到一半连接断了"))
+            finish = finish or "stopped"
+        elif finish in ("insufficient_system_resource", "aborted"):
+            raise ApiError(503, "服务器忙")
+        elif not finish and not ended:
+            raise ApiError(0, "回答到一半连接断了")
+    except ApiError as e:
+        e.reasoning = "".join(reasoning)
+        raise
     return {"content": "".join(text), "reasoning": "".join(reasoning), "tool_calls": [calls[k] for k in sorted(calls)],
             "usage": usage, "finish": finish}
 
@@ -267,7 +382,8 @@ def answer(ask: Callable[[list[dict], Callable[[str], None]], dict], messages: l
            stop: threading.Event, waits: tuple[float, ...], busy: Callable[[ApiError], None] = lambda e: None) -> dict[str, Any]:
     """One answer to its end: asked for again while the vendor is busy, taken up where it broke off when the connection
     went or it was too long for one piece. What `say` gets is for the user: no call that was written out as text.
-    {content, reasoning, tool_calls, usage, finish, garbled}; raises ApiError when it cannot be had."""
+    {content, reasoning, tool_calls, usage, finish, garbled}, with native_responses.OWN when it came in one piece; raises
+    ApiError when it cannot be had."""
     said, reasoning, usage = "", "", {"input": 0, "output": 0, "cache_read": 0, "cache_write": 0}
     tries = pieces = 0
     while not stop.is_set():
@@ -302,19 +418,21 @@ def answer(ask: Callable[[list[dict], Callable[[str], None]], dict], messages: l
             _, calls, garbled = native_calls.written_out(str(res.get("content") or ""), names)
             calls = res.get("tool_calls") or calls
             if res.get("finish") != "length" or calls or not text or pieces >= PIECES:
+                own = {k: res[k] for k in native_responses.OWN if res.get(k)} if said == text else {}
                 return {"content": said, "reasoning": reasoning, "tool_calls": calls, "usage": usage, "finish": res.get("finish") or "",
-                        "garbled": garbled and not calls}
+                        "garbled": garbled and not calls, **own}
             tries, pieces = 0, pieces + 1
             continue
         tries, pieces = (0, pieces + 1) if text else (tries, pieces)
-        if broke.status not in RETRY_STATUS or tries >= len(waits) or pieces > PIECES or access.out_of_credit(broke.status, broke.kind, broke.raw):
+        if broke.status not in RETRY_STATUS or broke.final or broke.wait > LONGEST_WAIT or tries >= len(waits) or pieces > PIECES \
+                or access.out_of_credit(broke.status, broke.kind, broke.raw) or access.at_its_limit(broke.kind):
             broke.said, broke.reasoning, broke.usage = said, reasoning, usage
             raise broke
         if broke.reasoning and not text:
             visible.thought("\n\n")  # what it thinks now is thought anew
-        if tries and not said:
+        if (tries or broke.wait > SILENTLY_S) and not said:
             busy(broke)
-        stop.wait(max(waits[tries], min(broke.wait, 60.0)))
+        stop.wait(max(waits[tries], broke.wait))
         tries += 1
     return {"content": said, "reasoning": reasoning, "tool_calls": [], "usage": usage, "finish": "stopped", "garbled": False}
 

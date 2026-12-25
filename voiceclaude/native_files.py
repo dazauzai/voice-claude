@@ -295,7 +295,7 @@ def shrink_image(raw: bytes, mime: str = "image/png") -> str:
     try:
         from PIL import Image
         with Image.open(io.BytesIO(raw)) as im:
-            if max(im.size) > IMAGE_EDGE or mime == "image/bmp" or len(raw) > 4 * 1024 * 1024:
+            if max(im.size) > IMAGE_EDGE or mime == "image/bmp" or len(raw) > 4 * 1024 * 1024 or getattr(im, "is_animated", False):  # (GPT takes none that moves)
                 im = im.convert("RGB")
                 im.thumbnail((IMAGE_EDGE, IMAGE_EDGE))
                 out = io.BytesIO()

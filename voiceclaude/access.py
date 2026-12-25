@@ -180,17 +180,26 @@ def vendor(pid: str, cfg=None) -> str:
 LASTING_API_STATUSES = {401, 402, 403}
 
 
+NO_OTHER_WAY = "no_responses_api"  # native_api.py: the model wants to be asked by an interface this address does not have
+
+
 def out_of_credit(status: int, kind: str, raw: str) -> bool:
     """The account's money or quota is used up: waiting does not help. (Kimi answers so with 403 or 429 and the type
-    exceeded_current_quota_error, OpenAI with 429 and insufficient_quota.)"""
+    exceeded_current_quota_error, OpenAI with 429 and insufficient_quota or credit_balance_exhausted.)"""
     low = f"{kind} {raw}".lower()
-    return status == 402 or "余额" in raw or any(w in low for w in ("insufficient balance", "billing", "quota", "account balance"))
+    return status == 402 or "余额" in raw or any(w in low for w in ("insufficient balance", "billing", "quota", "account balance", "credit_balance"))
+
+
+def at_its_limit(kind: str) -> bool:
+    """OpenAI: what the account, a project or the key may use up is used up; waiting does not help here either. (The type that
+    comes with it may still be insufficient_quota.)"""
+    return "spend_limit_exceeded" in kind or "usage_limit_exceeded" in kind
 
 
 def words_refused(status: int, kind: str, raw: str) -> bool:
     """The vendor does not take the words themselves: sent again with the conversation they are refused again."""
-    low = f"{kind} {raw}".lower()
-    return status == 400 and any(w in low for w in ("content exists risk", "content_filter", "high risk", "content_policy", "invalid_prompt"))
+    low = f"{kind} {raw}".lower()  # (a tool of the user's may be called ..._policy: that word counts only as a code)
+    return status == 400 and ("_policy" in kind.lower() or any(w in low for w in ("content exists risk", "content_filter", "high risk", "content_policy", "invalid_prompt")))
 
 
 def api_error_line(pid: str, status: int, kind: str = "", raw: str = "", method: str = "", retrying: bool = False,
@@ -200,6 +209,8 @@ def api_error_line(pid: str, status: int, kind: str = "", raw: str = "", method:
     `retrying` that it is being tried again."""
     v = vendor(pid, cfg)
     low = f"{kind} {raw}".lower()
+    if at_its_limit(low):
+        return f"{v} 的用量到了上限：在它的网站上调高后再说。"
     if out_of_credit(status, kind, raw):
         return f"{v} 余额不足，充值后再说。"
     if words_refused(status, kind, raw):
@@ -208,6 +219,14 @@ def api_error_line(pid: str, status: int, kind: str = "", raw: str = "", method:
         if pid in ("", "claude") and method != "api_key":
             return "Claude 登录失效：设置 → AI 服务商，重新登录。"
         return f"{v} 的 API key 无效：设置 → AI 服务商，换一个。"
+    if NO_OTHER_WAY in kind:
+        return f"{v} 这个模型要用新接口，你的中转站没有：换一个模型，或者换一家中转站。"
+    if "misalignment_policy" in low:  # (not to be sent again by itself, and the conversation cannot go on there)
+        return f"{v} 的安全审查停掉了这个对话：看看它做过什么，要接着做就开新对话。"
+    if status == 403 and ("country" in low or "countries" in low):
+        return f"{v} 在这个地区用不了：设置 → AI 服务商，换一家。"
+    if not retrying and ("model_not_found" in low or status == 404 and "model" in low):  # (a relay says so too while it is busy)
+        return f"{v} 没有这个模型，或者你的账号用不了它：换一个模型。"
     if status == 403 or "permission" in low:
         return f"{v} 拒绝了这个 API key：设置 → AI 服务商，换一个。"
     if status == 429 or "rate_limit" in low or "rate limit" in low:

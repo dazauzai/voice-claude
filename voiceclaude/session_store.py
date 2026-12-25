@@ -34,8 +34,8 @@ MAX_STORED_TURNS = 120
 SAVE_EVERY = 2.0  # seconds: tool calls in quick succession are written together
 PAID_IN_YUAN = ("deepseek", "kimi")  # whose answers have a price (money.py)
 UNTITLED = "新对话"
-# what looks like a key in a tool's arguments or output is not kept
-_KEYS = re.compile(r"\b(sk-(?:ant-|proj-)?|ghp_|gho_|github_pat_|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{12,}", re.ASCII)  # (是sk-…, too)
+# what looks like a key in a tool's arguments or output is not kept (in JSON a line break before it is \n, in letters)
+_KEYS = re.compile(r"(?:\b|(?<=\\[nrt]))(sk-(?:ant-|proj-)?|ghp_|gho_|github_pat_|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{12,}", re.ASCII)  # (是sk-…, too)
 
 
 def title_from(said: str) -> str:

@@ -23,7 +23,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, depths, mcp_client, money, native_api, native_calls, native_context, native_files, native_tools, ok_use_mcp, plan, risk, session_store, testing, todos
+from . import access, depths, mcp_client, money, native_api, native_calls, native_context, native_files, native_responses, native_tools, ok_use_mcp, plan, risk, \
+    session_store, testing, todos
 from . import text as textmod
 from .config import Config
 from .native_tools import NO_EYES
@@ -445,14 +446,24 @@ class NativeSession:
             options = native_api.request_options(self.provider, self.model, effort, effort != "off", self.cfg)
             thinks = options.get("thinking") != {"type": "disabled"}
             whole = native_api.thoughts_back if thinks and self.provider == "deepseek" else list
-            thinks = thinks and (self.provider == "deepseek" or bool(depths.levels("native", self.provider, self.model, self.cfg)))
+            # (of what GPT thinks only a summary is to be had, in words of its own)
+            thinks = thinks and (self.provider == "deepseek" or self.provider == "kimi" and bool(depths.levels("native", "kimi", self.model, self.cfg)))
             system = {"role": "system", "content": prompt + (THINK_IN_CHINESE if thinks else "")}
             used: dict[str, int] = {}
             began = time.time()
+
+            def once(some: list[dict], on_delta: Callable[[str], None]) -> dict:
+                payload = {"model": native_api.chat_model(self.model), "messages": [system, *whole(some)], **options, **({"tools": tools} if tools else {})}
+                try:
+                    return self.llm_call(url, key, payload, on_delta, turn.stop)
+                except native_api.ApiError as e:
+                    bare = native_responses.without_own(payload["messages"])
+                    if not e.sealed or bare == payload["messages"]:
+                        raise
+                    turn.ctx.forget_sealed()
+                    return self.llm_call(url, key, {**payload, "messages": bare}, on_delta, turn.stop)
             try:
-                res = native_api.answer(lambda some, on_delta: self.llm_call(url, key, {
-                    "model": native_api.chat_model(self.model), "messages": [system, *whole(some)], **options, **({"tools": tools} if tools else {})},
-                    on_delta, turn.stop), messages, offered, say, turn.stop, RETRY_WAITS, busy)
+                res = native_api.answer(once, messages, offered, say, turn.stop, RETRY_WAITS, busy)
                 used = res["usage"]
                 return res
             except native_api.ApiError as e:
@@ -470,6 +481,7 @@ class NativeSession:
         ask, offered = self._asking(turn)
         v = access.vendor(self.provider, self.cfg)
         not_taken = f"（{v} 不收这段内容，已经拿掉。换个来源，或者告诉用户这里看不了。）"
+        no_picture = f"（{v} 不收这张图，已经拿掉。换成小一点的 PNG 或 JPEG 再看，或者告诉用户这张看不了。）"
         empty, noted, trimmed, last_words, reminded, answered = 0, False, False, False, False, False
         put_back: Callable[[], None] | None = None  # what gave way because the vendor did not take it
         for _ in range(MAX_TOOL_ROUNDS):
@@ -488,15 +500,16 @@ class NativeSession:
                 elif e.too_long and not trimmed and ctx.trim(ctx.size() // 2):
                     trimmed = True
                     continue
-                elif e.refused and not put_back and (put_back := ctx.withdraw(not_taken)):
+                elif e.refused and not put_back and (put_back := ctx.withdraw(no_picture if e.picture else not_taken, e.picture)):
                     continue
                 elif e.refused and put_back:
                     put_back()  # it was not that
                 raise
             finally:
                 aloud.over()
-            content, calls, finish = res["content"], res["tool_calls"], res["finish"]
-            if finish == "content_filter" and not content and not calls:
+            content, finish = res["content"], res["finish"]
+            calls = res["tool_calls"] if finish != "content_filter" else []  # stopped while it was writing: nothing of it is carried out
+            if finish == "content_filter" and not content:
                 if not put_back and (put_back := ctx.withdraw(not_taken)):
                     continue
                 if put_back:
@@ -505,7 +518,7 @@ class NativeSession:
             if turn.stop.is_set():
                 ctx.add(turn.id, {"role": "assistant", "content": (content + "\n" if content else "") + "（被用户打断了）"})
                 return
-            thought = native_context.thought(res["reasoning"])
+            thought = native_context.thought(res["reasoning"], res)
             if last_words and calls:
                 calls = []
                 if not content:
