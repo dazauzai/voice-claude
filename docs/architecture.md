@@ -69,6 +69,8 @@ What is remembered about the user (`memory.py`) belongs to neither: a few senten
 
 The user's shortcuts (`shortcuts.py`, 常用语) are whole requests under a short name. The window puts the text in the place of the name before anything else looks at the words (`voice_loop._route`), so the service, the history and the model only ever see the text, sent as the user's own words. That is why one that a model writes is kept only after a yes to the full text, 通透模式 or not. When a name comes up inside a longer sentence, the model is told that there is one and reads it itself.
 
+Misheard words (`words.py`, 认错的词) are put right in the window before anything else looks at the sentence (`voice_loop._utterance`), so the service and the model get it as it was meant. What was recognized goes along as `heard` and is kept beside it: a later correction is compared with that. An answer to a question counts only when it means the same without the remembered words (`voice_asks._answer`). Which characters sound alike comes from the word lists of the local voice (`sounds.py`); without them only the spellings that are in the list are put right.
+
 ## Scheduled tasks
 
 A task (定时任务) is a time and a sentence. `schedule.py` is the timetable: it reads the user's words for a day (每周五, 明天, 每月最后一天), computes the due times on the clock of the wall, and keeps the tasks in `tasks.json` with the last due time each has been dealt with, so a time is neither done twice nor forgotten, whatever happens to the program or to the computer's clock (one that jumps by more than a day is believed once it has stayed so for ten minutes; the time zone is asked for at every tick). `task_runs.py` does what is due, from the service's clock (`daemon.ticker`):
@@ -131,7 +133,7 @@ Both:
 
 ## Files
 
-- `~/.voice-claude/`: `config.toml` (the user's settings, created from `config.example.toml`), `auth.json` (keys), `daemon.json` (port and token of the running service), `daemon.log`, `standby.log`, `alarm.log`, `sessions/` (conversations and the old contents of changed files), `memory.json` (what is remembered about you), `records/` (project records), `boards/` (whiteboards), `lines.json`, `projects.toml`, `personas/`, `jobs/`, `clips/` (pasted pictures), `usage.json`, `self-dev/`, `manager/` (the manager's working folder and log), `scratch/`, `manager-prompt.md` (optional: your own prompt for the manager).
+- `~/.voice-claude/`: `config.toml` (the user's settings, created from `config.example.toml`), `auth.json` (keys), `daemon.json` (port and token of the running service), `daemon.log`, `standby.log`, `alarm.log`, `sessions/` (conversations and the old contents of changed files), `memory.json` (what is remembered about you), `words.json` (misheard words and what they are), `records/` (project records), `boards/` (whiteboards), `lines.json`, `projects.toml`, `personas/`, `jobs/`, `clips/` (pasted pictures), `usage.json`, `self-dev/`, `manager/` (the manager's working folder and log), `scratch/`, `manager-prompt.md` (optional: your own prompt for the manager).
 - The program's folder: `voice-claude.log` (the window's log), `models/` (downloaded speech models), `.venv/`.
 
 ## Tests

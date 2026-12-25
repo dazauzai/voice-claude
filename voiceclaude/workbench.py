@@ -34,7 +34,7 @@ MANAGER = "manager"  # its line id
 LINE_EVENTS = {"thought", "text", "writing", "tool", "tool_result", "todos", "diff", "done"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
 SETTINGS_PAGES = {"access": "AI 服务商", "look": "外观和通知", "listen": "麦克风和断句", "aloud": "朗读", "wake": "唤醒和值守", "persona": "人设",
-                  "tasks": "定时任务", "memory": "记忆", "permissions": "权限", "search": "搜索", "usage": "用量", "about": "更新和文件"}  # as in app.js
+                  "tasks": "定时任务", "memory": "记忆", "words": "认错的词", "permissions": "权限", "search": "搜索", "usage": "用量", "about": "更新和文件"}  # as in app.js
 HALF_SAID = "（没说完）"
 # what the voice side also writes as notes for the classic window; the page shows each of these in its own way
 SHOWN_OTHERWISE = ("· ", "——", "附件：", "出错：", "（撤销了排队", "提醒：", "定时任务 · ")
@@ -459,6 +459,13 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         elif kind == "shortcuts":
             self.bus.publish("shortcuts", {"list": data.get("list") or []})
             return
+        elif kind == "words":
+            self.bus.publish("words", {"list": data.get("list") or []})
+            return
+        elif kind == "word":
+            self.bus.publish("word", {"heard": str(data.get("heard") or ""), "means": str(data.get("means") or ""), "kept": bool(data.get("kept")),
+                                      "message": str(data.get("message") or ""), "before": data.get("before") or []})
+            return
         elif kind == "job":
             job = str(data.get("job") or "")
             self.jobs[job] = {"id": job, "state": str(data.get("state") or ""), "note": str(data.get("note") or ""),
@@ -546,8 +553,10 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def _send_parked(self, line: str) -> None:
         with self.lock:
             parts = self.parked.pop(line, [])
+            out = outgoing(line, parts)
+            out = out._replace(heard=self._as_heard(out.parts))
         if parts:
-            threading.Thread(target=self._say, args=(outgoing(line, parts),), daemon=True, name="wb-parked").start()
+            threading.Thread(target=self._say, args=(out,), daemon=True, name="wb-parked").start()
 
     # ---------- what you say ----------
 
@@ -563,9 +572,10 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def _say(self, out: Sending) -> None:
         with self.lock:
             self.outbox.setdefault(out.line, []).append({"id": out.turn, "user": out.text, "files": out.files, "status": "running", "message": "",
-                                                         "at": time.time()})
+                                                         "at": time.time(), "heard": out.heard})
         self._push_voice()
-        self.bus.publish("turn_start", {"line": out.line, "turn": out.turn, "parts": out.parts, "files": [Path(f).name for f in out.files]})
+        self.bus.publish("turn_start", {"line": out.line, "turn": out.turn, "parts": out.parts, "files": [Path(f).name for f in out.files],
+                                        "heard": bool(out.heard)})
         super()._say(out)
 
     def _went_out(self, out: Sending, turn: str) -> None:
@@ -602,6 +612,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         if not d.get("drop"):
             with self.lock:
                 self._files_back(m["files"])
+            self._came_back(m["heard"], m["user"])
         return {"ok": True, "text": m["user"]}
 
     def _to_box(self, text: str) -> None:
@@ -613,7 +624,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         return waiting
 
     def send(self, d: dict) -> dict:
-        """The text box. answering: the question of this conversation that was on the page when you began to type."""
+        """The text box. answering: the question of this conversation that was on the page when you began to type. anew: it was empty then."""
         text, line = str(d.get("text") or "").strip(), str(d.get("line") or "")
         if not text and not self.attachments:
             return {"ok": False, "message": ""}
@@ -635,6 +646,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             if asked is not None and (asked.in_words or not self.attachments):
                 if self._type_answer(asked, self._with_files(text) if asked.in_words else text):
                     return {"ok": True}
+            if d.get("anew"):  # nothing of what had come back is in it
+                self._in_box = []
             out = self._route(text, typed=True)
             self.endpointer.reset()  # a sound picked up while you typed must not hold back the turn's requests
         if out:
@@ -653,6 +666,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             said, files = attachments.split(part)
             if d.get("back"):
                 self._files_back(files)
+                self._came_back(self._as_heard([said]), said)
         return {"ok": True, "text": said}
 
     def stop(self, d: dict) -> dict:
@@ -768,7 +782,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         turns = []
         for t in r.get("turns") or []:
             said, files = attachments.split(str(t.get("user") or ""))
-            t = {**t, "user": said, "files": [Path(f).name for f in files]}
+            t = {**t, "user": said, "files": [Path(f).name for f in files], "heard": bool(t.get("heard"))}
             if t.get("status") == "running":
                 t["assistant"], t["thinking"] = str(r.get("reply") or ""), r.get("thinking") or {}
             t["used"] = usage_view.turn_line(t["used"]) if isinstance(t.get("used"), dict) else ""
@@ -776,7 +790,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         for m in [] if earlier else out:
             if all(t["id"] != m["id"] for t in turns):  # else it has got there meanwhile
                 i = next((i for i, t in enumerate(turns) if float(t.get("timestamp") or 0) > m["at"]), len(turns))
-                turns.insert(i, {**m, "files": [Path(f).name for f in m["files"]], "timestamp": m["at"]})
+                turns.insert(i, {**m, "files": [Path(f).name for f in m["files"]], "timestamp": m["at"], "heard": bool(m["heard"])})
         return {"ok": True, "line": line, "chat": r.get("chat"), "turns": turns, "seq": seq, "earlier": int(r.get("earlier") or 0),
                 "todos": r.get("todos") or {}, "spent": usage_view.chat_money(r.get("spent_cny")), "remembered": r.get("remembered") or []}
 
@@ -953,7 +967,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 "permissions": [{"id": k, "name": label, "value": (service.get("permissions") or {}).get(k, "ask")}
                                 for k, label in config.PERMISSION_LABELS.items()],
                 "transparent": bool(service.get("transparent", self.transparent)),
-                "memory": service.get("memory") or {"on": False, "list": []},
+                "memory": service.get("memory") or {"on": False, "list": []}, "words": service.get("words") or [],
                 "allowed": [{"what": a["what"], "name": a["name"]} for a in service.get("allowed") or []],
                 "wake": {"keyword": keyword, "problem": self._wake_problem(), "running": standby.standby_running(),
                          "autostart": standby.autostart_enabled(), "on_quit": self.cfg.standby_on_quit,
@@ -1150,6 +1164,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/chats/delete": self.delete_chat,
             "POST /api/chats/search": lambda d: self.client.search_chats(str(d.get("words") or "")),
             "POST /api/chats/export": self.export_chat,
+            "POST /api/words/save": lambda d: self.client.save_word(str(d.get("heard") or ""), str(d.get("means") or ""), str(d.get("was") or "")),
+            "POST /api/words/drop": lambda d: self.client.drop_word(str(d.get("heard") or ""), str(d.get("means") or ""), d.get("before") or []),
+            "POST /api/words/fix": lambda d: self.client.fix_words(str(d.get("line") or ""), str(d.get("turn") or ""), str(d.get("text") or "")),
             "POST /api/shortcuts/save": lambda d: self.client.save_shortcut(str(d.get("name") or ""), str(d.get("text") or ""), str(d.get("was") or "")),
             "POST /api/shortcuts/drop": lambda d: self.client.drop_shortcut(str(d.get("name") or "")),
             "POST /api/providers/switch": self.switch_provider,

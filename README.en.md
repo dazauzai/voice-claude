@@ -81,6 +81,7 @@ More, with the details in the [manual](docs/guide.en.md):
 - [Whiteboard](docs/guide.en.md#whiteboard): one Excalidraw canvas per folder; mouse, touch and pen all draw.
 - [Earlier conversations](docs/guide.en.md#earlier-conversations): everything said can be searched, or just ask "上周那个表格放哪了" (where did that table go); a whole conversation exports to Word.
 - [Shortcuts](docs/guide.en.md#shortcuts): keep a request you make again and again; after that its name, spoken or picked with `/`, is enough.
+- [Misheard words](docs/guide.en.md#misheard-words): a name, a product or a term that was heard wrongly is corrected once and written right from then on.
 - [Scheduled tasks](docs/guide.en.md#scheduled-tasks): "every morning at nine, the weather and the news", and it does it by itself, also while voice-claude is closed if you switch that on; "call me in half an hour", and it reminds you.
 - [Memory](docs/guide.en.md#memory): say "from now on, reports in SimSun 12" once and every conversation does so; see, change and delete what it remembers in the settings.
 - [Records](docs/guide.en.md#records): each folder keeps notes of what was done, why and how it turned out, read back next time.
@@ -123,12 +124,12 @@ Everything lives in `~/.voice-claude/config.toml`, created from `config.example.
 - Searches go to Bing China or Baidu (to Bocha first if you entered its key); pages are opened directly from your computer.
 - When the model looks at the screen, the screenshot goes to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 (look at the screen) to deny if you don't want it.
 - The manager's prompt includes a project index: each project's path from `~/.claude/projects`, when it was last used, its aliases and the first lines of its `MEMORY.md`.
-- Conversations, the old contents of files it changed, and logs are local files you can delete: `sessions/`, `memory.json`, `records/`, `daemon.log`, `manager/log/` and `jobs/` in `~/.voice-claude/`; `voice-claude.log` and `desktop.log` in the program folder. API keys never appear in logs.
+- Conversations, the old contents of files it changed, and logs are local files you can delete: `sessions/`, `memory.json`, `words.json`, `records/`, `daemon.log`, `manager/log/` and `jobs/` in `~/.voice-claude/`; `voice-claude.log` and `desktop.log` in the program folder. API keys never appear in logs.
 - Attachments travel as paths, never as copies; the model reads them itself. Only a screenshot pasted from the clipboard is written to a PNG under `~/.voice-claude/clips/`, which you can delete.
 
 ## Known limits
 
-- English terms inside Chinese sentences are sometimes misrecognized. Add a replacement under `[replacements]` in the config.
+- English terms inside Chinese sentences are sometimes misrecognized; [correct one once](docs/guide.en.md#misheard-words) and it is remembered.
 - Kokoro's English pronunciation inside Chinese sentences is so-so.
 - The hotkeys don't work while an app running as administrator has focus.
 

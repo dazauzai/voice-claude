@@ -190,6 +190,6 @@ beat_seconds = 0.0
 # "excel" = "excel"
 
 [replacements]
-# 语音识别常见的错词 → 正确写法。左边不区分大小写。
+# 语音识别常见的错词 → 正确写法。左边不区分大小写。在窗口里改过一次的词会自己记住（设置里的「认错的词」），不用写到这里。
 "Cloud" = "Claude"
 "cloud code" = "Claude Code"

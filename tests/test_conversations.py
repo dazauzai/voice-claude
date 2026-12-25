@@ -11,9 +11,9 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tests import test_deletes
+from tests import test_deletes, word_lists
 from voiceclaude import access, attachments, board, config, documents, jobs, memory, moves, native_api, native_files, paths, plan, projects, prompts, records, self_dev, session_store, \
-    shortcuts, switchboard
+    shortcuts, switchboard, words
 from voiceclaude.line import CLOSED, DEAD, IDLE, WORKING
 from voiceclaude.projects import Project
 from voiceclaude.switchboard import MANAGER, Switchboard
@@ -552,6 +552,155 @@ class ShortcutTests(Case):
         self.assertEqual(self.line.session.sent[-1], "谢谢")
 
 
+class WordTests(Case):
+    """认错的词 (words.py): a sentence that was misheard, put right by the user, and by the model for them."""
+
+    def setUp(self):
+        super().setUp()
+        word_lists.use(self)
+        self.line = self.sb.lines[self.sb.create_chat(cwd=str(self.work))["line"]]
+        self.events.clear()
+
+    def said(self, text, heard=""):
+        """The user's words, and an answer; the turn."""
+        r = self.sb.say(self.line.id, text, heard=heard)
+        self.assertTrue(r["ok"], r)
+        self.line.session.answers("好的。")
+        return r["turn"]
+
+    def user(self):
+        return [t["user"] for t in self.line.store.turns]
+
+    def word(self):
+        """What the window was told of words, since the last time."""
+        got = [(d["heard"], d["means"], d["kept"]) for d in self.of("word")]
+        self.events[:] = [e for e in self.events if e[0] != "word"]
+        return got
+
+    def test_a_sentence_is_put_right(self):
+        turn = self.said("帮我查一下裴听兰的资料", "帮我查一下裴听兰的资料")
+        self.assertEqual(self.line.name, "帮我查一下裴听兰的资料")
+        self.assertEqual(self.sb.fix_words(self.line.id, turn, " 帮我查一下裴听澜的资料 "), {"ok": True, "message": "", "text": "帮我查一下裴听澜的资料"})
+        self.assertEqual(self.of("line")[-1]["name"], "帮我查一下裴听澜的资料")  # in the list of conversations as well
+        self.assertEqual((self.user(), self.line.name, self.line.turn_log[-1]["text"]), (["帮我查一下裴听澜的资料"],) + ("帮我查一下裴听澜的资料",) * 2)
+        self.assertEqual(session_store.SessionStore(self.line.id).turns[0]["user"], "帮我查一下裴听澜的资料")  # on the disk too
+        self.assertEqual(self.word(), [("裴听兰", "裴听澜", True)])
+        self.assertEqual(self.of("words")[-1]["list"][0]["means"], "裴听澜")
+        self.assertEqual(words.right("裴婷兰来了"), "裴听澜来了")
+        self.said("发给我")
+        self.assertEqual(self.line.session.sent[-1], "（用户改正了语音认错的一句话，原话是：「帮我查一下裴听澜的资料」）\n发给我")
+        self.said("谢谢")
+        self.assertEqual(self.line.session.sent[-1], "谢谢")
+
+    def test_a_word_of_its_own_is_asked_about(self):
+        turn = self.said("公式贴在墙上", "公式贴在墙上")
+        self.sb.fix_words(self.line.id, turn, "公示贴在墙上")
+        self.assertEqual((self.word(), words.load()), ([("公式", "公示", False)], []))
+        self.assertTrue(self.sb.save_word("公式", "公示")["ok"])  # 都改
+        self.assertEqual(words.right("看公式"), "看公示")
+
+    def test_put_right_a_second_time(self):
+        turn = self.said("找裴听兰", "找裴听兰")
+        self.sb.fix_words(self.line.id, turn, "找裴听蓝")
+        self.sb.fix_words(self.line.id, turn, "找裴听澜")
+        self.assertEqual([(r["heard"], r["means"]) for r in words.load()], [("裴听兰", "裴听澜")])
+        self.assertTrue(self.sb.save_word("陪听兰", "裴听澜", was="裴听兰")["ok"])  # changed on the settings page
+        self.assertEqual([(r["heard"], r["means"]) for r in words.load()], [("陪听兰", "裴听澜")])
+
+    def test_what_the_model_is_told_of_it(self):
+        """As it reads in the end, and of a long dictation only the lines that are new."""
+        turn = self.said("找裴听兰", "找裴听兰")
+        self.sb.fix_words(self.line.id, turn, "找裴听蓝")
+        self.sb.fix_words(self.line.id, turn, "找裴听澜")
+        self.assertEqual(self.line.pending_note, "（用户改正了语音认错的一句话，原话是：「找裴听澜」）")
+        other = self.said("图放哪", "图放哪")
+        self.assertEqual(self.line.pending_note, "")
+        long = "\n".join(["我先说一下背景。"] * 200)
+        turn = self.said(f"{long}\n交给裴听兰\n放到飞叔", f"{long}\n交给裴听兰\n放到飞叔")
+        self.sb.fix_words(self.line.id, turn, f"{long}\n交给裴听澜\n放到飞叔")
+        self.sb.fix_words(self.line.id, other, "图放哪里")
+        self.sb.fix_words(self.line.id, turn, f"{long}\n交给裴听澜\n放到飞书")
+        self.assertEqual(self.line.pending_note, "\n".join(f"（用户改正了语音认错的一句话，原话是：「{x}」）" for x in ("交给裴听澜", "图放哪里", "放到飞书")))
+        self.sb.fix_words(self.line.id, turn, long)  # lines are gone: all that is left
+        self.assertIn(f"「{long}」）", self.line.pending_note)
+
+    def test_its_files_and_its_name_stay(self):
+        whole = attachments.with_attachments("看裴听兰的图", ["C:/x/图.png"])
+        turn = self.said(whole, "看裴听兰的图")
+        self.sb.rename_chat(self.line.id, "设计图")
+        self.sb.fix_words(self.line.id, turn, "看裴听澜的图")
+        self.assertEqual(attachments.split(self.user()[0]), ("看裴听澜的图", ["C:/x/图.png"]))
+        self.assertEqual((self.line.name, self.line.store.meta()["title"]), ("设计图", "设计图"))
+
+    def test_nothing_to_put_right(self):
+        turn = self.said("你好", "你好")
+        for line, which, text, ok in ((self.line.id, turn, "  ", False), (self.line.id, "t0", "x", False), ("nobody", turn, "x", False), (self.line.id, turn, "你好", True)):
+            self.assertEqual(self.sb.fix_words(line, which, text)["ok"], ok)
+        self.said("在吗")
+        self.assertEqual((self.user(), self.line.session.sent[-1], self.word()), (["你好", "在吗"], "在吗", []))
+
+    def test_sent_again_in_another_way(self):
+        self.sb.learn_words("找裴听兰的公式\n今天买点菜", "找裴听澜的公示\n今天卖点菜")
+        self.assertEqual(self.word(), [("裴听兰", "裴听澜", True), ("公式", "公示", False)])
+        self.sb.learn_words("再买包盐", "再买包烟")  # one common character: it may be a change of mind
+        self.sb.learn_words("我说的是苹果", "我说的是香蕉")
+        self.assertEqual((self.word(), len(words.load())), ([], 1))
+
+    def test_what_they_did_not_want_is_not_learned_from_the_same_words(self):
+        turn = self.said("找裴听兰看公式", "找裴听兰看公式")
+        self.sb.fix_words(self.line.id, turn, "找裴听澜看公示")
+        self.assertEqual((len(self.word()), self.sb.drop_word("裴听兰", "裴听澜", [])), (2, {"ok": True, "message": "「裴听兰」不记了"}))
+        self.sb.learn_words("找裴听兰看公式", "找裴听澜看公示", "找裴听澜看公示")  # 撤回重说, and sent as it came back
+        self.assertEqual((self.word(), words.load()), ([], []))
+        self.sb.learn_words("找裴听兰和飞叔", "找裴听澜和飞书", "找裴听澜和飞叔")
+        self.assertEqual(self.word(), [("飞叔", "飞书", True)])
+        self.sb.learn_words("请许明哲来一下", "请徐明哲来一下，不找许明哲", "请徐明哲来一下")  # they did not want that either, and go on
+        self.assertEqual(self.word(), [])
+
+    def test_a_word_that_was_remembered_before_comes_back(self):
+        self.sb.save_word("裴听兰", "裴听澜")
+        self.sb.learn_words("找裴听兰", "找裴听岚")
+        d = self.of("word").pop()
+        self.assertEqual((words.right("裴听兰"), [r["means"] for r in d["before"]]), ("裴听岚", ["裴听澜"]))
+        self.assertEqual(self.sb.drop_word(d["heard"], d["means"], d["before"]), {"ok": True, "message": "以后「裴听兰」都写成「裴听澜」"})
+        self.assertEqual((words.right("裴听兰"), self.of("words")[-1]["list"][0]["means"]), ("裴听澜", "裴听澜"))
+
+    def ask(self, **data):
+        return self.sb.control_request(self.line.id, "fix_word", data)
+
+    def test_which_words_there_are(self):
+        self.sb.cfg.replacements = {"Cloud": "Claude"}
+        self.sb.save_word("裴听兰", "裴听澜")
+        self.assertEqual(self.sb.phrase("words")["spoken"], "记着 2 个词：裴听澜、Claude。")
+
+    def test_the_model_keeps_a_word(self):
+        asked, self.sb.patience = self.answered(), None
+        self.said("找一下裴听兰")
+        self.said("不是裴听兰，是裴听澜，波澜的澜")
+        self.assertEqual(self.ask(heard="裴听兰", means="裴听澜"), {"ok": True, "message": "以后「裴听兰」都写成「裴听澜」。"})
+        self.assertEqual((self.word(), asked), ([("裴听兰", "裴听澜", True)], []))  # the window says so
+        self.said("看看公式")
+        self.assertEqual(self.ask(heard="公式", means="公示"), {"ok": True, "message": "以后「公式」都写成「公示」。"})
+        self.assertEqual([(a["question"], a["seconds"]) for a in asked], [("以后「公式」都写成「公示」，可以吗？", 0)])  # as long as it takes
+        self.assertEqual(self.ask(heard="裴听兰", means="裴听岚"), {"ok": True, "message": "以后「裴听兰」都写成「裴听岚」，不再写成「裴听澜」。"})
+        self.assertEqual(self.ask(heard="公示"), {"ok": True, "message": "「公式」不再写成「公示」"})  # as it stands in what they say now
+        self.sb.save_word("裴听兰", "裴听澜")
+        self.sb.save_word("公式", "公示")
+        self.assertEqual(self.ask(heard="公式"), {"ok": True, "message": "「公式」不记了"})
+        self.assertFalse(self.ask(heard="公式")["ok"])
+        self.assertEqual(self.sb.phrase("words")["spoken"], "记着 1 个词：裴听澜。")
+
+    def test_what_the_model_cannot_keep(self):
+        asked = self.answered(False)
+        self.said("看看公式，还有苹果")
+        for heard, means, why in (("裴听兰", "裴听澜", "没有说过「裴听兰」"), ("可以", "刻意", "别的意思"), ("公式", "密码是 Abc123456", "密码"), ("公式", "公示", "用户没有同意"),
+                                  ("苹果", "香蕉", "用户没有同意")):
+            r = self.ask(heard=heard, means=means)
+            self.assertFalse(r["ok"], heard)
+            self.assertIn(why, r["message"])
+        self.assertEqual(([a["question"][3:5] for a in asked], words.load()), (["公式", "苹果"], []))
+
+
 class ModelTests(Case):
     def test_only_the_vendors_own_models(self):
         a = self.sb.create_chat()["line"]
@@ -835,6 +984,25 @@ class NativeTests(Case):
         self.assertTrue(until(lambda: len(self.of("done")) > n, 15), "the turn did not end")
         self.assertTrue(until(lambda: self.sb.lines[line or self.line].state != WORKING))
         return self.sb.chat_history(line or self.line)["turns"][-1]
+
+    def test_a_sentence_that_was_heard(self):
+        """What was recognized goes with it, back into the box too; put right, the model hears of it once."""
+        self.turn("你好", "你好。")
+        self.script.append("好。")
+        self.assertTrue(self.sb.say(self.line, "找裴听澜", heard="找裴听兰")["ok"])
+        self.assertTrue(until(lambda: len(self.of("done")) == 2))
+        a, b = self.sb.chat_history(self.line)["turns"]
+        self.assertEqual((a.get("heard"), b["heard"], b["user"]), (None, "找裴听兰", "找裴听澜"))
+        self.assertTrue(self.sb.fix_words(self.line, b["id"], "找裴听岚")["ok"])
+        self.turn("在吗", "在。")
+        sent = [m["content"] for m in self.payloads[-1]["messages"] if m["role"] == "user"]
+        self.assertIn("找裴听澜", sent[-2])  # as it was said to the model
+        self.assertIn("原话是：「找裴听岚」", sent[-1])
+        self.sb.fix_words(self.line, a["id"], "你好呀")
+        r = self.sb.rewind(self.line, turn=b["id"])
+        self.assertEqual(self.sb.lines[self.line].pending_note, "（用户改正了语音认错的一句话，原话是：「你好呀」）")  # that sentence is still there
+        self.assertEqual((r["text"], r["heard"]), ("找裴听岚", "找裴听兰"))
+        self.assertEqual(self.sb.rewind(self.line)["heard"], "")
 
     def test_back_to_an_earlier_sentence_with_its_files(self):
         asked = self.answered()

@@ -159,7 +159,7 @@ class ExitPhraseTests(unittest.TestCase):
                  "退出通透模式。": "transparent_off"}
         for text, key in cases.items():
             self.assertEqual(fixed_phrase(text), key, text)
-        for text in ["", "总机是什么", "帮我看一下后台的日志文件"]:
+        for text in ["", "总机是什么", "帮我看一下后台的日志文件", "改过哪些词？", "你记住了哪些词"]:
             self.assertIsNone(fixed_phrase(text), text)
 
     def test_a_negated_phrase_is_not_one(self):

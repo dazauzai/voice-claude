@@ -42,7 +42,8 @@ description: 用户要改 voice-claude 自己的设置（颜色、字号、麦�
 | 模型、厂商、权限、通透模式 | 见 model-switch、permissions-and-transparent | 立刻或下一轮 |
 | 记不记用户的习惯和情况 | 见 records-and-memory | 立刻 |
 | 唤醒词、开机值守 | 见 wake-and-standby | 立刻 |
-| 快捷键、灵敏度、耳机打断、后台服务、总机、默认工作文件夹、桌面开关、错词替换 | 改配置文件 | 重启后 |
+| 语音听错、写错的词 | 见 misheard-words | 立刻 |
+| 快捷键、灵敏度、耳机打断、后台服务、总机、默认工作文件夹、桌面开关 | 改配置文件 | 重启后 |
 | API key、GroupId | 用户在设置页填 | 立刻 |
 
 `get_settings` 看当前值。

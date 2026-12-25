@@ -243,6 +243,128 @@ class Same:
 
 
 @unittest.skipUnless(NODE, "no Node here")
+@unittest.skipUnless(NODE, "no Node here")
+class WordTests(unittest.TestCase):
+    """认错的词: 改错字 under what you have said, the notes about words, and their page in the settings."""
+    PRESS = """Date.now = () => clock.ms;
+    const button = (name, within, n = 0) => within.querySelectorAll('button').filter((b) => (b.textContent || b.attrs['aria-label'] || b.title) === name)[n];
+    const press = (name, within, n) => { clock.ms += 1000; return button(name, within, n).click(); }, of = (...paths) => asked.filter((a) => paths.includes(a[0]));
+    const word = (heard, means, kept, before = []) => onEvent('word', { heard, means, kept, before, message: heard === means ? `以后「${heard}」不改` : `以后「${heard}」都写成「${means}」` });
+    const notes = () => $('toast').children.map((n) => n.children.map((e) => e.textContent).join(' | '));
+    """
+
+    def test_a_sentence_you_spoke_is_put_right(self):
+        r = run(self.PRESS + """
+            showHistory({ line: LINE, turns: [['找裴听兰', 'ok', false], ['找裴听兰', 'ok', true], ['找裴听兰', 'failed', true]].map(([user, status, heard], i) => ({ id: 't' + i, user, status, heard, assistant: '好' })) });
+            out.acts = S.turns.map((t) => t.saidActs.children.map((b) => b.textContent).includes('改错字'));
+            const t = S.turns[1], panel = $('dialogPanel'), over = press('改错字', t.saidActs), field = panel.querySelector('textarea');
+            out.box = [field.value, document.activeElement === field];
+            field.value = ' '; answers['words/fix'] = { ok: false, message: '写上那句话' }; await press('保存', panel);
+            out.refused = [panel.contains(field), $('toast').textContent, t.said];
+            field.value = '找裴听澜'; answers['words/fix'] = { ok: true, message: '', text: '找裴听澜' }; await press('保存', panel); await over;
+            out.right = [t.said, t.el.querySelector('.bubble').textContent, of('words/fix').pop()[1]];""")
+        self.assertEqual(r, {"acts": [False, True, False], "box": ["找裴听兰", True], "refused": [True, "写上那句话", "找裴听兰"],
+                             "right": ["找裴听澜", "找裴听澜", {"line": "l1", "turn": "t1", "text": "找裴听澜"}]})
+
+    def test_what_came_back_into_the_box(self):
+        """Changed there it is a correction; typed anew after the box was empty, or sent with a button, it is not."""
+        r = run(self.PRESS + """
+            showHistory({ line: LINE, turns: [] });
+            const type = (text) => { box.value = text; box.on.input.forEach((f) => f({})); }, sent = async (text) => { await send(text); return of('send').pop()[1].anew; };
+            type('你好'); out.typed = await sent();
+            onEvent('draft', { text: '找裴听兰' }); type('找裴听澜'); out.corrected = await sent();
+            type('谢谢'); out.next = await sent();
+            onEvent('draft', { text: '找裴听兰' }); type(''); type('找裴听澜'); out.emptied = await sent();
+            onEvent('draft', { text: '找裴听兰' }); out.button = await sent('继续'); type('');
+            answers['queue/drop'] = answers['unsent/take'] = { ok: true, text: '找裴听兰' };
+            S.voice = { queue: ['找裴听兰'] }; drawVoice(); await button('拿回来改', $('queue')).click(); out.queued = await sent();
+            showHistory({ line: LINE, turns: [{ id: 't1', user: '找裴听兰', assistant: '', status: 'failed' }] }); await S.turns[0].again(); out.unsent = await sent();
+            onEvent('draft', { text: '找裴听兰' });
+            answers.send = { ok: false, message: '正在录音' }; out.refused = await sent(); out.there = box.value; out.again = await sent();""")
+        self.assertEqual(r, {"typed": True, "corrected": False, "next": True, "emptied": True, "button": True, "queued": False, "unsent": False, "refused": False, "there": "找裴听兰", "again": False})
+
+    def test_what_was_learned_can_be_taken_back(self):
+        r = run(self.PRESS + """
+            word('裴听兰', '裴听澜', true); word('公式', '公示', false); word('苹果', '苹果', false);
+            out.notes = notes();
+            toast('已保存'); toast('已复制'); out.plain = notes().length; // the last of those without a button
+            for (const b of ['不要', '都改', '不改']) await press(b, $('toast'));
+            out.asked = of('words/drop', 'words/save'); out.left = notes();""")
+        self.assertEqual(r, {"notes": ["以后「裴听兰」都写成「裴听澜」 | 不要", "以后「公式」都写成「公示」？ | 都改", "以后「苹果」不改？ | 不改"], "plain": 4, "left": ["已复制"],
+                             "asked": [["words/drop", {"heard": "裴听兰", "means": "裴听澜", "before": []}], ["words/save", {"heard": "公式", "means": "公示"}], ["words/save", {"heard": "苹果", "means": "苹果"}]]})
+
+    def test_a_second_note_for_the_same_word(self):
+        """What was there before the first of them is what comes back; and the service says what that is."""
+        r = run(self.PRESS + """
+            const was = [{ heard: '裴听兰', means: '裴听岚', at: 1 }], second = [{ heard: '裴听兰', means: '裴听蓝', at: 2 }];
+            word('裴听兰', '裴听蓝', true, was); word('裴听兰', '裴听澜', true, second); out.one = notes();
+            answers['words/drop'] = { ok: true, message: '以后「裴听兰」都写成「裴听岚」' }; await press('不要', $('toast')); await rest();
+            out.back = [of('words/drop').pop()[1], notes()];
+            word('裴听兰', '裴听澜', true, second); await press('不要', $('toast')); out.alone = of('words/drop').pop()[1].before;""")
+        was, second = [{"heard": "裴听兰", "means": "裴听岚", "at": 1}], [{"heard": "裴听兰", "means": "裴听蓝", "at": 2}]
+        self.assertEqual(r, {"one": ["以后「裴听兰」都写成「裴听澜」 | 不要"], "back": [{"heard": "裴听兰", "means": "裴听澜", "before": was}, ["以后「裴听兰」都写成「裴听岚」"]], "alone": second})
+
+    def test_the_second_click_of_two(self):
+        """A note goes, and the one above it takes its place under the mouse."""
+        r = run(self.PRESS + """
+            clock.ms += 5000; word('裴听兰', '裴听澜', true); clock.ms += 200; await button('不要', $('toast')).click(); out.early = asked.length; // (it was meant for what stood there)
+            word('公式', '公示', false);
+            await press('都改', $('toast')); clock.ms += 200; await button('不要', $('toast')).click();
+            out.asked = of('words/save', 'words/drop').length; out.left = notes();
+            let kept = true; button('不要', $('toast')).on.mousedown[0]({ preventDefault() { kept = false; } }); out.focus = kept; // (what you type goes on into the box)
+            await press('不要', $('toast')); out.then = of('words/drop').length;
+            answers.settings = { ok: true, words: ['飞叔', '派森', '裴听兰'].map((heard) => ({ heard, means: 'x' })) };
+            await openSettings('words'); const first = button('删除', $('pageBody')); clock.ms += 1000; await Promise.all([first.click(), first.click()]);
+            clock.ms += 200; await button('删除', $('pageBody')).click(); out.bin = of('words/drop').length - out.then;
+            await press('删除', $('pageBody')); out.later = of('words/drop').length - out.then;""")
+        self.assertEqual(r, {"early": 0, "asked": 1, "left": ["以后「裴听兰」都写成「裴听澜」 | 不要"], "focus": False, "then": 1, "bin": 1, "later": 2})
+
+    def test_the_buttons_stay_while_the_answer_is_written(self):
+        r = run(self.PRESS + """
+            at(0); come('turn_start', { parts: ['找裴听兰'], heard: true });
+            const t = S.turns[0], names = () => t.saidActs.children.map((b) => b.textContent), b = button('改错字', t.saidActs), quick = button('存成常用语', t.saidActs);
+            for (let i = 0; i < 5; i++) come('text', { text: '好的。', at: 0 });
+            out.same = [b.isConnected, quick.isConnected, names()];
+            const over = b.click(), field = $('dialogPanel').querySelector('textarea'); field.value = '找裴听澜'; answers['words/fix'] = { ok: true, message: '', text: '找裴听澜' };
+            showHistory({ line: LINE, turns: [{ id: 't1', user: '找裴听兰', status: 'running', heard: true, assistant: '好的。' }] }); // (the connection came back)
+            await press('保存', $('dialogPanel')); await over;
+            const now = S.turns[S.turns.length - 1]; out.new = [now !== t, now.said, now.el.querySelector('.bubble').textContent];
+            come('done', { status: 'ok' }); out.done = now.saidActs.children.map((x) => x.textContent);""")
+        self.assertEqual(r, {"same": [True, True, ["改错字", "存成常用语"]], "new": [True, "找裴听澜", "找裴听澜"], "done": ["改错字", "存成常用语", "撤回重说"]})
+
+    def test_what_is_typed_on_the_settings_page_stays(self):
+        r = run(self.PRESS + """
+            const words = [{ heard: '飞叔', means: '飞书' }, { heard: '派森', means: 'Python' }, { heard: '裴听兰', means: '裴听澜' }], list = ['一', '二'].map((text) => ({ text }));
+            answers.settings = () => ({ ok: true, words, memory: { on: true, list } });
+            const body = $('pageBody'), fields = () => body.querySelectorAll('input').map((e) => e.value), type = (i, text) => { body.querySelectorAll('input')[i].value = text; };
+            await openSettings('words'); type(0, '沉知微'); type(1, '沈知微'); await press('改', body); type(2, '飞数');
+            words.splice(1, 1); await press('删除', body); out.words = fields();
+            await press('保存', body); out.saved = fields(); // that one is done, the other is still being typed
+            await press('记住', body); out.kept = fields();
+            await openSettings('memory'); type(0, '三'); await press('改', body); type(1, '一一'); await press('删除', body); out.memory = fields().slice(0, 2);
+            await press('取消', body); await press('删除', body); out.left = fields();
+            await openSettings('memory'); out.again = fields();""")
+        self.assertEqual(r, {"words": ["沉知微", "沈知微", "飞数", "飞书"], "saved": ["沉知微", "沈知微"], "kept": ["", ""], "memory": ["三", "一一"], "left": ["三"], "again": [""]})
+
+    def test_the_words_on_their_page(self):
+        r = run(self.PRESS + """
+            const words = [{ heard: '飞叔', means: '飞书', at: 1766600000 }, { heard: '苹果', means: '苹果' }, { heard: 'Cloud', means: 'Claude', given: true }];
+            answers.settings = () => ({ ok: true, words });
+            await openSettings('words');
+            const body = $('pageBody'), rows = () => body.querySelectorAll('.what').map((e) => e.textContent), fields = () => body.querySelectorAll('input').map((e) => e.value);
+            out.rows = rows().map((t) => t.replace(/[0-9].*/, 'D')); out.empty = fields();
+            await press('改', body); out.edit = [fields(), rows().length];
+            await press('取消', body); out.back = [fields(), rows().length];
+            await press('改', body); body.querySelectorAll('input')[2].value = '飞书云'; answers['words/save'] = { ok: false, message: '不行' };
+            await press('保存', body); out.refused = [fields(), $('toast').textContent];
+            answers['words/save'] = { ok: true, message: '记住了' }; await press('保存', body); out.saved = [fields(), of('words/save').pop()[1], $('saved').textContent];
+            await press('删除', body); out.dropped = of('words/drop').pop()[1];
+            const n = asked.length; await press('记住', body); out.nothing = [asked.length - n, document.activeElement === body.querySelectorAll('input')[0]];""")
+        self.assertEqual(r, {"rows": ["飞叔 → 飞书D", "苹果不改", "Cloud → Claude配置文件里的"], "empty": ["", ""], "edit": [["", "", "飞叔", "飞书"], 2], "back": [["", ""], 3],
+                             "refused": [["", "", "飞书云", "飞书"], "不行"], "saved": [["", ""], {"heard": "飞书云", "means": "飞书", "was": "飞叔"}, "记住了"], "dropped": {"heard": "飞叔"},
+                             "nothing": [0, True]})
+
+
 class SameTests(Same, only_fixture(tsb.SwitchboardTests)):
     def play(self, r: random.Random, n: int) -> dict:
         """A turn as an engine tells it, at random."""

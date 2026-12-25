@@ -719,10 +719,10 @@ class ClaudeSession:
             if d.get("is_error") and not self.api_status and (d.get("api_error_status") or d.get("terminal_reason") == "api_error"):
                 # the vendor refused (402 balance, say): Claude Code's whole answer is "API Error: 402 ...", never streamed
                 self._api_error(int(d.get("api_error_status") or 0), "", message or "", retrying=False)
-            self.turn_active = False
+            asked, self.turn_active = self.turn_active, False
             self.turn_done.set()  # before the event: what follows a turn (a record nudge) is sent from inside it
             self.on_event("done", {"status": "error" if self.api_status else status, "message": message or "",
-                                   "subtype": d.get("subtype"), "api_status": self.api_status})
+                                   "subtype": d.get("subtype"), "api_status": self.api_status, **({} if asked else {"unasked": True})})
 
     def _api_error(self, status: int, kind: str, raw: str, retrying: bool) -> None:
         text = access.api_error_line(self.provider, status, kind, raw, self.access_method, retrying, cfg=self.cfg)

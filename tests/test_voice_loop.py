@@ -6,8 +6,9 @@ from unittest import mock
 
 import numpy as np
 
-from tests.test_voice_asks import Case, Window
-from voiceclaude import config, voice_loop
+from tests import word_lists
+from tests.test_voice_asks import SAMPLES, Case, Window
+from voiceclaude import config, shortcuts, voice_loop, words
 from voiceclaude.app_attachments import AttachmentsMixin
 from voiceclaude.app_quit import BUSY, IDLE, LISTENING
 from voiceclaude.text import SentenceSplitter
@@ -118,6 +119,113 @@ class EverydayWordsTests(WordsCase):
         self.assertIsNone(self.says("花了多少钱？"))
         self.assertTrue(until(lambda: self.w.client.phrase.call_count == 1))
         self.w.client.phrase.assert_called_with("money")
+
+
+class RememberedWordTests(WordsCase):
+    """认错的词 (words.py): what you say is put right, and what you have put right yourself is learned."""
+
+    def setUp(self):
+        super().setUp()
+        word_lists.use(self)
+        p = mock.patch.object(words, "load", lambda: [{"heard": "裴听兰", "means": "裴听澜", "at": 1}])
+        p.start()
+        self.addCleanup(p.stop)
+
+    def speaks(self, raw):
+        """You say this, with the microphone."""
+        self.w.recognizer.transcribe.return_value = raw
+        self.w.state = BUSY
+        self.w._utterance(SAMPLES)
+
+    def sent(self):
+        return [(c.args[1], c.kwargs.get("heard", "")) for c in self.w.client.say.call_args_list]
+
+    def test_spoken_and_typed(self):
+        self.speaks("找裴婷兰")
+        self.assertEqual(self.sent(), [("找裴听澜", "找裴婷兰")])
+        self.w = Window()
+        with self.w.lock:
+            out = self.w._route("找裴婷兰", typed=True)
+        self.assertEqual((out.text, out.heard), ("找裴婷兰", ""))  # typed: left as it is
+
+    def test_what_waited_and_what_was_said_piece_by_piece(self):
+        w = self.w
+        self.at_work()
+        for raw in ("找裴婷兰", "谢谢"):
+            self.speaks(raw)
+        self.assertEqual(w.queued, ["找裴听澜", "谢谢"])
+        w.queued.append("打字的")
+        w._on_daemon("done", {"line": "a", "turn": "t1", "status": "ok"})
+        self.assertTrue(until(lambda: self.sent()))
+        self.assertEqual(self.sent(), [("找裴听澜\n谢谢\n打字的", "找裴婷兰\n谢谢\n打字的")])
+        self.w = Window()
+        self.w.cfg.end_by = "phrase"
+        for raw in ("找裴婷兰", "还有裴听蓝，说完了"):
+            self.speaks(raw)
+        self.assertEqual(self.sent(), [("找裴听澜\n还有裴听澜", "找裴婷兰\n还有裴听蓝")])
+
+    def test_what_you_have_put_right_goes_to_the_service(self):
+        w = self.w
+        self.speaks("找陈功和飞叔")
+        w.client.learn_words.assert_not_called()
+        w._came_back(w._as_heard(["找陈功和飞叔"]), "找陈功和飞叔")
+        self.assertFalse(w._in_box == [])
+        with w.lock:
+            w._route("找陈工和飞书", typed=True)
+        self.assertTrue(until(lambda: w.client.learn_words.called))
+        self.assertEqual(w.client.learn_words.call_args.args, ("找陈功和飞叔", "找陈工和飞书", "找陈功和飞叔"))
+        with w.lock:
+            w._route("别的事", typed=True)
+        self.assertEqual((w.client.learn_words.call_count, w._in_box), (1, []))
+        w._came_back(w._as_heard(["别的事"]), "别的事")  # typed
+        self.assertEqual(w._in_box, [])
+
+    def test_corrected_in_the_box_it_is_still_what_you_said(self):
+        w, routed = self.w, []
+        for raw, back, now in (("找陈功和飞叔", "找陈功和飞叔", "找陈工和飞叔"), ("找陈功\n谢谢", "找陈功\n谢谢", "找陈工\n谢谢"), ("找陈功和飞叔", "找陈功和飞叔", "今天天气怎么样"),
+                               ("叫陈功和飞叔", "叫陈功和飞叔", "叫陈工和飞叔\n还有")):
+            w._came_back(raw, back)
+            with w.lock:
+                w._route(now, typed=True)
+            routed.append(w._as_heard([now]))
+        self.assertEqual(routed, ["找陈功和飞叔", "找陈功\n谢谢", "", ""])  # so the next word can be put right in it
+
+    def test_you_say_it_again_instead(self):
+        w = self.w
+        self.speaks("找陈功")
+        w._came_back("找陈功", "找陈功")
+        self.says("撤回上一句")
+        self.assertEqual(len(w._in_box), 1)  # one more comes back
+        self.at_work()
+        self.says("找陈工")
+        self.assertEqual(w._in_box, [])
+        with w.lock:
+            w._route("找陈红", typed=True)
+        w.client.learn_words.assert_not_called()
+
+    def test_the_name_of_a_shortcut_is_left_as_it_is(self):
+        with mock.patch.object(shortcuts, "load", lambda: [{"name": "裴婷兰周报", "text": "整理裴婷兰这周的邮件"}]):
+            self.speaks("裴婷兰周报")
+            self.assertEqual(self.sent(), [("整理裴婷兰这周的邮件", "")])
+
+    def test_the_last_hundred_sentences(self):
+        w = self.w
+        for n in [0, *range(100), 0, 100]:
+            w._was_said(f"第{n}句", f"地{n}句")
+        self.assertEqual((len(w._spoken), w._as_heard(["第1句"]), w._as_heard(["第0句"]), w._as_heard(["第100句"])), (100, "", "地0句", "地100句"))
+
+    def test_the_words_cannot_be_used(self):
+        with mock.patch.object(words, "load", side_effect=OSError("locked")), self.assertLogs("voiceclaude.app", "ERROR"):
+            self.speaks("找裴婷兰")
+        self.assertEqual(self.sent(), [("找裴婷兰", "找裴婷兰")])
+
+    def test_the_small_window_says_what_was_learned(self):
+        notes = []
+        self.w._note = notes.append
+        for kept in (True, False):
+            self.w._on_daemon("word", {"heard": "飞叔", "means": "飞书", "kept": kept, "message": "以后「飞叔」都写成「飞书」"})
+        self.w._on_daemon("words", {"list": []})
+        self.assertEqual(notes, ["（以后「飞叔」都写成「飞书」）"])
 
 
 class WaitingTests(WordsCase):

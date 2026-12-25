@@ -23,7 +23,7 @@ client.active                            # 正在前面的线路，随 'line' �
 client.close()                           # 只断开连接；后台服务和线路继续活着（退出时先 shutdown）
 
 # 说话
-client.say(line, text, turn="")          # 把用户的一句话发给一条线；turn = 窗口给这一轮起的编号，应答里的 "turn" 是实际用的
+client.say(line, text, turn="", heard="") # 把用户的一句话发给一条线；turn = 窗口给这一轮起的编号，应答里的 "turn" 是实际用的；heard = 用嘴说的那句识别成了什么，和 text 一起存着
 client.interrupt(line)                   # 打断这条线正在答的这一轮
 client.plan(line, on)                    # 先出方案：开着时这条线只能看，改动都会被拒绝，直到用户同意方案；message = 还在后台跑的任务，没有就空着
 client.words_wait(line, turn)            # 窗口里有话等着这一轮结束（turn 为空 = 没有了），见第 6 节
@@ -42,6 +42,10 @@ client.search_chats(words)               # 在所有对话里找，新的在前�
 client.export_chat(line, path="")        # 存成 .docx / .md / .txt，返回 "path"；path 空 = 在那个对话的文件夹里起个新名字
 client.save_shortcut(name, text, was="") # 存一条常用语；was = 它原来的名字，空 = 新的一条（重名就不存）
 client.drop_shortcut(name)
+client.save_word(heard, means, was="")   # 记一个认错的词，或改一个（was = 它原来的 heard）；heard == means = 这个词不改
+client.drop_word(heard, means="", before=None)   # 配置文件 [replacements] 里的去不掉，记成「不改」。means、before 照 `word` 事件给：刚记的那次撤销，原来记着什么就恢复什么
+client.learn_words(heard, text, back="") # 听成 heard 的话，用户改成 text 再发出去：从里面学。back = 放回输入框时的样子，那时已经是对的不再学
+client.fix_words(line, turn, text)       # 「改错字」：存着的那句话换成 text（返回 "text"），从里面学，下一句话前面告诉模型
 client.rename_chat(line, title)
 client.delete_chat(line, force=False)    # 正在做事时不删，返回 "busy": True；force=True 照删
 client.switch(line)                      # 换到一条开着的线（窗口的线路列表用）
@@ -55,7 +59,7 @@ client.board_of(line)                    # 这条线的白板：{"project": 打�
 client.status()                          # {"active", "access", "transparent", "lines": [...], "jobs": [...], "unread": n}
 client.usage()                           # 用量（5c）
 client.spoke(line, provider, chars, cny) # 用要花钱的声音给这个对话念了多少字、多少元（5c）
-client.service_settings()                # {"permissions": {键: ask/allow/deny}, "transparent", "search", "allowed": 前面那个对话里点过的「都允许」, "allowed_in": 它的名字, "memory": {"on", "list": [{"text", "folder"（空 = 哪里都算）, "at"}]}}
+client.service_settings()                # {"permissions": {键: ask/allow/deny}, "transparent", "search", "allowed": 前面那个对话里点过的「都允许」, "allowed_in": 它的名字, "memory": {"on", "list": [{"text", "folder"（空 = 哪里都算）, "at"}]}, "words": 认错的词，同事件 words}
 client.remember(text, instead_of="")     # 设置页里添一条记忆，或改一条（instead_of = 原来那条的原话）
 client.forget(what)                      # 去掉一条：原话，或其中几个字
 client.set_memory(on)
@@ -96,6 +100,8 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `usage`、`spent`、`limits`、`balance` | 见 5c | 用量 |
 | `memory` | `{"on": bool, "texts": […]}` | 记着的事变了：现在有这些。模型记下一条时，对话里那次 `remember` 的结果是 `记住了：……`；它的原话不在 `texts` 里，就是去掉了 |
 | `shortcuts` | `{"list": [{"name", "text", "at"}]}` | 常用语变了：现在有这些，新的在前。名字由窗口换成全文再 `say`，后台收到的就是全文 |
+| `words` | `{"list": [{"heard": 听成, "means": 写成, "at", "given": 是配置文件里的}]}` | 认错的词变了：现在有这些，新的在前。改正由窗口做（`words.right`），后台收到的 `text` 已经是对的，听到的原话在 `heard` 里 |
+| `word` | `{"heard", "means", "kept", "message", "before": 因此改掉的那几行}` | 刚从一次改正里学到一个词。`kept`：记上了，窗口给个「不要」（`drop_word`，带上 `means`、`before`）；否则拿不准（听成的是个平常的词、另一个缩写，或者两个人都在那句话里），窗口问要不要都改，要就 `save_word` |
 | `tasks_changed` | `{"all": 一共几个（连这一版读不懂的）, "on": 开着几个, "bad": 没做成、你还没看的几个, "closed": 关着的时候也做, "ask_closed": 有任务开着，这一条还没问过用户, "next": 下一次的时间，0 = 没有}` | 定时任务变了；刚连上时也发一次。`bad` 只算对话里看不到的（错过了、一开始就没成） |
 | `remind` | `{"task", "text", "time"}` | 到点的提醒：出卡片、念一遍，直到用户说知道了（`client.task(task, "seen")`）。刚连上时，还没说知道了的重新发一遍 |
 | `remind_over` | `{"task"}` | 那张提醒卡片收起来 |
@@ -121,7 +127,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 窗口 15 秒不回（`check_update` 40 秒，`update` 240 秒），后台替它回"语音端没有响应"；没有窗口连着时回"语音端没有连接，这件事做不了"。
 
-其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`move_files`、`delete_files`、`search_chats` / `read_chat` / `open_chat` / `export_chat`、`save_shortcut` / `shortcuts`、`schedule_create` / `schedule_list` / `schedule_change`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
+其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`move_files`、`delete_files`、`search_chats` / `read_chat` / `open_chat` / `export_chat`、`save_shortcut` / `shortcuts`、`fix_word`、`schedule_create` / `schedule_list` / `schedule_change`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
 
 ## 5. 固定说法（窗口听，后台做）
 
@@ -142,6 +148,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `memories` | 你都记得我什么 | 念记着用户的哪些事 |
 | `export_chat` | 导出这个对话 | 当前线的对话存成 Word，`spoken` 说叫什么、在哪 |
 | `shortcuts` | 有哪些常用语 | 念出名字 |
+| `words` | 有哪些认错的词 | 念出写成什么 |
 | `tasks` | 有哪些定时任务 | 念出每个任务的时间、下一次、上次怎样 |
 | `transparent_on` / `transparent_off` | 打开 / 关闭通透模式 | 见 5a |
 | `think_deeper` / `think_less` / `think_deep` / `think_on` / `think_off` | 思考调深一点 / 思考调浅一点 / 打开深度思考 / 打开思考 / 关掉思考 | `choose_depth(当前线, …)`，见 7b |
@@ -168,7 +175,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 ## 5b. 撤回（rewind）
 
 - 用的是那句话的编号（见第 2 节；排队的几句一起发出时共用一个），事件和存下来的对话里是同一个。工作台的「撤回重说」、小窗口右键的「从这里重来」用它。
-- `client.rewind(line="", turn=None, steps=1)` → `{"ok", "message", "text", "files_restored"}`。`line` 为空 = 当前线。给了 `turn`：这一句和之后的都撤掉；没给：撤掉最后 `steps` 句。`text` 是被撤掉的第一句的原文（窗口把它放回输入框）；`message` 是要念的一句话（"撤回到「…」之前。N 个文件已改回去。"）。那条线正在回答时拒绝："正在回答，先打断再撤回。"
+- `client.rewind(line="", turn=None, steps=1)` → `{"ok", "message", "text", "files_restored", "heard"}`。`line` 为空 = 当前线。给了 `turn`：这一句和之后的都撤掉；没给：撤掉最后 `steps` 句。`text` 是被撤掉的第一句的原文（窗口把它放回输入框）；`heard` 是它识别出来的样子，打字的是空的；`message` 是要念的一句话（"撤回到「…」之前。N 个文件已改回去。"）。那条线正在回答时拒绝："正在回答，先打断再撤回。"
 - 撤掉的几轮改过文件时，后台先发一个 `ask`（action `rewind_files`）："这几轮改过 N 个文件，要一起改回去吗？"（移动过的说"要一起放回原处吗"，两样都有时说"要一起恢复原样吗"）。自己的引擎用 `session_store.py` 留的底改回，之后又被别人改过的不动；Claude Code 线路用它自己的文件检查点改回；Codex 线路只能撤回对话，`message` 会说文件没动。
 - 做法：自己的引擎直接截断存下来的对话，重启以前说的也能撤；Claude Code 线路以 `--resume <对话> --resume-session-at=<保留的最后一条>` 重新接上（只撤一轮时再加 `--resume-drops-turn` 做核对），新对话编号照常记进 lines.json；Codex 线路用 `thread/fork` 的 `lastTurnId`。重新接上之前不算成功；接不上就报失败，那条线留在原来的对话上。
 - 事件 `{"event": "rewound", "line", "turn", "text"}`：任何一次撤回之后都发（口头说的也是）。

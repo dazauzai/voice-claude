@@ -445,7 +445,7 @@ class SwitchboardTests(unittest.TestCase):
         self.events.clear()
         r = self.sb.rewind(line.id, steps=1)
         self.assertEqual(r, {"ok": True, "message": "撤回到「打开记事本输入hello……」之前。", "text": "打开记事本输入hello然后另存为",
-                             "files_restored": 0})
+                             "files_restored": 0, "heard": ""})
         self.assertIn(("rewind_to", "a2", "p3", True), line.session.calls)  # keep turn 2's last entry, drop turn 3's prompt
         self.assertIn(("rewound", {"line": line.id, "turn": t3, "text": "打开记事本输入hello然后另存为"}), self.events)
         self.assertEqual([e["turn"] for e in line.turn_log], [t1, t2])
@@ -458,6 +458,17 @@ class SwitchboardTests(unittest.TestCase):
         t4, t5 = self._turn(line, "四", 4), self._turn(line, "五", 5)
         r = self.sb.rewind(line.id, steps=5)  # more steps than turns: back to the start
         self.assertEqual((r["ok"], r["text"]), (True, "四"))
+
+    def test_what_is_still_to_be_told_after_a_rewind(self):
+        """What was put right in a sentence that stays, and what is remembered of the user; not what was about the turns that are gone."""
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        t1, t2, t3 = self._turn(line, "找裴听兰", 1), self._turn(line, "找陈功", 2), self._turn(line, "写一段", 3)
+        self.sb.fix_words(line.id, t1, "找裴听澜")
+        self.sb.fix_words(line.id, t2, "找陈工")
+        line.pending_note += "\n（关于用户的记忆变了：记住了：\n- 喝茶（不加糖）\n- 早睡）\n（说明：a.txt 已改回到「写一段」之前的样子，但对话没有撤回。）"
+        self.assertTrue(self.sb.rewind(line.id, turn=t2)["ok"])
+        self.assertEqual(line.pending_note, "（用户改正了语音认错的一句话，原话是：「找裴听澜」）\n（关于用户的记忆变了：记住了：\n- 喝茶（不加糖）\n- 早睡）")
 
     def test_rewind_over_two_turns_then_one_more(self):
         """The end-to-end case: 记住暗号：苹果 / write a file / 暗号改成：香蕉, rewound to before the second. Two turns go,

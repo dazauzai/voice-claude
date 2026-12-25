@@ -13,9 +13,9 @@ import threading
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Callable, NamedTuple
+from typing import Any, Callable, Iterable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, board, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search
+from . import access as accessmod, allowed, attachments, board, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -68,11 +68,14 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
-           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "memories", "export_chat", "shortcuts", "tasks", *depths.PHRASES}
+           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "memories", "export_chat", "shortcuts", "words", "tasks", *depths.PHRASES}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
 ALLOWED_BEFORE = "用户在这个对话里说过这类都允许：直接执行。"
+PUT_RIGHT = "（用户改正了语音认错的一句话，原话是：「{}」）"
+_PUT_RIGHT = re.compile("(.*)".join(map(re.escape, PUT_RIGHT.split("{}"))), re.S)
+MEMORY_CHANGED = "（关于用户的记忆变了："
 STILL_IN_THE_BIN = "删掉的还在回收站里，要拿回来在那里选中，点还原。"  # the turn that knew how they get back is taken back itself
 
 
@@ -1049,7 +1052,7 @@ class Switchboard:
         self.emit("memory", {"on": self.cfg.memory, "texts": memory.texts()})
         for line in list(self.lines.values()) if self.cfg.memory or switched else []:
             if line.id != by and line.session is not None and (not folder or projects.norm_key(line.cwd) == projects.norm_key(folder)):
-                line.pending_note = "\n".join(x for x in (line.pending_note, f"（关于用户的记忆变了：{said}）") if x)
+                line.pending_note = "\n".join(x for x in (line.pending_note, f"{MEMORY_CHANGED}{said}）") if x)
 
     # ---------- 常用语 (shortcuts.py): what the user asks for again and again, under a short name ----------
 
@@ -1079,6 +1082,94 @@ class Switchboard:
             return {"ok": False, "message": self._refused(answer)}
         r = self.save_shortcut(name, text) if text else self.drop_shortcut(name)
         return {**r, "message": r["message"] + "。用户说这个名字，或者在输入框里打 / 选它，就会原样发出来。"} if r["ok"] and text else r
+
+    # ---------- 认错的词 (words.py): what the recognizer gets wrong, corrected once ----------
+
+    def save_word(self, heard: str, means: str, was: str = "", before: list[dict] | None = None) -> dict:
+        return self._words_changed(*words.keep(heard, means, was or None, given=self.cfg.replacements, before=before))
+
+    def drop_word(self, heard: str, means: str = "", before: list[dict] | None = None) -> dict:
+        """means: what a `word` event has just said it stands for; then all is as it was before that."""
+        return self._words_changed(*(words.take_back(heard, means, before or []) if means else words.drop(heard, self.cfg.replacements)))
+
+    def _words_changed(self, ok: bool, said: str) -> dict:
+        if ok:
+            self.emit("words", {"list": words.listing(self.cfg.replacements)})
+        return {"ok": ok, "message": said}
+
+    def learn_words(self, heard: str, text: str, back: str = "") -> dict:
+        """What was recognized, and what the user has sent instead. back: what they were given to change; what was right in that already
+        teaches nothing now (it did so before, or they did not want it)."""
+        self._learn(p for p in self._taught(heard, text, back) if p.doubt != "part")  # (买点 -> 卖点 may be a change of mind)
+        return {"ok": True, "message": ""}
+
+    def _taught(self, heard: str, text: str, back: str) -> list[words.Pair]:
+        pairs, known = (words.taught(heard, x, self.cfg.replacements) if x else [] for x in (text, back))
+        return [p for p in pairs if p[:2] not in {k[:2] for k in known}]
+
+    def _learn(self, pairs: Iterable[words.Pair]) -> str:
+        """What is plainly misheard is remembered, and the window says so; of a word that also exists by itself (公式) it asks."""
+        said = ""
+        for p in pairs:
+            before: list[dict] = []
+            r = self.save_word(p.heard, p.means, before=before) if not p.doubt else {"ok": False, "message": words.as_kept(p.heard, p.means)}
+            said = r["message"]
+            if r["ok"] or p.doubt:
+                self.emit("word", {"heard": p.heard, "means": p.means, "kept": r["ok"], "message": said, "before": before})
+        return said
+
+    def fix_words(self, line_id: str, turn_id: str, text: str) -> dict:
+        """改错字: the user has put right what was misheard in a sentence of theirs. The model hears of it with their next words."""
+        line, text = self.lines.get(line_id), text.strip()
+        turn = line.store.get_turn(turn_id) if line is not None else None
+        if turn is None:
+            return {"ok": False, "message": "找不到那一句。"}
+        said, given = attachments.split(str(turn.get("user") or ""))
+        if not text:
+            return {"ok": False, "message": "不能是空的。"}
+        if text != said:
+            whole, named = attachments.with_attachments(text, given), line.store.meta()["title"]
+            line.store.put_right(turn_id, whole)
+            if line.name == named:  # after its first sentence
+                line.name = line.store.meta()["title"]
+            for e in line.turn_log:
+                if e["turn"] == turn_id:
+                    e["text"] = whole  # (撤回重说 gives it back)
+            before = said.split("\n")
+            changed = "\n".join(x for x in text.split("\n") if x not in before) or text  # (of a long dictation only what is new)
+            line.pending_note = "\n".join(x for x in (self._still_to_tell(line), PUT_RIGHT.format(changed)) if x)
+            self._emit_line(line)
+            self._learn(self._taught(str(turn.get("heard") or said), text, said))
+        return {"ok": True, "message": "", "text": text}
+
+    @staticmethod
+    def _still_to_tell(line: Line, gone: Iterable[str] = ()) -> str:
+        """The note that waits for the user's next words, without what was put right in sentences that are gone, or in ones that were put
+        right again. gone: turns that are being taken back: whatever else was to be said of single turns goes with them."""
+        there = [set(str(t.get("user") or "").split("\n")) for t in line.store.turns if t["id"] not in gone]
+        left = []
+        for note in re.split(r"\n(?=（)", line.pending_note):
+            m = _PUT_RIGHT.fullmatch(note)
+            if any(set(m[1].split("\n")) <= lines for lines in there) if m else not gone or note.startswith(MEMORY_CHANGED):
+                left.append(note)
+        return "\n".join(left)
+
+    def _word_tool(self, line_id: str, data: dict) -> dict:
+        heard, means = (" ".join(str(data.get(k) or "").split()) for k in ("heard", "means"))
+        if not means:
+            return self.drop_word(heard)
+        why, line = words.refused(heard, means), self.lines.get(line_id)
+        if not why and line is not None and not any(words.said(heard, str(t.get(k) or "")) for t in line.store.turns for k in ("user", "heard")):
+            why = f"用户在这个对话里没有说过「{heard}」：heard 照用户那句话里写成的样子给。"
+        if why:
+            return {"ok": False, "message": "没有记：" + why}
+        if words.plainly_misheard(heard, means):
+            return {"ok": True, "message": self._learn([words.Pair(heard, means)]) + "。"}
+        answer = self.ask_frontend(line_id, "fix_word", words.as_kept(heard, means) + "，可以吗？", wait=True)
+        if not answer:
+            return {"ok": False, "message": self._refused(answer)}
+        r = self.save_word(heard, means)
+        return {**r, "message": r["message"] + ("。" if r["ok"] else "")}
 
     # ---------- personas (personas.py): the user's own, none bundled ----------
 
@@ -1417,11 +1508,11 @@ class Switchboard:
 
     # ---------- talking ----------
 
-    def say(self, line_id: str, text: str, turn: str = "", by_task: str = "") -> dict:
+    def say(self, line_id: str, text: str, turn: str = "", by_task: str = "", heard: str = "") -> dict:
         """Send the user's words to a line. turn: the id the front end gave this message, so that it can tell its events
         from an older turn's; the reply has the id it got (a new one when none was given, or that one is taken).
         by_task: it is what a 定时任务 is to do, and this is the note that goes with it. 先出方案 in it is a part of that, and
-        nobody is there to agree to one."""
+        nobody is there to agree to one. heard: what was recognized, where it was spoken."""
         if line_id in self.tasks.opening and not by_task:
             return {"ok": False, "message": task_runs.BEGINS}
         line = self.lines.get(line_id)
@@ -1439,6 +1530,8 @@ class Switchboard:
             self._manager_log("你", text)
         if not re.fullmatch(r"\w[\w-]{0,39}", turn, re.ASCII) or line.store.get_turn(turn) is not None:
             turn = "t" + uuid.uuid4().hex[:10]  # this user message on this line, for rewinding to it
+        if heard:
+            line.store.heard_as(turn, heard)
         named = "、".join(f"「{n}」" for n in shortcuts.named_in(text))
         note = f"（{named}是用户存的常用语，说的要是那件事，先用 shortcuts 看全文再做。）" if named else ""
         if note not in line.pending_note:
@@ -1609,7 +1702,7 @@ class Switchboard:
             else:
                 # one sentence, unless the service's own quiet turn (a record nudge) came after it: then two turns go
                 line.session.rewind_to(keep, first, single=len(dropped) == 1 and not dropped[0].get("quiet_after"))
-            line.pending_note = ""  # whatever a half-done rewind left for the model is about turns now gone
+            line.pending_note = self._still_to_tell(line, gone=ids)  # whatever a half-done rewind left for the model is about turns now gone
         except Exception as e:
             # the line is back on its conversation as it was; the turn record stays as it is
             log.warning("[%s] rewind failed: %s", line.id, e)
@@ -1617,10 +1710,10 @@ class Switchboard:
                 line.pending_note = f"（说明：{said}已改回到「{self._short(first['text'])}」之前的样子，但对话没有撤回。）"
                 return self._rewind_no(f"文件已改回去，但对话没撤回：{e}。", restored)
             return self._rewind_no(f"撤回没成功：{e}。对话保持原样。")
-        plan_was = self._plan_before(line, first["turn"])
+        plan_was, heard = self._plan_before(line, first["turn"]), str((line.store.get_turn(first["turn"]) or {}).get("heard") or "")
         line.store.truncate_before(first["turn"])  # what the window shows and a later engine is told
         if keep is None:
-            line.pending_note = line.store.export_handoff_context()  # what is still to be read there, from before the engine began with it
+            line.pending_note = "\n".join(x for x in (line.store.export_handoff_context(), line.pending_note) if x)  # what is still to be read there, from before the engine began with it
         if plan_was is not None:
             line.store.set_plan(plan_was)
         self._unnamed(line)
@@ -1634,7 +1727,7 @@ class Switchboard:
         self._emit_line(line)
         log.info("[%s] rewound %d turn(s) to before %s; %s", line.id, len(dropped), first["turn"], note or "no files")
         return {"ok": True, "message": f"撤回到「{self._short(first['text'])}」之前。" + note, "text": first["text"],
-                "files_restored": restored}
+                "files_restored": restored, "heard": heard}
 
     @staticmethod
     def _unnamed(line: Line) -> None:
@@ -1680,7 +1773,7 @@ class Switchboard:
             return self._rewind_no(f"撤回没成功：{e}。对话保持原样。", restored)
         self._unnamed(line)
         line.turn_log[:] = [e for e in line.turn_log if e["turn"] not in ids]
-        line.state, line.reply, line.pending_note = IDLE, "", ""
+        line.state, line.reply, line.pending_note = IDLE, "", self._still_to_tell(line, gone=ids)
         if plan_was is not None:
             line.store.set_plan(plan_was)
         text = str(first.get("user") or "")
@@ -1688,7 +1781,8 @@ class Switchboard:
         self._tell_todos(line)
         self._emit_line(line)
         log.info("[%s] rewound %d turn(s) to before %s; %s", line.id, len(dropped), first["id"], note or "no files")
-        return {"ok": True, "message": f"撤回到「{self._short(text)}」之前。" + note, "text": text, "files_restored": restored}
+        return {"ok": True, "message": f"撤回到「{self._short(text)}」之前。" + note, "text": text, "files_restored": restored,
+                "heard": str(first.get("heard") or "")}
 
     def roll_back_files(self, line_id: str, turn_id: str = "", may: Callable[[str, str, dict], tuple[bool, str]] | None = None, what: str = "") -> dict:
         """Put back what one turn did to files. Without an id the latest one not put back yet: that changed files (what: "edits"),
@@ -1893,6 +1987,8 @@ class Switchboard:
             return {"ok": True, "spoken": self.choose_depth(self.active_id or MANAGER, depths.PHRASES[key])["message"]}
         if key == "shortcuts":
             return {"ok": True, "spoken": shortcuts.spoken()}
+        if key == "words":
+            return {"ok": True, "spoken": words.spoken(self.cfg.replacements)}
         if key == "tasks":
             return {"ok": True, "spoken": self.tasks.words()}
         if key == "shutdown_daemon":
@@ -2465,6 +2561,8 @@ class Switchboard:
             return self._past_tool(line_id, path, data)
         if path in ("save_shortcut", "shortcuts"):
             return self._shortcut_tool(line_id, path, data)
+        if path == "fix_word":
+            return self._word_tool(line_id, data)
         if path in ("board_show", "board_look", "board_clear", "board_focus", "board_pan", "board_zoom",
                     "board_page_list", "board_page_new", "board_page_switch", "board_page_delete"):
             return self.board_tool(line_id, path, data)

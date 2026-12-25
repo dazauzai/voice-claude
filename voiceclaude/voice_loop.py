@@ -19,7 +19,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import __version__, attachments, audio, money, paths, self_dev, shortcuts, testing, text as textmod, todos, tts, usage_view, wake
+from . import __version__, attachments, audio, money, paths, self_dev, shortcuts, testing, text as textmod, todos, tts, usage_view, wake, words
 from .app_quit import APPROVING, BUSY, IDLE, LISTENING, RECORDING
 from .asr import Recognizer
 from .client import DaemonClient
@@ -51,6 +51,7 @@ class Sending(NamedTuple):
     turn: str
     parts: list[str]  # the sentences it is made of: several when some were waiting
     files: list[str]
+    heard: str = ""  # as it was recognized, where some of it was spoken
 
     @property
     def text(self) -> str:
@@ -138,6 +139,8 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         self.player: audio.Player | None = None
         self.endpointer: audio.Endpointer | None = None
         self.held: list[str] = []  # 说完了模式: what you said so far, sent together once a closing clause comes
+        self._spoken: dict[str, str] = {}  # the last things you said, as they are written -> as they were recognized
+        self._in_box: list[tuple[str, str]] = []  # what was recognized, and as it came back into the text box: how you correct it teaches words
         self.answer_endpointer: audio.Endpointer | None = None
         self.mic: audio.Microphone | None = None
         self.hotkey: HotkeyListener | None = None
@@ -190,7 +193,8 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         speaker = Speaker(self.cfg.voice, self.cfg.speed, player, self._on_speech_idle,
                           online=self._online_engine(), on_problem=self._tts_problem, on_play=self._on_play, on_read=self._on_read)
         speaker.quiet = not self.cfg.read_aloud
-        recognizer = Recognizer(self.cfg.replacements)
+        recognizer = Recognizer()
+        threading.Thread(target=self._safe, args=(words.warm,), daemon=True, name="word-lists").start()
         gate = dict(min_level=self.cfg.min_level, level_ratio=self.cfg.level_ratio)
         with self.lock:
             self.player, self.speaker, self.recognizer = player, speaker, recognizer
@@ -469,7 +473,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
 
     def _safe(self, fn, *args):
         try:
-            fn(*args)
+            return fn(*args)
         except Exception as e:
             log.warning("%s failed: %s", getattr(fn, "__name__", fn), e)
             self._note(f"（{e}）")
@@ -659,10 +663,11 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
 
     def _handle_utterance(self, samples: np.ndarray):
         try:
-            text = self.recognizer.transcribe(samples) if len(samples) else ""
+            raw = self.recognizer.transcribe(samples) if len(samples) else ""
         except Exception:
             log.exception("asr failed")
-            text = ""
+            raw = ""
+        text = self._put_right(raw)
         log.info("you: %s", text)
         with self.lock:
             if self.state != BUSY:
@@ -681,12 +686,40 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                     self.state = IDLE
                     self._status("空闲")
                 return
+            self._was_said(text, raw)
             text = self._collect(text)
             if text is None:
                 return
             out = self._route(text)
         if out:
             self._say(out)
+
+    def _put_right(self, raw: str, learned: bool = True) -> str:
+        """With the words that are remembered (words.py), but the name of a 常用语 as it is. A list that cannot be used must not cost you
+        the sentence."""
+        try:
+            return words.right(raw, self.cfg.replacements, learned and not shortcuts.text_for(raw))
+        except Exception:
+            log.exception("remembered words not used")
+            return raw
+
+    def _was_said(self, text: str, raw: str) -> None:
+        """Lock held."""
+        self._spoken.pop(text, None)
+        self._spoken[text] = raw
+        while len(self._spoken) > 100:
+            self._spoken.pop(next(iter(self._spoken)))
+
+    def _as_heard(self, parts: list[str]) -> str:
+        """Lock held: these sentences as they were recognized; "" when all of them were typed."""
+        lines = [line for p in parts for line in p.split("\n")]
+        return "\n".join(self._spoken.get(line, line) for line in lines) if any(line in self._spoken for line in lines) else ""
+
+    def _came_back(self, heard: str, text: str) -> None:
+        """What you said (text) is in the text box again, to be changed. heard: as it was recognized; "" = it was typed."""
+        if heard:
+            with self.lock:
+                self._in_box.append((heard, text))
 
     def _collect(self, text: str) -> str | None:
         """Lock held. 停顿模式: the text as it is. 说完了模式: a segment without a closing clause is held and listening
@@ -697,6 +730,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         rest, done = textmod.closing(text)
         if rest and not textmod.is_filler(rest):
             self.held.append(rest)
+            self._was_said(rest, textmod.closing(self._spoken.get(text, text))[0])
         if not done:
             self._note(f"（听到：{rest}。说「说完了」再发）")
             self._status("听着，说「说完了」再发")
@@ -785,6 +819,14 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         """Lock held: what you said or typed. A fixed phrase, the queue while a turn is open, or a new turn; the
         message the caller must send (_say, outside the lock), else None."""
         self._looked_at()
+        if typed and self._in_box:  # misheard words that you have put right there are remembered
+            heard, back = map("\n".join, zip(*self._in_box))
+            threading.Thread(target=self._safe, args=(self.client.learn_words, heard, text, back), daemon=True, name="learn-words").start()
+            self._in_box = []
+            if heard.count("\n") == text.count("\n"):  # it is what you said all the same: the next word can be put right in it
+                for was, line in zip(heard.split("\n"), text.split("\n")):
+                    if words.still(was, line):
+                        self._was_said(line, was)
         text = shortcuts.text_for(text) or text  # the name of a 常用语 stands for all of it
         key, self._cut_by_this = self._phrase_in(text, typed=typed), False
         if key in ("stop", "hush"):
@@ -876,6 +918,8 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             self._exit_conversation()
             self.speaker.say("好的。")
             return None
+        if not typed:
+            self._in_box = []  # you have said it again, or gone on: what you type now is something else
         if self.turn_open or self._rewinding:  # after the answer, or after the rewind (the line is restarting)
             self.queued.append(self._with_files(text))
             if self.turn_open and not self._rewinding and textmod.plan_words(text) == "first":  # 先别动手: at once, as with 马上发
@@ -907,6 +951,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         rewind's result) that must be heard first."""
         parts = parts or []
         out = outgoing(line or self.client.active, [p for p in parts if p != GO_ON] or parts)
+        out = out._replace(heard=self._as_heard(out.parts))
         self._hush()  # a question of another conversation: its card waits
         self.splitter = textmod.SentenceSplitter()
         self.reply = ""
@@ -923,7 +968,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         if out.files:
             self._note(attachments.describe(out.files))
         try:
-            r = self.client.say(out.line, attachments.with_attachments(out.text, out.files), out.turn)
+            r = self.client.say(out.line, attachments.with_attachments(out.text, out.files), out.turn, **({"heard": out.heard} if out.heard else {}))
         except Exception as e:
             log.warning("say failed: %s", e)
             self._say_failed(out, f"没发出去：{e}", "后台服务没有回应。")
@@ -966,6 +1011,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         out = outgoing("", parts)
         with self.lock:
             self._files_back(out.files)
+            self._came_back(self._as_heard(out.parts), out.text)
         self._to_box(out.text)
 
     def _to_box(self, text: str) -> None:
@@ -1062,6 +1108,8 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                 r = fn(line=line, **which)
             except Exception as e:
                 r = {"ok": False, "message": f"没能撤回：{e}"}
+            if r.get("ok"):
+                self._came_back(str(r.get("heard") or ""), str(r.get("text") or ""))
             here = True
             if r.get("ok") and line and line != self.client.active:
                 with self.lock:  # a turn or a queue on the line in front stays there
@@ -1134,7 +1182,11 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         if kind in ("limits", "balance", "spent"):
             self._usage_changed()
             return
-        if kind in ("thought", "memory", "goto", "shortcuts"):  # for the page: what it thinks, what is remembered, a sentence to stop at, the 常用语 (workbench)
+        if kind == "word":  # learned from what you have put right (kept), or it is for you to say
+            if data.get("kept"):
+                self._note(f"（{data.get('message')}）")
+            return
+        if kind in ("thought", "memory", "goto", "shortcuts", "words"):  # for the page (workbench)
             return
         if kind == "relay_waiting":
             self._relays_waiting.add(self._relay_key(data))

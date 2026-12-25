@@ -24,7 +24,7 @@ LOOKS = {
     "ok_use_status", "wait",
     # to the user, and voice-claude's own notes, board, conversations and settings
     "ask_user", "present_plan", "record", "remember", "forget", "memories", "set_memory", "search_chats", "read_chat", "open_chat",
-    "save_shortcut", "shortcuts", "schedule_list", "board_show", "board_look", "board_focus", "board_pan", "board_zoom", "board_page_list",
+    "save_shortcut", "shortcuts", "fix_word", "schedule_list", "board_show", "board_look", "board_focus", "board_pan", "board_zoom", "board_page_list",
     "board_page_new", "board_page_switch", "board_status", "open_board", "job_status", "job_cancel", "usage_status", "switch_line", "background", "new_chat",
     "clipboard", "check_update", "standby", "open_settings", "get_settings", "set_voice", "set_speed", "set_silence_seconds", "set_end_by",
     "set_wake_word", "set_notify", "set_tts_engine", "set_read_aloud", "set_theme", "set_search", "set_font_size", "set_microphone",

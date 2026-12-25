@@ -81,6 +81,7 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 - [白板](docs/guide.md#白板)：每个文件夹一块 Excalidraw 画布，鼠标、触屏、笔都能画。
 - [以前的对话](docs/guide.md#以前的对话)：说过的每一句都搜得到，也可以直接问"上周那个表格放哪了"；一整个对话能导出成 Word。
 - [常用语](docs/guide.md#常用语)：反复要做的事存一次，以后说"周报"两个字，或者在输入框里打 `/`，就照着做。
+- [认错的词](docs/guide.md#认错的词)：名字、产品、术语听错了，改一次，以后就写对。
 - [定时任务](docs/guide.md#定时任务)："每天早上九点告诉我天气和新闻"，到点它自己做，打开一个开关后，voice-claude 关着也做；"半小时以后叫我"，到点提醒你。
 - [记忆](docs/guide.md#记忆)：说一次"以后报告都用宋体小四"，每个对话都照着做；它记着什么，在设置里看、改、删。
 - [记录](docs/guide.md#记录)：每个文件夹一份，一个话题告一段落时记下做了什么、为什么、结果如何，下次开口它还记得。
@@ -122,12 +123,12 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 - 上网时，搜索词发给 Bing 中国或百度（填了博查的 key 就先发给博查），网页由你的电脑直接打开。
 - 模型看屏幕时，截图会发给那家服务商。装了 ok-use 时看窗口不先问；不想让它看，把「看屏幕」设成禁止。
 - 总机的提示词里带着项目索引：`~/.claude/projects` 里每个项目的路径、最近使用时间、别名和 `MEMORY.md` 的前几行。
-- 对话、它改过的文件的旧内容、日志都是本地文件，可以删：`~/.voice-claude/` 里的 `sessions/`、`memory.json`、`records/`、`daemon.log`、`manager/log/`、`jobs/`，程序文件夹里的 `voice-claude.log`、`desktop.log`。API key 不会写进日志。
+- 对话、它改过的文件的旧内容、日志都是本地文件，可以删：`~/.voice-claude/` 里的 `sessions/`、`memory.json`、`words.json`、`records/`、`daemon.log`、`manager/log/`、`jobs/`，程序文件夹里的 `voice-claude.log`、`desktop.log`。API key 不会写进日志。
 - 附件只传路径，不复制文件；模型自己去读。只有从剪贴板粘贴的截图会存成 `~/.voice-claude/clips/` 里的一个 PNG，可以删。
 
 ## 已知问题
 
-- 中文句子里夹的英文词有时会识别错，可以在配置的 `[replacements]` 里加一条替换。
+- 中文句子里夹的英文词有时会识别错，[改一次](docs/guide.md#认错的词)就记住。
 - Kokoro 念中文里夹的英文，发音一般。
 - 当前窗口是以管理员身份运行的程序时，快捷键不起作用。
 

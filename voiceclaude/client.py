@@ -94,9 +94,10 @@ class DaemonClient:
     # line up to 30 s for an interrupted turn. Giving up sooner would report "没发出去" while it still goes out.
     SAY_TIMEOUT = 120.0
 
-    def say(self, line: str, text: str, turn: str = "") -> dict:
-        """turn: the id its turn gets; the reply has it (another one if that one could not be used)."""
-        return self._call("say", timeout=self.SAY_TIMEOUT, line=line, text=text, turn=turn)
+    def say(self, line: str, text: str, turn: str = "", heard: str = "") -> dict:
+        """turn: the id its turn gets; the reply has it (another one if that one could not be used). heard: what was
+        recognized, where the text was spoken."""
+        return self._call("say", timeout=self.SAY_TIMEOUT, line=line, text=text, turn=turn, heard=heard)
 
     def interrupt(self, line: str) -> dict:
         return self._call("interrupt", line=line)
@@ -188,6 +189,23 @@ class DaemonClient:
 
     def export_chat(self, line: str, path: str = "") -> dict:
         return self._call("export_chat", timeout=60.0, line=line, path=path)
+
+    def save_word(self, heard: str, means: str, was: str = "") -> dict:
+        """What is recognized as heard is written as means from now on (words.py). was: what the row was for."""
+        return self._call("save_word", heard=heard, means=means, was=was)
+
+    def drop_word(self, heard: str, means: str = "", before: list | None = None) -> dict:
+        """means, before: from the `word` event that said it is remembered; then the list is as it was before that."""
+        return self._call("drop_word", heard=heard, means=means, before=before or [])
+
+    def learn_words(self, heard: str, text: str, back: str = "") -> dict:
+        """What was recognized as heard has been changed into this by the user, and sent again. back: what they were given to change.
+        What it teaches comes as `word` events."""
+        return self._call("learn_words", heard=heard, text=text, back=back)
+
+    def fix_words(self, line: str, turn: str, text: str) -> dict:
+        """改错字: a sentence of a conversation as the user has put it right. Reply: text; and `word` events."""
+        return self._call("fix_words", line=line, turn=turn, text=text)
 
     def save_shortcut(self, name: str, text: str, was: str = "") -> dict:
         """was: the name it has had until now, "" for a new one."""

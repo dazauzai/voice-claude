@@ -121,6 +121,13 @@ def save_shortcut(name: str, text: str = "") -> str:
 
 
 @tool
+def fix_word(heard: str, means: str = "") -> str:
+    """记住一个语音认错的词：以后听成 heard 的都写成 means。用户纠正名字、产品、术语（“不是张伟，是章伟”“以后派森都写 Python”）时用，先记再接着做；
+    用户是改了主意，不是认错了，就不要记。heard 照用户那句话里写成的样子，means 是对的写法；means 留空 = 不再记这个词。"""
+    return call("fix_word", heard=heard, means=means)
+
+
+@tool
 def shortcuts(name: str = "") -> str:
     """用户存的常用语：都有哪些；给 name 看那一条的全文。用户提到其中一条（“照周报那个做，换成上个月”）或者要改它时用。"""
     return call("shortcuts", name=name)
@@ -361,7 +368,7 @@ def usage_status() -> str:
 @tool
 def open_settings(page: str = "settings") -> str:
     """打开设置窗口。page：access（AI 服务商：填 key、登录）、look（外观和通知）、listen（麦克风和断句）、aloud（朗读）、wake（唤醒和值守）、persona（人设）、
-    tasks（定时任务）、memory（记忆：记着用户的哪些事）、permissions（权限）、search（搜索）、usage（用量）、about（更新和文件）；不给就是上次看的那页。用户想看设置、要去填 key 时调用，不用确认。"""
+    tasks（定时任务）、memory（记忆：记着用户的哪些事）、words（认错的词：语音认错、改过一次的）、permissions（权限）、search（搜索）、usage（用量）、about（更新和文件）；不给就是上次看的那页。用户想看设置、要去填 key 时调用，不用确认。"""
     return call("open_settings", page=page)
 
 

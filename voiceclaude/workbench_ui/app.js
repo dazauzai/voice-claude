@@ -45,7 +45,7 @@ const iconBtn = (icon, title, onclick) => el('button.icon-btn', { title, 'aria-l
 
 // ---------- the controller ----------
 const S = { loaded: false, ready: false, active: '', chats: [], providers: { providers: [] }, voice: {}, keys: {}, asks: [], attachments: [], jobs: [], reminders: [], tasks: { all: 0, on: 0, bad: 0 },
-  turns: [], remembered: [], shortcuts: [], historySeq: 0, theme: 'auto', page: null, answering: '', query: '', found: null, looking: false, goto: null, folded: false };
+  turns: [], remembered: [], shortcuts: [], wordNotes: new Map(), forms: new Map(), historySeq: 0, theme: 'auto', page: null, answering: '', query: '', found: null, looking: false, goto: null, folded: false };
 let early = []; // events that came while the state was being loaded
 
 async function api(path, body) {
@@ -65,13 +65,31 @@ async function act(path, body = {}) {
   if (r.ok === false && r.message) toast(r.message);
   return r;
 }
-let toastTimer = 0;
-function toast(text) {
+let plainNote = null, notesMoved = 0;
+/** word, go: a button on it. Those with one stand one above the other, and stay while the mouse is on them. */
+function toast(text, word, go) {
   const t = $('toast');
-  t.textContent = text;
+  let timer = 0;
+  const off = () => { clearTimeout(timer); n.remove(); t.hidden = !t.children.length; notesMoved = Date.now(); };
+  const wait = () => { clearTimeout(timer); timer = setTimeout(off, (word ? 8000 : 3000) + text.length * 60); };
+  const press = () => { if (Date.now() - notesMoved > TOO_SOON) { off(); go(); } };
+  const n = el('div.tell', { onmouseenter: () => clearTimeout(timer), onmouseleave: wait }, el('span', {}, text), word && el('button', { onmousedown: (e) => e.preventDefault(), onclick: press }, word));
+  n.off = off;
+  if (!word) { if (plainNote) plainNote.off(); plainNote = n; }
+  t.append(n);
   t.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { t.hidden = true; }, 3000 + text.length * 60);
+  notesMoved = Date.now();
+  wait();
+  return n;
+}
+/** 不要 takes back what one correction did. A newer one for the same word stands in the place of the older. */
+function wordNote(d) {
+  const key = d.heard.toLowerCase(), old = S.wordNotes.get(key), before = old && old.isConnected ? old.before : d.before;
+  if (old) old.off();
+  const drop = async () => { const r = await act('words/drop', { heard: d.heard, means: d.means, before }); if (r.ok && before.length) toast(r.message); };
+  const n = d.kept ? toast(d.message, '不要', drop) : toast(d.message + '？', d.heard === d.means ? '不改' : '都改', () => act('words/save', { heard: d.heard, means: d.means }));
+  n.before = before || [];
+  S.wordNotes.set(key, n);
 }
 
 // ---------- markdown ----------
@@ -256,7 +274,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^open_board$/, '打开白板', 'screen'], [/^board_/, '白板', 'screen'], [/^record$/, '记下来', 'file'],
   [/^remember$/, '记一条', 'keep'], [/^forget$/, '不记了', 'keep'], [/^memories$/, '看记忆', 'keep'],
   [/^search_chats$/, '找以前的对话', 'look'], [/^read_chat$/, '看以前的对话', 'look'], [/^export_chat$/, '导出对话', 'save'],
-  [/^save_shortcut$/, '存常用语', 'quick'], [/^shortcuts$/, '看常用语', 'quick'],
+  [/^save_shortcut$/, '存常用语', 'quick'], [/^shortcuts$/, '看常用语', 'quick'], [/^fix_word$/, '记一个词', 'keep'],
   [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'],
   [/^read_document$/, '读文件', 'file'], [/^write_document$/, '写文件', 'pen'], [/^edit_(document|sheet)$/, '改文件', 'pen'], [/^move_files$/, '整理文件', 'folder'],
   [/^delete_files$/, '删除文件', 'trash'], [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
@@ -454,6 +472,7 @@ class Turn {
     this.running = running;
     this.rolledBack = !!rec.rolled_back;
     this.old = !!rec.old; // put away because the conversation got long: read only
+    this.heard = !!rec.heard; // spoken: some of it may have been misheard
     this.body = el('div.body');
     this.tail = el('div');
     this.used = el('span.used', {}, rec.used || '');
@@ -462,6 +481,7 @@ class Turn {
     const long = this.said.length > 600 || this.said.split('\n').length > 10;
     const words = el('div' + (long ? '.cut' : ''), {}, this.said);
     const more = long && el('button.act.more-said', { onclick: () => { more.textContent = words.classList.toggle('cut') ? '展开' : '收起'; } }, '展开');
+    this.words = words;
     this.el = el('section.turn', {}, this.said || (rec.files || []).length ? el('div.said', {}, this.said && el('div.bubble', {}, words), more,
       (rec.files || []).length > 0 && el('div.with', {}, svg('clip'), rec.files.join('、')), this.saidActs) : null, this.body, this.tail, this.acts);
     this.el.dataset.turn = this.id;
@@ -642,17 +662,31 @@ class Turn {
       acts.push(this.asked && this.onlyMoved ? el('span.used', {}, '正在放回…') : this.rolledBack ? el('span.used', {}, did) : el('button.act.put-back', { onclick: () => this.rollBack() }, svg('back'), will));
     }
     this.acts.replaceChildren(...acts, this.used);
-    const mine = [];
-    if (this.said.trim() && !S.shortcuts.some((s) => s.text === this.said.trim())) mine.push(el('button.act', { onclick: () => editShortcut({ name: '', text: this.said }) }, svg('quick'), '存成常用语'));
-    if (!this.running && this.status !== 'failed' && this.id && !this.old) mine.push(el('button.act', { title: '从这一句起撤回，文字回到输入框', onclick: () => this.rewind() }, svg('back'), '撤回重说'));
-    this.saidActs.replaceChildren(...mine);
+    const mine = [this.heard && this.said.trim() && this.status !== 'failed' && !this.old && '改错字', this.said.trim() && !S.shortcuts.some((s) => s.text === this.said.trim()) && '存成常用语',
+      !this.running && this.status !== 'failed' && this.id && !this.old && '撤回重说'].filter(Boolean);
+    if (mine.join() === this.mine) return; // (one that is being pressed must stay)
+    this.mine = mine.join();
+    const how = { 改错字: ['pen', () => this.putRight()], 存成常用语: ['quick', () => editShortcut({ name: '', text: this.said })], 撤回重说: ['back', () => this.rewind(), '从这一句起撤回，文字回到输入框'] };
+    this.saidActs.replaceChildren(...mine.map((w) => el('button.act', { title: how[w][2] || null, onclick: how[w][1] }, svg(how[w][0]), w)));
   }
   drop() { S.turns = S.turns.filter((t) => t !== this); this.el.remove(); drawHello(); }
   /** 改了再发: the words go back into the box, their files above it. */
   async again() {
     const r = await api('unsent/take', { line: S.active, turn: this.id });
-    setBox(r.ok ? r.text : this.said);
+    setBox(r.ok ? r.text : this.said, true);
     this.drop();
+  }
+  /** 改错字: the sentence as it was meant. What was misheard is remembered. */
+  async putRight() {
+    const line = S.active, save = () => $('dialogPanel').querySelector('.row button:last-child').click();
+    const f = el('textarea.field', { value: this.said, rows: Math.min(12, 2 + Math.floor(this.said.length / 32)), 'aria-label': '改错字',
+      onkeydown: (e) => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); save(); } } });
+    await ask({ title: '改错字', body: el('div.form', {}, f), first: f, buttons: [['no', '取消'], ['yes', '保存']], before: async (b) => {
+      const r = b === 'yes' ? await act('words/fix', { line, turn: this.id, text: f.value }) : {};
+      const t = S.turns.find((o) => o.id === this.id) || this; // (drawn anew meanwhile)
+      if (r.text) { t.said = t.words.textContent = r.text; t.drawTail(); }
+      return r.ok !== false;
+    } });
   }
   async rewind() {
     const after = S.turns.slice(S.turns.indexOf(this) + 1).filter((t) => t.status !== 'failed').length;
@@ -823,7 +857,7 @@ const ON = {
   turn_start(d) {
     if (S.turns.some((x) => x.id === d.turn)) return;
     S.turns.filter((x) => x.running).forEach((x) => x.end('interrupted')); // stopped, and you said the next thing before its end came
-    const t = new Turn({ id: d.turn, user: d.parts.join('\n'), files: d.files }, true);
+    const t = new Turn({ id: d.turn, user: d.parts.join('\n'), files: d.files, heard: d.heard }, true);
     S.turns.push(t);
     feed.append(t.el);
     drawHello();
@@ -1045,7 +1079,8 @@ const byVendor = () => { const order = ['deepseek', 'kimi', 'claude', 'openai'];
 const box = $('box');
 function fitBox() { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, innerHeight * 0.4) + 'px'; }
 let hadText = false; // before the last change of the box
-function setBox(text) { box.value = box.value.trim() ? `${text}\n${box.value}` : text; hadText = !!box.value; fitBox(); drawSend(); box.focus(); }
+let anew = true; // nothing is in it that you had said before: that would be corrected now
+function setBox(text, back = false) { box.value = box.value.trim() ? `${text}\n${box.value}` : text; hadText = !!box.value; if (back) anew = false; fitBox(); drawSend(); box.focus(); }
 function drawSend() {
   const b = $('send'), empty = !box.value.trim() && !S.attachments.length, stop = empty && S.voice.busy;
   b.className = 'send' + (stop ? ' stop' : '');
@@ -1062,16 +1097,15 @@ async function send(text) {
   if (kept) { box.value = ''; useShortcut(kept); return; }
   sending = true;
   if (mine) fillSame();
-  const said = mine ? box.value : text, answering = mine ? S.answering : '';
-  if (mine) { box.value = ''; S.answering = ''; hadText = false; fitBox(); drawSend(); } // what you type meanwhile is the next message
-  const r = await act('send', { text: said, line: S.active, answering });
+  const said = mine ? box.value : text, answering = mine ? S.answering : '', fresh = !mine || anew;
+  if (mine) { box.value = ''; S.answering = ''; hadText = false; anew = true; fitBox(); drawSend(); } // what you type meanwhile is the next message
+  const r = await act('send', { text: said, line: S.active, answering, anew: fresh });
   sending = false;
   if (r.ok) toEnd();
-  else if (mine) setBox(said);
+  else if (mine) setBox(said, !fresh);
 }
 box.addEventListener('input', () => {
-  if (!box.value) S.answering = '';
-  else if (!hadText) S.answering = (frontAsk() || {}).id || ''; // begun while the question was on the page
+  if (!box.value) { S.answering = ''; anew = true; } else if (!hadText) S.answering = (frontAsk() || {}).id || ''; // begun while the question was on the page
   if (!hadText && slashed() !== null) openQuick(true);
   hadText = !!box.value;
   fitBox();
@@ -1212,7 +1246,7 @@ function drawVoice() {
   $('level').hidden = !lit;
   const q = $('queue');
   q.hidden = !(v.queue || []).length;
-  q.replaceChildren(...(v.queue || []).map((t) => el('div.queued', {}, el('em', {}, '排队'), el('span', { title: t }, t), iconBtn('pen', '拿回来改', async () => { const r = await act('queue/drop', { text: t, back: true }); if (r.ok) setBox(r.text); }),
+  q.replaceChildren(...(v.queue || []).map((t) => el('div.queued', {}, el('em', {}, '排队'), el('span', { title: t }, t), iconBtn('pen', '拿回来改', async () => { const r = await act('queue/drop', { text: t, back: true }); if (r.ok) setBox(r.text, true); }),
     iconBtn('x', '不发了', () => act('queue/drop', { text: t })))));
   gone(v.gone ? `后台服务断开了：${v.gone}` : '');
   drawSend();
@@ -1220,7 +1254,7 @@ function drawVoice() {
 }
 
 // ---------- what waits for your answer ----------
-const ANSWERS = { rewind_files: ['不改', '改回去'], stop_jobs: ['不停', '停掉'], shutdown: ['不关', '关掉'], switch_to: ['不接', '接过去'], delete_files: ['不删', '删除'] };
+const ANSWERS = { rewind_files: ['不改', '改回去'], stop_jobs: ['不停', '停掉'], shutdown: ['不关', '关掉'], switch_to: ['不接', '接过去'], delete_files: ['不删', '删除'], fix_word: ['不改', '都改'] };
 const askCards = new Map(); // a question's id -> its card
 const TOO_SOON = 600; // ms: a click on a yes that comes so soon after the cards have moved was meant for what was there before, as the second of two
 let cardsMoved = 0, cardsShown = '';
@@ -1353,7 +1387,7 @@ async function serverQuestion(d) {
 }
 
 // ---------- settings ----------
-const PAGES = { access: 'AI 服务商', look: '外观和通知', listen: '麦克风和断句', aloud: '朗读', wake: '唤醒和值守', persona: '人设', tasks: '定时任务', memory: '记忆', permissions: '权限', search: '搜索', usage: '用量', about: '更新和文件' };
+const PAGES = { access: 'AI 服务商', look: '外观和通知', listen: '麦克风和断句', aloud: '朗读', wake: '唤醒和值守', persona: '人设', tasks: '定时任务', memory: '记忆', words: '认错的词', permissions: '权限', search: '搜索', usage: '用量', about: '更新和文件' };
 let set = {}; // the last GET /api/settings
 async function openSettings(page) {
   S.page = page && PAGES[page] ? page : S.page || 'access';
@@ -1363,6 +1397,7 @@ async function openSettings(page) {
   $('pageTitle').textContent = PAGES[S.page];
   $('saved').textContent = '';
   $('pageBody').replaceChildren();
+  S.forms.clear();
   await drawPage(true);
 }
 function closeSettings() { $('settings').hidden = true; S.page = null; box.focus(); }
@@ -1379,17 +1414,24 @@ async function drawPage(fresh) {
   const top = body.scrollTop;
   body.replaceChildren(...kids.filter(Boolean));
   body.scrollTop = top;
+  rowsMoved = Date.now();
 }
-let redrawPage = 0;
+let redrawPage = 0, rowsMoved = 0;
+/** The bin of a row. The row below it moves up in its place: the second click of two is not for that one. */
+const bin = (go) => {
+  const b = iconBtn('trash', '删除', () => { if (!b.disabled && Date.now() - rowsMoved > TOO_SOON) { b.disabled = true; return go(); } });
+  return b;
+};
 function pageChanged() { if (S.page && S.page !== 'usage') { clearTimeout(redrawPage); redrawPage = setTimeout(() => drawPage(false), 150); } }
+const change = async (name, value, field) => changed(await api('settings', { name, value }), field);
 /** field: the box it was typed in; what is refused stays there to be put right. */
-async function change(name, value, field) {
-  const r = await api('settings', { name, value });
+async function changed(r, field) {
   const s = $('saved');
   s.textContent = r.ok === false ? '' : r.message || '已保存';
   if (r.ok === false) toast(r.message || '没有保存');
   if (r.ok === false && field) { field.focus(); return r; }
   setTimeout(() => { s.textContent = ''; }, 4000);
+  if (field) S.forms.forEach((e, k) => { if (e.contains(field)) S.forms.delete(k); });
   document.activeElement && document.activeElement.blur && $('pageBody').contains(document.activeElement) && document.activeElement.matches('input') && document.activeElement.blur();
   await drawPage(false);
   return r;
@@ -1409,16 +1451,48 @@ function keyRow(title, shown, save, clear, more) {
   const btn = el('button.btn', { onclick: go }, '保存');
   return el('div.set.stack', {}, el('h4', {}, title, shown ? el('span.badge.good', {}, '已填') : null), el('div.how', {}, f, more, btn, shown ? el('button.btn.quiet', { onclick: clear }, '清除') : null));
 }
+/** A box of the page that keeps what is typed in it while the rest is drawn anew. */
+const typedIn = (key, make) => { if (!S.forms.has(key)) S.forms.set(key, make()); return S.forms.get(key); };
 /** One thing it remembers: its words, where it counts and since when; 改 puts it into a box in its place. */
 function memoryRow(m) {
   const line = row(m.text, [iconBtn('pen', '改', () => {
     const f = el('input.field', { value: m.text, maxlength: 200, 'aria-label': '记着的' });
-    const save = () => (f.value.trim() && f.value.trim() !== m.text ? change('remember', { text: f.value.trim(), instead_of: m.text }, f) : edit.replaceWith(line));
-    f.addEventListener('keydown', (e) => { if (e.isComposing) return; if (e.key === 'Enter') save(); if (e.key === 'Escape') { e.stopPropagation(); edit.replaceWith(line); } });
-    const edit = el('div.set.stack', {}, el('div.how', {}, f, el('button.btn', { onclick: save }, '保存'), el('button.btn.quiet', { onclick: () => edit.replaceWith(line) }, '取消')));
+    const back = () => { S.forms.delete(m.text); edit.replaceWith(line); };
+    const save = () => (f.value.trim() && f.value.trim() !== m.text ? change('remember', { text: f.value.trim(), instead_of: m.text }, f) : back());
+    f.addEventListener('keydown', (e) => { if (e.isComposing) return; if (e.key === 'Enter') save(); if (e.key === 'Escape') { e.stopPropagation(); back(); } });
+    const edit = el('div.set.stack', {}, el('div.how', {}, f, el('button.btn', { onclick: save }, '保存'), el('button.btn.quiet', { onclick: back }, '取消')));
+    S.forms.set(m.text, edit);
     line.replaceWith(edit);
     f.focus();
-  }), iconBtn('trash', '删除', () => change('forget', m.text))], [m.folder && `只在「${baseName(m.folder)}」`, m.at && new Date(m.at * 1000).toLocaleDateString('zh-CN')].filter(Boolean).join(' · '));
+  }), bin(() => change('forget', m.text))], [m.folder && `只在「${baseName(m.folder)}」`, m.at && new Date(m.at * 1000).toLocaleDateString('zh-CN')].filter(Boolean).join(' · '));
+  return line;
+}
+/** What it is heard as, and what that means. */
+function wordBoxes(w, word, done, ...more) {
+  const one = (value, name) => el('input.field', { value, maxlength: 40, placeholder: name, 'aria-label': name, onkeydown: (e) => {
+    if (e.key === 'Enter' && !e.isComposing) save();
+    if (e.key === 'Escape' && !e.isComposing && done) { e.stopPropagation(); done(); }
+  } });
+  const heard = one(w.heard, '听成'), means = one(w.means, '写成');
+  const save = async () => {
+    const empty = [heard, means].find((f) => !f.value.trim());
+    if (empty) return empty.focus();
+    return changed(await api('words/save', { heard: heard.value, means: means.value, was: w.heard }), heard);
+  };
+  const box = el('div.set.stack', {}, el('div.how', {}, heard, '→', means, el('button.btn', { onclick: save }, word), ...more));
+  box.first = means;
+  return box;
+}
+function wordRow(w) {
+  const same = w.heard === w.means;
+  const line = row(same ? w.heard : `${w.heard} → ${w.means}`, [iconBtn('pen', '改', () => {
+    const back = () => { S.forms.delete(w.heard); edit.replaceWith(line); };
+    const edit = wordBoxes(w, '保存', back, el('button.btn.quiet', { onclick: back }, '取消'));
+    S.forms.set(w.heard, edit);
+    line.replaceWith(edit);
+    edit.first.focus();
+  }), bin(async () => changed(await api('words/drop', { heard: w.heard })))],
+  [same && '不改', w.given ? '配置文件里的' : w.at && new Date(w.at * 1000).toLocaleDateString('zh-CN')].filter(Boolean).join(' · '));
   return line;
 }
 const taskDo = async (task, what) => { const r = await act('tasks', { task, do: what }); if (r.problem) toast(r.message); drawPage(false); };
@@ -1505,12 +1579,15 @@ const DRAW = {
       el('div.set.stack', {}, el('div.how', {}, el('button.btn', { onclick: add }, '加一个')))];
   },
   memory() {
-    const m = set.memory, f = el('input.field', { maxlength: 200, placeholder: '比如：报告用宋体小四', 'aria-label': '要记住的' });
-    const add = () => (f.value.trim() ? change('remember', { text: f.value.trim() }, f) : f.focus());
-    f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) add(); });
-    return [row('记住我的习惯和情况', toggle(m.on, 'memory', '记住我的习惯和情况')),
-      m.on && el('div.set.stack', {}, el('div.how', {}, f, el('button.btn', { onclick: add }, '记住'))), ...m.list.map(memoryRow)];
+    const m = set.memory, box = () => {
+      const f = el('input.field', { maxlength: 200, placeholder: '比如：报告用宋体小四', 'aria-label': '要记住的' });
+      const add = () => (f.value.trim() ? change('remember', { text: f.value.trim() }, f) : f.focus());
+      f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) add(); });
+      return el('div.set.stack', {}, el('div.how', {}, f, el('button.btn', { onclick: add }, '记住')));
+    };
+    return [row('记住我的习惯和情况', toggle(m.on, 'memory', '记住我的习惯和情况')), m.on && typedIn('', box), ...m.list.map((o) => S.forms.get(o.text) || memoryRow(o))];
   },
+  words: () => [typedIn('', () => wordBoxes({ heard: '', means: '' }, '记住')), ...set.words.map((w) => S.forms.get(w.heard) || wordRow(w))],
   permissions: () => [row('通透模式', toggle(set.transparent, 'transparent', '通透模式'), '只问删除、修改或覆盖已有文件'),
     ...set.allowed.map((a) => row(a.name, el('button.btn', { onclick: () => change('forget_allowed', a.what) }, '收回'), '这个对话里都允许')),
     ...set.permissions.map((p) => row(p.name, seg(p.value, [['ask', '询问'], ['allow', '允许'], ['deny', '禁止']], (v) => change('permission', { id: p.id, value: v }))))],
@@ -1594,7 +1671,7 @@ function onEvent(name, d) {
     case 'jobs': S.jobs = d.jobs; drawJobs(); break;
     case 'tasks': S.tasks = d; drawTasks(); if (S.page === 'tasks') pageChanged(); break;
     case 'reminders': S.reminders = d.reminders; drawReminders(); break;
-    case 'draft': setBox(d.text); break;
+    case 'draft': setBox(d.text, true); break;
     case 'font': setSize(d.size); pageChanged(); break;
     case 'theme': setTheme(d.theme); pageChanged(); break;
     case 'saved': pageChanged(); break;
@@ -1605,6 +1682,10 @@ function onEvent(name, d) {
       S.turns.forEach((t) => t.steps.forEach((s) => s.kept && s.draw()));
       if (S.page === 'memory') pageChanged();
       break;
+    case 'word':
+      wordNote(d);
+      break;
+    case 'words': if (S.page === 'words') pageChanged(); break;
     case 'shortcuts': S.shortcuts = d.list; drawQuick(); drawHello(); S.turns.forEach((t) => t.drawTail()); break;
     case 'goto': S.goto = d; arrive(); break;
     case 'usage_changed': if (S.page === 'usage') drawPage(true); break;
@@ -1642,7 +1723,7 @@ function connect() {
   events = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
   events.addEventListener('hello', () => { clearTimeout(lost); lost = 0; reloadAll(); });
   for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_heard', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'tasks', 'reminders', 'draft', 'font', 'theme', 'saved', 'show_page',
-    'usage_changed', 'memory', 'shortcuts', 'goto', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
+    'usage_changed', 'memory', 'shortcuts', 'word', 'words', 'goto', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
   events.onerror = () => { if (!lost) lost = setTimeout(() => gone('连不上 voice-claude'), 2500); };
 }
 

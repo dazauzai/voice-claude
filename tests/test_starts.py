@@ -237,6 +237,28 @@ class StartTests(only_fixture(tcv.Case)):
             self.at_once(lambda: self.pick("最深"), .03, lambda: self.sb._close_line(self.line, "test"))
         self.assertEqual((self.left(), self.line.state), ([], "closed"))
 
+    def test_a_turn_that_nobody_asked_for_ends_while_a_sentence_is_on_its_way(self):
+        """Claude Code begins one itself when something of its own is done. The sentence was lost with the process, and the line stayed at work."""
+        self.slow()
+        self.ask("一")
+        self.answered()
+        own, begin, fresh = self.line.session.proc, self.line.store.begin_turn, self.sb._fresh_prompt
+        pick = threading.Thread(target=self.pick, args=("最深",))
+
+        def meanwhile(*a, **k):
+            own.answers("后台那件事做完了")
+            time.sleep(.1)
+            pick.start()
+            time.sleep(.1)
+            return begin(*a, **k)
+        with mock.patch.object(self.line.store, "begin_turn", meanwhile), \
+                mock.patch.object(self.sb, "_fresh_prompt", lambda line: (until(lambda: len(own.asked) > 1, 1), fresh(line))):
+            self.assertTrue(self.sb.say(self.id, "二")["ok"])
+            pick.join(20)
+        self.assertEqual((own.asked, self.line.session.proc is own, self.line.state), (["一", "二"], True, "working"))
+        self.answered("二，好的")
+        self.assertEqual((self.line.store.turns[-1]["assistant"], self.left()), ("二，好的", [("max", "opus")]))
+
     def test_two_sentences_bring_it_back_once(self):
         self.ask()
         self.answered()
@@ -291,13 +313,14 @@ class StartTests(only_fixture(tcv.Case)):
                 time.sleep(r.choice((0, .02, .1, .25)))
                 if (p := self.line.session.proc) is not None and p.asked and r.random() < .7:
                     p.answers()
-            end = time.monotonic() + 25
-            while time.monotonic() < end and (any(t.is_alive() for t in begun) or self.line.in_turn or self.line.state == "starting"):
-                if (p := self.line.session.proc) is not None and self.line.session.turn_active:
-                    p.answers()
-                time.sleep(.02)
+            for last in (lambda: None, self.sb.tick):  # what is picked may bring a turn of the service's own first (the record nudge)
+                last()
+                end = time.monotonic() + 25
+                while time.monotonic() < end and (any(t.is_alive() for t in begun) or self.line.at_it or self.line.state == "starting"):
+                    if (p := self.line.session.proc) is not None and self.line.session.turn_active:
+                        p.answers()
+                    time.sleep(.02)
             self.assertFalse(any(t.is_alive() for t in begun), (i, some))
-            self.sb.tick()
             left = self.left()
             self.assertEqual(([d for d, _ in left], self.line.state in (IDLE, "waiting")), ([self.page()], True), (i, some, left, self.line.state))
             self.assertEqual(self.line.session.model, left[0][1], (i, some))

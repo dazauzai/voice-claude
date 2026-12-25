@@ -181,6 +181,7 @@ class SessionStore:
         self._written = 0.0
         self._dirty = False
         self._hands_off = False  # deleted, or there but not readable: not written (again)
+        self._heard: dict[str, str] = {}  # a turn about to begin -> what was recognized
         self.data: dict[str, Any] = self._load()
 
     @property
@@ -345,6 +346,21 @@ class SessionStore:
     def turns(self) -> list[dict[str, Any]]:
         return self.data["turns"]
 
+    def heard_as(self, turn_id: str, heard: str) -> None:
+        """The words of this turn, which is about to begin, were spoken: this is what was recognized."""
+        self._heard[turn_id] = heard
+
+    def put_right(self, turn_id: str, text: str) -> None:
+        """The user has corrected what was misheard: these are their words."""
+        with self.lock:
+            turn = self.get_turn(turn_id)
+            if turn is None:
+                return
+            if self.turns[0] is turn and self.data.get("title") == title_from(str(turn.get("user") or "")):
+                self.data["title"] = title_from(text)
+            turn["user"] = text
+            self.save()
+
     def begin_turn(self, user_text: str, *, provider: str = "", model: str = "", turn_id: str = "") -> dict[str, Any]:
         with self.lock:
             if self.data.get("title") in ("", None, UNTITLED):
@@ -355,6 +371,7 @@ class SessionStore:
                 self.data["turns"] = [t for t in self.turns if t["id"] != turn_id]
             entry = {"id": turn_id or "t" + uuid.uuid4().hex[:10], "timestamp": time.time(), "provider": provider, "model": model,
                      "user": user_text, "assistant": "", "status": "running", "tools": [], "diffs": [], **({"plan": self.plan} if self.plan else {}),
+                     **({"heard": heard} if (heard := self._heard.pop(turn_id, "")) else {}),
                      **({"since": self.since} if self.since else {})}
             self.turns.append(entry)
             self.save()

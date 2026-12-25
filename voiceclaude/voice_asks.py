@@ -319,15 +319,25 @@ class AsksMixin:
     def _answer(self, a: Ask, samples: np.ndarray, early: bool = False) -> None:
         """What you said to this question. By now another one may have the voice: that one was not meant."""
         try:
-            text = self.recognizer.transcribe(samples)
+            raw = self.recognizer.transcribe(samples)
         except Exception:
             log.exception("asr failed")
             return
+        text, plain = self._put_right(raw), self._put_right(raw, learned=False)
+        if text != plain and (self._verdict(a, text) != self._verdict(a, plain) or a.options and textmod.choice(plain, a.options, a.many)):
+            text = plain  # no remembered word makes a yes of a no, or another of the options of the one that was named
         log.info("you (answer): %s", text)
         with self.lock:
+            self._was_said(text, raw)  # (it may turn out to be a message)
             out = self._take_answer(a, text, early) if self.approval is a and text and not textmod.is_filler(text) else None
         if out:
             self._say(out)
+
+    def _verdict(self, a: Ask, text: str) -> tuple:
+        """What the program itself reads in an answer."""
+        w = self._to_the_question(a, text)
+        return textmod.yes_or_no(w), textmod.typed_answer(w), textmod.always(text), textmod.plan_words(text), textmod.plan_answer(text), \
+            textmod.list_answer(w, deletes=a.action == "delete_files") if a.action in LISTS else None
 
     def _take_answer(self, a: Ask, text: str, early: bool = False):
         """Lock held. Returns a message to send, when it was no answer but one. early (_too_early): then it can only be a no (别删！, and

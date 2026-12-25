@@ -6,7 +6,8 @@ from unittest import mock
 
 import numpy as np
 
-from voiceclaude import config, voice_loop
+from tests import word_lists
+from voiceclaude import config, voice_loop, words
 from voiceclaude.app_attachments import AttachmentsMixin
 from voiceclaude.app_quit import APPROVING, BUSY, IDLE, LISTENING, RECORDING
 from voiceclaude.voice_asks import Ask, Given
@@ -585,6 +586,62 @@ class AnswerTests(Case):
         self.assertFalse(w._type_answer(w.approval, "可以把字调大吗"))
         self.assertTrue(w._type_answer(w.approval, "不行，太大了"))
         self.assertEqual(self.answers(), [("r1", False, "不行，太大了", False, [])])
+
+
+class RememberedWordTests(Case):
+    """认错的词 (words.py) in what you say to a question."""
+
+    def setUp(self):
+        super().setUp()
+        word_lists.use(self)
+        rows = [{"heard": h, "means": m, "at": 1} for h, m in (("裴听兰", "裴听澜"), ("别删了", "删了"), ("科以", "可以"))]
+        p = mock.patch.object(words, "load", lambda: rows)
+        p.start()
+        self.addCleanup(p.stop)
+
+    def test_none_makes_a_yes_of_a_no(self):
+        self.ask()
+        self.hears("别删了")
+        self.assertEqual(self.answers()[0][:2], ("r1", False))
+        self.w = Window()
+        self.ask()
+        self.hears("科以")  # as before there were any: not understood
+        self.w.client.answer.assert_not_called()
+        self.assertEqual(self.w.shown[-1], ("heard", "r1", "科以"))
+
+    def test_what_you_write_with_them_is_right(self):
+        self.ask()
+        self.hears("不行，先问裴婷兰")
+        self.assertEqual(self.answers()[0][:3], ("r1", False, "不行，先问裴听澜"))
+        self.w = Window()
+        self.ask(kind="question", question="发给谁？")
+        self.hears("裴婷兰")
+        self.assertEqual(self.answers()[0][:3], ("r1", True, "裴听澜"))
+
+    def test_an_option_that_was_named_rightly_is_that_one(self):
+        options = ["裴听澜（销售）", "裴婷兰（财务）"]
+        self.ask(kind="choose", question="发给谁？", options=options)
+        self.hears("发给裴婷兰")
+        self.assertEqual(self.answers()[0], ("r1", True, "发给裴婷兰", False, [1]))
+        self.w = Window()
+        self.ask(kind="choose", question="发给谁？", options=["裴听澜（销售）", "李雷"])
+        self.hears("发给裴婷兰")  # misheard
+        self.assertEqual(self.answers()[0], ("r1", True, "发给裴听澜", False, [0]))
+        self.w = Window()
+        self.ask(kind="choose", question="发给谁？", options=options, many=True)
+        self.hears("裴听兰和裴婷兰")
+        self.assertEqual(self.answers()[0][4], [1])  # (as far as it was heard rightly)
+
+    def test_a_message_instead_of_an_answer(self):
+        self.ask()
+        self.w.speaker.read()
+        self.later(200)  # not listened to any more
+        self.w.approval.listening = False
+        self.hears("帮我查一下裴婷兰的资料")
+        end = time.time() + 5
+        while not self.w.client.say.called and time.time() < end:
+            time.sleep(0.005)
+        self.assertEqual((self.w.client.say.call_args.args[1], self.w.client.say.call_args.kwargs), ("帮我查一下裴听澜的资料", {"heard": "帮我查一下裴婷兰的资料"}))
 
 
 class StopTests(Case):

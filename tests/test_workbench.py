@@ -16,10 +16,10 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from tests import test_deletes
+from tests import test_deletes, word_lists
 from tests.test_task_runs import Clock
-from tests.test_voice_asks import Mouth
-from voiceclaude import access, alarm, config, daemon, native_api, notify, paths, session_store, testing, tts, webwindow, workbench, workbench_server
+from tests.test_voice_asks import SAMPLES, Mouth
+from voiceclaude import access, alarm, config, daemon, native_api, notify, paths, session_store, testing, tts, webwindow, words, workbench, workbench_server
 from voiceclaude.switchboard import MANAGER
 
 KEY = "sk-test-0123456789abcdef0123456789abcd"
@@ -618,6 +618,133 @@ class TalkTests(Case):
         self.assertEqual(self.page.of("draft")[0]["text"], "第一句")
         self.assertTrue(until(lambda: self.first in [d.get("line") for d in self.page.of("reload")]))
         self.assertFalse(self.page("rewind", {"line": self.first})["ok"])  # not known yet
+
+
+class WordTests(Case):
+    """认错的词 (words.py), from the microphone to the page and back."""
+
+    def setUp(self):
+        super().setUp()
+        word_lists.use(self)
+
+    def window_config(self):
+        cfg = super().window_config()
+        cfg.replacements = self.cfg.replacements = {"Cloud": "Claude"}
+        return cfg
+
+    def speaks(self, raw):
+        """With the microphone; the turn as the page has it."""
+        self.ctrl.recognizer = mock.Mock(**{"transcribe.return_value": raw})
+        self.ctrl.state = workbench.VoiceLoop.__init__.__globals__["BUSY"]
+        m, n = self.model(), len(self.model().sent)
+        self.ctrl._utterance(SAMPLES)
+        self.assertTrue(until(lambda: len(m.sent) > n), "the message did not reach the model")
+        m.done()
+        self.voice(busy=False)
+        return self.page("state")["history"]["turns"][-1]
+
+    def test_corrected_once_and_right_from_then_on(self):
+        turn = self.speaks("帮我查一下裴听兰的资料")
+        self.assertEqual((turn["user"], turn["heard"], self.page.got("turn_start")["heard"]), ("帮我查一下裴听兰的资料", True, True))
+        r = self.page("words/fix", {"line": self.first, "turn": turn["id"], "text": "帮我查一下裴听澜的资料"})
+        self.assertEqual(r, {"ok": True, "message": "", "text": "帮我查一下裴听澜的资料"})
+        self.assertEqual({k: v for k, v in self.page.got("word").items() if k != "seq"},
+                         {"heard": "裴听兰", "means": "裴听澜", "kept": True, "message": "以后「裴听兰」都写成「裴听澜」", "before": []})
+        self.assertEqual(self.page("state")["history"]["turns"][-1]["user"], "帮我查一下裴听澜的资料")
+        self.assertEqual(self.speaks("裴听兰来了吗")["user"], "裴听澜来了吗")
+        self.assertEqual(self.speaks("裴婷兰来了吗")["user"], "裴听澜来了吗")  # misheard in another way
+        self.say("裴听兰").done()  # typed: left as it is
+        self.voice(busy=False)
+        turn = self.page("state")["history"]["turns"][-1]
+        self.assertEqual((turn["user"], turn["heard"]), ("裴听兰", False))
+
+    def test_taken_back_and_said_again(self):
+        turn = self.speaks("帮我查一下裴听兰的资料")
+        self.page("rewind", {"line": self.first, "turn": turn["id"], "text": turn["user"]})
+        self.assertEqual(self.page.got("draft")["text"], "帮我查一下裴听兰的资料")
+        self.say("帮我查一下裴听澜的资料，要最近的")
+        self.assertEqual(self.page.got("word")["means"], "裴听澜")
+        self.assertEqual(self.ctrl._in_box, [])
+
+    def test_corrected_once_more(self):
+        """The second wrong word of a sentence that has been put right in the box."""
+        turn = self.speaks("把裴听兰的图放到飞叔")
+        self.page("rewind", {"line": self.first, "turn": turn["id"], "text": turn["user"]})
+        self.page.got("draft")
+        self.say("把裴听澜的图放到飞叔").done()
+        self.voice(busy=False)
+        self.assertEqual(self.page.got("word")["means"], "裴听澜")
+        turn = self.page("state")["history"]["turns"][-1]
+        self.assertTrue(turn["heard"])  # 改错字 is under it
+        self.page("words/fix", {"line": self.first, "turn": turn["id"], "text": "把裴听澜的图放到飞书"})
+        self.assertEqual([d["means"] for d in self.page.got("word", 2) and self.page.of("word")], ["裴听澜", "飞书"])
+
+    def test_the_box_was_emptied_first(self):
+        """Another person whose name sounds the same: nothing was misheard."""
+        turn = self.speaks("问一下张伟")
+        with mock.patch.object(self.sb, "learn_words", wraps=self.sb.learn_words) as learn:
+            self.page("rewind", {"line": self.first, "turn": turn["id"], "text": turn["user"]})
+            self.page.got("draft")
+            self.assertTrue(self.page("send", {"text": "问一下张薇", "line": self.first, "anew": True})["ok"])
+            self.assertTrue(until(lambda: self.model().sent[-1] == "问一下张薇"))
+            time.sleep(0.05)
+        learn.assert_not_called()
+
+    def test_not_wanted_and_said_again_as_it_was(self):
+        turn = self.speaks("帮我查一下裴听兰的资料")
+        self.page("words/fix", {"line": self.first, "turn": turn["id"], "text": "帮我查一下裴听澜的资料"})
+        self.assertTrue(self.page("words/drop", {"heard": "裴听兰", "means": "裴听澜", "before": []})["ok"])
+        self.page("rewind", {"line": self.first, "turn": turn["id"], "text": "帮我查一下裴听澜的资料"})
+        self.assertEqual(self.page.got("draft")["text"], "帮我查一下裴听澜的资料")
+        with mock.patch.object(self.sb, "learn_words", wraps=self.sb.learn_words) as learn:
+            self.say("帮我查一下裴听澜的资料")
+            self.assertTrue(until(lambda: learn.called))
+        self.assertEqual(learn.call_args.args, ("帮我查一下裴听兰的资料", "帮我查一下裴听澜的资料", "帮我查一下裴听澜的资料"))
+        self.assertEqual([w["heard"] for w in self.page("settings")["words"]], ["Cloud"])
+
+    def test_it_waited_while_you_were_elsewhere(self):
+        self.say("第一句")
+        self.ctrl.recognizer = mock.Mock(**{"transcribe.return_value": "找裴听兰"})
+        self.ctrl._utterance(SAMPLES)
+        m = self.model()
+        self.page("chats/new", {})
+        m.done()
+        self.assertTrue(until(lambda: len(m.sent) > 1))
+        self.assertTrue(until(lambda: self.sb.lines[self.first].store.turns[-1].get("heard") or self.sb.lines[self.first].store.turns[-1]["user"] != "找裴听兰"))
+        self.assertEqual((m.sent[-1], self.sb.lines[self.first].store.turns[-1]["heard"]), ("找裴听兰", "找裴听兰"))
+
+    def test_taken_out_of_the_queue(self):
+        self.say("第一句")
+        self.ctrl.recognizer = mock.Mock(**{"transcribe.return_value": "找裴听兰"})
+        self.ctrl._utterance(SAMPLES)
+        self.assertEqual(self.page("queue/drop", {"text": "找裴听兰", "back": True}), {"ok": True, "text": "找裴听兰"})
+        self.page("send", {"text": "找裴听澜", "line": self.first})
+        self.assertEqual(self.page.got("word")["heard"], "裴听兰")
+
+    def test_what_did_not_go_out(self):
+        with mock.patch.object(self.ctrl.client, "say", return_value={"ok": False, "message": "没有余额"}):
+            self.ctrl.recognizer = mock.Mock(**{"transcribe.return_value": "找裴听兰"})
+            self.ctrl.state = workbench.VoiceLoop.__init__.__globals__["BUSY"]
+            self.ctrl._utterance(SAMPLES)
+            self.page.got("turn_failed")
+        turn = self.page("state")["history"]["turns"][-1]
+        self.assertEqual((turn["status"], turn["heard"]), ("failed", True))
+        self.page("unsent/take", {"line": self.first, "turn": turn["id"]})
+        self.say("找裴听澜")
+        self.assertEqual(self.page.got("word")["heard"], "裴听兰")
+
+    def test_on_the_settings_page(self):
+        rows = lambda: [(w["heard"], w["means"], w.get("given", False)) for w in self.page("settings")["words"]]
+        self.assertEqual(rows(), [("Cloud", "Claude", True)])
+        self.assertTrue(self.page("words/save", {"heard": "飞叔", "means": "飞书", "was": ""})["ok"])
+        self.assertTrue(self.page("words/save", {"heard": "飞数", "means": "飞书", "was": "飞叔"})["ok"])
+        self.assertEqual(self.page("words/save", {"heard": "可以", "means": "刻意"}), {"ok": False, "message": "没有记：「可以」说出来有别的意思。"})
+        self.assertEqual(rows(), [("飞数", "飞书", False), ("Cloud", "Claude", True)])
+        self.page("words/drop", {"heard": "飞数"})
+        self.page("words/drop", {"heard": "Cloud"})
+        self.assertEqual(rows(), [("Cloud", "Cloud", False)])
+        self.assertEqual(self.page.got("words", 4)["list"], self.page("settings")["words"])
+        self.assertEqual(self.ctrl._put_right("用Cloud写"), "用Cloud写")
 
 
 class RequestTests(Case):

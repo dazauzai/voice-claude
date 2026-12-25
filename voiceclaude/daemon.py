@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import alarm, config, files, memory, past, paths, schedule, standby, testing, webwindow
+from . import alarm, config, files, memory, past, paths, schedule, standby, testing, webwindow, words
 from .control import ControlServer
 from .jobs import Jobs, born, pid_running
 from .switchboard import Switchboard
@@ -506,7 +506,7 @@ class DaemonServer:
         if name == "switch":
             return sb.switch(str(cmd.get("line", "")))
         if name == "say":
-            return sb.say(str(cmd.get("line", "")), str(cmd.get("text", "")), str(cmd.get("turn") or ""))
+            return sb.say(str(cmd.get("line", "")), str(cmd.get("text", "")), str(cmd.get("turn") or ""), heard=str(cmd.get("heard") or ""))
         if name == "interrupt":
             return sb.interrupt(str(cmd.get("line", "")))
         if name == "words_wait":
@@ -568,7 +568,8 @@ class DaemonServer:
             line = sb.active()
             return {"ok": True, "message": "", "permissions": dict(sb.cfg.permissions), "transparent": bool(sb.cfg.transparent),
                     "allowed": line.store.allowed() if line else [], "allowed_in": line.name if line else "",
-                    "search": str((sb.cfg.search or {}).get("provider") or "auto"), "memory": {"on": sb.cfg.memory, "list": memory.load()}}
+                    "search": str((sb.cfg.search or {}).get("provider") or "auto"), "memory": {"on": sb.cfg.memory, "list": memory.load()},
+                    "words": words.listing(sb.cfg.replacements)}
         if name == "login_provider":
             return sb.login_provider(str(cmd.get("provider", "")), str(cmd.get("mode", "browser") or "browser"))
         if name == "logout_provider":
@@ -598,6 +599,14 @@ class DaemonServer:
             return {"ok": True, "chats": rows, "cut": len(rows) >= past.CHATS}
         if name == "export_chat":
             return sb.export_chat(str(cmd.get("line", "") or ""), str(cmd.get("path", "") or ""))
+        if name == "save_word":
+            return sb.save_word(str(cmd.get("heard", "") or ""), str(cmd.get("means", "") or ""), str(cmd.get("was", "") or ""))
+        if name == "drop_word":
+            return sb.drop_word(str(cmd.get("heard", "") or ""), str(cmd.get("means", "") or ""), [r for r in cmd.get("before") or [] if isinstance(r, dict)])
+        if name == "learn_words":
+            return sb.learn_words(str(cmd.get("heard", "") or ""), str(cmd.get("text", "") or ""), str(cmd.get("back", "") or ""))
+        if name == "fix_words":
+            return sb.fix_words(str(cmd.get("line", "") or ""), str(cmd.get("turn", "") or ""), str(cmd.get("text", "") or ""))
         if name == "save_shortcut":
             return sb.save_shortcut(str(cmd.get("name", "") or ""), str(cmd.get("text", "") or ""), str(cmd.get("was", "") or ""))
         if name == "drop_shortcut":

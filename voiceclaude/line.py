@@ -451,6 +451,8 @@ class Line:
     def on_session(self, kind: str, data: Any) -> None:
         if kind == "exit":
             self._running = None
+        if kind == "done" and data.get("unasked") and self.state == WORKING:
+            return  # Claude Code had begun that turn itself: your sentence is on its way to it, and not answered by that
         run = self._running
         try:
             self._on_session(kind, data)

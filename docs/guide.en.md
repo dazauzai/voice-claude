@@ -24,7 +24,7 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 - Each tool it uses is one line; open it for the full input and output. A changed file shows the difference, and an answer that changed files has 改回文件 (put the files back) under it.
 - Work in several steps starts with a list: a bar above the box says which step it is at, a click opens the whole list. Type 做到哪了 (how far are you) while it works, or say it in a continuous conversation, and the program answers at once.
 - Requests for your approval come up as a card above the box, see [when it asks](#when-it-asks).
-- Hover something you said for 撤回重说: the conversation goes back to before it, and the sentence returns to the box. 存成常用语 beside it keeps it as a [shortcut](#shortcuts).
+- Hover something you said for 撤回重说: the conversation goes back to before it, and the sentence returns to the box. 存成常用语 beside it keeps it as a [shortcut](#shortcuts); 改错字, on what you spoke, [puts a misheard word right](#misheard-words).
 - A message that did not go out (no network, say) stays where it is: 改了再发 puts it back in the box with its files, 去掉 drops it.
 - A very long conversation shows its latest 120 turns; 前面还有 N 轮 at the top opens the earlier ones.
 - With DeepSeek, Kimi or an OpenAI key, a conversation that no longer fits the model is summed up (整理前文; open the line to read the summary). What you said stays word for word, so do the latest steps, and the window still shows everything.
@@ -58,6 +58,18 @@ One key (**right Ctrl** by default), and a second one (**right Alt**) for mute a
 A pause under 2 seconds does not cut you off. For pauses of any length say "切到说完了模式": then only a closing "说完了" (or "好了", "发吧") sends. Code blocks are shown, not read out. With loudspeakers set `[audio] barge_in = false`.
 
 The phrases the program handles itself, without the model, are listed in the [README](../README.en.md#usage) and, in full, in the [Chinese manual](guide.md#固定说法).
+
+## Misheard words
+
+The recognizer often writes names, products and terms with other characters that sound the same. Correct one once, and from then on it is written right.
+
+- **Correct it**: hover the sentence you spoke, click 改错字 and save it as it should be. Taking a sentence back into the box and sending it corrected does the same, and so does saying "不是张伟，是章伟" (not this Zhang Wei, that one).
+- **From then on** the same mistake, and other characters with the same sound, are written right.
+- **It asks first** whether to change it everywhere (都改) when the misheard spelling is an ordinary word itself (公式 for 公示), another abbreviation or name (CPU and GPU), or when both people are in that sentence (张伟 and 章伟).
+- **See, change, delete**: the settings page 认错的词, where you can add one yourself, too. The same on both sides means: leave this word alone. 不要 (no), right after a word was remembered, undoes that; or say "公式别再写成公示了" (stop writing 公式 as 公示).
+- What you type is left as it is, and 可以, 不行 and the fixed phrases are understood as they were heard.
+
+An English name is heard differently each time and takes a few corrections. There can be 300 words, in `~/.voice-claude/words.json`; the list is not sent to the model.
 
 ## How deep it thinks
 
@@ -291,7 +303,7 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 - Screenshots the model takes go to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 to deny if you don't want it.
 - Searches go to Bing China or Baidu, or to Bocha if you entered a key.
 - The manager's prompt includes the project index from `~/.claude/projects`: paths, last use, aliases and the first lines of each `MEMORY.md`.
-- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `shortcuts.json`, `tasks.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `alarm.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
+- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `shortcuts.json`, `words.json`, `tasks.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `alarm.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
 
 ## Bundled skills
 
