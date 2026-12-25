@@ -133,7 +133,7 @@ class Line:
         self.starts = threading.RLock()  # whoever starts its engine anew holds it: one at a time
         self._say_seq = 0
         self._say_lock = threading.RLock()  # one sentence goes out at a time
-        self._running: object | None = None  # the turn the session is at; None once its `done` has been passed on
+        self._running: object | None = None  # the turn the session is at (a sentence: its entry in turn_log); None once its `done` has been passed on
         self.thinking: dict | None = None  # what it is thinking: {id, text, told (letters passed on), at, kept_at, after, since}
         self._put_in = (0, 0, 0)  # a sentence of ours in `reply` that the own engine does not count: (its length, steps and thoughts before it)
         self._word_since = 0.0  # when it was its turn last (you had said something, a tool was done): a thought is timed from there
@@ -286,7 +286,7 @@ class Line:
         before, exits = (was, self.busy_since, self.reply, self.last_said), self._exits_then
         self._say_seq += 1
         mine = self._say_seq
-        self._running = run = object()
+        self._running = entry
         self.turn_log.append(entry)  # before sending: the engine's ids for it may come back at once
         self.reply, self.api_error, self.goes_on, self.thinking, self._put_in = "", "", False, None, (0, 0, 0)
         self.last_said, self._word_since, self.taken = text, self.now(), False
@@ -315,7 +315,7 @@ class Line:
                 self.dealt_with()
             with self._life:
                 self.turn_log[:] = [x for x in self.turn_log if x is not entry]
-                own = self._running is run  # (or its process went away, and the state is not this call's any more)
+                own = self._running is entry  # (or its process went away, and the state is not this call's any more)
                 if own:
                     self._running = None
                 if self._say_seq == mine:  # nothing said since: undo this call's own changes
@@ -363,6 +363,12 @@ class Line:
         for e in self.turn_log:
             for f, p in list(e.get("at", {}).items()):
                 e["at"][f] = now(p)
+
+    def put_back(self, turns: list[dict]) -> None:
+        """Those that a rewind had taken away, which the engine refused. The sentence under way stays the last one."""
+        with self._life:
+            at = next((i for i, e in enumerate(self.turn_log) if e is self._running), len(self.turn_log))
+            self.turn_log[at:at] = turns
 
     def hold_back(self) -> None:
         """What is on its way to it does not go out."""

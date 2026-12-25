@@ -3214,7 +3214,7 @@ class Switchboard:
             return
         if kind == "rewind_failed":
             back, restored = self.rewound_backup.pop(line_id, ([], 0))
-            line.turn_log.extend(back)
+            line.put_back(back)
             if restored and back:
                 line.pending_note = f"（说明：{restored} 个文件已改回到「{self._short(back[0]['text'])}」之前的样子，但对话没有撤回。）"
                 self.emit("notice", {"text": f"{line.name}撤回没成功：文件已改回去，但对话没撤回。"})

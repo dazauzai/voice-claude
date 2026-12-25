@@ -673,12 +673,13 @@ class OnItsWayTests(Starting):
         with self.with_it_in_hand("Resume rejected by --resume-drops-turn: more than one turn"):
             self.sb.select_chat(self.id)
             self.line = self.sb.lines[self.id]
-            self.assertTrue(self.sb.say(self.id, "三")["ok"])
+            r = self.sb.say(self.id, "三")
             self.assertTrue(until(lambda: len(procs) == 2 and procs[1].asked))
         self.assertEqual((self.heard(), procs[1].told("--resume"), self.line.unread()), ([["三"], ["三"]], "s-1", []))
         self.assertNotIn("--fork-session", procs[1].args)
         self.assertIn("撤回没成功", self.of("notice")[-1]["text"])
         self.goes_on("三", 2)
+        self.assertEqual((self.of("done")[-1]["turn"], [e["text"] for e in self.line.turn_log]), (r["turn"], ["二", "三"]))
 
     def test_what_was_said_before_is_told_once(self):
         """The first one had been told it, too, and by then the last eight turns were other ones."""
@@ -917,6 +918,8 @@ class OnItsWayTests(Starting):
         told = []
         for i in range(days):
             self.asks_first = rnd.choice((0, .01, .05))
+            if rnd.random() < .3 and self.line.state == IDLE:
+                self.sb.rewind(self.id)
             if rnd.random() < .6 and self.line.state != DEAD:
                 own = self.line.session.proc
                 own.kill()  # one that never had a message is taken for one that could not go on with the conversation: another takes its place
