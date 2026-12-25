@@ -102,7 +102,7 @@ class Deaf(Pipe):
 
 
 class Falling(Proc):
-    """fails(args): None, or (the seconds after which it goes by itself, its last words on stderr)."""
+    """fails(args): None, or (the seconds after which it goes by itself or None = the test sees to it, its last words on stderr)."""
     fails = staticmethod(lambda args: None)
 
     def __init__(self, args, **_):
@@ -111,7 +111,8 @@ class Falling(Proc):
         self.stderr = iter(self.err.get, None)
         if how:
             self.stdin = Deaf(self)
-            threading.Timer(how[0], lambda: (self.err.put(how[1] + "\n"), self.kill())).start()
+            if how[0] is not None:
+                threading.Timer(how[0], lambda: (self.err.put(how[1] + "\n"), self.kill())).start()
 
     def kill(self):
         super().kill()
@@ -608,11 +609,12 @@ class OnItsWayTests(Starting):
 
     def test_it_goes_and_nothing_takes_its_place(self):
         """The window is told, and keeps the words; the next ones bring it back."""
-        for args, line_is_new in ((lambda args: (1, "error: something else"), True), (lambda args: (.2, NOT_THERE if "--resume" in args else "error: no"), False)):
+        for args, line_is_new in ((lambda args: (None, ""), True), (lambda args: (.2, NOT_THERE if "--resume" in args else "error: no"), False)):
             if line_is_new:
                 self.falls(args)
                 self.id = self.sb.create_chat(provider="claude")["line"]
                 self.line = self.sb.lines[self.id]
+                threading.Thread(target=lambda line=self.line: until(lambda: line.sending) and line.session.proc.kill()).start()
             else:
                 self.away()
                 self.falls(args)
@@ -807,6 +809,23 @@ class OnItsWayTests(Starting):
             self.assertTrue(self.sb.say(self.id, "还在吗")["ok"])
             self.assertTrue(until(lambda: self.line.store.turns[-1]["status"] == "ok"))
             self.assertEqual([[m["params"]["input"][0]["text"] for m in s.received if m.get("method") == "turn/start"] for s in made], [["还在吗"]])
+        ready = self.line.session._wait_ready
+        with mock.patch.object(self.line.session, "_wait_ready", lambda *a: (ready(*a), self.sb.interrupt(self.id))[0]):  # at the last moment
+            self.assertEqual(self.sb.say(self.id, "都删掉"), {"ok": False, "message": STOPPED})
+
+    def test_stopped_as_it_goes_out(self):
+        """The stop comes after the words then, never before them, when there is nothing to stop yet."""
+        session, still = self.line.session, self.line.session._still
+
+        def then(*a):
+            still(*a)
+            if session._going.locked():
+                threading.Thread(target=self.sb.interrupt, args=(self.id,)).start()
+                time.sleep(.2)
+        with mock.patch.object(session, "_still", then):
+            r = self.sb.say(self.id, "都删掉")
+        self.assertTrue(until(lambda: len(self.of("done")) > 1))
+        self.assertEqual((r["ok"], self.of("done")[-1]["turn"], self.of("done")[-1]["status"], self.line.state), (True, r["turn"], "interrupted", IDLE))
 
     def test_the_brake_while_another_one_is_started_for_it(self):
         """Its start takes longer than the brake waits. The next model is not told of the sentence as one that was cut off."""
@@ -850,9 +869,10 @@ class OnItsWayTests(Starting):
 
     def test_it_has_gone_and_something_else_holds_on_to_its_output(self):
         """Its end is never heard of."""
-        self.line.LAST_LINES = .2
+        self.line.LAST_LINES, since = .2, time.monotonic()
         self.line.session.proc.gone.set()
         self.assertEqual((self.sb.say(self.id, "二"), self.line.state), ({"ok": False, "message": GONE}, DEAD))
+        self.assertLess(time.monotonic() - since, self.line.END_WAIT)
         self.ask("三")
         self.goes_on("三")
 
@@ -926,6 +946,7 @@ class OnItsWayTests(Starting):
 
     def test_what_the_service_said_itself(self):
         """The process goes at a turn of the service's own, or after an answer that ends with a question: nobody waits for an answer."""
+        self.sb.interrupt(self.id)  # (a stop from before does not keep it back)
         self.line.nudge("记一条")
         self.assertTrue(until(lambda: len(self.line.session.proc.asked) == 2))
         self.away()

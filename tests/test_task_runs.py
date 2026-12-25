@@ -13,7 +13,7 @@ from unittest import mock
 from tests import test_conversations as tc
 from tests.test_conversations import KEY, Case as Conv, until
 from voiceclaude import access, alarm, files, native_api, paths, plan, schedule, session_store, task_runs, text
-from voiceclaude.line import CLOSED, DEAD, IDLE, WAITING, WORKING
+from voiceclaude.line import CLOSED, DEAD, IDLE, STOPPED, WAITING, WORKING
 
 
 class Clock:
@@ -623,6 +623,13 @@ class PresenceTests(Case):
         self.set()
         self.tick("2027-03-04 09:00")
         self.sb.stop_all()  # its process is ended
+        self.assertEqual((self.over(), self.row()["last"]), ([("stopped", "")], "今天上午9点停了"))
+
+    def test_stopped_as_it_is_told_what_to_do(self):
+        """Its engine was still being started, and the words were kept back."""
+        self.set()
+        with mock.patch.object(self.sb, "say", lambda *a, **k: {"ok": False, "message": STOPPED}):
+            self.tick("2027-03-04 09:00")
         self.assertEqual((self.over(), self.row()["last"]), ([("stopped", "")], "今天上午9点停了"))
 
     def test_the_brake_in_the_middle_of_its_start(self):

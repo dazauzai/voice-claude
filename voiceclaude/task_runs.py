@@ -10,7 +10,7 @@ import time
 import uuid
 
 from . import alarm, native_tools, schedule, session_store
-from .line import CLOSED, DEAD, IDLE, STARTING, WAITING
+from .line import CLOSED, DEAD, IDLE, STARTING, STOPPED, WAITING
 from .schedule import Task
 
 log = logging.getLogger(__name__)
@@ -273,7 +273,7 @@ class Runs:
                 self.table.save()  # before it does anything: a crash does not make it do it twice
             r = sb.say(t.chat, t.what, t.turn, by_task=self._note(t, due, asked))
             if not r["ok"]:
-                raise RuntimeError(r["message"])
+                raise Stopped if r["message"] == STOPPED else RuntimeError(r["message"])
         finally:
             self.opening.discard(t.chat)
 
