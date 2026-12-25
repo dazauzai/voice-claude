@@ -25,9 +25,8 @@ def page(server, h, body):
     """A page for people, as many relays give for an address they do not know."""
     h.send_response(200)
     h.send_header("Content-Type", "text/html; charset=utf-8")
-    h.send_header("Content-Length", "13")
     h.end_headers()
-    h.wfile.write(b"<html></html>")
+    h.wfile.write(b"\xef\xbb\xbf\r\n  <!doctype html>\n<html></html>")
 
 
 class Case(unittest.TestCase):
@@ -335,6 +334,12 @@ class RelayTests(Case):
             api.answer(ask, ASKED, [], Ear(), threading.Event(), (0.0,) * 3)
         self.assertEqual((len(asked), access.api_error_line("openai", e.exception.status, e.exception.kind, e.exception.raw, method="openai_key")),
                          (1, "GPT 的地址给回来的是网页，不是接口：看看配置里的 base_url，一般以 /v1 结尾。"))
+
+        def careless(server, h, body):  # one that answers, and only calls it a page
+            h.send_header = lambda k, v, to=h.send_header: to(k, "text/html" if k == "Content-Type" else v)
+            self.chat(server, h, body)
+        self.serve(careless)
+        self.assertEqual(api._stream(self.server.base + api.CHAT, KEY, {"model": SOL, "messages": ASKED}, Ear(), threading.Event())["content"], "好")
 
     def test_one_that_does_not_have_the_other_way(self):
         no = refusal(400, "", "Function tools are not supported for this model in /v1/chat/completions. Please use /v1/responses instead.")

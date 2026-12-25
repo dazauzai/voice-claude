@@ -191,10 +191,13 @@ def _read(req: urllib.request.Request, timeout: float, lines: queue.Queue, held:
         # an opener of its own: the proxy the computer uses now, not the one it used when the program started
         with access.opener(_Handler).open(req, timeout=timeout) as resp:
             held["resp"] = resp
-            if resp.headers.get_content_type() == "text/html":  # as good as a 404: many relays show their own page then
-                lines.put(ApiError(404, "a web page", access.WEB_PAGE))
-                return
+            begun = b""
             for raw in resp:
+                if not begun:
+                    begun = raw.strip(b"\xef\xbb\xbf \t\r\n")
+                    if begun.startswith(b"<"):  # as good as a 404: many relays show their own page then
+                        lines.put(ApiError(404, "a web page", access.WEB_PAGE))
+                        return
                 lines.put(raw)
                 if held.get("stop"):
                     return
