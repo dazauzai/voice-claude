@@ -20,7 +20,7 @@ from typing import Callable
 import numpy as np
 import sherpa_onnx
 
-from . import access, money, testing
+from . import access, lazy, money, testing
 from .audio import TTS_RATE, Player, awake_clock
 from .config import TTS_DIR, model_path
 from .text import in_known_words
@@ -370,7 +370,10 @@ class Speaker:
     def __init__(self, voice: int, speed: float, player: Player, on_idle: Callable[[], None],
                  online: Online | None = None, on_problem: Callable[[str], None] | None = None,
                  on_play: Callable[[str], None] | None = None, on_read: Callable[[Online, str], None] | None = None):
-        self.tts = load_tts()
+        self.kokoro = lazy.Model("Kokoro", load_tts)  # with an online voice, or while 朗读 is off, it may never be loaded
+        self.loading = False  # a sentence waits for it
+        self._no_kokoro = False  # it could not be loaded: the rest of this answer does not try again
+        self._no_kokoro_told = False  # once, until it works again
         self.voice, self.speed = voice, speed
         self.online = online  # reads instead of Kokoro while it works
         self.on_problem = on_problem or (lambda line: None)
@@ -427,10 +430,15 @@ class Speaker:
         awake seconds (time asleep does not count): PortAudio's MME write can wait forever (e.g. after the PC slept),
         and then idle() never comes."""
         with self.lock:
-            if self.pending == 0:
+            if self.pending == 0 or self.loading:
                 return False
             moved, player = self._moved_at, self.player
         return awake_clock() - max(moved, player.progress_at) > after
+
+    def warm(self) -> None:
+        """An answer is coming. If the voice on this machine is to read it, it is loaded meanwhile."""
+        if self.online is None and not self.quiet:
+            self.kokoro.warm()
 
     def _online_synth(self, online: Online, text: str) -> np.ndarray:
         """One request, tried again after RATE_BACKOFF waits when the engine says too many requests (a long answer
@@ -468,8 +476,27 @@ class Speaker:
                 if not self._problem_told:
                     self._problem_told = True
                     self.on_problem(f"{online.name} {plain_reason(e)}，先用本机声音。")
-        audio = self.tts.generate(text, sid=self.voice, speed=self.speed)
+        if self._no_kokoro:
+            return np.zeros(0, np.float32)
+        audio = self._local().generate(text, sid=self.voice, speed=self.speed)
         return np.asarray(audio.samples, dtype=np.float32)
+
+    def _local(self) -> sherpa_onnx.OfflineTts | KnownWords:
+        if self.kokoro.loaded:
+            return self.kokoro.get()
+        self.loading = True
+        try:
+            model = self.kokoro.get()
+            self._no_kokoro_told = False
+            return model
+        except Exception as e:
+            self._no_kokoro = True
+            if not self._no_kokoro_told:
+                self._no_kokoro_told = True
+                self.on_problem(f"朗读的声音没有加载：{e}")
+            raise
+        finally:
+            self.loading, self._moved_at = False, awake_clock()
 
     def replace_player(self, player: Player):
         """Read out through `player` from now on. The old one is stuck in a write and is given up: what it held
@@ -487,7 +514,7 @@ class Speaker:
             self._moved_at = awake_clock()
             idle = self.pending == 0
             if idle:
-                self._kokoro_until_idle = False  # next turn, the online engine gets another chance
+                self._kokoro_until_idle = self._no_kokoro = False  # next turn, the online engine gets another chance, and so does Kokoro
         if idle:
             self.on_idle()
 

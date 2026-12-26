@@ -40,6 +40,7 @@ def missing_note(name: str) -> str:
 
 
 NEW_CHAT = "新对话"
+LOADING = "正在加载语音模型…"
 GO_ON = "（接着做）"  # said for you when you took back the words it had stopped for
 ABOUT_ANYTHING = ("progress", "delivery", "changes", "money", "usage_status", "network")  # fixed phrases that are as well a question about your files ...
 EVERYDAY = (*ABOUT_ANYTHING, "stop", "hush", "got_it", "put_back_files", "bring_back_files", "keep_awake_on", "keep_awake_off")  # ... or a part of what you dictate
@@ -72,7 +73,7 @@ class Silence:
     def __init__(self, cfg: Config | None = None):
         self.name = ""
         self.voice, self.speed = (cfg.voice, cfg.speed) if cfg is not None else (0, 1.0)
-        self.active = self.ducked = self.quiet = self.missing = False
+        self.active = self.ducked = self.quiet = self.missing = self.loading = False
         self.online = None
         self.progress_at = 0.0
         self.silence_blocks = 0
@@ -89,7 +90,7 @@ class Silence:
     def _nothing(self, *args, **kw) -> None:
         return None
 
-    say = stop = duck = reset = observe = finish = start = replace_player = close = _nothing
+    say = stop = duck = reset = observe = finish = start = replace_player = close = warm = _nothing
 
 
 class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
@@ -162,7 +163,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
     def _load(self):
         """The classic window's start: sound first, then the service. The workbench goes the other way round."""
         try:
-            self._status("正在加载语音模型…")
+            self._status(LOADING)
             self._open_sound()
             self._status("正在连接后台服务…")
             self._open_service()
@@ -186,7 +187,8 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         return self.by_alarm
 
     def _open_sound(self) -> None:
-        """The speech models, the speaker and the microphone; raises when any of them is not there."""
+        """The speaker, the microphone, and what listens for the wake word and for the end of a sentence; raises when any of them is not there, or
+        a speech model. The two big ones are loaded when they are first needed (lazy.py)."""
         missing = missing_models()
         if missing:
             raise FileNotFoundError("缺少语音模型：" + "、".join(missing) + "。" + paths.repair_hint() + "，下载模型。")
@@ -195,14 +197,14 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         speaker = Speaker(self.cfg.voice, self.cfg.speed, player, self._on_speech_idle,
                           online=self._online_engine(), on_problem=self._tts_problem, on_play=self._on_play, on_read=self._on_read)
         speaker.quiet = not self.cfg.read_aloud
-        recognizer = Recognizer()
-        threading.Thread(target=self._safe, args=(words.warm,), daemon=True, name="word-lists").start()
         gate = dict(min_level=self.cfg.min_level, level_ratio=self.cfg.level_ratio)
         with self.lock:
-            self.player, self.speaker, self.recognizer = player, speaker, recognizer
+            self.player, self.speaker, self.recognizer = player, speaker, Recognizer()
             self.endpointer = audio.Endpointer(self.cfg.silence_seconds, **gate)
             self.answer_endpointer = audio.Endpointer(0.8, min_speech=0.15, **gate)  # 可以 / 不行: one or two words
             self.spotter = self._load_spotter()
+        if self.woken:
+            self._you_speak()
         if self._late:
             self.mic, self._microphones = Silence(self.cfg), audio.microphones()
         else:
@@ -411,6 +413,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                 self._stop_turn("打断")
                 threading.Thread(target=self._safe, args=(self.client.interrupt, self.client.active), daemon=True).start()
             self.conversation = True
+            self._you_speak()
             self._note("—— 连续对话开始 ——")
             if self.state != APPROVING:  # a question goes on, and hears what you say from now on
                 self._listen()
@@ -490,7 +493,19 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             audio.tone("error")
         return bool(self.daemon_gone)
 
+    def _you_speak(self) -> None:
+        """You begin to, or are about to: the first time, what it takes to understand you is loaded meanwhile."""
+        if self.recognizer is not None and not self.recognizer.loaded:
+            self.recognizer.warm()
+            threading.Thread(target=self._safe, args=(words.warm,), daemon=True, name="word-lists").start()
+
+    def _awaits_model(self, key: str) -> bool:
+        """What you have said, or what is to be read out, waits for its speech model. key: what the status words say (ui_theme.classify_status)."""
+        return bool(self.pending) and self.recognizer is not None and not self.recognizer.loaded \
+            or self.speaker is not None and self.speaker.loading and key in ("speaking", "idle")
+
     def _start_recording(self):
+        self._you_speak()
         if not self.speaker.idle():
             self.speaker.stop()  # on speakers it would be in what you say
         self.record_buf = []
@@ -503,6 +518,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
     def _listen(self, keep_audio: bool = False):
         """Start listening. keep_audio=True keeps what the mic already caught (you started talking while
         Claude was finishing its last sentence) instead of throwing it away."""
+        self._you_speak()
         if not keep_audio:
             self.endpointer.reset()
         self.player.duck(False)
@@ -633,9 +649,12 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                     if not self.cfg.barge_in and not self.speaker.idle():
                         self._ear(a).reset()  # on speakers: don't take our own question for the answer
                         continue
-                    if not self._ear(a).active:
+                    quiet = not self._ear(a).active
+                    if quiet:
                         a.early = self._too_early(a)
                     utt = self._ear(a).feed(chunk)
+                    if quiet and self._ear(a).active:
+                        self._you_speak()
                     if utt is not None:
                         self._ended(utt)
                         threading.Thread(target=self._answer, args=(a, utt, a.early), daemon=True).start()
@@ -659,7 +678,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
     def _being_said(self) -> audio.Said | None:
         """For the words that are shown while you speak (live_text.py): only looked at, nothing is taken out."""
         with self.lock:
-            if not self.cfg.live_text or self.recognizer is None or self.endpointer is None:
+            if not self.cfg.live_text or self.recognizer is None or not self.recognizer.loaded or self.endpointer is None:
                 return None
             if self.state == RECORDING:  # the key says that you speak: no need to be clearly above the room (it may have been louder just before)
                 return audio.Said(self.record_buf, list(self.record_buf), min(self.endpointer.min_level, self.endpointer.floor * self.endpointer.level_ratio))
@@ -718,15 +737,19 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                 self.transcribing -= 1
 
     def _handle_utterance(self, samples: np.ndarray):
+        deaf = False
         try:
             raw = self.recognizer.transcribe(samples) if len(samples) else ""
-        except Exception:
+        except Exception as e:
             log.exception("asr failed")
-            raw = ""
+            raw, deaf = "", self._deaf(e)
         text = self._put_right(raw)
         log.info("you: %s", text)
         with self.lock:
             wanted = self._known(samples)
+            if deaf and self.conversation:  # it would not understand the next sentence either
+                self.conversation = False
+                self._note("—— 连续对话结束 ——")
             if self.state != BUSY:
                 return
             if self._gone():
@@ -739,7 +762,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                 if self.conversation or self.held:
                     self._listen(keep_audio=True)
                 else:
-                    if wanted:
+                    if wanted and not deaf:
                         self._note("（没听清）")
                     self.state = IDLE
                     self._status("空闲")
@@ -752,6 +775,14 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             out = self._route(text)
         if out:
             self._say(out)
+
+    def _deaf(self, e: Exception) -> bool:
+        """The recognizer has raised this. True: its model could not be loaded, and you are told; the next sentence tries again."""
+        if self.recognizer.loaded:
+            return False
+        self._note(f"（语音没有加载：{e}）")
+        audio.tone("error")
+        return True
 
     def _put_right(self, raw: str, learned: bool = True) -> str:
         """With the words that are remembered (words.py), but the name of a 常用语 as it is. A list that cannot be used must not cost you
@@ -1017,8 +1048,10 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         self.reply = ""
         self.turn_open, self._turn_id, self._not_aloud, self._heard_last = True, out.turn, False, None
         self.state = BUSY
-        if drop_reading and self.speaker is not None:
-            self.speaker.stop()
+        if self.speaker is not None:
+            if drop_reading:
+                self.speaker.stop()
+            self.speaker.warm()
         self._status("思考中…")
         self._line("Claude", "")
         return out

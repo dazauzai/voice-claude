@@ -18,7 +18,7 @@ def until(pred, seconds: float = 10.0) -> bool:
 
 class FakeSpeaker:
     """Like the real one for what matters here: stop() drops what was said but not yet read out."""
-    quiet = False
+    quiet = loading = False
 
     def __init__(self):
         self.said, self.stops = [], 0
@@ -39,6 +39,9 @@ class FakeSpeaker:
         return False
 
     def replace_player(self, p):
+        pass
+
+    def warm(self):
         pass
 
 
@@ -161,6 +164,21 @@ class ReadingTests(unittest.TestCase):
         a._on_daemon("writing", {"line": "p-1", "tool": "mcp__desktop__type_text", "chars": 2093, "seconds": 40, "done": True})
         a._drain_ui()
         self.assertEqual(a._status_raw, "思考中…")
+
+    def test_a_sentence_waits_for_the_voice(self):
+        """Kokoro is loaded when it is first needed (lazy.py). While something else goes on that is what is shown."""
+        a, shown = self.app, []
+        a.speaker.loading = True
+        for status in ("在说…", "空闲", "思考中…", "等你回答"):
+            a._status(status)
+            a._drain_ui()
+            a._tick_ui()
+            shown.append(a.status_var.get())
+        a.speaker.loading = False
+        a._status("在说…")
+        a._drain_ui()
+        a._tick_ui()
+        self.assertEqual([*shown, a.status_var.get()], ["正在加载语音模型…", "正在加载语音模型…", "思考中…", "等你回答", "在说…"])
 
     def test_how_long_it_has_been_thinking(self):
         a = self.app

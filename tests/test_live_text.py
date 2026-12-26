@@ -821,21 +821,24 @@ class RecognizerTests(unittest.TestCase):
         """With more of them it is six times slower: they wait for each other."""
         for processors, asked, want in ((2, 0, 2), (4, 0, 4), (32, 0, 8), (None, 0, 4), (32, 3, 3)):
             with mock.patch.object(asr.sherpa_onnx, "OfflineRecognizer") as model, mock.patch.object(asr.os, "cpu_count", return_value=processors):
-                asr.Recognizer(asked)
-            self.assertEqual(model.from_sense_voice.call_args.kwargs["num_threads"], want, (processors, asked))
+                asr.Recognizer(asked).get()
+            how = model.from_sense_voice.call_args.kwargs
+            self.assertEqual((how["num_threads"], how["use_itn"], how["language"]), (want, True, "auto"), (processors, asked))
 
     def test_what_it_hears(self):
         with mock.patch.object(asr.sherpa_onnx, "OfflineRecognizer"):
             r = asr.Recognizer()
-        stream, sound = r.rec.create_stream.return_value, np.ones(10, np.float32)
+            rec = r.get()
+        stream, sound = rec.create_stream.return_value, np.ones(10, np.float32)
         stream.result.text = " 你好。 "
         self.assertEqual(r.transcribe(sound), "你好。")
         self.assertEqual(stream.accept_waveform.call_args, mock.call(audio.SAMPLE_RATE, sound))
-        r.rec.decode_stream.assert_called_once_with(stream)
+        rec.decode_stream.assert_called_once_with(stream)
 
     def test_one_at_a_time(self):
         with mock.patch.object(asr.sherpa_onnx, "OfflineRecognizer"):
             r = asr.Recognizer()
+            rec = r.get()
         at_once, most = [], []
 
         def decode(stream):
@@ -843,7 +846,7 @@ class RecognizerTests(unittest.TestCase):
             time.sleep(0.02)
             most.append(len(at_once))
             at_once.pop()
-        r.rec.decode_stream = decode
+        rec.decode_stream = decode
         threads = [threading.Thread(target=r.transcribe, args=(np.zeros(10, np.float32),)) for _ in range(4)]
         for th in threads:
             th.start()

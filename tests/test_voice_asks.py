@@ -38,6 +38,7 @@ class Mouth:
 
     def __init__(self, on_idle=lambda: None, on_play=lambda text: None):
         self.said, self.waiting, self.quiet, self.on_idle, self.on_play = [], [], False, on_idle, on_play
+        self.loading, self.warmed = False, 0
 
     def say(self, text, unless=None, how=None):
         how = how or (lambda it_goes: None)
@@ -66,6 +67,9 @@ class Mouth:
 
     def stuck(self, after=60.0):
         return False
+
+    def warm(self):
+        self.warmed += 1
 
     def read(self, n=99):
         """So many sentences are heard to their end."""

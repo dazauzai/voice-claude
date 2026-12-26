@@ -25,7 +25,7 @@ from .ui_theme import (BAND_COLORS, COLORS, STATES, Theme, band_for, classify_st
                        key_name, last_part, status_display)
 from .ui_transcript import TranscriptMixin
 from .ui_widgets import BackToLatest, DockedCard, LineChip, LinePanel, StateOrb, TypeBox, flat_button, place_button, style_button
-from .voice_loop import VoiceLoop, missing_note  # noqa: F401
+from .voice_loop import LOADING, VoiceLoop, missing_note  # noqa: F401
 
 log = logging.getLogger(__name__)
 
@@ -697,6 +697,8 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
             key, text = "estopped", "已紧急停止"
         elif state == BUSY and conv and self.player is not None and getattr(self.player, "ducked", False):
             key, text = ("you_stopped", "停了，在听你说") if self.cut else ("you_talking", "你在说…")
+        elif self._awaits_model(key):
+            key, text = "starting", LOADING
         elif key == "waiting" and asked is not None and not asked.front:
             text = f"{asked.line_name} 在等你"
         elif key == "thinking" and now - self._status_at >= 3:  # it may go on for minutes

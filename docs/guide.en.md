@@ -350,7 +350,9 @@ Double-click `run.bat`, or:
 .venv\Scripts\python -X utf8 -m voiceclaude
 ```
 
-It loads the speech models (about 3 seconds; you can type meanwhile) and starts the background service, a process of its own in which the conversations and jobs live. A window that crashes finds it again on the next start. `.venv\Scripts\python -m voiceclaude.daemon --status` shows whether it runs. Started from a terminal embedded in another app, the service is launched through the Windows Task Scheduler so it survives that app; this leaves a scheduled task named `voice-claude-daemon`.
+It opens the microphone, loads two small models that listen for the wake word and for the end of a sentence (about a second; you can type meanwhile) and starts the background service, a process of its own in which the conversations and jobs live. A window that crashes finds it again on the next start. `.venv\Scripts\python -m voiceclaude.daemon --status` shows whether it runs. Started from a terminal embedded in another app, the service is launched through the Windows Task Scheduler so it survives that app; this leaves a scheduled task named `voice-claude-daemon`.
+
+The two big speech models are loaded when they are first needed: the one that understands you while you say your first sentence, the one that reads out as the first answer begins. It takes about a second each, longer on a slow computer. When you have finished speaking before it is there, the status bar says 正在加载语音模型…, and nothing of what you said is lost. They stay until you quit. If you only type and 朗读 is off, neither is loaded, which saves about 700 MB of memory; with an online voice the reading one is loaded only when that voice fails.
 
 ## Configuration
 

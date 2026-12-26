@@ -16,7 +16,7 @@ import numpy as np
 os.environ.setdefault("VOICECLAUDE_HOME", tempfile.mkdtemp())
 os.environ["VOICECLAUDE_TESTING"] = "1"
 
-from voiceclaude import config, tts  # noqa: E402
+from voiceclaude import config, lazy, tts  # noqa: E402
 
 
 def pcm16(values):
@@ -311,7 +311,7 @@ class FallbackTests(unittest.TestCase):
         self.problems = []
         self.speaker = tts.Speaker.__new__(tts.Speaker)
         s = self.speaker
-        s.tts, s.voice, s.speed = tts.load_tts(), 0, 1.0
+        s.kokoro, s._no_kokoro, s.voice, s.speed = lazy.Model("Kokoro", tts.load_tts), False, 0, 1.0
         s.on_problem, s._problem_told = self.problems.append, False
         self.read = []
         s.on_read = lambda online, text: self.read.append(text)

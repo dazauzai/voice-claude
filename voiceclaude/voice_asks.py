@@ -324,8 +324,9 @@ class AsksMixin:
         """What you said to this question. By now another one may have the voice: that one was not meant."""
         try:
             raw = self.recognizer.transcribe(samples)
-        except Exception:
+        except Exception as e:
             log.exception("asr failed")
+            self._deaf(e)
             with self.lock:
                 self._known(samples)
             return

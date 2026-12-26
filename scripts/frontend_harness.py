@@ -146,7 +146,7 @@ class Driver(threading.Thread):
         self.app, self.fake = app, fake
 
     def speech(self, text):
-        a = self.app.speaker.tts.generate(text, sid=50, speed=1.0)
+        a = self.app.speaker.kokoro.get().generate(text, sid=50, speed=1.0)
         s24 = np.asarray(a.samples, dtype=np.float32)
         n16 = int(len(s24) * 16000 / a.sample_rate)
         return np.interp(np.linspace(0, len(s24) - 1, n16), np.arange(len(s24)), s24).astype(np.float32)

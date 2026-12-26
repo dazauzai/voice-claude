@@ -38,7 +38,8 @@ def main():
     done = []
     player = Player()
     speaker = Speaker(cfg.voice, cfg.speed, player, lambda: done.append(1))
-    print(f"一共 {speaker.tts.num_speakers} 个声音（0–{speaker.tts.num_speakers - 1}）")
+    n = speaker.kokoro.get().num_speakers
+    print(f"一共 {n} 个声音（0–{n - 1}）")
     for sid in sids:
         speaker.voice = sid
         done.clear()

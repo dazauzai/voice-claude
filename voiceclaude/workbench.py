@@ -25,7 +25,7 @@ from .app_requests import RequestsMixin
 from .settings_ops import SettingsOps
 from .ui_theme import classify_status, key_name, status_display
 from .voice_asks import Ask, Given
-from .voice_loop import GO_ON, NEW_CHAT, Sending, Silence, VoiceLoop, outgoing
+from .voice_loop import GO_ON, LOADING, NEW_CHAT, Sending, Silence, VoiceLoop, outgoing
 from .workbench_server import EventBus, make_http_server
 
 log = logging.getLogger("voiceclaude.workbench")
@@ -379,6 +379,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         key, text = classify_status(raw), raw
         if state == BUSY and self.conversation and self.player.ducked:
             key, text = ("you_stopped", "停了，在听你说") if self.cut else ("you_talking", "你在说…")
+        elif self._awaits_model(key):
+            key, text = "starting", LOADING
         return {"text": status_display(text, self.muted), "key": key, "state": state, "busy": busy, "queue": queued, "hears": hears,
                 "conversation": self.conversation, "muted": self.muted, "read_aloud": self.cfg.read_aloud,
                 "transparent": self.transparent, "ready": self.voice_ready, "loading": self.voice_loading,
