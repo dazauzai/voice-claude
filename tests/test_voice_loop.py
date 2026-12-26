@@ -192,10 +192,11 @@ class RememberedWordTests(WordsCase):
 
     def test_you_say_it_again_instead(self):
         w = self.w
+        w.client.rewind.return_value = {"ok": True, "heard": "叫陈功来", "text": "叫陈功来"}
         self.speaks("找陈功")
         w._came_back("找陈功", "找陈功")
         self.says("撤回上一句")
-        self.assertEqual(len(w._in_box), 1)  # one more comes back
+        self.assertTrue(until(lambda: len(w._in_box) == 2))  # one more comes back, on a thread of its own
         self.at_work()
         self.says("找陈工")
         self.assertEqual(w._in_box, [])
