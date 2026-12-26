@@ -20,7 +20,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, NamedTuple
 
-from . import attachments, documents, moves, native_files, paths, pdf, plan, risk, session_store, testing, text as textmod, todos, undo
+from . import attachments, documents, moves, native_files, paths, pdf, plan, risk, session_store, testing, text as textmod, todos, undo, wipes
 
 log = logging.getLogger(__name__)
 
@@ -85,6 +85,7 @@ _PROGRAM = re.compile(r"(?<![\w.\\/-])(python[\d.]*|pyw?|node|npm|npx|pnpm|yarn|
                       r"expand-archive|set-content|out-file|add-content|export-\w+)(?:\.exe)?(?![\w.-])", re.I)
 
 
+_HOLDS = re.compile(r"。(?:(?:[A-Z] 盘的)?回收站(?:里有|现在是空的)|清空以后拿不回来)[^？]*(?=可以吗？$)")  # what was in the bin then (wipes.bin_told)
 _NO_SUCH = re.compile(r"不是内部或外部命令|无法将“|is not recognized|CommandNotFoundException|command not found|No module named|Cannot find module", re.I)
 STILL_RUNS = "还在后台跑"
 INSTALLERS = {"pip", "npm", "npx", "pnpm", "yarn", "uv", "conda", "winget", "choco", "scoop"}
@@ -326,7 +327,7 @@ _NAMES = re.compile(rf"[^\s\"'=,;|<>()\[\]{{}}`]+\.{FILE}(?![\w.])", re.I)  # in
 _N = r"\s*[\d一二两三四五六七八九十几半]+\s*"
 _IN_PART = re.compile(rf"(?:[前后第头末]|最后)(?:{_N}[页行]?\s*[-–~到至、和]\s*第?)?{_N}[页行]|\d\s*[-–~到至]\s*\d+\s*[页行]|开头|结尾|前半|后半|目录|表头|首页|封面|[哪几]些?列|列名|第.{{1,4}}[章节]")
 _STOPPED = "（被用户"  # how the result of a step begins that the user has stopped, and that of one that was not let through:
-_NOT_BEGUN = ("用户没有同意", "用户还没有同意", "用户把", "用户又说了话", plan.REFUSED[:6], native_files.KEYS_IN_COMMAND[:8])
+_NOT_BEGUN = ("用户没有同意", "用户还没有同意", "用户把", "用户又说了话", plan.REFUSED[:6], native_files.KEYS_IN_COMMAND[:8], wipes.SAYS)
 
 
 def _offers(answer: str) -> bool:
@@ -530,15 +531,23 @@ class _Work:
 
     def _open_questions(self, own: bool) -> Iterator[dict]:
         """What you said no to, or did not answer, and did not say yes to later. own: its own questions (ask_user), not those for your permission."""
-        asked = [a for t in self.turns for a in t.get("asked") or [] if (a.get("what") == "ask_user") == own]
+        asked = [{**a, "q": _HOLDS.sub("", a["q"])} for t in self.turns for a in t.get("asked") or [] if (a.get("what") == "ask_user") == own]
         for i, a in enumerate(asked):
             if not a["yes"] and not any(b["q"] == a["q"] or b["yes"] and b["what"] == a["what"] and a.get("said") for b in asked[i + 1:]):  # (said: what should be different, so it asked again)
                 yield a
 
     def _refused(self) -> Iterator[dict[str, str]]:
         for a in self._open_questions(False):
+            if a.get("barred") in (wipes.LISTED, wipes.SLIP) and self._done_as_told(a):
+                continue
             what = re.sub(r"^(?:我?想|要)(?=\S)", "", re.split(r"[，,。]?\s*(?:可以|行|好)?吗[？?]", a["q"].strip())[0])
-            yield {"text": f"{'没等到你答复' if a['yes'] is None else '权限里禁止' if a.get('barred') else '你没同意'}：{_brief(what, 60)}", "call": a.get("call", "")}
+            why = "没等到你答复" if a["yes"] is None else "没有做" if a.get("barred") in (wipes.NEVER, wipes.LISTED, wipes.SLIP) else "权限里禁止" if a.get("barred") else "你没同意"
+            yield {"text": f"{why}：{_brief(what, 60)}", "call": a.get("call", "")}
+
+    def _done_as_told(self, a: dict) -> bool:
+        """A whole folder that was then deleted with delete_files; a line that had gone wrong and was then written right (wipes.py)."""
+        after = [d for d in self.calls[self.at.get(a.get("call", ""), len(self.calls)) + 1:] if _done(d)]
+        return any(_tool(d) == "delete_files" or a["barred"] == wipes.SLIP and SHELLS.fullmatch(_tool(d)) and not _looks(_command(d)) for d in after)
 
     def _not_taken_in(self) -> list[dict[str, str]]:
         """Files that could not be read, and those that you gave it and it never opened."""

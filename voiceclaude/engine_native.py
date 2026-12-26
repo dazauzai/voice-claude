@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import access, depths, mcp_client, money, native_api, native_calls, native_context, native_files, native_responses, native_tools, ok_use_mcp, plan, risk, \
-    session_store, testing, todos
+    session_store, testing, todos, wipes
 from . import text as textmod
 from .config import Config
 from .native_tools import NO_EYES
@@ -695,4 +695,5 @@ class NativeSession:
                 pictures.append(f"data:{c.get('mimeType') or 'image/png'};base64,{c['data']}")
             elif isinstance(c, dict) and c.get("text"):
                 texts.append(str(c["text"]))
-        return not res.get("isError"), "\n".join(texts), pictures
+        said = "\n".join(texts)
+        return not res.get("isError") and not said.startswith((wipes.SAYS, plan.REFUSED[:5])), said, pictures  # (the service says its no in words)

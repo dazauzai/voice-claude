@@ -14,7 +14,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, own_skills, paths, plan, session_store, skills, testing
+from . import access, own_skills, paths, plan, session_store, skills, testing, wipes
 from .config import ROOT, Config
 from .line import GONE, Unsent
 
@@ -45,7 +45,7 @@ DENY = [
 # open). No answer, an error or an unknown callback = deny. A CLI that will not take the hook gets them switched off.
 GATED_TOOLS = ("SendMessage",)
 HOOK_ID = "vc_tool_gate"
-LOOK_ID = "vc_looks_only"  # before every tool: 先出方案 (plan.py) lets only looking through
+LOOK_ID = "vc_looks_only"  # before every tool: 先出方案 (plan.py) lets only looking through, and a command that wipes a drive never goes (wipes.py)
 # Peer messages from other sessions must not start turns in a line nobody is listening to.
 LINE_SETTINGS = {"crossSessionInbound": "refuse"}
 
@@ -328,10 +328,19 @@ class ClaudeSession:
         tool_use_id = str(req.get("tool_use_id") or inp.get("tool_use_id") or "")
         allow, why = False, "没有经过用户同意，没有执行。"
         if req.get("callback_id") == LOOK_ID:
-            if not self.looks_only() or plan.looks(tool, tool_input):  # no word on it: whatever decides otherwise does
+            held = self.looks_only() and not plan.looks(tool, tool_input)
+            command = {"command": str(tool_input.get("command") or ""), "cwd": str(inp.get("cwd") or self.cwd)}
+            no = wipes.judge(**command) if tool in wipes.SHELLS and not held else None
+            asks = tool in wipes.SHELLS and not held and no is None and wipes.empties_bin(command["command"])
+            if not held and not asks and no is None:  # no word on it: whatever decides otherwise does
                 self._write({"type": "control_response", "response": {"subtype": "success", "request_id": rid, "response": {}}})
                 return
-            why = plan.REFUSED
+            why = no.told if no else wipes.ASKS if asks else plan.REFUSED
+            if no and self.tool_gate is not None:
+                try:
+                    self.tool_gate(tool, command, tool_use_id)  # it notes it down
+                except Exception:  # (without an answer from here Claude Code would go on)
+                    log.exception("[%s] could not note down what was not done", self.line_id)
         elif req.get("callback_id") == HOOK_ID and tool in GATED_TOOLS and self.tool_gate is not None:
             out: dict = {}
 

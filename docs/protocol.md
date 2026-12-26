@@ -184,6 +184,8 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 - 把文件放到别的电脑上的命令（"会放到别的电脑上：…"）：往共享文件夹、网络盘里写或复制，用 `scp`、`sftp`、`rsync` 传过去。没有「都允许」；`native_shell` 设成允许就不问。只是连过去看、取的（"会连到别的电脑上"），平时问，通透模式不问；
 - `config.ALWAYS_ASK` 里的两项：发消息给别的 Claude 会话、自我修改并重启；更新 voice-claude 算覆盖程序文件，也问。
 
+同意了也不做的（`voiceclaude/wipes.py`）：删整个盘、整个用户文件夹、系统文件夹，格式化，删还原点；用命令删整个桌面、文档这样的大文件夹。`gate`、`gate_batch` 在看权限表之前就回 `ok: false`，`message` 以“不做：”开头，不发 `ask`；这一轮的记录里多一条 `asked`，`barred` 是 `"never"`（怎么都不做）、`"listed"`（只能走 `delete_files`）或 `"slip"`（命令写错了：名字没有值、文件夹不存在），`q` 是它本来会做的事（“删掉整个 D 盘”）。后两种，同一轮里后来照说的做成了，交付单就不提。
+
 判断在 `voiceclaude/risk.py`，看动作本身，不靠模型，拿不准就问。Claude Code 自己的 Bash / Write 在它的 auto 模式里，不经我们的门，通透与否都一样。
 
 - 配置：`[permissions] transparent = false`；`cfg.transparent`。

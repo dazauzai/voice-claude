@@ -918,7 +918,7 @@ CODE_DELETES = re.compile(
     r"\brmtree\(|\bos\.(?:remove|unlink|rmdir|removedirs)\b|\bfrom\s+os\s+import\b[^;\n]*\b(?:remove|unlink|rmdir|removedirs)\b|\.(?:unlink|rmdir)\(|"
     r"\b(?:rm|unlink|rmdir)Sync\(|\b(?:fs|fsp|promises)[\"')]*\.(?:rm|unlink|rmdir)\(|"
     r"(?:^|[;&|(\n][^\S\n]*|\b(?:npx|bunx|yarn|exec|dlx)\s+(?:-\S+\s+)*)(?:rimraf|del-cli)(?:@\S+)?\s|"
-    r"\]::Delete\w*\b|\.Delete\(|\bdelete(?:file|directory|subkey\w*)\(|invokeverb\(\s*[\"']delete|(?<![\w-])-delete(?![\w-])|\brsync\b[^;|&\n]*\s--del|"
+    r"\]::Delete\w*\b|\.Delete\(|\bdelete(?:file|folder|directory|subkey\w*)\(|invokeverb\(\s*[\"']delete|(?<![\w-])-delete(?![\w-])|\brsync\b[^;|&\n]*\s--del|"
     r"(?<![\w.-])(?:shred|sdelete|cipher)(?![\w.-])|(?<![\w.-])cleanmgr(?:\.exe)?\s[^;|&\n]*/(?:sagerun|verylowdisk|autoclean)|(?<![\w.-])wsl(?:\.exe)?\s[^;|&\n]*--unregister\b|"
     r"\bdocker(?:-compose)?\b[^;|&\n]*(?:\bprune\b|\bdown\b[^;|&\n]*\s(?:-v|--volumes)(?![\w-]))", re.I)
 _EMPTIES_BIN = re.compile(r"clear-recyclebin|shemptyrecyclebin|(?<![\w.-])emptybin(?![\w.-])|\brecycle_bin\(\)\.empty\(", re.I)
@@ -957,7 +957,7 @@ _DANGERS: tuple[tuple[str, re.Pattern], ...] = (
         r"(?:new|set|remove|suspend|resume|start)-service|"
         r"net1?(?:\.exe)?\s+(?:(?:stop|start|pause|continue)\s+[^\s;|&]+|(?:user|localgroup|group|share|use|accounts)\s+[^;|&\n]*(?:/[a-z]+|=\S*|\\\\\S*|[^\s;|&]\s+[^\s;|&]+))|"
         rf"netsh(?!{_STEP}\s(?:show|dump|help)\b(?!{_STEP}key=clear))|icacls(?:\.exe)?\s{_STEP}/(?:grant|deny|remove|reset|setowner|inheritance|setintegritylevel|substitute|restore)|"
-        rf"takeown|cacls(?:\.exe)?\s{_STEP}/[a-z]|attrib(?:\.exe)?\s(?:{_STEP}\s)?[+-][a-z]|bcdedit|vssadmin|setx|"
+        rf"takeown|cacls(?:\.exe)?\s{_STEP}/[a-z]|attrib(?:\.exe)?\s(?:{_STEP}\s)?[+-][a-z]|bcdedit|vssadmin|diskshadow|wbadmin(?:\.exe)?\s+(?!get\b)|(?:remove-(?:ciminstance|wmiobject)|rcim|rwmi)(?=\s|$)|setx|"
         r"powercfg(?:\.exe)?\s+[-/](?!(?:l|list|q|query|qh|a|availablesleepstates|batteryreport|energy|sleepstudy|getactivescheme|lastwake|waketimers|requests|devicequery|aliases|srumutil|"
         r"systemsleepdiagnostics|systempowerreport|provisioningxml|help|\?)(?![\w]))\w+|"
         rf"set-executionpolicy|(?:set|add|remove)-mppreference|(?:en|dis)able-\w+|dism(?:\.exe)?(?!{_STEP}/(?:get-|\?))|mountvol|"
@@ -1013,7 +1013,7 @@ def _sends(text: str) -> list[int]:
 
 
 # what a shell is given in quotes to run, and what a program gives to one: cmd /c "…", powershell -Command "…", bash -lc '…', os.system('…'), subprocess.run(['…', '…'])
-_RUNS_LINE = re.compile(rf"(?:(?<![\w.-])(?:cmd|powershell|pwsh|(?:ba|z)?sh)(?:\.exe)?[\"']?\s(?:(?:{_QUOTED}|[^;|&\n\"']){{0,300}}?\s)?(?:/[ck]|-c(?:o\w*)?|-[a-z]{{1,2}}c)\s*|"
+_RUNS_LINE = re.compile(rf"(?:(?<![\w.-])(?:cmd|powershell|pwsh|(?:ba|z)?sh)(?:\.exe)?[\"']?\s(?:(?:{_QUOTED}|[^;|&\n\"']){{0,300}}?\s)?(?://?[ck]|-c(?:o\w*)?|-[a-z]{{1,2}}c)\s*|"
                         rf"(?<![\w.-])(?:powershell|pwsh)(?:\.exe)?[\"']?\s+|\b(?:os\.(?:system|popen)|subprocess\.\w+|exec(?:sync)?)\(\s*[rbf]?)"
                         r"(?:\"((?:\\\"|`\"|\"\"|(?<=[\s=(,])\"[^\"\n]*\"|[^\"])*)\"|'((?:''|[^'])*)'|(\[[^\]\n]{0,2000}\]))", re.I)
 

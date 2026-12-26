@@ -381,7 +381,7 @@ class CodexSessionTests(unittest.TestCase):
         self.assertEqual(action, "codex_shell")
         self.assertIn("rmdir x", question)
         self.assertIn("cleanup", detail)
-        self.assertEqual(self.facts[0], {"kind": "shell", "command": "rmdir x"})  # the risk check gets the command itself
+        self.assertEqual(self.facts[0], {"kind": "shell", "command": "rmdir x", "at": "."})  # the risk check gets the command itself
         self.assertEqual(self.script["decision"], "accept")
         tools = [d for k, d in self.events if k == "tool"]
         self.assertEqual(tools[0], {"name": "Bash", "input": {"command": "dir"}, "id": "c1"})

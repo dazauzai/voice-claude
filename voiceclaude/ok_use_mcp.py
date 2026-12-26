@@ -30,7 +30,7 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from voiceclaude import mcp_client, risk, testing  # noqa: E402
+from voiceclaude import mcp_client, risk, testing, wipes  # noqa: E402
 
 log = logging.getLogger("ok_use_mcp")
 
@@ -122,7 +122,7 @@ def classify_high_risk(tool_name: str, arguments: dict[str, Any] | None, *, labe
         if args.get("elevated"):
             return (True, "ok_use_command", f"想用管理员权限打开：{_short(line)}，可以吗？",
                     {"kind": "shell", "command": line, "admin": True})
-        why = risk.launch_dangers(target, more)
+        why = risk.launch_dangers(target, more) or _wiped(line)
         return (True, "ok_use_command", f"想打开：{_short(line)}（{why}），可以吗？", {"kind": "shell", "command": line}) if why else SAFE
 
     where = window_of(args) if window_of is not None and name in DESKTOP_KINDS else {}
@@ -137,7 +137,7 @@ def classify_high_risk(tool_name: str, arguments: dict[str, Any] | None, *, labe
         kind, why = risk.classify("type", "", text, facts)
         title, program = str(where.get("window") or ""), str(where.get("program") or "")
         if not kind and (risk.hosts_commands(program) or risk.TERMINAL.search(title) or risk.LAUNCH_BOX.search(title)):
-            danger = risk.shell_dangers(text)  # typed into a terminal: it is a command
+            danger = risk.shell_dangers(text) or _wiped(text)  # typed into a terminal: it is a command
             if danger:
                 return True, "ok_use_command", f"想在命令行里输入：{_short(text)}（{danger}），可以吗？", {"kind": "shell", "command": text}
         return _ask("type", kind, why, f"想输入「{_short(text, 40)}」，可以吗？", facts)
@@ -149,6 +149,12 @@ def classify_high_risk(tool_name: str, arguments: dict[str, Any] | None, *, labe
     if name == "drag" and where.get("session"):
         return _ask("click", risk.SEND, risk.SENDS_WHY, "想在那里拖动，可以吗？", {**where, "kind": "click", "target": ""})
     return SAFE
+
+
+def _wiped(line: str) -> str:
+    """What no yes lets through (wipes.py) has to come to the gate, which says so."""
+    no = wipes.judge(line, "", False)
+    return f"会{no.what}" if no else ""
 
 
 def _ask(kind_of_step: str, kind: str | None, why: str, question: str, facts: dict) -> Risk:

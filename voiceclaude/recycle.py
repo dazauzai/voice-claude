@@ -124,10 +124,22 @@ def _settings(root: str) -> tuple[int, bool]:
 
 def _held(root: str) -> int | None:
     """The bytes that are in it; None: Windows does not say."""
+    sums = _sums(root)
+    return sums[1] if sums else None
+
+
+def _sums(root: str | None) -> tuple[int, int] | None:
     class Sums(ctypes.Structure):
         _fields_ = [("cbSize", wintypes.DWORD), ("size", ctypes.c_int64), ("many", ctypes.c_int64)]
     sums = Sums(ctypes.sizeof(Sums))
-    return sums.size if ctypes.WinDLL("shell32").SHQueryRecycleBinW(root, ctypes.byref(sums)) == 0 else None
+    return (sums.many, sums.size) if ctypes.WinDLL("shell32").SHQueryRecycleBinW(root, ctypes.byref(sums)) == 0 else None
+
+
+def counted(drive: str = "") -> tuple[int, int] | None:
+    """(how many things are in it, how many bytes): in that of one drive (D), or in all of them. None: Windows does not say."""
+    if testing.under_test_runner():
+        raise RuntimeError(testing.REFUSAL)
+    return _sums(f"{drive}:\\" if drive else None)
 
 
 def _made_by_windows(folder: str, place: str) -> None:

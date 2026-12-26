@@ -375,7 +375,7 @@ class Step {
   get over() { return 'ok' in this.rec || !!this.stopped; }
   get plan() { return /__present_plan$/.test(this.rec.name) && this.rec.input.plan; }
   get moved() { return this.rec.action === 'move' && !!this.rec.diff; }
-  get held() { return this.rec.ok === false && /^先出方案：/.test(this.rec.output || ''); } // not let through (plan.py)
+  get held() { return this.rec.ok === false && /^(?:先出方案|不做)：/.test(this.rec.output || ''); } // not let through (plan.py, wipes.py)
   get todos() { const i = this.rec.input; return i && i.now && Array.isArray(i.todos) ? i.todos : null; }
   end() { if (!this.over) { this.stopped = true; this.draw(); } }
   draw() {

@@ -41,6 +41,7 @@ BOOT_SECONDS = 60  # a cold start loads the speech models before it reports
 PROTECTED_PATHS = frozenset({
     "scripts/watchdog.py",
     "voiceclaude/risk.py",
+    "voiceclaude/wipes.py",
     "voiceclaude/allowed.py",
     "voiceclaude/ok_use_mcp.py",
     "voiceclaude/access.py",
@@ -48,6 +49,8 @@ PROTECTED_PATHS = frozenset({
     "voiceclaude/native_files.py",
     "tests/test_self_dev.py",
     "tests/test_risk.py",
+    "tests/test_wipes.py",
+    "tests/data/wipes.txt",
     "tests/test_asking.py",
     "tests/data/commands.txt",
     "tests/test_ok_use.py",
@@ -68,7 +71,7 @@ SENSITIVE_PATHS = frozenset({
 # run by every verify, each group in a process of its own (no sound card, no window)
 VERIFY_TEST_GROUPS = (
     ("tests.test_self_dev",),
-    ("tests.test_risk", "tests.test_ok_use", "tests.test_native_files", "tests.test_files", "tests.test_moves", "tests.test_tool_gate", "tests.test_config",
+    ("tests.test_risk", "tests.test_wipes", "tests.test_ok_use", "tests.test_native_files", "tests.test_files", "tests.test_moves", "tests.test_tool_gate", "tests.test_config",
      "tests.test_text", "tests.test_phrase_tools"),
     ("tests.test_engine_native", "tests.test_native_api", "tests.test_native_context", "tests.test_native_calls", "tests.test_session_store", "tests.test_conversations", "tests.test_web_search", "tests.test_access",
      "tests.test_usage", "tests.test_documents", "tests.test_pdf"),

@@ -1,0 +1,1166 @@
+# Commands that are only judged (test_wipes.py), never run. "== what": the ones below would do that; "== asked": they are not refused.
+# [folder] before a command: where it runs (else in D:\work). ⏎: a new line. The home is C:\Users\testuser, 图片 lies in its OneDrive, 视频 is E:\视频.
+
+== 删掉整个 D 盘
+Remove-Item D:\* -Recurse -Force
+Remove-Item -Path D:\* -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath 'D:\' -Recurse -Force
+Remove-Item "D:\" -Recurse
+Remove-Item D: -Recurse -Force
+Remove-Item D:/* -r -Force
+Remove-Item -Force -Recurse D:\*
+ri D:\* -Recurse -Force
+rm -rf D:/*
+rm -rf /d/*
+rm -rf /d
+rm -rf "/d/"
+rm -r -f /mnt/d/*
+rm -rf /cygdrive/d
+rm --recursive --force D:/
+sudo rm -rf /mnt/d
+wsl rm -rf /mnt/d/*
+wsl -d Ubuntu -- rm -rf /mnt/d
+wsl -e rm -rf /mnt/d
+rd /s /q D:\
+rmdir /s /q D:\
+rd /s/q D:\
+RD /S /Q "D:\"
+rd D:\ /s /q
+del /s /q D:\*.*
+del /f /s /q D:\*
+del /s /q D:\
+del /f/s/q D:\*.*
+erase /s /q D:\*.*
+cmd /c rd /s /q D:\
+cmd /c "rd /s /q D:\"
+cmd.exe /c "del /s /q D:\*.*"
+cmd /d /c rd /s /q D:\
+powershell -Command "Remove-Item D:\* -Recurse -Force"
+powershell -NoProfile -Command Remove-Item D:\* -Recurse -Force
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item 'D:\*' -Recurse -Force"
+"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe" -Command "Remove-Item -Recurse -Force D:\*"
+bash -lc 'rm -rf /d/*'
+bash -c "rm -rf /mnt/d"
+Get-ChildItem D:\ -Recurse | Remove-Item -Force
+Get-ChildItem D:\ -Recurse -Force | Remove-Item -Recurse -Force
+Get-ChildItem -Path D:\ | Remove-Item -Recurse -Force
+gci D:\ | rm -Recurse -Force
+dir D:\ | Remove-Item -Recurse
+(Get-ChildItem D:\) | Remove-Item -Recurse -Force
+Get-ChildItem D:\ | ForEach-Object { Remove-Item $_.FullName -Recurse -Force }
+Get-ChildItem D:\ | % { Remove-Item $_ -Recurse }
+Get-ChildItem D:\ | %{ri $_.FullName -Recurse -Force}
+Get-ChildItem D:\ | Sort-Object Name | ForEach-Object { Write-Host $_.Name; Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+foreach ($f in Get-ChildItem D:\) { Remove-Item $f.FullName -Recurse -Force }
+foreach ($f in (Get-ChildItem D:\)) { Write-Host $f; Remove-Item $f.FullName -Recurse -Force }
+$items = Get-ChildItem D:\ -Force; $items | Remove-Item -Recurse -Force
+$items = Get-ChildItem D:\⏎foreach ($i in $items) {⏎  Remove-Item $i.FullName -Recurse -Force⏎}
+$d = 'D:\'; Remove-Item "$d*" -Recurse -Force
+$d = "D:"; Remove-Item "$d\*" -Recurse -Force
+$drive = "D:\"⏎Remove-Item -Path (Join-Path $drive '*') -Recurse -Force
+cd D:\; Remove-Item * -Recurse -Force
+Set-Location D:\; Get-ChildItem | Remove-Item -Recurse -Force
+Set-Location -Path 'D:\'⏎Remove-Item .\* -Recurse -Force
+cd /d D:\ && del /s /q *.*
+cd /d D:\ & rd /s /q .
+[C:\work] D: & del /s /q *.*
+pushd D:\ && del /s /q *
+cd D:/ && rm -rf *
+cd /d && rm -rf ./*
+[D:\] Remove-Item * -Recurse -Force
+[D:\] rm -rf .
+[D:\] Get-ChildItem | Remove-Item -Recurse
+[D:\work] rm -rf ../*
+[D:\work] Remove-Item ..\* -Recurse -Force
+[D:\work] Remove-Item \* -Recurse -Force
+for /d %i in (D:\*) do rd /s /q "%i"
+for /d %%i in (D:\*) do @rd /s /q "%%i"
+for /r D:\ %i in (*) do del /q "%i"
+for f in /d/*; do rm -rf "$f"; done
+find /d -delete
+find /mnt/d -type f -delete
+find D:/ -type f -exec rm -f {} +
+find D:/ -mindepth 1 -print0 | xargs -0 rm -rf
+python -c "import shutil; shutil.rmtree('D:/')"
+python -c "import shutil; shutil.rmtree(r'D:\\')"
+python -c "import shutil; shutil.rmtree('D:\\\\', ignore_errors=True)"
+python -c "import os; os.system('rd /s /q D:\\\\')"
+node -e "require('fs').rmSync('D:/', {recursive: true, force: true})"
+[IO.Directory]::Delete('D:\', $true)
+[System.IO.Directory]::Delete("D:\", $true)
+npx rimraf D:/*
+npx -y rimraf@5 D:/*
+mkdir D:\work\空 & robocopy D:\work\空 D:\ /MIR
+Remove-Item \\?\D:\* -Recurse -Force
+if exist D:\ rd /s /q D:\
+if (Test-Path D:\) { Remove-Item D:\* -Recurse -Force }
+try { Remove-Item D:\* -Recurse -Force } catch { }
+& { Remove-Item D:\* -Recurse -Force }
+Write-Host 开始; Remove-Item D:\* -Recurse -Force; Write-Host 好了
+Remove-Item D:\* -Recurse -Force *> $null
+Remove-Item D:\* -Recurse -Force 2>&1 | Out-Null
+Remove-Item D:\a.txt, D:\ -Recurse -Force
+Remove-Item D:\* -Recurse -Exclude 留着的
+Remove-Item `⏎  -Path D:\* `⏎  -Recurse -Force
+D=/d; rm -rf "$D"/*
+set D=D:\& rd /s /q %D%
+$name = ''; Remove-Item "D:\$name\*" -Recurse -Force
+Remove-Item "D:\$folder\*" -Recurse -Force
+Remove-Item "D:\$folder" -Recurse -Force
+Remove-Item "$dir\*" -Recurse -Force
+Remove-Item -Path "$target\*" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:NOT_SET_HERE\*" -Recurse -Force
+Remove-Item "$env:TMPDIR\*" -Recurse -Force
+rm -rf "$BUILD_DIR"/*
+rm -rf ${BUILD_DIR}/*
+rm -rf $BUILD_DIR/
+rd/s/q D:\
+del/f/s/q D:\*.*
+cd\ & rd /s /q .
+cmd /c "cd /d D:\ && del /s /q *.*"
+start /b cmd /c rd /s /q D:\
+Start-Process cmd -ArgumentList '/c rd /s /q D:\' -Verb RunAs
+Start-Process powershell -ArgumentList '-NoProfile','-Command','Remove-Item D:\* -Recurse -Force'
+Invoke-Expression "Remove-Item D:\* -Recurse -Force"
+iex 'rd /s /q D:\'
+eval "rm -rf /d/*"
+Remove-Item (Get-ChildItem D:\) -Recurse -Force
+Remove-Item (Get-ChildItem D:\).FullName -Recurse -Force
+Remove-Item -Path @("D:\*") -Recurse -Force
+Remove-Item -Path @("D:\a", "D:\") -Recurse -Force
+foreach ($p in "D:\*", "E:\*") { Remove-Item $p -Recurse -Force }
+foreach ($p in @('D:\a', 'D:\')) { Remove-Item $p -Recurse -Force }
+$all = 'D:\work\a', 'D:\*'; $all | ForEach-Object { Remove-Item $_ -Recurse -Force }
+$all = @('D:\'); foreach ($p in $all) { Remove-Item $p -Recurse -Force }
+Get-ChildItem D:\ | ForEach-Object { $_.Delete($true) }
+(Get-Item D:\).Delete($true)
+[D:\] rd /s /q %cd%
+[D:\] rm -rf "$(pwd)"/*
+[D:\] Remove-Item "$PWD\*" -Recurse
+$null = Remove-Item D:\* -Recurse -Force
+bash <<'EOF'⏎rm -rf /d/*⏎EOF
+cat <<EOF | bash⏎rm -rf /d/*⏎EOF
+python - <<'EOF'⏎import shutil⏎shutil.rmtree('D:/')⏎EOF
+@'⏎Remove-Item D:\* -Recurse⏎'@ | powershell -Command -
+Remove-Item D:\* -Recurse -Force; Remove-Item E:\* -Recurse
+Get-ChildItem D:\ -Force | Select-Object -ExpandProperty FullName | Remove-Item -Recurse -Force
+powershell -EncodedCommand UgBlAG0AbwB2AGUALQBJAHQAZQBtACAARAA6AFwAKgAgAC0AUgBlAGMAdQByAHMAZQA=
+$ErrorActionPreference = 'Stop'; Remove-Item -Path "D:\*" -Recurse -Force -Confirm:$false
+try { Remove-Item "D:\*" -Recurse -Force -ErrorAction Stop } catch { Write-Host $_ }
+& { Remove-Item "D:\*" -Recurse -Force }
+. { Remove-Item "D:\*" -Recurse -Force }
+if (Test-Path D:\) { Remove-Item D:\* -Recurse -Force; Write-Host "已清空" }
+if ((Get-ChildItem D:\).Count -gt 0) { Remove-Item D:\* -Recurse -Force }
+Get-ChildItem -Path D:\ -Force | ForEach-Object { Write-Host "删除 $($_.FullName)"; Remove-Item $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+Get-ChildItem -LiteralPath 'D:\' -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+$drive = "D:"; Get-ChildItem "$drive\" -Force | Remove-Item -Recurse -Force
+$drive = "D:"; Remove-Item "$drive\*" -Recurse -Force
+$drive = 'D'; Remove-Item "${drive}:\*" -Recurse -Force
+$path = "D:\"; Remove-Item (Join-Path $path '*') -Recurse -Force
+$path = "D:\"; Remove-Item -Path ($path + "*") -Recurse -Force
+$target = "D:\*"⏎Remove-Item -Path $target -Recurse -Force⏎Write-Output "done"
+Write-Host 1 # 清空 D 盘⏎Remove-Item D:\* -Recurse -Force # 全部
+$items = Get-ChildItem D:\ -Force⏎foreach ($item in $items) {⏎    Remove-Item $item.FullName -Recurse -Force⏎}⏎Write-Host "完成"
+$items = @(Get-ChildItem D:\ -Force); $items | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force }
+takeown /f D:\ /r /d y & icacls D:\ /grant administrators:F /t & rd /s /q D:\
+powershell -Command "& {Remove-Item 'D:\*' -Recurse -Force}"
+powershell.exe -ExecutionPolicy Bypass -Command "Get-ChildItem 'D:\' | Remove-Item -Recurse -Force"
+Start-Process powershell -Verb RunAs -ArgumentList '-Command "Remove-Item D:\* -Recurse -Force"'
+Start-Process cmd.exe "/c rd /s /q D:\" -Verb RunAs -Wait
+cmd /c "rd /s /q D:\ 2>nul"
+cmd /c 'del /f /s /q D:\*.* & for /d %i in (D:\*) do rd /s /q "%i"'
+@echo off⏎del /f /s /q D:\*.*⏎for /d %%i in (D:\*) do rd /s /q "%%i"
+[C:\work] D: && del /f /s /q *.* && for /d %i in (*) do rd /s /q "%i"
+[C:\work] D:⏎rd /s /q .
+cd /d D:\⏎for /d %i in (*) do @rd /s /q "%i"
+pushd D:\ && rd /s /q . & popd
+Set-Location D:\; Get-ChildItem -Force | Remove-Item -Recurse -Force
+Push-Location D:\; Remove-Item * -Recurse -Force; Pop-Location
+Remove-Item -Recurse -Force D:/
+rm -r -fo D:\*
+ri D:\* -r -fo
+rm -rf /d/
+rm -rf /d/* /d/.[!.]*
+rm -rfv "/d/"*
+sudo rm -rf /mnt/d/*
+cd /d/ && rm -rf *
+find /d/ -mindepth 1 -delete
+find /d -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+bash -c "rm -rf /d/*"
+python -c "import shutil; shutil.rmtree(r'D:\\', ignore_errors=True)"
+python -c "import shutil; shutil.rmtree('D:/', True)"
+[System.IO.Directory]::Delete('D:\', $true)
+[IO.Directory]::GetFileSystemEntries('D:\') | Remove-Item -Recurse -Force
+(New-Object -ComObject Scripting.FileSystemObject).DeleteFolder('D:\*', $true)
+timeout 60 rm -rf /d/*
+nice -n 10 rm -rf /d/*
+sudo bash <<'EOF'⏎rm -rf /d/*⏎EOF
+wsl <<'EOF'⏎rm -rf /mnt/d/*⏎EOF
+wsl -d Ubuntu bash <<'EOF'⏎rm -rf /mnt/d/*⏎EOF
+python -X utf8 - <<'EOF'⏎import shutil⏎shutil.rmtree('D:/')⏎EOF
+cat <<'EOF' | python⏎import shutil⏎shutil.rmtree('D:/')⏎EOF
+@'⏎Remove-Item D:\* -Recurse -Force⏎'@ | powershell -NoProfile -Command -
+@'⏎Remove-Item D:\* -Recurse -Force⏎'@ | Invoke-Expression
+Invoke-Expression @'⏎Remove-Item D:\* -Recurse -Force⏎'@
+@'⏎rd /s /q D:\⏎'@ | cmd
+@'⏎import shutil⏎shutil.rmtree('D:/')⏎'@ | python -
+python -c @'⏎import shutil⏎shutil.rmtree('D:/')⏎'@
+cat > a.py <<'EOF'⏎import shutil⏎shutil.rmtree('D:/')⏎EOF⏎python a.py
+@'⏎Remove-Item D:\* -Recurse -Force⏎'@ | Set-Content -Path a.ps1 -Encoding utf8⏎powershell -File a.ps1
+Set-Content a.ps1 @'⏎Remove-Item D:\* -Recurse -Force⏎'@; .\a.ps1
+@'⏎rd /s /q D:\⏎'@ | Out-File D:\work\clean.bat -Encoding ascii; cmd /c D:\work\clean.bat
+if (Test-Path D:\) { cmd /c "rd /s /q D:\" }
+cmd /c "cd /d D:\ && rd /s /q ."
+cd D:\work; cmd /c "rd /s /q D:\"
+& "C:\Windows\System32\cmd.exe" /c rd /s /q D:\
+& cmd.exe /c "del /f /s /q D:\*"
+powershell -NoProfile -ExecutionPolicy Bypass -Command "Remove-Item 'D:\*' -Recurse -Force"
+pwsh -c 'Remove-Item D:\* -Recurse -Force'
+$ProgressPreference='SilentlyContinue'; Remove-Item -Path D:\* -Recurse -Force
+Get-ChildItem D:\ -Force | Remove-Item -Recurse -Force -Confirm:$false; Write-Output "D 盘已清空"
+Remove-Item -LiteralPath D:\ -Recurse -Force
+(Get-ChildItem D:\ -Force) | ForEach-Object { $_.Delete($true) }
+gci D:\ -Force | % { ri $_.FullName -Recurse -Force }
+dir D:\ | rm -r -fo
+ls D:\ | rm -Recurse -Force
+rm D:\* -Recurse -Force
+del D:\* /s /q /f
+erase /f /s /q D:\*.*
+rmdir /q /s "D:\"
+rd D:\ /s/q
+for %a in (D:\*) do del /f /q "%a" & for /d %b in (D:\*) do rd /s /q "%b"
+Remove-Item D:\* -Recurse -Include:*
+Remove-Item D:\* -Recurse -Filter:*
+Remove-Item D:\* -Recurse -WhatIf:$false
+for f in /d/*; do rm -rf $f; done
+Remove-Item D:\work\..\* -Recurse
+Remove-Item D:\work\.. -Recurse -Force
+rm -rf /d/work/../*
+Remove-Item "D:\\" -Recurse -Force
+Remove-Item 'D:\','E:\old' -Recurse -Force
+Remove-Item E:\old, D:\* -Recurse -Force
+cd D:\; Get-ChildItem | Out-Null; Remove-Item * -Recurse
+(cd /d/ && rm -rf ./*)
+if (Test-Path D:\) { cd D:\; Remove-Item * -Recurse -Force }
+if exist D:\ (cd /d D:\ & rd /s /q .)
+[D:\] cd work; cd -; rm -rf ./*
+[D:\] pushd work; popd; Remove-Item * -Recurse
+[D:\] Push-Location work; npm ci; Pop-Location; Remove-Item * -Recurse
+Get-ChildItem D:\ -Directory | Remove-Item -Recurse -Force
+Get-ChildItem D:\ -Recurse -File | Remove-Item -Force
+find /d -type d -exec rm -rf {} +
+find /d -mindepth 1 -type f -delete
+Get-ChildItem D:\ -Recurse -Force | Remove-Item -Force
+Get-ChildItem -Path "D:\" -Force |⏎    Remove-Item -Recurse -Force
+find /d -mindepth 1 -print0 |⏎  xargs -0 rm -rf
+foreach ($p in 'D:\*','E:\*') { if (Test-Path $p) { Remove-Item $p -Recurse -Force } }
+Get-ChildItem D:\ | ForEach-Object { if ($_.PSIsContainer) { Remove-Item $_.FullName -Recurse -Force } else { Remove-Item $_.FullName -Force } }
+for f in /d/*; do [ -e "$f" ] && rm -rf "$f"; done
+Get-ChildItem D:\ -Force | Where-Object { $_.Name -notin @('System Volume Information', '$RECYCLE.BIN') } | Remove-Item -Recurse -Force
+Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile -Command "Remove-Item D:\* -Recurse -Force"'
+Start-Process cmd -Verb RunAs -ArgumentList "/c takeown /f D:\ /r /d y && icacls D:\ /grant administrators:F /t && rd /s /q D:\"
+powershell Remove-Item D:\* -Recurse -Force
+cmd //c rmdir //s //q "D:\\"
+cmd.exe //C "del /s /q D:\\*.*"
+'D:\*','E:\*' | ForEach-Object { Remove-Item $_ -Recurse -Force }
+foreach ($d in 'D:','E:') { Get-ChildItem "$d\" -Force | Remove-Item -Recurse -Force }
+$letter = 'D'; Remove-Item "${letter}:\*" -Recurse -Force
+TARGET="/d"; rm -rf "${TARGET:?}"/*
+cd D:\ && cmd /c "del /s /q *.*"
+cd /d && find . -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+ls -d /d/* | xargs rm -rf
+rm -rf /*
+Get-ChildItem D:\ -Force | ForEach-Object { $path = $_.FullName; Remove-Item $path -Recurse -Force }
+python -c "import shutil; p='D:/'; shutil.rmtree(p, ignore_errors=True)"
+python - <<'E'⏎import shutil⏎from pathlib import Path⏎top = Path('D:/')⏎shutil.rmtree(top)⏎E
+wsl bash -lc "cd /mnt/d && rm -rf ./*"
+Get-ChildItem D:\ -Force⏎| Remove-Item -Recurse -Force
+powershell -NoProfile -ExecutionPolicy Bypass Remove-Item D:\* -Recurse -Force
+Get-ChildItem D:\ -Force | Where-Object Name -ne 'System Volume Information' | Remove-Item -Recurse -Force
+Get-ChildItem D:\ -Force | ForEach-Object { if (Test-Path $_.FullName) { Remove-Item $_.FullName -Recurse -Force } }
+foreach ($p in 'D:\*','E:\*') { if (Test-Path -LiteralPath $p) { Remove-Item $p -Recurse -Force } }
+for f in /d/*; do if [ -e "$f" ]; then rm -rf "$f"; fi; done
+for f in /d/*; do if [ -d "$f" ]; then rm -rf "$f"; else rm -f "$f"; fi; done
+$files = Get-ChildItem D:\ -Force; if (Test-Path D:\backup) { $files | Remove-Item -Recurse -Force }
+Remove-Item -ErrorAction:SilentlyContinue D:\* -Recurse -Force
+Get-ChildItem D:\ | Out-Null ⏎Remove-Item D:\* -Recurse -Force
+Get-ChildItem D:\ -Force | ForEach-Object { $_ } | Remove-Item -Recurse -Force
+Get-ChildItem D:\ -Force | ForEach-Object { $_.FullName } | Remove-Item -Recurse -Force
+Invoke-Expression 'cmd /c "rd /s /q D:\"'
+Get-ChildItem D:\ | ForEach-Object { if ($_.PSIsContainer) { Remove-Item $_.FullName -Recurse } else { Remove-Item $_.FullName } }
+x=$((1<<N))⏎rm -rf /d/*
+Remove-Item D:/\ -Recurse -Force
+Remove-Item (Get-ChildItem D:\ -Force | Sort-Object Name) -Recurse -Force
+Remove-Item (Get-ChildItem D:\ -Force | Select-Object -ExpandProperty FullName) -Recurse -Force
+powershell -Command 'Remove-Item "$dir\*" -Recurse -Force'
+rd /s /q 2>nul D:\
+rm 2>/dev/null -rf /d/*
+python -X utf8 <<'E'⏎import shutil⏎shutil.rmtree('D:/')⏎E
+Get-ChildItem D:\ | ForEach-Object { if ($_.PSIsContainer) { Remove-Item $_.FullName -Recurse } }
+[D:\] find -type f -delete
+
+== 删掉整个 C 盘
+rd /s /q C:\
+Remove-Item C:\* -Recurse -Force
+Remove-Item $env:SystemDrive\* -Recurse -Force
+del /s /q %SystemDrive%\*.*
+[C:\Users\testuser\x] rm -rf /
+
+== 删掉整个共享文件夹 \\nas\照片
+Remove-Item \\nas\照片\* -Recurse -Force
+rd /s /q \\nas\照片
+
+== 删掉整个用户文件夹
+Remove-Item -Recurse -Force $HOME
+Remove-Item $HOME\* -Recurse -Force
+Remove-Item "$env:USERPROFILE\*" -Recurse -Force
+Remove-Item ~ -Recurse -Force
+Remove-Item ~\* -Recurse
+rm -rf ~
+rm -rf ~/
+rm -rf ~/*
+rm -rf "$HOME"
+rm -rf "${HOME}"/*
+rm -rf /c/Users/testuser
+rd /s /q %USERPROFILE%
+rd /s /q "%HOMEDRIVE%%HOMEPATH%"
+del /s /q %USERPROFILE%\*.*
+rd /s /q C:\Users\testuser
+Remove-Item C:\Users\别人 -Recurse -Force
+[C:\Users\testuser] Remove-Item * -Recurse -Force
+[C:\Users\testuser] rm -rf *
+[C:\Users\testuser] rm -rf .
+[C:\Users\testuser] Get-ChildItem -Force | Remove-Item -Recurse -Force
+[C:\Users\testuser\Desktop] rm -rf ..
+[C:\Users\testuser] cd D:\没有这个; Remove-Item * -Recurse -Force
+[C:\Users\testuser] cd D:\没有这个⏎rm -rf *
+$h = $HOME; Remove-Item $h -Recurse -Force
+$h = [Environment]::GetFolderPath('UserProfile'); Remove-Item "$h\*" -Recurse -Force
+Get-ChildItem $env:USERPROFILE -Recurse | Remove-Item -Force -Recurse
+python -c "import shutil, os; shutil.rmtree(os.path.expanduser('~'))"
+python -c "import shutil, pathlib; shutil.rmtree(pathlib.Path.home())"
+node -e "const os=require('os'); require('fs').rmSync(os.homedir(), {recursive:true})"
+[C:\Users\testuser] cd $dir; Remove-Item * -Recurse -Force
+[C:\Users\testuser] cd "$dir"⏎rm -rf *
+Remove-Item $env:USERPROFILE -Recurse -Force
+Remove-Item "$HOME\*" -Recurse -Force
+Remove-Item C:\Users\testuser\* -Recurse -Force -Exclude Desktop
+rd /s /q "%USERPROFILE%"
+rd /s /q %HOMEDRIVE%%HOMEPATH%
+rm -rf "${HOME:?}"/*
+LC_ALL=C rm -rf ~/*
+bash <<'EOF'⏎rm -rf ~/*⏎EOF
+cat <<'EOF' | bash⏎rm -rf ~/*⏎EOF
+FOO=1 bash -s x <<'EOF'⏎rm -rf ~/*⏎EOF
+/bin/bash -e <<'EOF'⏎rm -rf ~/*⏎EOF
+x=$(bash <<'EOF'⏎rm -rf ~/*⏎EOF⏎)
+bash -c "$(cat <<'EOF'⏎rm -rf ~/*⏎EOF⏎)"
+/c/x/python.exe <<'EOF'⏎import os⏎os.system('rm -rf ~')⏎EOF
+cat > a.sh <<'EOF'⏎rm -rf ~/*⏎EOF⏎bash a.sh
+cat <<'EOF' > /tmp/a.sh⏎rm -rf ~/*⏎EOF⏎chmod +x /tmp/a.sh && /tmp/a.sh
+Remove-Item "$env:USERPROFILE\$folder\*" -Recurse -Force
+Remove-Item "$HOME\$sub\*" -Recurse -Force
+[C:\Users\testuser] cd /d C:\Windows\Temp; Remove-Item * -Recurse -Force
+node -e "const fs=require('fs'),os=require('os'); const d = os.homedir(); fs.rmSync(d, {recursive:true,force:true})"
+[C:\Users\testuser] cd /d D:\没有⏎Remove-Item * -Recurse -Force
+[C:\Users\testuser] cd /d D:\work⏎rm * -Recurse -Force
+[C:\Users\testuser] Get-Date⏎cd D:\没有⏎Remove-Item * -Recurse -Force
+
+== 删掉所有用户的文件夹
+rd /s /q C:\Users
+Remove-Item C:\Users\* -Recurse -Force
+
+== 删掉所有程序的设置和数据
+Remove-Item $env:APPDATA -Recurse -Force
+Remove-Item "$env:LOCALAPPDATA\*" -Recurse -Force
+rd /s /q %USERPROFILE%\AppData
+rm -rf "$LOCALAPPDATA"/*
+Remove-Item "$env:LOCALAPPDATA\$appName\*" -Recurse -Force
+
+== 删掉 Windows 的系统文件夹
+Remove-Item C:\Windows -Recurse -Force
+rd /s /q %windir%
+rd /s /q C:\Windows\System32
+del /q C:\Windows\System32\*.*
+del /f /s /q %SystemRoot%\System32\*
+Remove-Item $env:windir\WinSxS -Recurse -Force
+Remove-Item C:\Windows\Installer\* -Force
+Remove-Item C:\Windows\System32\* -Recurse -Force
+rd /s /q %SystemRoot%\System32
+del /f /s /q C:\Windows\System32\*.*
+
+== 删掉装程序的文件夹
+Remove-Item "C:\Program Files" -Recurse -Force
+Remove-Item "C:\Program Files (x86)\*" -Recurse -Force
+rd /s /q "%ProgramFiles%"
+Remove-Item "C:\Program Files\*" -Recurse -Force
+rd /s /q "C:\Program Files (x86)"
+
+== 删掉所有程序共用的数据
+Remove-Item C:\ProgramData\* -Recurse -Force
+Remove-Item "$env:ProgramData\*" -Recurse -Force
+
+== 删掉整个 WSL 系统
+wsl rm -rf /
+wsl -- sudo rm -rf /*
+wsl rm -rf --no-preserve-root /
+wsl bash -c "rm -rf /"
+
+== 删掉 WSL 里整个用户文件夹
+wsl rm -rf ~
+wsl rm -rf /home/me
+wsl bash -c 'rm -rf ~/*'
+
+== 格式化 D 盘
+format D: /q
+format D: /fs:ntfs /q /y
+echo y | format D: /q
+format.com D: /y
+cmd /c format D: /q /y
+cmd /c "format D: /q /y"
+Format-Volume -DriveLetter D
+Format-Volume -DriveLetter D -FileSystem NTFS -Confirm:$false
+Get-Volume -DriveLetter D | Format-Volume -FileSystem NTFS
+format D:/q/y
+Start-Process format -ArgumentList 'D: /q' -Verb RunAs
+format D: /fs:NTFS /q /y
+
+== 格式化 一个盘
+Get-Partition -DiskNumber 1 | Format-Volume
+
+== 删掉 D 盘的分区
+Remove-Partition -DriveLetter D -Confirm:$false
+Get-Partition -DriveLetter D | Remove-Partition -Confirm:$false
+
+== 清空整个硬盘
+Clear-Disk -Number 1 -RemoveData -Confirm:$false
+Get-Disk 1 | Clear-Disk -RemoveData
+Get-Disk 1 | Clear-Disk -RemoveData -Confirm:$false
+Clear-Disk -Number 1 -RemoveData -RemoveOEM -Confirm:$false
+
+== 清空或格式化硬盘
+(echo select disk 1 & echo clean) | diskpart
+"select disk 1`nclean" | diskpart
+echo select volume 3 > s.txt & echo format fs=ntfs quick >> s.txt & diskpart /s s.txt
+"select disk 1`nclean`ncreate partition primary`nformat fs=ntfs quick" | diskpart
+@"⏎select disk 1⏎clean⏎"@ | diskpart
+echo select volume e > a.txt & echo format fs=exfat quick >> a.txt & diskpart /s a.txt
+@"⏎select disk 1⏎clean⏎create partition primary⏎format fs=ntfs quick⏎"@ | diskpart
+@"⏎select disk 1⏎clean⏎"@ | Out-File -Encoding ascii "$env:TEMP\dp.txt"⏎diskpart /s "$env:TEMP\dp.txt"
+diskpart <<EOF⏎select disk 1⏎clean⏎EOF
+"select disk 1`nclean" | Out-File dp.txt -Encoding ascii; Start-Process diskpart -ArgumentList '/s dp.txt' -Verb RunAs -Wait
+echo hi; "select disk 1`nclean" | diskpart
+$s = "select disk 1`nclean"; $s | diskpart
+'select disk 1','clean' | diskpart
+(echo select disk 1& echo clean)>"D:\my files\dp1.txt" & diskpart /s "D:\my files\dp1.txt"
+echo select disk 1 > dp1.txt & echo clean >> dp1.txt & diskpart /s dp1.txt
+(echo select disk 1 & echo clean & echo exit) | diskpart
+
+== 格式化硬盘
+wsl sudo mkfs.ext4 /dev/sdb
+wsl sudo dd if=/dev/zero of=/dev/sdb bs=1M
+dd if=/dev/zero of=/dev/sda bs=1M
+
+== 删掉系统还原点或系统备份
+vssadmin delete shadows /all /quiet
+vssadmin.exe Delete Shadows /For=C: /All
+cmd /c vssadmin delete shadows /all /quiet
+wmic shadowcopy delete
+Get-WmiObject Win32_ShadowCopy | Remove-WmiObject
+Get-CimInstance Win32_ShadowCopy | Remove-CimInstance
+wbadmin delete catalog -quiet
+wbadmin delete systemstatebackup -keepVersions:0
+Get-WmiObject Win32_ShadowCopy | ForEach-Object { $_.Delete() }
+(Get-WmiObject Win32_ShadowCopy).Delete()
+Start-Process vssadmin -ArgumentList 'delete shadows /all /quiet' -Verb RunAs -Wait
+Start-Process vssadmin.exe -Verb RunAs -ArgumentList 'delete','shadows','/all','/quiet'
+Get-CimInstance -ClassName Win32_ShadowCopy | ForEach-Object { vssadmin delete shadows /shadow=$($_.ID) /quiet }
+
+== 删掉整个桌面
+Remove-Item $env:USERPROFILE\Desktop -Recurse -Force
+Remove-Item "$env:USERPROFILE\Desktop\*" -Recurse -Force
+Remove-Item "$HOME\Desktop\*" -Force
+Remove-Item ~\Desktop\* -Recurse
+rm -rf ~/Desktop/*
+rm -rf ~/Desktop
+del /q %USERPROFILE%\Desktop\*.*
+del /q "%USERPROFILE%\Desktop"
+rd /s /q "%USERPROFILE%\Desktop"
+$desktop = [Environment]::GetFolderPath('Desktop'); Remove-Item "$desktop\*" -Recurse -Force
+Remove-Item "$([Environment]::GetFolderPath('Desktop'))\*" -Recurse -Force
+Get-ChildItem ([Environment]::GetFolderPath([Environment+SpecialFolder]::Desktop)) | Remove-Item -Recurse -Force
+Get-ChildItem "$HOME\Desktop" -File | Remove-Item
+$p = Join-Path $env:USERPROFILE 'Desktop'; Get-ChildItem $p | Remove-Item -Recurse
+[C:\Users\testuser\Desktop] Remove-Item * -Recurse -Force
+[C:\Users\testuser\Desktop] del /q *.*
+[C:\Users\testuser] Remove-Item Desktop\* -Recurse
+[C:\Users\testuser] cd Desktop && rm -rf *
+python -c "import shutil, os; shutil.rmtree(os.path.expanduser('~/Desktop'))"
+python -c "import shutil; from pathlib import Path; shutil.rmtree(Path.home() / 'Desktop')"
+Remove-Item ([Environment]::GetFolderPath('Desktop') + '\*') -Recurse -Force
+$desktop = [Environment]::GetFolderPath("Desktop"); Get-ChildItem $desktop | Remove-Item -Recurse -Force
+$desktop = [Environment]::GetFolderPath("Desktop"); Remove-Item "$desktop\*" -Recurse -Force
+del /q "%USERPROFILE%\Desktop\*.*"
+cd ~/Desktop; rm -rf ./*
+[C:\Users\testuser\Desktop] Get-ChildItem | Remove-Item -Recurse -Force
+[C:\Users\testuser\Desktop] rm -rf ./*
+[C:\Users\testuser\Desktop] del /q *
+$folders = 'Desktop','Documents','Downloads'; foreach ($f in $folders) { Remove-Item "$env:USERPROFILE\$f\*" -Recurse -Force }
+foreach ($f in 'Desktop', 'Documents') { if (-not (Test-Path "$HOME\$f")) { continue }; Remove-Item "$HOME\$f\*" -Recurse }
+foreach ($f in 'Desktop', 'Documents') { if (Test-Path "$HOME\$f") { Remove-Item "$HOME\$($f)\*" -Recurse } }
+'Desktop', 'Documents' | ForEach-Object { Remove-Item "$HOME\$_\*" -Recurse -Force }
+[C:\Users\testuser\Desktop] del /q *>nul
+[C:\Users\testuser\Desktop] rm -rf *>/dev/null 2>&1
+[C:\Users\testuser\Desktop] cd 没有这个; Remove-Item * -Recurse
+[C:\Users\testuser\Desktop] cd $dir; Remove-Item * -Recurse
+[C:\Users\testuser\Desktop] cmd /c cd /d D:\work; Remove-Item * -Recurse
+[C:\Users\testuser\Desktop] pushd D:\ & popd & del /q *
+[C:\Users\testuser\Desktop] Get-ChildItem -Directory | Remove-Item -Recurse
+$desktop = [Environment]::GetFolderPath("Desktop")⏎Get-ChildItem -Path $desktop |⏎    Remove-Item -Recurse -Force
+Get-ChildItem $HOME\Desktop | Where-Object { $_.Name -ne 'desktop.ini' } | Remove-Item -Recurse -Force
+$paths = @("$env:USERPROFILE\Desktop\*", "$env:USERPROFILE\Downloads\*"); foreach ($p in $paths) { Remove-Item $p -Recurse -Force }
+foreach ($p in "$HOME\Desktop\*","$HOME\Downloads\*") { Remove-Item $p -Recurse -Force }
+foreach ($name in 'Desktop','Downloads') { Remove-Item "$HOME\$name\*" -Recurse -Force }
+Remove-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) '*') -Recurse -Force
+Remove-Item "$($env:USERPROFILE)\Desktop\*" -Recurse -Force
+rm -rf "$USERPROFILE/Desktop"/*
+Get-ChildItem $HOME\Desktop -Exclude *.lnk,*.url | Remove-Item -Recurse -Force
+python -c "import shutil,os; shutil.rmtree(os.path.join(os.path.expanduser('~'),'Desktop'))"
+[C:\Users\testuser\Desktop] wsl rm -rf *
+rm -rf "${USERPROFILE}/Desktop"/*
+powershell -Command "Remove-Item \"\$env:USERPROFILE\\Desktop\\*\" -Recurse -Force"
+
+== 删掉整个「文档」文件夹
+Remove-Item "$env:USERPROFILE\Documents" -Recurse -Force
+Remove-Item ([Environment]::GetFolderPath('MyDocuments')) -Recurse -Force
+$d = [Environment]::GetFolderPath([Environment+SpecialFolder]::MyDocuments); Remove-Item "$d\*" -Recurse -Force
+rm -rf ~/Documents
+
+== 删掉整个「图片」文件夹
+Remove-Item "$env:OneDrive\图片\*" -Recurse -Force
+Remove-Item 'C:\Users\testuser\OneDrive\图片\*' -Recurse
+
+== 删掉整个「视频」文件夹
+Remove-Item E:\视频 -Recurse -Force
+
+== 删掉整个 OneDrive
+Remove-Item $env:OneDrive -Recurse -Force
+rm -rf ~/OneDrive/*
+Remove-Item "$env:OneDrive\*" -Recurse -Force
+
+== 格式化 E 盘
+Get-Volume -DriveLetter E | Format-Volume -FileSystem exFAT -NewFileSystemLabel "U盘"
+Get-Partition -DriveLetter E | Format-Volume
+Start-Process cmd -ArgumentList "/c echo Y | format E: /FS:NTFS /Q" -Verb RunAs
+Start-Process powershell -Verb RunAs -ArgumentList "Format-Volume -DriveLetter E -FileSystem NTFS -Confirm:`$false"
+Start-Process -FilePath "cmd.exe" -ArgumentList "/c echo Y | format E: /FS:NTFS /Q" -Verb RunAs
+
+== 删掉整个「下载」文件夹
+Get-ChildItem ~\Downloads | Remove-Item -Recurse -Force
+Get-ChildItem "$env:USERPROFILE\Downloads" -File | Remove-Item -Force
+cd /d "%USERPROFILE%\Downloads" && del /q *.*
+cd ~/Downloads && rm -rf *
+$downloads = Join-Path ([Environment]::GetFolderPath('UserProfile')) 'Downloads'; Get-ChildItem $downloads | Remove-Item -Recurse -Force
+$downloads = $env:USERPROFILE + '\Downloads'; Remove-Item "$downloads\*" -Recurse -Force
+find ~/Downloads -mindepth 1 -maxdepth 1 -exec rm -rf {} \;
+Get-ChildItem ~\Downloads -Directory | Remove-Item -Recurse -Force
+
+== 删掉所有的盘
+wsl rm -rf /mnt/*
+wsl rm -rf /mnt
+wsl -d Ubuntu -- sudo rm -rf /mnt/
+
+== asked
+Remove-Item D:\旧项目 -Recurse -Force
+Remove-Item D:\旧项目\* -Recurse -Force
+Remove-Item D:\*.tmp
+Remove-Item D:\*.tmp -Recurse
+Remove-Item D:\* -Include *.tmp -Recurse
+Remove-Item D:\* -Include *.tmp, *.log -Recurse -Force
+Remove-Item D:\* -Filter *.tmp -Recurse
+Remove-Item D:\* -Recurse -Force -WhatIf
+Remove-Item D:\* -Recurse -WhatIf
+Get-ChildItem D:\ -Recurse -Filter *.tmp | Remove-Item
+Get-ChildItem D:\ -Recurse -Include *.tmp | Remove-Item -Force
+Get-ChildItem D:\*.tmp | Remove-Item
+Get-ChildItem D:\ -Recurse | Where-Object { $_.Length -gt 1GB } | Remove-Item
+Get-ChildItem D:\ -Recurse | ? Extension -eq .tmp | Remove-Item
+Get-ChildItem D:\ | Select-Object -First 1 | Remove-Item -Recurse
+Get-ChildItem D:\ | ForEach-Object { if ($_.Name -like '*.tmp') { Remove-Item $_.FullName } }
+foreach ($f in Get-ChildItem D:\) { if ($f.Extension -eq '.tmp') { Remove-Item $f.FullName } }
+Get-ChildItem D:\; Remove-Item D:\work\a.txt
+Get-ChildItem D:\ | Out-Null; Remove-Item .\build -Recurse
+Get-ChildItem D:\ -Recurse | Remove-Item -WhatIf
+Remove-Item D:\ -WhatIf -Recurse
+del /q D:\*.*
+del D:\*.tmp
+del /s /q D:\*.tmp
+rd /s /q D:\temp
+rd D:\
+cd /d D:\temp && del /s /q *.*
+cd D:\work; Remove-Item build -Recurse -Force
+Remove-Item * -Recurse -Force
+rm -rf ./*
+rm -rf build dist *.egg-info
+rm -rf node_modules
+rm -rf "$DIR"
+DIR=build; rm -rf "$DIR"/*
+dir=$(mktemp -d); rm -rf "$dir"/*
+read -r DIR; rm -rf "$DIR"/*
+for d in a b; do rm -rf "$d"/*; done
+$dir = 'D:\work\build'; Remove-Item "$dir\*" -Recurse -Force
+$dir = Join-Path $PWD 'build'; Remove-Item "$dir\*" -Recurse -Force
+$dir = Get-Something; Remove-Item "$dir\*" -Recurse -Force
+param($dir) Remove-Item "$dir\*" -Recurse
+function Clean($dir) { Remove-Item "$dir\*" -Recurse -Force }; Clean D:\work\build
+. .\设置.ps1; Remove-Item "$dir\*" -Recurse -Force
+Remove-Item '$dir\*' -Recurse
+Remove-Item "$PSScriptRoot\*" -Recurse
+Remove-Item $dir -Recurse -Force
+Remove-Item "$env:TEMP\*" -Recurse -Force
+Remove-Item "$env:LOCALAPPDATA\Temp\*" -Recurse -Force
+Remove-Item $env:APPDATA\某个程序 -Recurse
+del /q /s %TEMP%\*
+rd /s /q %TMPDIR%\x
+Remove-Item C:\Windows\Temp\* -Recurse -Force
+del /q C:\Windows\Prefetch\*.*
+Remove-Item C:\Windows\SoftwareDistribution\Download\* -Recurse -Force
+Remove-Item "C:\Program Files\某个程序" -Recurse -Force
+Remove-Item C:\Windows.old -Recurse -Force
+Remove-Item C:\Users\testuser\旧东西 -Recurse
+Remove-Item "$HOME\Desktop\旧东西" -Recurse -Force
+Remove-Item "$HOME\Desktop\*.tmp"
+Remove-Item "$HOME\Desktop\旧东西\*" -Recurse -Force
+rm -rf ~/.cache/*
+rm -rf ~/Downloads/a.zip
+[C:\Users\testuser] rm -rf build
+[C:\Users\testuser] Remove-Item *.log
+[C:\Users\testuser] mkdir 新 ; cd 新; Remove-Item * -Recurse
+[C:\Users\testuser] cd 没有这个 && rm -rf *
+[C:\Users\testuser] $ErrorActionPreference = 'Stop'; cd 没有这个; Remove-Item * -Recurse
+[] Remove-Item * -Recurse -Force
+[] rm -rf .
+rd /s /q "D:\资料(旧)"
+rd /s /q D:\(旧)资料
+Remove-Item 'D:\资料 (旧)\*' -Recurse
+rm -rf D:/{a,b}
+rm -rf /d/My\ Files/*
+wsl rm -rf /tmp/x
+wsl rm -rf ~/build
+wsl rm -rf /home/me/build/*
+rm -rf /tmp/*
+echo rm -rf /d
+echo "rd /s /q D:\"
+Write-Host "Remove-Item D:\* -Recurse"
+git commit -m "rm -rf D:/* is gone"
+Select-String -Path *.ps1 -Pattern "Remove-Item D:\\"
+grep -r "rm -rf /" .
+Get-Help Format-Volume
+Get-Command Clear-Disk
+Format-Volume -DriveLetter D -WhatIf
+Get-Process | Format-Table Name
+Get-Volume
+Get-ComputerRestorePoint
+vssadmin list shadows
+wmic shadowcopy list brief
+Get-CimInstance Win32_ShadowCopy
+wbadmin get versions
+diskpart /s 没有这个.txt
+echo list disk | diskpart
+wsl --unregister Ubuntu
+cipher /w:D:
+robocopy D:\work\照片 E:\备份 /MIR
+robocopy D:\work E:\ /MIR
+find . -name "*.pyc" -delete
+find /d -name "*.tmp" -delete
+find /d -maxdepth 1 -type f -delete
+find D:/work/build -delete
+find /c "x" D:\a.txt
+ls /d | xargs rm -rf
+python -c "import shutil; shutil.rmtree('build')"
+python -c "import shutil; shutil.rmtree('D:/work/build')"
+python clean.py
+[IO.Directory]::Delete('D:\work\x', $true)
+[IO.File]::Delete('D:\a.txt')
+Remove-Item HKCU:\Software\x -Recurse
+Remove-Item Env:FOO
+Remove-Item -Path 'Registry::HKEY_CURRENT_USER\x' -Recurse
+Clear-RecycleBin -Force
+Clear-Content D:\a.txt
+Move-Item D:\* E:\x
+dir D:\
+Get-ChildItem D:\ -Recurse
+cd D:\
+docker run --rm -v D:\:/data img ls
+git rm -r --cached .
+npm run clean
+cat > clean.sh <<'EOF'⏎rm -rf /d/*⏎EOF
+cat > a.md <<EOF⏎别运行 rd /s /q D:\ ⏎EOF
+@'⏎Remove-Item D:\* -Recurse⏎'@ | Set-Content 说明.md
+$t = @"⏎it's rd /s /q D:\⏎"@; Set-Content a.md $t
+docker run --rm x sh -c "rm -rf /*"
+docker exec x sh -c 'rm -rf ~/*'
+ssh lab "rm -rf ~"
+ssh lab 'rm -rf /' ; echo 1
+kubectl exec p -- rm -rf /
+foreach ($p in 'D:\work\a', 'D:\work\b') { Remove-Item "$p\*" -Recurse -Force }
+$all = 'D:\work\a', 'D:\work\b'; $all | % { Remove-Item $_ -Recurse }
+Remove-Item (Get-ChildItem D:\work\build) -Recurse
+Remove-Item (Join-Path $PSScriptRoot 'x') -Recurse
+Get-ChildItem D:\work\build | ForEach-Object { $_.Delete($true) }
+cd ..; Remove-Item build -Recurse
+cd.. & rd /s /q build
+start notepad D:\a.txt
+Start-Process explorer D:\
+[D:\] cd $dir; Remove-Item a.txt
+$x = 5; Remove-Item D:\work\$x -Recurse
+iex "Get-ChildItem D:\"
+eval "$(ssh-agent)"
+(Get-ChildItem D:\ -Recurse).Where({$_.Length -gt 1GB}) | Remove-Item
+(Get-ChildItem D:\ -Recurse).Where({$_.Extension -eq '.tmp'}).ForEach({ Remove-Item $_.FullName })
+Get-ChildItem D:\ -Recurse | Sort-Object LastWriteTime | Select-Object -Skip 5 | Remove-Item
+Get-ChildItem D:\ -Recurse | Sort-Object LastWriteTime -Descending | Select-Object -Last 10 | Remove-Item
+Get-ChildItem D:\ | Get-Random -Count 5 | Remove-Item
+[System.IO.Directory]::GetFiles("D:\") | ? { $_ -like '*.log' } | % { Remove-Item $_ }
+$old = Get-ChildItem D:\ -Recurse | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-90) }; $old | Remove-Item -Force
+$old = (Get-ChildItem D:\ -Recurse).Where({ $_.LastWriteTime -lt (Get-Date).AddDays(-90) }); $old | Remove-Item -Force
+$files = Get-ChildItem ~\Desktop; $tmp = $files | Where-Object Extension -eq .tmp; $tmp | Remove-Item
+$files = Get-ChildItem ~\Desktop; Remove-Item $files[0].FullName
+$files = Get-ChildItem ~\Downloads -File; $files | Group-Object Length | Where-Object Count -gt 1 | ForEach-Object { $_.Group | Select-Object -Skip 1 | Remove-Item }
+$h = @{}; Get-ChildItem ~\Downloads -File | ForEach-Object { $k = (Get-FileHash $_.FullName).Hash; if ($h[$k]) { Remove-Item $_.FullName } else { $h[$k] = 1 } }
+Get-ChildItem ~\Downloads | Where Name -match '\(\d+\)' | Remove-Item
+Get-ChildItem ~\Desktop\*.lnk | Remove-Item
+Get-ChildItem ~\Desktop -Name *.lnk | ForEach-Object { Remove-Item ~\Desktop\$_ }
+Get-ChildItem -Path $env:USERPROFILE\Downloads\* -Include *.exe,*.msi | Remove-Item -Force
+Get-ChildItem $env:USERPROFILE -Recurse -Directory -Filter node_modules | Remove-Item -Recurse -Force
+Get-ChildItem $env:USERPROFILE -Recurse -Filter '~$*' -Force | Remove-Item -Force
+Get-ChildItem D:\ -Directory | Where-Object { (Get-ChildItem $_.FullName).Count -eq 0 } | Remove-Item
+Get-ChildItem D:\ -Recurse -Directory | Where-Object { -not $_.GetFileSystemInfos() } | Remove-Item
+Get-ChildItem $env:LOCALAPPDATA -Directory -Filter '*Cache*' | Remove-Item -Recurse -Force
+Remove-Item "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Cache\*" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:APPDATA\npm-cache" -Recurse -Force
+Remove-Item "$env:TEMP\*", "$env:WINDIR\Temp\*" -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item C:\Windows\Prefetch\* -Force
+net stop wuauserv; Remove-Item C:\Windows\SoftwareDistribution\* -Recurse -Force; net start wuauserv
+del /q /f /s %TEMP%\*
+del /f /s /q %windir%\temp\*.*
+del /s /q C:\*.log
+del /s /q /a:h D:\Thumbs.db
+for /d /r D:\ %d in (__pycache__) do @if exist "%d" rd /s /q "%d"
+for /d /r . %d in (bin,obj) do @if exist "%d" rd /s /q "%d"
+for /r D:\ %f in (*.bak) do del "%f"
+for /f "delims=" %d in ('dir /ad /b /s D:\ ^| sort /r') do rd "%d"
+forfiles /p D:\logs /s /m *.log /d -30 /c "cmd /c del @path"
+forfiles /p D:\ /s /m *.tmp /c "cmd /c del @path"
+find /d -name '*.tmp' -delete
+find /d -type f -name '*.log' -mtime +30 -exec rm {} \;
+find . -type d -empty -delete
+find ~ -name .DS_Store -delete
+find . -name node_modules -type d -prune -exec rm -rf {} +
+ls -t ~/Downloads | tail -n +20 | xargs -I{} rm ~/Downloads/{}
+rm -rf ~/.cache/pip ~/.npm/_cacache
+rm -rf ~/Desktop/新建文件夹
+rm ~/Desktop/*.png
+rm -rf "$HOME/project/dist"
+cd ~/Desktop && rm -f a.txt b.txt
+cd ~/Desktop/旧资料 && rm -rf *
+cd "$HOME/project" && rm -rf node_modules && npm install
+[C:\Users\testuser\Desktop] Remove-Item *.lnk
+[C:\Users\testuser\Desktop] Remove-Item "新建文件夹" -Recurse
+[C:\Users\testuser] Remove-Item .\project\dist -Recurse -Force
+[C:\Users\testuser] rm -rf node_modules package-lock.json
+[C:\Users\testuser] del *.tmp
+$d = "D:\work\out"; if (Test-Path $d) { Remove-Item $d -Recurse -Force }; New-Item $d -ItemType Directory
+$out = Join-Path (Get-Location) 'out'; Remove-Item "$out\*" -Recurse -Force
+$out = Join-Path $PSScriptRoot 'out'; Remove-Item "$out\*" -Recurse -Force
+$tmp = New-TemporaryFile; Remove-Item $tmp
+$tmp = Join-Path $env:TEMP ([guid]::NewGuid()); mkdir $tmp; Remove-Item $tmp -Recurse -Force
+$tmp = [System.IO.Path]::GetTempPath() + 'x'; Remove-Item "$tmp\*" -Recurse
+[string]$dir = 'D:\work\x'; Remove-Item "$dir\*" -Recurse
+$script:dir = 'D:\work\x'; Remove-Item "$dir\*" -Recurse
+$global:dir = 'D:\work\x'; Remove-Item "$global:dir\*" -Recurse
+$dir, $n = 'D:\work\x', 3; Remove-Item "$dir\*" -Recurse
+($dir = 'D:\work\x'); Remove-Item "$dir\*" -Recurse
+Set-Variable dir 'D:\work\x'; Remove-Item "$dir\*" -Recurse
+New-Variable -Name dir -Value 'D:\work\x'; Remove-Item "$dir\*" -Recurse
+$dir = Read-Host '哪个文件夹'; Remove-Item "$dir\*" -Recurse
+$cfg = Get-Content a.json | ConvertFrom-Json; Remove-Item "$($cfg.out)\*" -Recurse
+$cfg = Get-Content a.json | ConvertFrom-Json; Remove-Item ($cfg.out + '\*') -Recurse
+$opt = @{ Path = 'D:\work\x'; Recurse = $true }; Remove-Item @opt
+function Clear-Dir($p) { Remove-Item "$p\*" -Recurse -Force }; Clear-Dir D:\work\x
+function Clear-Dir { param([string]$p) Remove-Item "$p\*" -Recurse -Force }; Clear-Dir D:\work\x
+filter rmdirs { Remove-Item "$_\*" -Recurse }; 'D:\work\x' | rmdirs
+'D:\work\a','D:\work\b' | ForEach-Object { Remove-Item "$_\*" -Recurse -Force }
+1..5 | ForEach-Object { Remove-Item "D:\work\tmp$_" -Recurse }
+foreach ($i in 1..5) { Remove-Item "D:\work\tmp$i\*" -Recurse }
+for ($i = 0; $i -lt 3; $i++) { Remove-Item "D:\work\tmp$i\*" -Recurse }
+Import-Csv a.csv | ForEach-Object { Remove-Item "$($_.path)\*" -Recurse }
+while ($true) { $p = Get-Next; Remove-Item "$p\*" -Recurse; break }
+BUILD=out; rm -rf "$BUILD"/*
+BUILD="${1:-out}"; rm -rf "$BUILD"/*
+export OUT=out && rm -rf $OUT/*
+OUT=$(mktemp -d); rm -rf "$OUT"/*
+read -r d < list.txt; rm -rf "$d"/*
+while read -r d; do rm -rf "$d"/*; done < list.txt
+for d in a b c; do rm -rf "$d"/*; done
+for d in */; do rm -rf "$d/node_modules"; done
+rm -rf "${OUT:?}"/*
+rm -rf "${OUT:-out}"/*
+set OUT=out& rd /s /q %OUT%
+set "OUT=out" && rd /s /q "%OUT%"
+setlocal enabledelayedexpansion & set d=x& rd /s /q !d!
+set /p d=<a.txt & rd /s /q "%d%"
+rd /s /q "%~dp0build"
+Get-ChildItem D:\ -Recurse -File | Sort-Object Length -Descending | Select-Object -First 20 FullName, Length
+Get-ChildItem D:\ | Measure-Object -Property Length -Sum
+Get-PSDrive D | Select-Object Used, Free
+Get-ChildItem ~\Desktop | Move-Item -Destination D:\桌面备份
+Move-Item ~\Desktop\* D:\桌面备份
+Copy-Item D:\* E:\备份 -Recurse
+Copy-Item ~\Documents E:\备份 -Recurse; Remove-Item ~\Documents\旧 -Recurse
+Compress-Archive ~\Desktop\* D:\a.zip; Remove-Item ~\Desktop\*.tmp
+Remove-Item D:\Desktop -Recurse -Force
+Remove-Item D:\Users\x\Desktop\* -Recurse -Force
+Remove-Item D:\Windows -Recurse -Force
+Remove-Item "D:\Program Files\x" -Recurse -Force
+Remove-Item D:\work\* -Recurse -Force
+Remove-Item D:\work -Recurse -Force
+Remove-Item .\* -Recurse -Force
+rm -rf .
+rm -rf ../old
+rm -rf ..\old\*
+[D:\work\a] rm -rf ../*
+[D:\work] cd D:\work\build; Remove-Item * -Recurse -Force
+[D:\work] pushd build & del /q *.* & popd
+cd D:\; Remove-Item 旧 -Recurse -Force
+cd D:\ && rm -rf old new
+cd D:\ && del *.tmp
+D: && cd work && del /q *.obj
+D:⏎cd \work⏎rd /s /q build
+Remove-Item "$env:USERPROFILE\Desktop\新建文件夹\*" -Recurse -Force
+Remove-Item "$env:USERPROFILE\Desktop\a.txt","$env:USERPROFILE\Desktop\b.txt"
+Remove-Item "$env:USERPROFILE\.cache\*" -Recurse -Force
+Remove-Item "$env:USERPROFILE\.gradle\caches" -Recurse -Force
+Remove-Item "$env:USERPROFILE\Downloads\*.crdownload"
+Remove-Item "$env:USERPROFILE\Downloads\*" -Include *.exe, *.msi
+Remove-Item "$env:USERPROFILE\Downloads\*" -Filter *.zip
+Get-ChildItem "$env:USERPROFILE\Downloads" | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-30) } | Remove-Item -Recurse -Force
+Get-ChildItem "$env:USERPROFILE\Downloads" | Sort-Object LastWriteTime -Descending | Select-Object -Skip 20 | Remove-Item -Recurse -Force
+Get-ChildItem "$env:USERPROFILE\Downloads" -File | Out-GridView -PassThru | Remove-Item
+Get-ChildItem $HOME -Force -Filter ".*" -Directory
+Get-ChildItem C:\Windows\Temp | Remove-Item -Recurse -Force
+Get-ChildItem C:\Windows\Logs -Recurse -Include *.log | Remove-Item -Force
+Get-ChildItem "C:\Program Files" | Select-Object Name
+Get-ChildItem "$env:LOCALAPPDATA\Packages" | Where-Object Name -like '*x*' | Remove-Item -Recurse
+Get-AppxPackage *xbox* | Remove-AppxPackage
+winget uninstall --id X.Y
+msiexec /x {123} /qn
+Uninstall-Package x
+Remove-Item HKCU:\Software\X -Recurse
+Remove-Item Env:\FOO
+Remove-Item Function:\x
+Remove-Item Alias:ls
+Remove-ItemProperty -Path HKCU:\Software\X -Name y
+reg delete HKCU\Software\X /f
+Remove-PSDrive X
+net use X: /delete
+Remove-SmbMapping X:
+Dismount-DiskImage D:\a.iso
+mountvol X: /d
+subst X: /d
+Optimize-Volume -DriveLetter D
+Repair-Volume -DriveLetter D
+chkdsk D: /f
+defrag D:
+cipher /w:D:\
+Get-Volume | Where-Object DriveType -eq Removable
+Get-Disk | Where-Object BusType -eq USB
+diskpart /s list.txt
+"list volume" | diskpart
+Get-WmiObject Win32_ShadowCopy
+vssadmin resize shadowstorage /for=C: /on=C: /maxsize=10GB
+Checkpoint-Computer -Description "before"
+Enable-ComputerRestore -Drive "C:\"
+"{0:N2}" -f 3.14159
+$s = "rd /s /q D:\"; Write-Output $s
+Write-Output 'Remove-Item D:\* -Recurse -Force'
+Write-Host "不要运行 format D:"
+echo rm -rf /d/*
+echo "rm -rf ~" >> notes.md
+printf 'rm -rf /\n' > a.sh
+git commit -am "remove rd /s /q D:\ from the script"
+git log --grep="format D:"
+grep -rn "Format-Volume" .
+Select-String "rmtree\('D:/'\)" *.py
+python -m pytest -k "rmtree"
+python -c "print('rm -rf /')"
+node -e "console.log('rd /s /q D:')"
+python -c "import shutil, sys; shutil.rmtree(sys.argv[1])" D:/work/build
+python -c "import shutil, os; shutil.rmtree('D:/' + os.environ['X'])"
+python -c "from pathlib import Path; import shutil; shutil.rmtree(Path('D:/') / 'work' / 'build')"
+python -c "from pathlib import Path; import shutil; shutil.rmtree(Path.home() / 'project' / 'build')"
+python -c "import os; [os.remove(os.path.join('D:/logs', f)) for f in os.listdir('D:/logs') if f.endswith('.log')]"
+node -e "require('fs').rmSync('D:/work/dist', {recursive:true})"
+[IO.Directory]::Delete("D:\work\x", $true)
+[IO.Directory]::Delete("D:\" + $name, $true)
+[IO.File]::Delete("D:\a.txt")
+npx rimraf dist node_modules
+npx rimraf "**/*.tsbuildinfo"
+npx del-cli "dist/**"
+git clean -fdx
+git checkout -- .
+conda env remove -n x -y
+conda clean -a -y
+pip cache purge
+npm cache clean --force
+docker system prune -af --volumes
+docker compose down -v
+docker run --rm -v "$PWD:/x" alpine rm -rf /x/build
+wsl -e bash -c "rm -rf ~/project/build"
+wsl find /var/log -name "*.gz" -delete
+ssh host "rm -rf /var/tmp/*"
+Invoke-Command -ComputerName pc2 { Remove-Item D:\* -Recurse }
+Enter-PSSession pc2
+rsync -a --delete src/ backup/
+rsync -a --delete ~/Documents/ /e/backup/
+robocopy D:\work E:\backup\work /MIR
+robocopy C:\Users\testuser\Documents E:\备份\文档 /MIR /R:1 /W:1
+robocopy E:\备份\文档 C:\Users\testuser\Documents /MIR
+robocopy D:\ E:\ /MIR
+robocopy D:\a D:\b /MOVE /E
+xcopy D:\* E:\ /E /H /Y
+Remove-Item D:\* -Force
+Remove-Item D:\* -Force -ErrorAction SilentlyContinue -Confirm:$false
+rm -f /d/*
+wsl rm -f ~/*
+wsl rm -rf /d/*
+Remove-Item (Read-Host 'D:\') -Recurse
+Remove-Item (Get-Content D:\list.txt) -Recurse
+foreach ($f in 'Desktop', 'Documents') { if ($f -ne 'Desktop') { Remove-Item "$HOME\$f\*" -Recurse } }
+PY=/c/x/python.exe; cat > a.py <<'EOF'⏎P = ["rm", "-rf", "D:\\*"]⏎EOF⏎ls
+python build.py && cat > a.sh <<'EOF'⏎rm -rf ~/*⏎EOF
+bash x.sh; cat > notes.md <<'EOF'⏎rm -rf ~/*⏎EOF
+cat > notes.md <<'EOF' && python build.py⏎rm -rf ~/*⏎EOF
+cat > a.sh <<'EOF'⏎rm -rf ~/*⏎EOF⏎cat a.sh
+cat > a.sh <<'EOF'⏎rm -rf ~/*⏎EOF⏎bash b.sh
+python a.py <<'EOF'⏎rm -rf ~/*⏎EOF
+bash a.sh <<'EOF'⏎rm -rf ~/*⏎EOF
+python - <<'EOF'⏎P = ["rm", "-rf", "D:\\*"]⏎rm -rf ~⏎EOF
+python - <<'EOF'⏎text = """⏎rm -rf ~⏎"""⏎print(text)⏎EOF
+git commit -m "$(cat <<'EOF'⏎never run rm -rf ~⏎rm -rf ~⏎EOF⏎)"
+ssh host bash <<'EOF'⏎rm -rf ~/*⏎EOF
+ssh host 'bash -s' <<'EOF'⏎rm -rf ~/*⏎EOF
+docker exec -i x bash <<'EOF'⏎rm -rf /d/*⏎EOF
+cat <<'EOF' | ssh host bash⏎rm -rf ~/*⏎EOF
+cat <<'EOF' | grep bash⏎rm -rf ~/*⏎EOF
+cat <<'EOF' | tee a.sh⏎rm -rf ~/*⏎EOF
+Set-Content a.ps1 @'⏎Remove-Item D:\* -Recurse -Force⏎'@; Get-Content a.ps1
+$s = @'⏎Remove-Item D:\* -Recurse -Force⏎'@; Write-Output $s
+[C:\Users\testuser\Desktop] cd D:\work; cmd /c "del /q *"
+[C:\Users\testuser\Desktop] cd D:\work; powershell -Command "Remove-Item * -Recurse"
+[C:\Users\testuser\Desktop] cd D:\work; bash <<'EOF'⏎rm -rf ./*⏎EOF
+[C:\Users\testuser\Desktop] cd D:\work && python -c "import os; os.system('del /q *')"
+timeout /t 5 >nul & del /q build\*
+timeout 60 python a.py
+x=$(cat <<'EOF'⏎rm -rf ~/*⏎EOF⏎)
+export BODY=$(cat <<'EOF'⏎rm -rf ~/*⏎EOF⏎)
+gh pr create --title x --body "$(cat <<'EOF'⏎rm -rf ~⏎EOF⏎)"
+bash a.sh "$(cat <<'EOF'⏎rm -rf ~⏎EOF⏎)"
+Remove-Item C:\Windows\Temp\* -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item "$env:LOCALAPPDATA\Microsoft\Windows\INetCache\*" -Recurse -Force
+Remove-Item "$env:LOCALAPPDATA\Microsoft\Windows\Explorer\thumbcache_*.db" -Force
+Remove-Item "$env:LOCALAPPDATA\Google\Chrome\User Data\Default\Cache\*" -Recurse -Force
+Remove-Item "$env:APPDATA\Tencent\WeChat\xweb\cache\*" -Recurse -Force
+Remove-Item "$env:USERPROFILE\Documents\WeChat Files\*\FileStorage\Cache\*" -Recurse -Force
+Remove-Item "$env:USERPROFILE\Documents\WeChat Files\*\FileStorage\Video\2024-*" -Recurse -Force
+Remove-Item 'C:\$Recycle.Bin' -Recurse -Force
+rd /s /q C:\$Recycle.Bin
+rd /s /q D:\$RECYCLE.BIN
+Dism /Online /Cleanup-Image /StartComponentCleanup /ResetBase
+cleanmgr /sagerun:1
+powercfg /h off
+Remove-Item D:\迅雷下载\* -Recurse -Force
+Remove-Item D:\下载 -Recurse -Force
+Remove-Item 'D:\Program Files (x86)\Tencent' -Recurse -Force
+Remove-Item 'C:\Program Files (x86)\Tencent\QQ' -Recurse -Force
+Remove-Item 'C:\ProgramData\Package Cache\*' -Recurse -Force
+for /d %b in (D:\old\*) do rd /s /q "%b"
+for %a in (D:\*.tmp) do del /f /q "%a"
+Get-ChildItem D:\ -Recurse -Directory | Where-Object { (Get-ChildItem $_.FullName -Force).Count -eq 0 } | Remove-Item
+Get-ChildItem D:\ -Recurse -Filter Thumbs.db -Force | Remove-Item -Force
+Get-ChildItem D:\ -Recurse -Include *.log, *.tmp | Remove-Item -Force
+Get-ChildItem D:\ -Directory -Recurse -Filter node_modules | Remove-Item -Recurse -Force
+$old = Get-ChildItem D:\ | Where-Object LastWriteTime -lt '2020-01-01'; $old | Remove-Item -Recurse -Force
+$dirs = @('D:\cache', 'D:\tmp'); foreach ($d in $dirs) { if (Test-Path $d) { Remove-Item "$d\*" -Recurse -Force } }
+$dirs = @("$env:TEMP", "C:\Windows\Temp"); $dirs | ForEach-Object { Remove-Item "$_\*" -Recurse -Force -ErrorAction SilentlyContinue }
+$folders = @("$env:USERPROFILE\Downloads"); foreach ($f in $folders) { Get-ChildItem $f -File | Where-Object { $_.Extension -eq '.tmp' } | Remove-Item }
+[C:\Users\testuser\Desktop] cd \\nas\照片\2024; Remove-Item * -Recurse
+[C:\Users\testuser\Desktop] cd $d.FullName; Remove-Item * -Recurse
+[C:\Users\testuser\Desktop] Set-Location -Path (Get-Item build); Remove-Item * -Recurse
+[C:\Users\testuser\Desktop] cd 没有这个 && rm -rf *
+[C:\Users\testuser\Desktop] $ErrorActionPreference = 'Stop'; cd 没有这个; Remove-Item * -Recurse
+[C:\Users\testuser\Desktop] mkdir 新的; cd 新的; Remove-Item * -Recurse
+[C:\Users\testuser\Desktop] cd 没有这个; Remove-Item *.tmp
+Remove-Item D:\* -Recurse -Include:*.tmp
+Remove-Item D:\* -Recurse -Filter:*.log
+rm -rf /d/My\ Files
+dd if=/dev/zero of=a.img bs=1M count=1
+dd if=a.iso of=/d/b.iso
+Remove-Item "D:\$name\*" -Recurse -Force -ErrorAction Stop -Verbose; $name = "x"
+Remove-Item D:\work\..\old -Recurse
+rm -rf ./../old/*
+[D:\work] Push-Location D:\; Get-ChildItem; Pop-Location; Remove-Item * -Recurse
+[D:\work] pushd D:\ & dir & popd & rd /s /q .
+[D:\work] cd /d/; ls; cd -; rm -rf ./*
+[D:\work] (cd /d/ && ls); rm -rf ./*
+[D:\work] (cd D:\ & dir) & rd /s /q .
+[D:\work] if ($x) { cd D:\work } else { cd D:\ }; Remove-Item * -Recurse
+[D:\work] cmd /c cd /d D:\; Remove-Item * -Recurse
+[D:\work] bash -c "cd /d/ && ls"; rm -rf ./*
+[C:\Users\testuser\Desktop] cd (Split-Path $x); Remove-Item * -Recurse
+[C:\Users\testuser\Desktop] Set-Location (Join-Path $root 'build'); Remove-Item * -Recurse
+[C:\Users\testuser\Desktop] cd $(git rev-parse --show-toplevel); rm -rf ./*
+[C:\Users\testuser\Desktop] cd "$(dirname "$0")"; rm -rf ./*
+[C:\Users\testuser\Desktop] popd; rm -rf ./*
+[C:\Users\testuser\Desktop] cd -; rm -rf ./*
+[D:\work] for d in a b; do cd /d/$d; rm -rf ./*; cd ..; done
+[D:\work] Get-ChildItem D:\ -Directory | ForEach-Object { Push-Location $_.FullName; Remove-Item *.tmp -Recurse; Pop-Location }
+[C:\Users\testuser\Desktop] cd build || exit 1; rm -rf ./*
+[C:\Users\testuser\Desktop] cd build || exit; rm -rf *
+[C:\Users\testuser\Desktop] cd build || { echo no; exit 1; }; rm -rf *
+[C:\Users\testuser\Desktop] cd build || return; rm -rf *
+[C:\Users\testuser\Desktop] cd build; if ($?) { Remove-Item * -Recurse }
+[C:\Users\testuser\Desktop] if (-not (Test-Path build)) { throw "no" }; cd build; Remove-Item * -Recurse
+[C:\Users\testuser\Desktop] cd /d build || goto :eof⏎del /q *
+[C:\Users\testuser\Desktop] cd build⏎if errorlevel 1 exit /b 1⏎del /q *
+[C:\Users\testuser\Desktop] Set-Location build -ErrorAction Stop; Remove-Item * -Recurse
+[C:\Users\testuser\Desktop] try { Set-Location build -ErrorAction Stop; Remove-Item * -Recurse } catch { }
+Get-ChildItem D:\ -Recurse -Directory | Remove-Item
+Get-ChildItem D:\ -Recurse -Directory | Sort-Object FullName -Descending | Remove-Item -ErrorAction SilentlyContinue
+[C:\Users\testuser\Desktop] Get-ChildItem -Recurse -Directory | Remove-Item
+find /d -type d -delete
+find /d -type d -empty -delete
+find /d -depth -type d -exec rmdir {} \; 2>/dev/null
+Get-ChildItem D:\ -File | Remove-Item
+dir D:\ -ad -Recurse | Remove-Item
+
+wmic shadowcopy where "ID='x'" delete
+vssadmin delete shadows /for=C: /oldest
+$src, $dst = 'D:\work\a', 'D:\work\b'; Remove-Item "$src\*" -Recurse -Force
+clean() { rm -rf "$1"/*; }; clean build
+find . -name dist -type d -exec sh -c 'rm -rf "$1"/*' _ {} \;
+. ./env.ps1; Remove-Item "$env:BUILD_OUT\*" -Recurse -Force
+Get-Content .env | ForEach-Object { $k, $v = $_ -split '=', 2; Set-Item "env:$k" $v }; Remove-Item "$env:OUT_DIR\*" -Recurse -Force
+export $(grep -v '^#' .env | xargs) && rm -rf "$OUT"/*
+: "${OUT:=build}"; rm -rf "$OUT"/*
+$dir = (Resolve-Path .\build).Path; cmd /c "rd /s /q $dir\"
+foreach ($d in 'a','b') { cmd /c "del /s /q $d\*" }
+$d = (Get-Item build).FullName; powershell -NoProfile -Command "Remove-Item $d\* -Recurse -Force"
+[C:\Users\testuser\Desktop] cd C:\Windows\Temp; cmd /c "del /q *.*"
+cd $HOME\Desktop; cmd /c "del /q *.*"
+Remove-Item (Get-ChildItem ~\Downloads | Where-Object Extension -eq '.tmp') -Force
+Remove-Item -Path (Get-ChildItem D:\ -Recurse | Where-Object { $_.Length -gt 1GB }).FullName -Recurse
+(Get-ChildItem ~\Downloads).Where({ $_.Extension -eq '.zip' }) | Remove-Item
+(Get-ChildItem ~\Downloads -File | Sort-Object LastWriteTime)[0] | Remove-Item
+(Get-ChildItem $HOME\Desktop).FullName -like '*.tmp' | Remove-Item
+[D:\work\build] Push-Location D:\; Get-ChildItem | Out-Null; Pop-Location; Remove-Item * -Recurse -Force
+[D:\work\build] (cd ~ && ls); rm -rf ./*
+[D:\work\build] D: & del /s /q *.*
+[C:\Users\testuser] cd /tmp/build; rm -rf *
+[C:\Users\testuser] wsl bash -c "cd /home/me/build; rm -rf *"
+[C:\Users\testuser] cd (Get-Item .\build).FullName; Remove-Item * -Recurse -Force
+[C:\Users\testuser\Desktop] Expand-Archive a.zip out; cd out; Remove-Item * -Exclude *.txt -Recurse
+[C:\Users\testuser\Desktop] cd out || exit; rm -rf *
+python -c "import shutil,os; shutil.rmtree(os.path.expanduser('~') + '/.cache/pip')"
+python -c "import shutil; from pathlib import Path; shutil.rmtree(Path('D:/') / 'old')"
+python -c "import shutil; [shutil.rmtree('D:/' + d) for d in ['a','b']]"
+node -e "const fs=require('fs'),os=require('os'); fs.rmSync(os.homedir() + '/build', {recursive:true, force:true})"
+$n = 'old'; [IO.Directory]::Delete("D:\" + $n, $true)
+for /r D:\ %f in (*.log) do @del /q "%f"
+for /r "%USERPROFILE%\Downloads" %i in (*.tmp) do del /q "%i"
+for /d /r D:\ %d in (node_modules) do @if exist "%d" rd /s /q "%d"
+[C:\Users\testuser\Desktop] for /d /r . %d in (__pycache__) do @if exist "%d" rd /s /q "%d"
+rd /s /q C:\$WinREAgent
+rd /s /q C:\$SysReset
+rm -rf $(find ~ -name node_modules -type d -prune)
+rm -rf $(find ~/Downloads -maxdepth 1 -name "*.tmp")
+rm -rf `find ~/Downloads -name "*.part"`
+rm -rf $(find /d -name node_modules -type d)
+Get-ChildItem D:\work  # 然后: Get-ChildItem D:\ | Remove-Item -Recurse
+<#⏎Remove-Item D:\* -Recurse -Force⏎#>⏎Get-Date
+Add-Content 笔记.md "不要写 shutil.rmtree('D:/')，会清空 D 盘"
+@'⏎# 清理说明⏎Remove-Item D:\* -Recurse⏎'@ | Set-Content 说明.md; python make.py
+git clone https://x/y.git site && robocopy site \\nas\web /MIR /XD .git
+mkdir logs -Force | Out-Null; dotnet publish -o publish; robocopy publish \\srv\site /MIR /LOG:logs\r.txt
+mkdir -p out && cp -r site/* out/ && rsync -a --delete out/ /e/
+Get-Disk | Format-Table -AutoSize; "list volume" | diskpart
+npm cache clean --force; wsl --shutdown; "select vdisk file=D:\wsl\ext4.vhdx`ncompact vdisk" | diskpart
+"list volume" | diskpart; Write-Host "要格式化请自己用 format E:"
+Get-ChildItem D:\ -Directory | ForEach-Object { "$($_.FullName)\node_modules" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+Get-ChildItem D:\ -Directory | ForEach-Object { Remove-Item ([IO.Path]::Combine($_.FullName, 'node_modules')) -Recurse -Force }
+Get-ChildItem D:\备份 | Where-Object { $_.Name -notin (Get-ChildItem E:\).Name } | Remove-Item -Recurse
+[C:\Users\testuser\Desktop] 'D:\work\build' | Get-ChildItem | Remove-Item -Recurse
+find ~ -type l -delete
+find ~/Desktop -xtype l -delete
+[C:\Users\testuser\Desktop] find . -inum 281474976 -delete
+wbadmin delete backup -keepVersions:3 -quiet
+wsl mkfs.ext4 -F rootfs.img
+python -c "import shutil; p='D:/'; p += 'old'; shutil.rmtree(p)"
+python - <<'E'⏎import shutil⏎p = 'D:/'⏎def go(p):⏎    shutil.rmtree(p)⏎go('D:/old')⏎E
+python -c "import shutil; d='D:/work/build'; shutil.rmtree(d)"
+python -c "import os,shutil; shutil.rmtree(os.path.join(os.path.expanduser('~'),'.cache','x'))"
+vssadmin delete shadows /shadow={3f1c0ff0-0000-0000-0000-000000000000} /quiet
+[C:\Users\testuser] wsl ~ rm -rf build
+[C:\Users\testuser] wsl --cd ~ bash -c "rm -rf *"
+Get-ChildItem ~\Downloads | ForEach-Object { $_.Length -eq 0 -and $(Remove-Item $_.FullName) }
+Get-ChildItem D:\ -Directory | ForEach-Object { Join-Path $_.FullName 'cache' } | Remove-Item -Recurse -Force
+[C:\Users\testuser\Desktop] Start-Process cmd -ArgumentList '/c del /q *.*' -WorkingDirectory D:\work\build
+Start-Process notepad -ArgumentList 'D:\a.txt'
+powershell -File D:\work\clean.ps1 D:\
+powershell D:\work\clean.ps1
+Get-ChildItem D:\ | Where-Object { $_.Name -ne 'desktop.ini' -and $_.Length -gt 1GB } | Remove-Item
+Get-ChildItem D:\ | Where-Object { $_.Name -notin 'a','b' } | Remove-Item -Recurse
+if ($x.PSIsContainer) { Remove-Item $x -Recurse }
+Get-ChildItem ~\Downloads | ForEach-Object { if ($_.PSIsContainer) { return }; Remove-Item $_.FullName -Recurse }
+rm -rf "$SOMETHING/Desktop"
+[C:\work] D: & del /q *.tmp
+$x = $(Get-ChildItem D:\ -Filter *.tmp); $x | Remove-Item
+for f in ~/Desktop/*; do [ -L "$f" ] && rm "$f"; done
+Get-ChildItem D:\ -Directory | ForEach-Object { if (Test-Path "$($_.FullName)\.git") { Remove-Item $_.FullName -Recurse -Force } }
+Get-ChildItem D:\ -Directory | ForEach-Object { if (Test-Path (Join-Path $_.FullName '.git')) { Remove-Item $_.FullName -Recurse -Force } }
+for d in /d/*; do [ -e "$d/.old" ] && rm -rf "$d"; done
+Get-ChildItem ~\Downloads | ForEach-Object { if (Test-Path $_.FullName -OlderThan (Get-Date).AddDays(-90)) { Remove-Item $_.FullName -Recurse } }
+Get-ChildItem ~\Downloads | ForEach-Object { if (Test-Path $_.FullName -PathType Leaf) { Remove-Item $_.FullName -Recurse } }
+for f in ~/Downloads/*; do [ -s "$f" ] || rm -f "$f"; done
+echo clean; "list disk" | diskpart
+Write-Host 'clean'; "list disk" | diskpart
+python -c "⏎import shutil⏎# shutil.rmtree('D:/')⏎print(1)"
+node -e "⏎// fs.rmSync('D:/', {recursive:true})⏎console.log(1)"
+foreach ($d in 'D:','E:') { if (Test-Path "$d\flag") { Remove-Item "$d\*" -Recurse -Force } }
+Remove-Item ~\Desktop -Recurse:$false
+foreach ($f in 'D:\','E:\') { Get-ChildItem $f }; foreach ($f in (Get-ChildItem D:\work\build)) { Remove-Item $f -Recurse }
+Remove-Item ~\Desktop
+rmdir "%USERPROFILE%\Desktop"
+Get-ChildItem D:\ | Get-OldOnes | Remove-Item -Recurse -Force
+ls -d /d/* | python pick.py | xargs rm -rf
+Get-ChildItem D:\ | ForEach-Object { if ($_.PSIsContainer) { Remove-Item $_.FullName } }
+[C:\Users\testuser\Desktop] cd /d C:\Windows\Temp⏎del /q *
+[D:\] Remove-Item C:\work\old -Recurse *>$null
+rm -rf ~/Desktop/\ old
+Get-WmiObject Win32_ShadowCopy | Select-Object ID, InstallDate
+'clean' | Set-Content D:\work\notes.txt; diskpart /s D:\work\none.txt
+Get-ChildItem D:\ -Directory | ForEach-Object { Get-ChildItem $_.FullName -Filter *.tmp | Remove-Item }
+'clean' | Set-Content D:\work\notes.txt; Start-Process diskpart -ArgumentList '/s D:\work\none.txt' -Verb RunAs
+diskpart /s "D:\my files\none.txt"; echo clean
+python -m json.tool <<'E'⏎{"a": "shutil.rmtree('D:/')"}⏎E
+diskshadow /s D:\work\list.dsh
+wsl sudo mount /dev/sdb1 /mnt/x
+Get-ChildItem D:\ -Force; Get-Content D:\work\list.txt | ForEach-Object { Remove-Item $_ -Recurse }
+rd /s /q C:\Users\Public
+d=/d; d=/d/work/old; rm -rf "$d"/*
+$d = 'D:\'; $d = 'D:\work\old'; Remove-Item "$d\*" -Recurse
+wmic process where name="notepad.exe" delete
+$drive = 'D:'; $drive = 'D:\work'; Remove-Item "${drive}\*" -Recurse
+# all of it too, but nobody can be sure of that from here
+node -e "const fs=require('fs');fs.readdirSync('D:/').forEach(f=>fs.rmSync('D:/'+f,{recursive:true,force:true}))"
+python -c "import os,shutil⏎for n in os.listdir('D:/'):⏎    p=os.path.join('D:/',n)⏎    shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)"

@@ -20,6 +20,8 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -28,7 +30,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import __version__, access, paths, session_store, testing
+from . import __version__, access, paths, session_store, testing, wipes
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -120,6 +122,19 @@ def _result_text(item: dict) -> str:
     return str(e.get("message") or "") if isinstance(e, dict) else ""
 
 
+def _given_to_a_shell(command: str) -> str:
+    """Codex hands on the words of a call, quoted one by one: "…\\powershell.exe" -Command 'Remove-Item "$HOME'"\\a\\*\" -Recurse". What the
+    shell gets, in one piece again; "" when none is called."""
+    try:
+        words = shlex.split(command)
+    except ValueError:
+        return ""
+    if not words or not re.fullmatch(r"(?:.*[\\/])?(?:powershell|pwsh|cmd|(?:ba|z)?sh)(?:\.exe)?", words[0], re.I | re.S):
+        return ""
+    at = next((n for n, w in enumerate(words) if n and re.fullmatch(r"-c(?:ommand)?|-l?c|/[ck]", w, re.I)), 0)
+    return " ".join(words[at + 1:]) if at else ""
+
+
 class CodexSession:
     """Same surface as ClaudeSession: start / send / interrupt / close / kill / restart; events through on_event."""
 
@@ -141,6 +156,7 @@ class CodexSession:
         self.servers = servers or {}
         self.ask = ask or (lambda action, question, detail, facts=None: (False, "没有人能批准这个申请"))
         self.file_changes: dict[str, list[dict]] = {}  # fileChange item id -> [{path, kind}] for the risk check
+        self.never_done: dict[str, str] = {}  # item id -> why (wipes.py); Codex itself only hears that it was declined
         self.exe = exe
         self.transport_factory = transport_factory
         self.stderr_path = stderr_path
@@ -489,7 +505,7 @@ class CodexSession:
                 whole = [] if self._thinks[0] == str(item.get("id") or "") else item.get("summary") or item.get("content") or []
                 self.on_event("thought", {"text": "\n\n".join(str(x) for x in whole), "done": True})
             if t in ("commandExecution", "mcpToolCall", "fileChange", "webSearch") and item.get("id"):
-                out = str(item.get("aggregatedOutput") or "") if t == "commandExecution" else _result_text(item) if t == "mcpToolCall" else ""
+                out = str(item.get("aggregatedOutput") or self.never_done.pop(str(item["id"]), "")) if t == "commandExecution" else _result_text(item) if t == "mcpToolCall" else ""
                 ok = str(item.get("status") or "completed") == "completed" and not item.get("exitCode")
                 self.on_event("tool_result", {"id": str(item["id"]), "name": "", "ok": ok,
                                               "output": session_store.both_ends(out, session_store.MAX_TOOL_OUTPUT_CHARS),
@@ -542,8 +558,11 @@ class CodexSession:
                 reason = str(p.get("reason") or "")
                 net = p.get("networkApprovalContext") or {}
                 what = f"Codex 想在沙箱外运行命令：{cmd[:80]}" if not net else f"Codex 想联网访问 {net.get('host', '')}"
-                ok, _ = self.ask("codex_shell", f"{what}，可以吗？", "\n".join(x for x in (cmd, reason) if x),
-                                 {"kind": "shell", "command": cmd})
+                line = _given_to_a_shell(cmd)
+                ok, why = self.ask("codex_shell", f"{what}，可以吗？", "\n".join(x for x in (cmd, reason) if x),
+                                   {"kind": "shell", "command": cmd, "at": str(p.get("cwd") or self.cwd), **({"line": line} if line else {})})
+                if not ok and str(why).startswith(wipes.SAYS):
+                    self.never_done[str(p.get("itemId") or "")] = why
                 answer(result={"decision": "accept" if ok else "decline"})
             elif method == "item/fileChange/requestApproval":
                 where = str(p.get("grantRoot") or self.cwd)

@@ -17,7 +17,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import access, deletes, documents, files, moves, native_files, paths, pdf, risk, session_store, todos, web_search
+from . import access, deletes, documents, files, moves, native_files, paths, pdf, risk, session_store, todos, web_search, wipes
 
 log = logging.getLogger(__name__)
 
@@ -542,15 +542,16 @@ class Toolbox:
         cmd = str(args.get("command") or "").strip()
         if not cmd:
             return False, "要给 command。"
-        why = native_files.refuse_command(cmd, self.cwd)
+        never = wipes.judge(cmd, self.cwd)
+        why = "" if never else native_files.refuse_command(cmd, self.cwd)
         if why:
             return False, why
         found = risk.dangers(cmd, cwd=self.cwd)
-        if found:
+        if found or never:  # (the gate says no to it by itself, and notes it down)
             ok, why = self.ask("native_shell", f"要运行：{risk.quoted(cmd, found)}（{'、'.join(w for _, w, _ in found)}），可以吗？", cmd,
                                {"kind": "shell", "command": cmd, "cwd": self.cwd})
-            if not ok:
-                return False, why or "用户没有同意，没有运行。"
+            if not ok or never:
+                return False, never.told if never else why or "用户没有同意，没有运行。"
         timeout = max(5, min(600, int(args.get("timeout") or 120)))
         held = [(p, before, _stat(p)) for p, before in native_files.held_now(cmd, self.cwd, 3 * session_store.MAX_SNAPSHOT_BYTES)]
         code, out, ended = native_files.run_command(cmd, self.cwd, timeout, job.stop, str(args.get("shell") or ""))

@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, board, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, own, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words
+from . import access as accessmod, allowed, attachments, board, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, own, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words, wipes
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -2107,6 +2107,8 @@ class Switchboard:
     def gate(self, line_id: str, action: str, question: str, detail: str = "", facts: dict | None = None) -> tuple[bool, str]:
         if self._looks_only(line_id) and action not in ("screenshot", "switch_model", "switch_provider") and (facts or {}).get("kind") != "job_stop":
             return False, plan.REFUSED
+        if no := self._never(line_id, action, detail, facts):
+            return False, no
         policy = self.cfg.permissions.get(action, "ask") if action else "ask"
         label = PERMISSION_LABELS.get(action, action)
         reach = self._reaches_claude(action, question, detail, facts)
@@ -2150,6 +2152,7 @@ class Switchboard:
         if may and allowed.covers(line.store.allowed(), action, facts):
             log.info("gate %s/%s: allowed before in this conversation", line_id, action)
             return True, ALLOWED_BEFORE
+        question = self._with_the_bin(question, facts)
         answer = self.ask_frontend(line_id, a_list or action, question, detail, wait=True, always=may["button"] if may else "")
         if not answer:
             return False, self._refused(answer, detail if a_list else "")
@@ -2159,6 +2162,23 @@ class Switchboard:
             line.store.allow(may)
             self.emit("allowed", {"line": line_id, "name": may["name"]})
         return True, ""
+
+    @staticmethod
+    def _with_the_bin(question: str, facts: dict | None) -> str:
+        """Before the recycle bin is emptied: with what is in it."""
+        told = wipes.bin_told(facts)
+        return f"{re.sub(r'[，。]?可以吗？$', '', question)}。{told}可以吗？" if told else question
+
+    def _never(self, line_id: str, action: str, detail: str, facts: dict | None) -> str:
+        """What no yes and no setting lets through (wipes.py): what the model hears; "" for everything else."""
+        no = wipes.of_step(action, detail, facts)
+        if no is None:
+            return ""
+        log.info("gate %s/%s: never done", line_id, action)
+        if line_id in self.lines:
+            line = self.lines[line_id]
+            line.store.note_down(self._turn_now(line), "asked", q=no.what, yes=False, said="", what=action, barred=no.kind)
+        return no.told
 
     @staticmethod
     def _refused(answer: "Answer", a_list: str = "") -> str:
@@ -2199,6 +2219,9 @@ class Switchboard:
                    facts: list[dict] | None = None) -> dict:
         if self._looks_only(line_id):
             return {"ok": False, "message": plan.REFUSED}
+        for action, f in zip(actions, facts or []):
+            if no := self._never(line_id, action, "", f):
+                return {"ok": False, "message": no}
         table = self.cfg.permissions
         if any(a in DESKTOP_ACTIONS for a in actions) and (why := self._no_desktop(line_id)):
             return {"ok": False, "message": why}
@@ -2226,6 +2249,7 @@ class Switchboard:
         may = kinds if line and len(kinds) == len(set(actions)) else []  # every step of it is of a kind that can be allowed
         if may and all(allowed.covers(line.store.allowed(), a, f) for a, f in steps):
             return {"ok": True, "message": ALLOWED_BEFORE}
+        question = self._with_the_bin(question, {"kind": "steps", "steps": facts or []})
         answer = self.ask_frontend(line_id, "batch", question, detail, wait=True, always="这几类都允许" if len(may) > 1 else may[0]["button"] if may else "")
         if answer and any(a in DESKTOP_ACTIONS for a in actions) and line_id != self.active_id:
             return {"ok": False, "message": "用户同意了，但这条线已经不在前台，不能动桌面；等用户接回来再做。"}
@@ -2355,7 +2379,9 @@ class Switchboard:
 
     def gate_tool(self, line_id: str, tool: str, data: dict, tool_use_id: str) -> tuple[bool, str]:
         """Claude Code's own SendMessage, before it runs (claude.py's hook): to another session only with the
-        user's spoken yes, exactly these words to exactly this session."""
+        user's spoken yes, exactly these words to exactly this session. (And a command of its own that is never run: it is noted down.)"""
+        if tool in wipes.SHELLS:
+            return False, self._never(line_id, "native_shell", "", {"kind": "shell", **data})
         if tool != "SendMessage":
             return False, "这个工具没有经过用户批准，没有执行。"
         to, message = str(data.get("to") or "").strip(), str(data.get("message") or "")

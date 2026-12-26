@@ -111,6 +111,8 @@ The question is read out and shown on a card:
 
 Say 可以 (yes) or 不行 (no), use the buttons, or press right Alt for yes and right Ctrl for no. A negation anywhere counts as no; without an answer it waits, and a Windows notification tells you when you are looking at something else. The gate is in the code, not in a prompt. 都允许 on a card stops the questions of that kind in this conversation. Every item can be set to allow or deny on the 权限 (permissions) page or by voice.
 
+A command that deletes a whole drive, your user folder or the system folders, formats a drive or deletes the restore points is [not run even with a yes](docs/guide.en.md#when-it-asks). What Codex runs inside its own sandbox is not covered.
+
 With a Claude or ChatGPT subscription, commands and files are checked by Claude Code's auto mode and Codex's sandbox instead of the first two items above.
 
 **Transparent mode (通透模式)**: turn it on when the questions get tiresome. It then asks only before deleting something, changing or overwriting an existing file, or putting a file on another computer, with the reason first; messages to other sessions and changes to its own program are still asked too. Details in the [manual](docs/guide.en.md#when-it-asks).
