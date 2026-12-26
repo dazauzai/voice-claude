@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, awake, board, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, own, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words, wipes
+from . import access as accessmod, allowed, attachments, awake, board, changed, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, own, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words, wipes
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -68,7 +68,7 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_live_text", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
-           "forget_allowed", "rewind_last", "usage_status", "money", "network", "progress", "delivery", "memories", "export_chat", "shortcuts", "words", "own", "tasks",
+           "forget_allowed", "rewind_last", "usage_status", "money", "network", "progress", "delivery", "changes", "memories", "export_chat", "shortcuts", "words", "own", "tasks",
            "keep_awake_on", "keep_awake_off", *depths.PHRASES}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件、把文件放到别的电脑上，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
@@ -1999,9 +1999,9 @@ class Switchboard:
             return {"ok": True, "spoken": self.background_status_text()}
         if key == "progress":
             return {"ok": True, "spoken": self.progress_text(self.active_id or MANAGER)}
-        if key == "delivery":
+        if key in ("delivery", "changes"):
             line = self.active()
-            return {"ok": True, "spoken": delivery.spoken(self._last_note(line)[0])} if line else {"ok": False, "spoken": "", "message": "没有打开的对话。"}
+            return {"ok": True, "spoken": delivery.spoken(self._last_note(line)[0]) if key == "delivery" else self.changes_text(line)} if line else {"ok": False, "spoken": "", "message": "没有打开的对话。"}
         if key == "memories":
             return {"ok": True, "spoken": memory.spoken() if self.cfg.memory else "记忆关着。"}
         if key == "export_chat":
@@ -2743,7 +2743,7 @@ class Switchboard:
             if not diffs:
                 return {"ok": True, "message": "这个对话还没有改过文件。", "diffs": []}
             summary = "\n\n".join(f"[{d['turn_id']}] {d['name']}{'（后来放回去了）' if d['rolled_back'] else ''}\n{d['diff'][:3000]}" if d["action"] == "move" else
-                                  f"[{d['turn_id']}] {d['path']} ({d['action']}{'，后来改回去了' if d['rolled_back'] else ''})\n{d['diff'][:1000]}"
+                                  "\n".join(x for x in (f"[{d['turn_id']}] {d['path']} ({d['action']}{'，后来改回去了' if d['rolled_back'] else ''})", changed.text(d["told"]), d["diff"][:1000]) if x)
                                   for d in diffs)
             return {"ok": True, "message": summary, "diffs": diffs}
         if path == "rollback_diffs":
@@ -3177,6 +3177,11 @@ class Switchboard:
         now = at_it and last["id"] in {t["id"] for t in line.store.work_of(turns[-1]["id"])}
         kept = {} if now else line.store.work_of(last["id"])[-1].get("note")
         return kept or self._note_of(line, last["id"], now)[1], now
+
+    def changes_text(self, line: Line) -> str:
+        """改了哪几格: of the last work in which a table or a document became another one."""
+        notes = [self._last_note(line)[0], *(t["note"] for t in reversed(list(line.store.turns)) if t.get("note"))]
+        return delivery.cells_spoken(next((n for n in notes if delivery.of_tables(n)), notes[0]))
 
     def delivery_note(self, line_id: str) -> dict:
         """For the model: of the work it is at, or, before it has done anything, of the one before."""

@@ -130,6 +130,12 @@ button.jobs svg, .by-clock svg { display: block; width: 1rem; height: 1rem; }
 .slip-row > .act { flex: none; padding: .15rem .4rem; }
 .slip-name { min-width: 0; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: left; }
 .slip-says { flex: 1 1 0; min-width: 4.5em; color: var(--text-3); font-size: .85rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } /* the name first */
+button.slip-says { display: flex; align-items: center; gap: .3rem; text-align: left; }
+button.slip-says > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+button.slip-says > svg { flex: none; width: 12px; height: 12px; }
+button.slip-says:hover { color: var(--text); }
+button.slip-says[aria-expanded="true"] > svg { transform: rotate(180deg); }
+.slip .cells { margin: 0; padding: .05rem .85rem .4rem 2.35rem; }
 .slip-row > b { flex: none; align-self: flex-start; font-size: .8rem; line-height: 1.65rem; }
 .slip-row > b + span { min-width: 0; overflow-wrap: anywhere; }
 .slip .bad-word { color: var(--red); }
@@ -201,6 +207,13 @@ button.slip-row:hover, .slip-more:hover, button.slip-name:hover { background: va
 .step-body h5 { font-size: .8rem; color: var(--text-3); font-weight: 600; }
 .step-body pre { font: .85rem/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .step-body :is(pre, .thought-text) + h5 { margin-top: .6rem; }
+.cells { display: grid; gap: .3rem; font-size: .88rem; line-height: 1.5; margin: .15rem 0 .55rem; }
+.cell { overflow-wrap: anywhere; }
+.cell > b { font-weight: 600; margin-right: .5em; }
+.cell small { color: var(--text-3); font-size: .82rem; }
+.cell > small { margin-right: .6em; }
+.cell del { color: var(--red); text-decoration: none; background: var(--red-soft); border-radius: 3px; padding: 0 .2em; }
+.cell ins { color: var(--green); text-decoration: none; background: var(--green-soft); border-radius: 3px; padding: 0 .2em; }
 .diff pre { white-space: pre; }
 .diff span { display: block; min-height: 1.4em; }
 .diff .add { color: var(--green); background: var(--green-soft); }

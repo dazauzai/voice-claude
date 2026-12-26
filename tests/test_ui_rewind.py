@@ -67,6 +67,19 @@ class RewindTests(unittest.TestCase):
         self.pump(lambda: "不在了" in box.get("1.0", "end"))
         self.assertIn("（一.md 不在了。）", box.get("1.0", "end"))
 
+    def test_which_cells(self):
+        """Few of them stand under their file; many only as a count."""
+        def row(name, n):
+            return {"path": "D:\\" + name, "name": name, "says": f"改过：动了 {n} 格", "there": True, "code": False, "list": False, "call": "",
+                    "told": {"says": f"动了 {n} 格", "rows": [{"at": f"B{i + 2}", "of": "房租，金额", "was": "1200", "now": "1500"} for i in range(n)], "more": 0}}
+        a, box = self.app, self.app.textbox
+        for turn, files in (("t1", [row("费用.xlsx", 1), row("工资.xlsx", 2)]), ("t2", [row("大.xlsx", 4)])):
+            a._on_daemon("delivery", {"line": "p-1", "turn": turn, "note": {"files": files, "undone": [], "check": [], "more": 0}})
+        self.pump(lambda: "大.xlsx" in box.get("1.0", "end"))
+        self.assertEqual([x.strip() for x in box.get("1.0", "end").strip().split("\n") if x.strip()],
+                         ["交付单", "费用.xlsx（改过：动了 1 格）", "B2（房租，金额）：1200 → 1500", "工资.xlsx（改过：动了 2 格）", "B2（房租，金额）：1200 → 1500", "B3（房租，金额）：1200 → 1500", "交付单", "大.xlsx（改过：动了 4 格）"])
+        self.assertEqual(box.get(*box.tag_ranges("delivered:p-1:t1:1")), "工资.xlsx（改过：动了 2 格）")  # only its own line opens it
+
     def test_a_note_stands_under_its_own_answer(self):
         """A job that ends later gives the work before another note, which takes the place of the first."""
         def note(*names, undone=0, check=0):

@@ -668,7 +668,8 @@ def delivery_note() -> str:
 
 @tool
 def session_diffs(limit: int = 5) -> str:
-    """查看当前线路最近的文件改动：改了什么（unified diff），移动、改名、删除了哪些。"""
+    """查看当前线路最近的文件改动：表格动了哪几格、从什么变成什么，Word 改了第几段、哪几个字，PPT 改了第几页，别的文件是 unified diff；移动、改名、删除了哪些。
+    用户问改了哪里，照它说。"""
     return call("session_diffs", limit=limit)
 
 

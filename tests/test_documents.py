@@ -69,6 +69,39 @@ def contract() -> bytes:
         "word/media/seal.bin": "picture"})
 
 
+TICK = '<w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Wingdings" w:char="F0{}"/></w:r>'
+ART = '<x:dataModel xmlns:x="x"><x:pt><x:t>先申请</x:t></x:pt><x:pt/><x:pt><x:t>后</x:t><x:t>审批</x:t></x:pt></x:dataModel>'
+DRAWN = '<w:r><w:drawing><x:relIds r:dm="d1"/></w:drawing></w:r>'
+
+
+def with_drawings(body: str) -> bytes:
+    return packed({"_rels/.rels": rels(rId1="officeDocument|word/document.xml"), "word/document.xml": f"<w:document {W} xmlns:x='x' xmlns:r='r'><w:body>{body}</w:body></w:document>",
+                   "word/_rels/document.xml.rels": rels(d1="diagramData|diagrams/data1.xml"), "word/diagrams/data1.xml": ART})
+
+
+def table_in_a_cell() -> bytes:
+    inner = "<w:tbl>" + "".join(f"<w:tr>{tc(a)}{tc(b)}</w:tr>" for a, b in (("子甲", "1"), ("子乙", "2"))) + "</w:tbl>"
+    return with_drawings(f"<w:tbl><w:tr>{tc('项目')}{tc('明细')}</w:tr><w:tr>{tc('一')}<w:tc>{p('共两项')}{inner}</w:tc></w:tr><w:tr>{tc('二')}{tc('无')}</w:tr></w:tbl>")
+
+
+def with_feet() -> bytes:
+    """Slides with the same words below each, and a SmartArt on the second."""
+    foot = '<p:sp><p:nvSpPr><p:nvPr><p:ph type="ftr"/></p:nvPr></p:nvSpPr><p:txBody><a:p><a:r><a:t>内部资料</a:t></a:r></a:p></p:txBody></p:sp></p:spTree>'
+    parts = {n: b.decode() if n.endswith((".xml", ".rels")) else b for n, b in parts_of(slides()).items()}
+    for n in (1, 2):
+        parts[f"ppt/slides/slide{n}.xml"] = parts[f"ppt/slides/slide{n}.xml"].replace("</p:spTree>", foot)
+    return packed(parts | {"ppt/slides/_rels/slide2.xml.rels": rels(d="diagramData|../diagrams/data1.xml"), "ppt/diagrams/data1.xml": ART})
+
+
+def with_hours() -> bytes:
+    """[h]:mm, [h]:mm:ss (the built-in one), a date, minutes, a time of the day; the last one is a plain number."""
+    ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+    cells = "".join(f'<row r="{r}"><c r="A{r}" s="{s}"><v>{v}</v></c></row>' for r, (s, v) in enumerate(((0, 2.25), (0, 0.5), (1, 1.0001), (0, -0.125), (2, 2.25), (3, 0.05), (4, 0.5), (5, 7)), 1))
+    return packed(parts_of(workbook()) | {"xl/worksheets/sheet1.xml": f"<worksheet {ns}><sheetData>{cells}</sheetData></worksheet>",
+        "xl/styles.xml": f'<styleSheet {ns}><numFmts><numFmt numFmtId="170" formatCode="[h]:mm"/><numFmt numFmtId="171" formatCode="[mm]:ss"/></numFmts><cellXfs>'
+                         + "".join(f'<xf numFmtId="{n}"/>' for n in (170, 46, 14, 171, 20, 0)) + "</cellXfs></styleSheet>"})
+
+
 def slides() -> bytes:
     def box(words: str, holder: str = "") -> str:
         ps = "".join(f'<a:p><a:r><a:rPr lang="zh-CN" b="1"/><a:t>{w}</a:t></a:r></a:p>' for w in words.split("\n"))
@@ -120,6 +153,23 @@ class ReadTests(unittest.TestCase):
 
     def test_slides(self):
         self.assertEqual(office.read(slides()), "## 第 1 页：季度总结\n收入 120 万\n成本 80 万\n备注：先讲收入\n\n## 第 2 页：谢谢\n")
+
+    def test_signs_and_boxes_and_what_stands_in_a_cell(self):
+        """A tick is a letter of a font of signs; boxes put together, and again for older programs; a table in a cell."""
+        self.assertEqual(office.read(with_drawings(p("同意", TICK.format("FE"), " 不同意", TICK.format("A8")) + p("见", TICK.format("46")))).strip(), "同意☑ 不同意□\n见[符号 F046]")
+        box = "<x:sp><w:txbxContent>{}</w:txbxContent></x:sp>"
+        group = f"<x:grp>{box.format(p('总经理'))}<x:grp>{box.format(p('财务部'))}</x:grp>{box.format(p('人事部'))}</x:grp>"
+        drawn = f"<w:r><x:AlternateContent><x:Choice><w:drawing>{group}</w:drawing></x:Choice><x:Fallback><w:pict>{group}</w:pict></x:Fallback></x:AlternateContent></w:r>"
+        self.assertEqual(office.read(with_drawings(p("架构", drawn))).strip(), "架构[总经理 财务部 人事部]")
+        self.assertEqual(office.read(with_drawings(p("流程", DRAWN))).strip(), "流程[先申请 后审批]")
+        self.assertEqual(office.read(table_in_a_cell()).strip(), "| 项目 | 明细 |\n| --- | --- |\n| 一 | 共两项 子甲，1；子乙，2 |\n| 二 | 无 |")
+
+    def test_hours_that_go_on_after_a_day(self):
+        self.assertEqual(re.findall(r"^\| \d \| (\S[^|]*) \|$", office.read(with_hours()), re.M)[:8], ["54:00", "12:00", "24:00:09", "-3:00", "1900-01-02 06:00", "72:00", "12:00", "7"])
+
+    def test_what_stands_below_every_slide_and_in_its_drawings(self):
+        """Once, and not on each of them."""
+        self.assertEqual(office.read(with_feet()), "## 第 1 页：季度总结\n收入 120 万\n成本 80 万\n备注：先讲收入\n\n## 第 2 页：谢谢\n先申请\n后审批\n\n每页下面的字：内部资料\n")
 
     def test_what_cannot_be_read_says_what_to_do(self):
         old = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + b"\0" * 600
@@ -306,6 +356,54 @@ class EditTests(unittest.TestCase):
         text, _ = self.edited(contract(), "第一条 租金每月3000元，按季支付。\n第二条 租期一年。", "第一条 租金每月3000元，按月支付。\n第二条 租期一年。\n第三条 不得转租。")
         self.assertIn("第一条 租金每月3000元，按月支付。\n第二条 租期一年。\n第三条 不得转租。", text)
 
+    def test_boxes_to_tick(self):
+        """A sign stays a letter of its font: the one that is not named byte for byte, the one that is ticked now as the others are."""
+        for body, old, new, shown in (
+                (p("同意", TICK.format("FE"), " 不同意", TICK.format("A8")), "同意☑ 不同意□", "同意□ 不同意☑", "同意□ 不同意☑"),
+                (p("同意", TICK.format("FE"), " 不同意", TICK.format("A8")), "□", "☑", "同意☑ 不同意☑"),
+                (f"<w:tbl><w:tr>{tc('发票')}<w:tc>{p(TICK.format('FE'), '要 ', TICK.format('A8'), '不要')}</w:tc></w:tr></w:tbl>", "| 发票 | ☑要 □不要 |", "| 发票 | ☑要（专票） □不要 |", "| 发票 | ☑要（专票） □不要 |\n| --- | --- |")):
+            text, parts = self.edited(with_drawings(body), old, new)
+            self.assertEqual(text.strip(), shown)
+            xml = parts["word/document.xml"].decode()
+            self.assertEqual((xml.count(TICK.format("FE")), xml.count(TICK.format("A8"))), (shown.count("☑"), shown.count("□")))
+        body = p("见", TICK.format("46"), "项")
+        self.assertIn(TICK.format("46"), self.edited(with_drawings(body), "见[符号 F046]项", "见[符号 F046]条")[1]["word/document.xml"].decode())
+        self.assertEqual(self.edited(with_drawings(body), "[符号 F046]", "[第 3]")[0].strip(), "见[第 3]项")
+        self.assertEqual(self.edited(with_drawings(body), "[符号 F046]", "")[0].strip(), "见项")
+        text, parts = self.edited(with_drawings(p("要", TICK.format("A8"))), "要□", "要☑", track=True)
+        self.assertRegex(parts["word/document.xml"].decode(), r'<w:del [^>]+><w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Wingdings" w:char="F0A8"/></w:r></w:del>'
+                                                              r'<w:ins [^>]+><w:r><w:rPr><w:b/></w:rPr><w:sym w:font="Wingdings" w:char="F0FE"/></w:r></w:ins>')
+
+    def test_a_table_in_a_cell(self):
+        """It is shown in one line; its words can be changed there, its rows as rows."""
+        line = "| 一 | 共两项 子甲，1；子乙，2 |"
+        for old, new, shown in ((line, "| 一 | 共两项 子甲，10；子乙，20 |", "共两项 子甲，10；子乙，20"), ("子甲，1", "子甲，大1", "共两项 子甲，大1；子乙，2"), ("共两项 子甲", "共 2 项 子甲", "共 2 项 子甲，1；子乙，2"),
+                                ("| 子乙 | 2 |", "| 子乙 | 2 |\n| 子丙 | 3 |", "共两项 子甲，1；子乙，2；子丙，3"), (line, line + "\n| 一半 | 没有 |", line + "\n| 一半 | 没有 |\n| 二 |"), (line, line.replace("一", "壹"), "| 壹 | 共两项")):
+            self.assertIn(shown, self.edited(table_in_a_cell(), old, new)[0])
+        for old, new in ((line, "| 一 | 没有了 |"), ("子乙，2", "子乙，2；子丙，3"), ("子甲，1", "子甲，含税，1"), ("；子乙，2", "")):  # a row more, or a comma in this cell?
+            with self.assertRaisesRegex(ValueError, "照它自己的行写"):
+                office_edit.edit_words(table_in_a_cell(), old, new)
+
+    def test_a_cell_with_two_paragraphs(self):
+        """What is changed in one of them stays in it."""
+        two, row = with_drawings(f"<w:tbl><w:tr><w:tc>{p('  第一段，甲')}{p('第二段')}</w:tc>{tc('乙')}</w:tr></w:tbl>"), "| 第一段，甲 第二段 | 乙 |"
+        for old, new, paragraphs in ((row, "| 第一段，甲 第二节 | 乙 |", 3), (row, "| 第一段，甲，丙 第二段 | 乙 |", 3), (row, "| 新第一段，甲 第二段 | 乙 |", 3), ("甲 第二", "丁 第二", 3), (row, "| 别的 | 乙 |", 2)):
+            text, parts = self.edited(two, old, new)
+            self.assertEqual((text.split("\n")[0], parts["word/document.xml"].decode().count("<w:p>")), (row.replace(old, new), paragraphs))
+        with self.assertRaisesRegex(ValueError, "不在同一段"):
+            office_edit.edit_words(two, "段，甲 第二", "一")
+        self.assertEqual(office_edit.edit_words(two, row, row), two)  # nothing to do
+
+    def test_what_a_picture_says(self):
+        """It can stand in what is given back, but it is not changed. What was not shown like this is looked for as it is."""
+        self.assertEqual(self.edited(with_drawings(p("流程", DRAWN, "，共两步")), "流程[先申请 后审批]，共两步", "流程[先申请 后审批]，共 2 步")[0].strip(), "流程[先申请 后审批]，共 2 步")
+        with self.assertRaisesRegex(ValueError, "读得出来"):  # is the picture to go?
+            office_edit.edit_words(with_drawings(p("流程", DRAWN, "，共两步")), "流程[先申请 后审批]，共两步", "流程，共 2 步")
+        one = with_drawings(p("见[附件]第一", DRAWN) + p("见第一"))
+        for old, why in (("先申请 后审批", "读得出来"), ("后审批", "读得出来"), ("见[附件]第一[先申请 后审批]", "最像的一段是：见.附件.第一"), ("见[图]第一", "没有找到 old_text。最像"), ("没有的话", "看一眼原文")):
+            with self.assertRaisesRegex(ValueError, why):
+                office_edit.edit_words(one, old, old + "x")
+
     def test_rows_of_a_table(self):
         text, _ = self.edited(contract(), "|  | 二月 | 3000 |", "|  | 二月 | 2800 |\n|  | 三月 | 2800 |")
         self.assertIn("|  | 二月 | 2800 |\n|  | 三月 | 2800 |", text)
@@ -351,6 +449,15 @@ class EditTests(unittest.TestCase):
         self.assertEqual(parts["ppt/slides/slide1.xml"].decode().count('b="1"'), 4)
         self.assertIn("备注：先讲成本", self.edited(slides(), "先讲收入", "先讲成本")[0])
 
+    def test_lines_of_slides_as_they_are_shown(self):
+        for old, new in (("## 第 1 页：季度总结", "## 第 1 页：年度总结"), ("备注：先讲收入", "备注：先讲成本"), ("## 第 1 页：季度总结\n收入 120 万", "## 第 1 页：年度总结\n收入 130 万")):
+            self.assertIn(new, self.edited(with_feet(), old, new)[0])
+        with self.assertRaisesRegex(ValueError, "有 2 处"):
+            office_edit.edit_words(with_feet(), "每页下面的字：内部资料", "每页下面的字：公开")
+        self.assertTrue(office.read(office_edit.edit_words(with_feet(), "每页下面的字：内部资料", "每页下面的字：公开", every=True)).endswith("每页下面的字：公开\n"))
+        with self.assertRaisesRegex(ValueError, "SmartArt"):
+            office_edit.edit_words(with_feet(), "先申请\n后审批", "先申请\n后付款")
+
 
 class CellTests(unittest.TestCase):
     def test_cells_keep_their_looks_and_the_rest_its_formulas(self):
@@ -374,6 +481,15 @@ class CellTests(unittest.TestCase):
         self.assertIn("| 3 | 2024-01-02 | 200 | 2024-02-29 |", text)
         self.assertIn("| 4 |  | 12.5% | 5% |", text)
         self.assertIn("| 1 | 日期 | 单价 | 0012 |  |", text)
+
+    def test_hours_stay_numbers(self):
+        """So that a sum still counts them. In a cell for something else 9:30 is what it was: words."""
+        for ref, value, put in (("A1", "55:30", '<c r="A1"><v>2.3125</v></c>'), ("A3", "25:00:10", '<c r="A3" s="1"><v>1.0417824074</v></c>'), ("A4", "-2:30", '<c r="A4"><v>-0.1041666667</v></c>'),
+                                ("A6", "90:00", '<c r="A6" s="3"><v>0.0625</v></c>'), ("A7", "8:30", '<c r="A7" s="4"><v>0.3541666667</v></c>'), ("A7", "25:30", '<c r="A7" s="6"><v>1.0625</v></c>'),
+                                ("A7", "'8:30", '<c r="A7" s="4" t="inlineStr"'), ("A5", "8:30", '<c r="A5" s="2" t="inlineStr"'), ("A8", "9:30", '<c r="A8" s="5" t="inlineStr"')):
+            out = office_edit.edit_cells(with_hours(), {ref: value})[0]
+            self.assertIn(put, parts_of(out)["xl/worksheets/sheet1.xml"].decode())
+            self.assertIn(f"| {value.strip(chr(39)).replace('8:30', '08:30') if put.endswith('</c>') else value.strip(chr(39))} |", office.read(out))
 
     def test_what_would_break_the_file_is_refused(self):
         for extra, ref, why in (('<sheetProtection sheet="1"/>', "B2", "保护"), ('<mergeCells><mergeCell ref="B2:C3"/></mergeCells>', "C3", "写到 B2"),

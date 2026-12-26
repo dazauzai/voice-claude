@@ -11,7 +11,7 @@ import re
 import zipfile
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import BinaryIO, Iterator
+from typing import Any, BinaryIO, Iterator
 from xml.etree import ElementTree as ET
 
 TYPES = {".docx", ".docm", ".dotx", ".xlsx", ".xlsm", ".xltx", ".pptx", ".pptm", ".ppsx", ".potx"}
@@ -65,28 +65,46 @@ def read(source: Path | str | bytes) -> str:
 
 # ---------- the package ----------
 
+class _Bare(dict):
+    """Names without their namespaces, each worked out once: there are few of them, and a large table asks for them a million times."""
+
+    def __missing__(self, name: Any) -> str:
+        bare = name.rsplit("}", 1)[-1] if isinstance(name, str) else ""
+        if len(self) < 10_000:
+            self[name] = bare
+        return bare
+
+
+_BARE = _Bare()
+
+
 def _name(e: ET.Element) -> str:
     """The tag without its namespace: strict and transitional files differ only there."""
-    return e.tag.rsplit("}", 1)[-1] if isinstance(e.tag, str) else ""
+    return _BARE[e.tag]
 
 
 def _get(e: ET.Element | None, name: str, default: str = "") -> str:
     """An attribute, whatever its namespace."""
     if e is not None:
         for k, v in e.attrib.items():
-            if k.rsplit("}", 1)[-1] == name:
+            if _BARE[k] == name:
                 return v
     return default
 
 
 def _kid(e: ET.Element | None, *path: str) -> ET.Element | None:
     for name in path:
-        e = next((c for c in e if _name(c) == name), None) if e is not None else None
+        for c in e if e is not None else ():
+            if _BARE[c.tag] == name:
+                e = c
+                break
+        else:
+            return None
     return e
 
 
 def _kids(e: ET.Element | None, name: str) -> Iterator[ET.Element]:
-    return (c for c in e if _name(c) == name) if e is not None else iter(())
+    return (c for c in e if _BARE[c.tag] == name) if e is not None else iter(())
 
 
 class _Pack:
@@ -220,7 +238,7 @@ class _Docx:
         self.footnotes = {("footnote" if _name(n) == "footnote" else "endnote", _get(n, "id")): n
                           for k in ("footnotes", "endnotes") for root in pack.related(part, k) for n in root}
         self.edges = [root for k in ("header", "footer") for root in pack.related(part, k)]
-        self.root = pack.xml(part)
+        self.root, self.pack, self.rels = pack.xml(part), pack, pack.rels(part)
 
     def style(self, sid: str, *path: str) -> ET.Element | None:
         """A property of a style, its own or one it is based on."""
@@ -248,9 +266,11 @@ class _Docx:
                 out.append("-")
             elif n in ("del", "moveFrom"):
                 self.revised = True
+            elif n == "sym":
+                out.append(_symbol(_get(c, "font"), _get(c, "char")))
             elif n in ("drawing", "pict", "object"):
-                boxes = [b for b in c.iter() if _name(b) == "txbxContent"]
-                words = " ".join(filter(None, (" ".join(self.blocks(b)).strip() for b in boxes[:1])))
+                art = [self.pack.xml(self.rels.get(_get(e, "dm"), ("", ""))[1]) for e in c.iter() if _name(e) == "relIds"]
+                words = " ".join(filter(None, (*(" ".join(self.blocks(b)).strip() for b in _boxes(c)), *(w for x in art for w in _art_words(x)))))
                 out.append(f"[{words}]" if words else "[图]")
             elif n == "AlternateContent":
                 pick = _kid(c, "Choice")
@@ -302,7 +322,20 @@ class _Docx:
             return "#" * min(head, 6) + " " + (mark + " " if mark and mark != "-" else "") + " ".join(text.split("\n"))
         return ("  " * level if mark == "-" else "") + (mark + " " if mark else "") + text
 
-    def blocks(self, e: ET.Element) -> list[str]:
+    def rows(self, table: ET.Element) -> list[list[str]]:
+        """The cells of a table, those that are merged with another one empty. What stands in a table in one of them is part of its words."""
+        out = []
+        for tr in _within(table, "tr"):
+            cells = []
+            for tc in _within(tr, "tc"):
+                merged = _kid(tc, "tcPr", "vMerge")
+                cells.append("" if merged is not None and _get(merged, "val") != "restart" else " ".join(" ".join(self.blocks(tc, True)).split()))
+                cells += [""] * (int(_get(_kid(tc, "tcPr", "gridSpan"), "val", "1") or 1) - 1)
+            out.append(cells)
+        return out
+
+    def blocks(self, e: ET.Element, inside: bool = False) -> list[str]:
+        """Its paragraphs and tables. inside: in a cell of another table."""
         out: list[str] = []
         for c in e:
             n = _name(c)
@@ -311,18 +344,47 @@ class _Docx:
                 if line.strip() or _kid(c, "pPr", "rPr", "del") is None:  # (a paragraph taken out, in a file with revisions)
                     out.append(line)
             elif n == "tbl":
-                rows = []
-                for tr in (r for r in c.iter() if _name(r) == "tr"):
-                    cells = []
-                    for tc in (x for y in tr for x in ([y] if _name(y) == "tc" else _kid(y, "sdtContent") or () if _name(y) == "sdt" else ())):
-                        merged = _kid(tc, "tcPr", "vMerge")
-                        cells.append("" if merged is not None and _get(merged, "val") != "restart" else " ".join(" ".join(self.blocks(tc)).split()))
-                        cells += [""] * (int(_get(_kid(tc, "tcPr", "gridSpan"), "val", "1") or 1) - 1)
-                    rows.append(cells)
-                out += [""] + _table(rows) + [""]
+                out += ["；".join("，".join(filter(None, r)) for r in self.rows(c))] if inside else [""] + _table(self.rows(c)) + [""]
             elif n in ("sdt", "sdtContent", "customXml", "ins", "moveTo", "smartTag"):
-                out += self.blocks(c)
+                out += self.blocks(c, inside)
         return out
+
+
+def _within(e: ET.Element, name: str) -> Iterator[ET.Element]:
+    """The rows of a table, the cells of a row: also those in a content control or in a revision, not those of a table inside."""
+    for c in e:
+        if (n := _name(c)) == name:
+            yield c
+        elif n in ("sdt", "sdtContent", "customXml", "ins", "moveTo"):
+            yield from _within(c, name)
+
+
+def _boxes(e: ET.Element) -> Iterator[ET.Element]:
+    """The text boxes of a drawing, each once: what is there for older programs says the same again."""
+    for c in e:
+        if (n := _name(c)) == "txbxContent":
+            yield c
+        elif n == "AlternateContent" and (pick := _kid(c, "Choice")) is not None:
+            yield from _boxes(pick)
+        else:
+            yield from _boxes(c)
+
+
+def _art_words(root: ET.Element | None) -> Iterator[str]:
+    """What a SmartArt says, one after the other."""
+    for p in root.iter() if root is not None else ():
+        if _name(p) == "pt" and (words := " ".join("".join(t.text or "" for t in p.iter() if _name(t) == "t").split())):
+            yield words
+
+
+_TICKS = {("wingdings", 0xA8): "□", ("wingdings", 0x6F): "□", ("wingdings", 0x71): "□", ("wingdings", 0xFE): "☑", ("wingdings", 0xFD): "☒", ("wingdings", 0xFC): "✓", ("wingdings", 0xFB): "✗",
+          ("wingdings 2", 0xA3): "□", ("wingdings 2", 0x2A): "□", ("wingdings 2", 0x52): "☑", ("wingdings 2", 0x54): "☒", ("wingdings 2", 0x53): "☒", ("wingdings 2", 0x50): "✓", ("wingdings 2", 0x4F): "✗"}
+
+
+def _symbol(font: str, char: str) -> str:
+    """A letter of a font of signs: the box that is ticked and the one that is not."""
+    n = int(char, 16) if re.fullmatch(r"[0-9A-Fa-f]{1,4}", char) else 0
+    return _TICKS.get((font.lower(), n & 0xFF)) or (chr(n) if n >= 0x20 and not 0xD800 <= n < 0xF900 else f"[符号 {char}]" if char else "")
 
 
 def _table(rows: list[list[str]]) -> list[str]:
@@ -349,6 +411,12 @@ def _squeeze(lines: list[str]) -> str:
 # ---------- Excel ----------
 
 DATE_FORMATS = {*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)}  # the built-in ones, with the Chinese ones
+
+
+def _span_of(code: str) -> str:
+    """"h" for [h]:mm, hours that go on after 24; "m" for [mm]:ss, minutes that do; "" for all others."""
+    m = re.search(r"\[(?:h+|m+|s+)\]", re.sub(r'"[^"]*"|\\.', "", code), re.I)
+    return ("h" if m[0][1] in "hH" else "m") if m else ""
 
 
 def _is_date(code: str) -> bool:
@@ -384,6 +452,12 @@ def _day(v: float, since_1904: bool, code: str) -> str:
     return at.strftime("%Y-%m-%d") + (at.strftime(" %H:%M:%S" if at.second else " %H:%M") if v % 1 else "")
 
 
+def _span(v: float, unit: str) -> str:
+    """2.25 days -> 54:00, in minutes 3240:00"""
+    n = round(abs(v) * 86400)
+    return "-" * (v < 0) + (f"{n // 60}:{n % 60:02}" if unit == "m" else f"{n // 3600}:{n // 60 % 60:02}" + (f":{n % 60:02}" if n % 60 else ""))
+
+
 class _Book:
     def __init__(self, pack: _Pack):
         self.pack, self.root = pack, pack.xml(pack.main)
@@ -396,7 +470,8 @@ class _Book:
         for xf in _kids(_kid(styles, "cellXfs"), "xf"):
             fid = _get(xf, "numFmtId", "0")
             code = own.get(fid, "")
-            self.formats.append("date" if (int(fid) in DATE_FORMATS if not code else _is_date(code)) else
+            span = _span_of(code) if code else "h" if fid == "46" else ""
+            self.formats.append("span " + span if span else "date" if (int(fid) in DATE_FORMATS if not code else _is_date(code)) else
                                 "percent" if fid in ("9", "10") or re.sub(r'"[^"]*"', "", code).rstrip().endswith("%") else "")
         rels = pack.rels(pack.main)
         self.sheets = [(_get(s, "name"), rels.get(_get(s, "id"), ("", ""))[1], _get(s, "state")) for s in _kids(_kid(self.root, "sheets"), "sheet")]
@@ -418,6 +493,8 @@ class _Book:
         except ValueError:
             return text
         how = self.formats[int(s)] if s.isdigit() and int(s) < len(self.formats) else ""
+        if how.startswith("span"):
+            return _span(n, how[5:])
         if how == "date":
             return _day(n, self.since_1904, "")
         if how == "percent":
@@ -426,6 +503,17 @@ class _Book:
 
     def rows(self, part: str) -> Iterator[tuple[int, list[tuple[int, str, str]]]]:
         """(row number, [(column, value, formula)]), without the empty cells."""
+        for n, row in self.cells(part):
+            cells = []
+            for col, c in row:
+                value, formula = self.value(c), _kid(c, "f")
+                if value:
+                    cells.append((col, value, "=" + formula.text if formula is not None and formula.text else ""))
+            if cells:
+                yield n, cells
+
+    def cells(self, part: str) -> Iterator[tuple[int, list[tuple[int, ET.Element]]]]:
+        """(row number, [(column, the cell as it stands in the file)])"""
         if part not in self.pack.names:
             return
         if self.pack.z.getinfo(part).file_size > 6 * MAX_PART:
@@ -439,12 +527,9 @@ class _Book:
                 cells, col = [], -1
                 for c in _kids(e, "c"):
                     col = column_number(_get(c, "r")) if _get(c, "r") else col + 1
-                    value, formula = self.value(c), _kid(c, "f")
-                    if value:
-                        cells.append((col, value, "=" + formula.text if formula is not None and formula.text else ""))
+                    cells.append((col, c))
+                yield last, cells
                 e.clear()
-                if cells:
-                    yield last, cells
 
 
 def _xlsx(pack: _Pack) -> str:
@@ -477,8 +562,10 @@ def _xlsx(pack: _Pack) -> str:
 
 # ---------- PowerPoint ----------
 
+FOOT = "每页下面的字："  # the last line, when there is something
+
 def _pptx(pack: _Pack) -> str:
-    root, rels, out = pack.xml(pack.main), pack.rels(pack.main), []
+    root, rels, out, foot = pack.xml(pack.main), pack.rels(pack.main), [], {}
     slides = [rels.get(_get(s, "id") if len(s.attrib) < 2 else next((v for k, v in s.attrib.items() if k.endswith("}id")), ""), ("", ""))[1]
               for s in _kids(_kid(root, "sldIdLst"), "sldId")]
     for i, part in enumerate(slides, 1):
@@ -495,18 +582,21 @@ def _pptx(pack: _Pack) -> str:
                 holder = _get(_kid(shape, "nvSpPr", "nvPr", "ph"), "type")
                 if holder in ("title", "ctrTitle") and not title:
                     title = " ".join(words)
-                elif holder not in ("sldNum", "dt", "ftr"):
+                elif holder == "ftr":  # on every page the same
+                    foot.update(dict.fromkeys(words))
+                elif holder not in ("sldNum", "dt"):
                     body += words
             elif n == "tbl":
                 body += _table([[" ".join(_slide_words(_kid(tc, "txBody"))) for tc in _kids(tr, "tc")] for tr in _kids(shape, "tr")])
         out.append(f"## 第 {i} 页" + (f"：{title}" if title else "") + ("（隐藏的）" if _get(slide, "show") == "0" else ""))
+        body += [w for art in pack.related(part, "diagramData") for w in _art_words(art)]
         out += body + ([f"[{pictures} 张图]"] if pictures else [])
         for notes in pack.related(part, "notesSlide"):
             said = [w for sp in notes.iter() if _name(sp) == "sp" and _get(_kid(sp, "nvSpPr", "nvPr", "ph"), "type") == "body" for w in _slide_words(_kid(sp, "txBody"))]
             if said:
                 out.append("备注：" + " ".join(said))
         out.append("")
-    return _squeeze(out)
+    return _squeeze(out + ([FOOT + "；".join(foot)] if foot else []))
 
 
 def _slide_words(box: ET.Element | None) -> list[str]:

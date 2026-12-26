@@ -5,11 +5,14 @@ work is only held against the rest.
 
 A note: {"files": [...], "undone": [...], "check": [...], "more": files that are not listed}; {} where there is nothing to say.
 files: {"path", "name", "says": what became of it (新建 …), "there": it can be opened, "code", "list": it is a list of files, moved or
-deleted, that its name tells of, "call"}. undone, check: {"text", "call"}. call: the tool call that a line is about, "" = none."""
+deleted, that its name tells of, "call", "told": which cells, which words (changed.py), "of": the file that this new one was made of and is held against}.
+undone, check: {"text", "call"}. call: the tool call that a line is about, "" = none."""
 from __future__ import annotations
 
 import collections
+import contextlib
 import difflib
+import hashlib
 import html
 import logging
 import os
@@ -20,7 +23,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, NamedTuple
 
-from . import attachments, documents, moves, native_files, paths, pdf, plan, risk, session_store, testing, text as textmod, todos, undo, wipes
+from . import attachments, changed, documents, moves, native_files, paths, pdf, plan, risk, session_store, testing, text as textmod, todos, undo, wipes
 
 log = logging.getLogger(__name__)
 
@@ -36,6 +39,7 @@ LEFTOVERS = frozenset("tmp temp pyc pyo crdownload part partial download lock sw
 FILE = r"(?:docx?|xlsx?|pptx?|pdf|csv|tsv|txt|md|html?|png|jpe?g|gif|webp|bmp|svg|mp[34]|m4a|wav|mov|avi|zip|7z|rar|srt|ics|epub)"
 NAMED = 4  # names in one line
 LISTED, OPENED, LOOKED_INTO = 200, 24, 4 * 1024 * 1024  # files in a note; those that are looked into, and up to what size
+CELLS, COMPARING = 20, 6.0  # places that are told of one file; seconds for finding them in all the files of a note
 NOTHING = "没看到动过的文件，没发现没做成的，也没有要核对的。"
 
 
@@ -379,6 +383,7 @@ class _Work:
         last = str(turns[-1].get("assistant") or "")  # finished: it does not wait for you to say more
         self.finished = at_it or turns[-1].get("status") == "ok" and (not textmod.asks(last) or _offers(last) and (bool(self.files) or bool(re.search(r"[好完成]了|已经?", last))))
         self._look_into()
+        self._compare()
 
     def _you_said(self, path: str) -> bool:
         return bool(re.search(re.escape(os.path.basename(path)) + r"(?![A-Za-z0-9])", self.said))
@@ -392,11 +397,13 @@ class _Work:
     def note(self) -> dict[str, Any]:
         undone = [*self._refused(), *self._not_taken_in(), *self._not_changed(), *self._not_run()]
         undone += self._left("\n".join(x["text"] for x in undone))
-        check = [*self._decided_itself(), *self._not_filled_in(), *self._recognised(), *self._read_in_part(), *self._not_looked_up(), *self._not_there()]
+        check = [*self._decided_itself(), *self._not_filled_in(), *self._left_behind(), *self._recognised(), *self._read_in_part(), *self._not_looked_up(), *self._not_there()]
         if not (self.files or undone or check):
             return {}
         files = [{"path": r["path"], "name": r["name"], "says": _says(r), "there": r["what"] != "deleted" and r["state"] != "gone", "code": r["code"], "list": r["list"],
-                  "call": r["call"], "number": 0 if r["list"] else moves.which(r["path"])} for r in self.files[:LISTED]]
+                  "call": r["call"], "number": 0 if r["list"] else moves.which(r["path"]),
+                  **({"told": changed.cut(r["told"], CELLS, session_store.hide_keys), "of": r.get("of", "")} if r.get("told") else {}),
+                  **({"unkept": True} if r["what"] == "changed" and not r["was"] else {})} for r in self.files[:LISTED]]
         return {"files": files, "undone": undone, "check": check, "more": len(self.files) - len(files)}
 
     # ---------- what is known of it ----------
@@ -452,6 +459,7 @@ class _Work:
                 its = d.get("born", 0) >= begun  # a command of this work had made it
                 r = rows.setdefault(moves.key(d["path"]), {"new": d["action"] == "create" or its, "was": "" if its else d.get("before_file") or ""})
                 r["by"] = "command" if its and d.get("call") in {s.call for s in spans} else ""
+                r["told"] = {} if "told" in r else d.get("told") or {}  # (of several changes: see _compare)
                 r.update(path=d["path"], call=d.get("call") or "", gone=d["action"] == "delete" or bool(d.get("in_bin")), now=d.get("after_hash") or "", listed=bool(d.get("in_bin")),
                          number=d.get("number") or 0, edited=r.get("edited") or d["action"] != "delete")
         for c in (c for c in self.calls if _tool(c) in OTHERS_OWN and _done(c)):
@@ -461,9 +469,10 @@ class _Work:
                 r = {"from": was, **rows.pop(moves.key(was), {"new": False, "edited": True})} if was else {"new": p in map(self.full, c.get("new") or []), "edited": True}
                 rows.setdefault(moves.key(p), r).update(path=p, call=c["id"], number=number or 0, gone=number == 0)
         rows = self._followed(rows)
+        theirs = {(c["id"], moves.key(p)) for c in self.calls for p in c.get("theirs") or ()}  # saved in Excel while that command ran
         for p, new, call in appeared(spans, commands, self.cwd):
             k = moves.key(p)
-            if k not in self.others and (new or k not in moved):  # (one of a list keeps its age)
+            if k not in self.others and (call, k) not in theirs and (new or k not in moved):  # (one of a list keeps its age)
                 r = rows.setdefault(k, {"path": p, "new": new, "by": "command", "call": call})
                 if r.get("gone"):  # it was deleted, and then made again
                     r.update(gone=False, listed=False, by="command", call=call)
@@ -475,7 +484,8 @@ class _Work:
         for r in rows.values():
             name = os.path.basename(r["path"])
             out.append({"path": r["path"], "name": name, "what": "deleted" if r.get("gone") else "new" if r["new"] else "moved" if "from" in r else "changed", "by": r.get("by", ""), "state": "",
-                        "code": (_ext(name) or name.lower().lstrip(".")) in CODE, "list": False, "call": r["call"], "was": r.get("was", ""), "from": r.get("from", ""), "edited": r.get("edited", False)})
+                        "code": (_ext(name) or name.lower().lstrip(".")) in CODE, "list": False, "call": r["call"], "was": r.get("was", ""), "from": r.get("from", ""), "edited": r.get("edited", False),
+                        "told": r.get("told") or {}, "now": r.get("now", "")})
         return sorted(out, key=lambda r: r["code"]) + lists
 
     def _followed(self, rows: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -526,6 +536,58 @@ class _Work:
                     r["state"] = "" if "密码" in str(e) else "broken"
                 except Exception as e:  # no fault of the file
                     log.info("not looked into: %s: %s", type(e).__name__, e)
+
+    def _compare(self) -> None:
+        """Which cells and words of a table, a Word file or slides are other ones: against what it was, or against the file that a new one was made of."""
+        n, until, was = 0, time.monotonic() + COMPARING, {moves.key(r["path"]): r["was"] for r in self.files if r.get("was")}
+        for r in self.files:
+            told, r["told"] = r.get("told") or {}, {}
+            if r["list"] or r["state"] or r["what"] == "deleted" or not (r["was"] or r["what"] == "new") or time.monotonic() > until or (now := _content(r["path"])) is None:
+                continue
+            if r["was"] and told and hashlib.sha256(now).hexdigest() == r["now"]:
+                r["told"] = told
+            elif n < OPENED:
+                n += 1
+                if r["was"]:
+                    r["told"] = changed.told(r["name"], self.kept(r["was"]), now)
+                else:
+                    self._held_against(r, now, was)
+
+    def _held_against(self, r: dict[str, Any], now: bytes, was: dict[str, str]) -> None:
+        """A new file, and the one that it was made of: as that is now, or as it was before this work (a script can put a copy aside first)."""
+        best = 0.5
+        for p, its in self._made_of(r):
+            name = os.path.basename(p)
+            before = self.kept(was[k]) if (k := moves.key(p)) in was else None
+            for of, raw in ((f"{BEFORE} {name}", before), (name, _content(p))):
+                if raw == now:
+                    r.update(told={}, of="", copy=f"是 {name} {BEFORE}样子" if raw is before else f"和 {name} 一样")
+                    return
+                words, share = changed.compared(r["name"], raw, now) if raw else ({}, 0.0)
+                if words and (share > best or share == best and not r["told"]):
+                    best = share
+                    r.update(told=words, of=of, its=its)
+
+    def _made_of(self, r: dict[str, Any]) -> list[tuple[str, bool]]:
+        """The files that a new one can have been made of: those of its kind that this work read, was given or named (True), and of one that a command made also those
+        that lie beside it under a like name."""
+        path, near = r["path"], []
+        ext, folder, own = _ext(path), os.path.dirname(path), {moves.key(x["path"]) for x in self.files if not x["list"] and x["what"] == "new"}
+        if r["by"]:
+            with contextlib.suppress(OSError):
+                near = [os.path.join(folder, n) for n in os.listdir(moves.long(folder))[:5000] if _ext(n) == ext and _alike(n, path) and not n.startswith("~$")]
+        its = {moves.key(p): p for p in reversed(self.sources) if _ext(p) == ext}
+        some = {**{moves.key(p): p for p in reversed(near)}, **its}
+        return sorted(((p, k in its) for k, p in reversed(some.items()) if k not in own and not _far(p) and os.path.isfile(moves.long(p))), key=lambda x: not _alike(x[0], path))[:3]
+
+    @cached_property
+    def sources(self) -> list[str]:
+        """The files that this work read or was given, and those that its commands and scripts name."""
+        out, until = [*self.given, *(self.full(p) for c in self.calls if _tool(c) in READS and _done(c) for p in _paths(c))], time.monotonic() + 2
+        for c in self.runs:
+            if not _looks(_command(c)) and time.monotonic() < until:  # (it looks into folders)
+                out += [*risk.named_files(_command(c), self.cwd)[:50], *native_files.documents_of(_command(c), self.cwd)]
+        return list(dict.fromkeys(out))
 
     # ---------- what was not done ----------
 
@@ -698,6 +760,15 @@ class _Work:
             if wrong := collections.Counter({w: k for w, k in wrong.items() if w not in own}):
                 yield {"text": f"{r['name']} 里有 {wrong.total()} 格算错了（{'、'.join(list(wrong)[:3])}）", "call": r["call"]}
 
+    def _left_behind(self) -> Iterator[dict[str, str]]:
+        """Formulas that did not go along with their rows or are gone, charts and pictures that a program has lost. Not what you wanted gone yourself, and not of a new
+        file that only lies beside one with a like name."""
+        wish = _KEPT_AS_IT_IS.sub("", self.wish)  # 图表不要动
+        for r in self.files:
+            for k, words in (r.get("told") or {}).get("check", {}).items() if not r.get("of") or r["its"] else ():
+                if not (k in _WANTED_GONE and _WANTED_GONE[k].search(wish)):
+                    yield {"text": f"{r['name']} {_against(r['of'])}，{words}" if r.get("of") else f"{r['name']} 里{'有 ' if words[0].isdigit() else ''}{words}", "call": r["call"]}
+
     @cached_property
     def wrote(self) -> str:
         """What the model itself has written: in its answer, into tools, into scripts."""
@@ -773,14 +844,38 @@ def _flat(value: Any) -> str:
     return "\n".join(map(_flat, value)) if isinstance(value, list) else str(value)
 
 
+_OUT = r"(?:删|去掉|去除|不要|拿掉|清掉|清除|清空|移除|取消|不留)"
+_KEPT_AS_IT_IS = re.compile(r"(?:不要|不能|不许|不准|不用|别|勿)(?:再|都|给我|随便|乱|把[^，。；]{0,8}?)*(?:动|改|丢|删|弄|碰|去|拿|清|移|取消|换|变|转|影响|破坏|少)[^，。；]*")
+_WANTED_GONE = {"lost": re.compile(rf"公式[^，。；]{{0,8}}{_OUT}|{_OUT}[^，。；]{{0,8}}公式|(?:[转变换改贴]成|只要|只留)[^，。；]{{0,4}}(?:数值|数字|结果)"),
+                "gone": re.compile(rf"(?:图|宏|透视|框|形状|控件|按钮|切片)[^，。；]{{0,8}}{_OUT}|{_OUT}[^，。；]{{0,12}}(?:图|宏|透视|框|形状|控件|按钮|切片)")}
+BEFORE = "改之前的"
+
+
+def _against(of: str) -> str:
+    return f"和{'' if of.startswith(BEFORE) else ' '}{of} 比"
+
+
+def _content(path: str) -> bytes | None:
+    """The bytes of a table, a Word file or slides that is to be compared; not of one that is only in the cloud."""
+    p = Path(moves.long(path))
+    try:
+        st = p.stat()
+        return p.read_bytes() if p.suffix.lower() in changed.SUFFIXES and st.st_size <= changed.LARGEST and not getattr(st, "st_file_attributes", 0) & moves.CLOUD and not native_files.secret_file(path) else None
+    except OSError:
+        return None
+
+
 def _says(r: dict[str, Any]) -> str:
     if r["list"]:
         return ""
+    cells = (r.get("told") or {}).get("says", "")
     did = "删掉了" if r["what"] == "deleted" else ("命令做的" if r["what"] == "new" else "命令改的") if r["by"] else "新建" if r["what"] == "new" else "改过"
     if r["what"] == "moved":
         was, now = Path(r["from"]), Path(r["path"])
-        did = "，".join(x for x in ("改过" if r["edited"] else "", "" if moves.key(was.parent) == moves.key(now.parent) else f"移到了 {now.parent.name or now.parent}",
+        did = "，".join(x for x in (cells or "改过" if r["edited"] else "", "" if moves.key(was.parent) == moves.key(now.parent) else f"移到了 {now.parent.name or now.parent}",
                                    "" if was.name == now.name else f"原来叫 {was.name}") if x)
+    elif cells or r.get("copy"):
+        did += f"，{r['copy']}" if r.get("copy") else f"，{_against(r['of'])}：{cells}" if r.get("of") else f"：{cells}"
     return did + {"gone": "，不在了", "empty": "，是空的", "broken": "，打不开"}.get(r["state"], "")
 
 
@@ -795,11 +890,39 @@ def told(note: dict[str, Any], check: str = "要用户核对", most: int = 60) -
     """All of it, for the model and for a document."""
     if not note:
         return NOTHING
-    files = [f"{r['name']}：{r['path']}" if r["list"] else f"{r['path']}（{r['says']}）" for r in note["files"][:most]]
+    files = [f"{r['name']}：{r['path']}" if r["list"] else f"{r['path']}（{r['says']}）" + _cells(r) for r in note["files"][:most]]
     if more := len(note["files"]) + note["more"] - len(files):
         files.append(f"…还有 {more} 个")
     parts = (("文件", files), ("没做成", [x["text"] for x in note["undone"]]), (check, [x["text"] for x in note["check"]]))
     return "\n\n".join(f"{title}：\n" + "\n".join(f"- {x}" for x in rows) for title, rows in parts if rows)
+
+
+def _cells(r: dict[str, Any], most: int = 12) -> str:
+    if not (what := changed.cut(r.get("told") or {}, most)):
+        return ""
+    return "".join(f"\n  - {changed.line(x)}" for x in what["rows"]) + (f"\n  - 还有 {what['more']} 处没有列出" if what["more"] else "")
+
+
+def of_tables(note: dict[str, Any]) -> bool:
+    """Does it tell of a table, a Word file or slides that have become other ones?"""
+    return any(r["told"]["rows"] if r.get("told") else not r["list"] and re.match("改过|命令改的", r["says"]) and Path(r["name"]).suffix.lower() in changed.SUFFIXES for r in note.get("files") or [])
+
+
+def cells_spoken(note: dict[str, Any]) -> str:
+    """改了哪几格: what became of the tables and documents of this work, to be heard."""
+    files = [r for r in note.get("files") or [] if not r["list"] and r["says"] != "删掉了"]
+    known_ = [r for r in files if r.get("told")]
+    out = [f"{r['name']}{' ' + _against(r['of']) if r.get('of') else ''}，{changed.spoken(r['told'], 3 if len(known_) == 1 else 2)}" for r in known_[:3]]
+    out += [f"还有 {_some(r['name'] for r in known_[3:])}。"] if known_[3:] else []
+    rest = [r for r in files if not r.get("told") and re.match("改过|命令改的", r["says"])]
+    tables = [r for r in rest if Path(r["name"]).suffix.lower() in changed.SUFFIXES]
+    if some := [r["name"] for r in tables if r.get("unkept")]:
+        out.append(f"{_some(some)} {BEFORE}样子没有留下，说不出是哪几处。")
+    if some := [r["name"] for r in tables if not r.get("unkept")]:  # too large, or too many of them
+        out.append(f"{_some(some)} 没有逐格对比。")
+    if some := [r["name"] for r in rest if Path(r["name"]).suffix.lower() not in changed.SUFFIXES]:
+        out.append(f"{'另外' if out else ''}改了 {_some(some)}。")
+    return "".join(out) or "没有改过的表格和文档。"
 
 
 def spoken(note: dict[str, Any]) -> str:
@@ -808,7 +931,8 @@ def spoken(note: dict[str, Any]) -> str:
     files, lists = [r for r in note["files"] if not r["list"]], [r["name"] for r in note["files"] if r["list"]]
     gone, files = [r["name"] for r in files if r["says"] == "删掉了"], [r for r in files if r["says"] != "删掉了"]
     code = [r["name"] for r in files if r["code"]]
-    names = [r["name"] + next((f"，{x}" for x in r["says"].split("，") if x in ("是空的", "打不开", "不在了")), "") for r in files if not r["code"]] or code
+    names = [r["name"] + next((f"，{x}" for x in r["says"].split("，") if x in ("是空的", "打不开", "不在了")), " " + r["told"]["says"].split("，")[0] if r.get("told") and not r["of"] else "")
+             for r in files if not r["code"]] or code
     rest = [f"代码和脚本 {len(code)} 个"] * bool(code and names != code) + [f"另外 {note['more']} 个"] * bool(note["more"])
     out = ["，".join([f"{len(names)} 个文件：{'、'.join(names[:NAMED])}{' 等' if len(names) > NAMED else ''}", *rest]) + "。"] if files else []
     out += [f"删掉了 {_some(gone)}。"] if gone else []

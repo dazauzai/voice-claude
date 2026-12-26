@@ -6,6 +6,7 @@ import json
 import os
 import stat
 import subprocess
+import sys
 import threading
 import time
 import unittest
@@ -13,9 +14,9 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
-from tests import test_conversations as tc, test_deletes, test_pdf
+from tests import test_changed as cells, test_conversations as tc, test_deletes, test_pdf
 from tests.test_conversations import Scripted, until
-from voiceclaude import attachments, delivery, documents, jobs, native_files, opening, pdf, session_store, text as textmod
+from voiceclaude import attachments, changed, delivery, documents, jobs, native_files, opening, pdf, session_store, text as textmod
 from voiceclaude.line import WORKING
 from voiceclaude.switchboard import MANAGER
 
@@ -207,7 +208,7 @@ class FileTests(Case):
         do = (self.call("read_file", path="模板.docx"), self.call("run_shell", command="copy 模板.docx 合同.docx", shell="cmd"),
               self.call("edit_file", path="合同.docx", old_text="[姓名]", new_text="陈一"), "写好了。")
         note = self.noted("照着 模板.docx 写一份合同，陈一出租", *do)
-        self.assertEqual((self.files(note), self.lines(note, "check")), ([("合同.docx", "新建")], ["合同.docx 里还有 “[日期]”"]))  # (待确认 is what your own file says)
+        self.assertEqual((self.files(note), self.lines(note, "check")), ([("合同.docx", "新建，和 模板.docx 比：改了 1 段")], ["合同.docx 里还有 “[日期]”"]))  # (待确认 is what your own file says)
         os.unlink(self.work / "合同.docx")
         self.assertEqual(self.lines(self.noted("再做一份模板，名字先填陈一", *do), "check"), [])
 
@@ -251,8 +252,8 @@ class FileTests(Case):
             (self.work / n).write_text("a\n", "utf-8")
         time.sleep(0.5)
         note = self.noted("重算一遍", self.sh("del 结果.csv"), self.sh("echo b>结果.csv"), self.sh("echo c>行数.txt"), self.sh("type 行数.txt"), self.sh("del 行数.txt"), self.sh("del 旧.csv"), "好了。")
-        self.assertEqual(sorted(self.files(note)), [("旧.csv", "删掉了"), ("结果.csv", "命令改的")])  # what it only had for a while is no news
-        self.assertEqual(delivery.spoken(note), "1 个文件：结果.csv。删掉了 旧.csv。")
+        self.assertEqual(sorted(self.files(note)), [("旧.csv", "删掉了"), ("结果.csv", "命令改的：动了 1 格")])  # what it only had for a while is no news
+        self.assertEqual(delivery.spoken(note), "1 个文件：结果.csv 动了 1 格。删掉了 旧.csv。")
         test_deletes.bin_in(self, self.tmp)
         (self.work / "甲.md").write_text("a\n", "utf-8")
         time.sleep(0.5)
@@ -266,7 +267,7 @@ class FileTests(Case):
             (self.work / p).write_text(words + "\n", "utf-8")
         time.sleep(0.5)
         note = self.noted("用新的盖掉旧的", self.sh("copy /y 新\\*.* ."), self.sh("copy /y 报告.md 备份"), "好了。")
-        self.assertEqual(sorted(self.files(note)), [("另外.md", "命令做的"), ("名单.csv", "改过"), ("报告.md", "改过"), ("报告.md", "改过")])
+        self.assertEqual(sorted(self.files(note)), [("另外.md", "命令做的"), ("名单.csv", "改过：动了 1 格"), ("报告.md", "改过"), ("报告.md", "改过")])
         self.assertTrue(self.sb.roll_back_files(self.line, self.store.turns[-1]["id"])["ok"])
         self.assertEqual([(self.work / p).read_text("utf-8") for p in ("名单.csv", "报告.md", "备份/报告.md")], ["旧\n", "旧\n", "更旧\n"])
 
@@ -324,6 +325,176 @@ class FileTests(Case):
         self.assertTrue(self.sb.roll_back_files(self.line, turn)["ok"])
         self.assertTrue(until(lambda: len(self.notes) > before))
         self.assertEqual(self.notes[-1], {})  # (not: 没有做 — it had been, and you took it back)
+
+
+class CellTests(Case):
+    """改了哪几格: of a table, a Word file or slides the note says which places are other ones than before the work."""
+    maxDiff = None
+
+    def there(self, name: str, data: bytes) -> Path:
+        p = self.work / name
+        p.write_bytes(data)
+        old = time.time() - 900
+        os.utime(p, (old, old))
+        return p
+
+    def by_script(self, text: str, name: str = "fix.py"):
+        return self.write(name, cells.CHANGE + text), self.call("run_shell", command=f'& "{sys.executable}" {name}', shell="powershell")
+
+    def told(self, note: dict, n: int = 0) -> str:
+        return changed.text(note["files"][n]["told"])
+
+    def test_all_of_the_work_in_one(self):
+        """Against what it was before the first change of this work; what is as it was again is not told."""
+        self.there("费用.xlsx", cells.book(cells.FEES))
+        note = self.noted("改一下", self.call("edit_sheet", path="费用.xlsx", cells={"B2": "1300", "B3": "85"}), self.call("edit_sheet", path="费用.xlsx", cells={"B2": "1500", "B3": "80"}), "改好了。")
+        self.assertEqual(self.files(note), [("费用.xlsx", "改过：动了 1 格")])
+        self.assertEqual(self.told(note), "动了 1 格：\n- B2（房租，金额）：1200 → 1500")
+        self.assertIn("费用.xlsx（改过：动了 1 格）\n  - B2（房租，金额）：1200 → 1500", delivery.told(note))
+        self.assertEqual(delivery.spoken(note), "1 个文件：费用.xlsx 动了 1 格。")
+        note = self.noted("算了，还是 1200", self.call("edit_sheet", path="费用.xlsx", cells={"B2": "1200"}), "改回来了。")
+        self.assertEqual(self.told(note), "动了 1 格：\n- B2（房租，金额）：1500 → 1200")
+
+    def test_the_words_of_the_only_change_are_not_worked_out_again(self):
+        self.there("费用.xlsx", cells.book(cells.FEES))
+        seen, real = [], changed.compared
+        with mock.patch.object(changed, "compared", lambda *a: (seen.append(a[0]), real(*a))[1]):
+            note = self.noted("改一下", self.call("edit_sheet", path="费用.xlsx", cells={"B2": "1500"}), "改好了。")
+        self.assertEqual(self.files(note), [("费用.xlsx", "改过：动了 1 格")])
+        self.assertLessEqual(len(seen), 2)  # for the question, and when it is kept
+
+    def test_changed_by_a_script(self):
+        f = self.there("合同.docx", cells.letter("# 二、付款", "月租金为人民币 3000 元，每月五日前付清。"))
+        was = f.read_bytes()
+        note = self.noted("租金改成 3500", *self.by_script("change('合同.docx', '3000', '3500')"), "改好了。")
+        self.assertEqual(self.files(note), [("合同.docx", "改过：改了 1 段"), ("fix.py", "新建")])
+        self.assertEqual(self.told(note), "改了 1 段：\n- 第 2 段（二、付款）：月租金为人民币 3000 元 → 月租金为人民币 3500 元")
+        self.assertTrue(self.sb.roll_back_files(self.line)["ok"])
+        self.assertEqual(f.read_bytes(), was)
+
+    def test_a_new_file_and_the_one_it_was_made_of(self):
+        self.there("费用.xlsx", cells.book(cells.FEES))
+        time.sleep(1.2)  # what is made before a command is not of the command
+        note = self.noted("房租按 1500 另存一份", *self.by_script("import shutil\nshutil.copy('费用.xlsx', '费用_新.xlsx')\nchange('费用_新.xlsx', '<v>1200</v>', '<v>1500</v>')"), "存好了。")
+        self.assertEqual(self.files(note), [("费用_新.xlsx", "命令做的，和 费用.xlsx 比：动了 1 格"), ("fix.py", "新建")])
+        self.assertEqual((note["files"][0]["of"], self.told(note)), ("费用.xlsx", "动了 1 格：\n- B2（房租，金额）：1200 → 1500"))
+        self.assertEqual(delivery.spoken(note), "1 个文件：费用_新.xlsx，代码和脚本 1 个。")
+        self.assertEqual(delivery.cells_spoken(note), "费用_新.xlsx 和 费用.xlsx 比，动了 1 格。B2，房租，金额，从 1200 改成 1500。")
+
+    def test_a_copy_put_aside_first(self):
+        """It is as the table was before, and nothing in it has become something else."""
+        self.there("费用.xlsx", cells.book(cells.FEES))
+        time.sleep(1.2)
+        note = self.noted("房租改成 1500", *self.by_script("import shutil\nshutil.copy('费用.xlsx', '费用_备份.xlsx')\nshutil.copy('费用.xlsx', '费用_新.xlsx')\nchange('费用.xlsx', '<v>1200</v>', '<v>1500</v>')\n"
+                                                         "change('费用_新.xlsx', '<v>80</v>', '<v>88</v>')\nshutil.copy('费用.xlsx', '费用_给老板.xlsx')"), "改好了。")
+        self.assertEqual(dict(self.files(note)), {"费用.xlsx": "改过：动了 1 格", "费用_备份.xlsx": "命令做的，是 费用.xlsx 改之前的样子", "费用_给老板.xlsx": "命令做的，和 费用.xlsx 一样",
+                                                  "费用_新.xlsx": "命令做的，和改之前的 费用.xlsx 比：动了 1 格", "fix.py": "新建"})
+        self.assertEqual(delivery.cells_spoken(note), "费用.xlsx，动了 1 格。B2，房租，金额，从 1200 改成 1500。费用_新.xlsx 和改之前的 费用.xlsx 比，动了 1 格。B3，水费，金额，从 80 改成 88。")
+
+    def test_what_you_saved_meanwhile(self):
+        """You have the table open in Excel and save it while a script reads it: that is not the script's work."""
+        fees, now, real = self.there("费用.xlsx", cells.book(cells.FEES)), cells.book(cells.with_(cells.FEES, B3=88)), native_files.run_command
+        time.sleep(1.2)
+        with mock.patch.object(native_files, "open_in_office", lambda p: p.name == "费用.xlsx"), mock.patch.object(native_files, "run_command", lambda *a: (fees.write_bytes(now), real(*a))[1]):
+            note = self.noted("合计多少", *self.by_script("print(len(open('费用.xlsx', 'rb').read()))\nopen('结果.csv', 'w').write('1')"), "1807。")
+        self.assertEqual(self.files(note), [("结果.csv", "命令做的"), ("fix.py", "新建")])
+        self.assertIn("费用.xlsx 被别的程序或别的对话改过，不是这条命令改的", self.store.turns[-1]["tools"][-1]["output"])
+
+    def test_last_months_table_beside_it(self):
+        """Nobody looked at it: a new table with a like name has lost nothing."""
+        self.there("费用1月.xlsx", cells.book(cells.FEES, {"xl/charts/chart1.xml": "<c/>"}))
+        table = "| 项目 | 金额 | 说明 |\n| --- | --- | --- |\n" + "".join(f"| {a} | {b} | {c} |\n" for a, b, c in (("房租", 1200, "每月"), ("水费", 95, "每月"), ("电费", 130, "每月"), ("网费", 99, "每月"), ("保洁", 300, "两周一次"), ("合计", 1824, "")))
+        note = self.noted("做二月的费用表", self.write("费用2月.xlsx", table), "做好了。")
+        self.assertEqual((self.files(note), self.lines(note, "check")), ([("费用2月.xlsx", "新建")], []))
+        note = self.noted("照一月的再做一份三月的", self.call("read_file", path="费用1月.xlsx"), self.write("费用3月.xlsx", table), "做好了。")
+        self.assertRegex(self.files(note)[0][1], r"^新建，和 费用1月\.xlsx 比：动了 \d 格")
+        self.assertEqual(self.lines(note, "check"), ["费用3月.xlsx 和 费用1月.xlsx 比，1 格公式没了（B7）", "费用3月.xlsx 和 费用1月.xlsx 比，少了 1 个图表"])
+
+    def test_more_files_than_are_looked_into(self):
+        """What is known of them from the change itself is told all the same; what is not known is not called lost."""
+        (self.work / "账本").mkdir()
+        for i in range(30):
+            self.there(f"账本/{i:02}.xlsx", cells.book(cells.with_(cells.FEES, B3=80 + i)))
+        with mock.patch.object(delivery, "OPENED", 4):
+            note = self.noted("都改成 125", *self.by_script("for f in sorted(Path('账本').glob('*.xlsx')): change(f, '<v>120</v>', '<v>125</v>')"), "改好了。")
+        self.assertEqual({r["says"] for r in note["files"] if not r["code"]}, {"改过：动了 1 格"})
+        self.assertNotIn("没有", delivery.cells_spoken(note))
+        with mock.patch.object(delivery, "OPENED", 4), mock.patch.object(changed, "told", lambda *a: {}):  # too large, say, or out of time
+            note = self.noted("再改成 126", *self.by_script("for f in sorted(Path('账本').glob('*.xlsx')): change(f, '<v>125</v>', '<v>126</v>')", "fix2.py"), "改好了。")
+        self.assertEqual(delivery.cells_spoken(note), "00.xlsx、01.xlsx、02.xlsx、03.xlsx 等 30 个 没有逐格对比。")
+
+    def test_out_of_time(self):
+        for n in "甲乙丙":
+            self.there(f"{n}.xlsx", cells.book(cells.FEES))
+        with mock.patch.object(delivery, "COMPARING", -1):
+            note = self.noted("都改一下", *(self.call("edit_sheet", path=f"{n}.xlsx", cells={"B2": "1500"}) for n in "甲乙丙"), "好了。")
+        self.assertEqual({r["says"] for r in note["files"]}, {"改过"})
+
+    def test_a_new_file_that_was_made_of_nothing(self):
+        """Another table lies there, but it is not like it."""
+        self.there("费用.xlsx", cells.book(cells.FEES))
+        note = self.noted("照 费用.xlsx 的样子做一份人口表", self.call("read_file", path="费用.xlsx"), self.write("人口.xlsx", "| 城市 | 人口 |\n| --- | --- |\n| 北京 | 2189 |\n| 上海 | 2487 |\n"), "做好了。")
+        self.assertEqual(self.files(note), [("人口.xlsx", "新建")])
+        self.assertNotIn("told", note["files"][0])
+
+    def test_what_is_to_be_checked(self):
+        """Formulas that stayed behind; what a program has lost. Not what was asked for."""
+        rows = cells.RowTests.paid
+        self.there("提成.xlsx", cells.book(rows))
+        self.there("新.bin", cells.book(cells.RowTests().put_in(5, False)))
+        copy = "import shutil\nshutil.copy({!r}, {!r})"
+        note = self.noted("在第 5 行前面加一个人", *self.by_script(copy.format("新.bin", "提成.xlsx")), "加好了。")
+        self.assertEqual(self.lines(note, "check"), ["提成.xlsx 里有 9 格公式没有跟着挪，算的不是原来那几格了（D6、D7、D8 等）"])
+        self.assertEqual(note["check"][0]["call"], self.store.turns[-1]["tools"][-1]["id"])
+        chart, less = cells.book(cells.FEES, {"xl/charts/chart1.xml": "<c/>"}), cells.book(cells.with_(cells.FEES, B7=1799))
+        for wish, want in (("水费改一下", ["费用.xlsx 里有 1 格公式没了（B7）", "费用.xlsx 里少了 1 个图表"]), ("图表不要动，只把合计改一下", ["费用.xlsx 里有 1 格公式没了（B7）", "费用.xlsx 里少了 1 个图表"]),
+                           ("公式都换成数值，图表删掉", [])):
+            self.there("费用.xlsx", chart)
+            self.there("新二.bin", less)
+            time.sleep(0.5)
+            note = self.noted(wish, *self.by_script(copy.format("新二.bin", "费用.xlsx"), f"fix{len(wish)}.py"), "好了。")
+            self.assertEqual(self.lines(note, "check"), want, wish)
+
+    def test_what_it_was_is_not_known(self):
+        self.there("费用.xlsx", cells.book(cells.FEES))
+        time.sleep(1.2)
+        with mock.patch.object(native_files, "held_now", lambda *a: []):
+            note = self.noted("改一下", *self.by_script("change('费用.xlsx', '<v>1200</v>', '<v>1500</v>')"), "改好了。")
+        self.assertEqual(self.files(note)[0], ("费用.xlsx", "命令改的"))
+        self.assertEqual(delivery.cells_spoken(note), "费用.xlsx 改之前的样子没有留下，说不出是哪几处。")
+
+    def test_the_phrase(self):
+        self.assertEqual({textmod.fixed_phrase(x) for x in ("改了哪几格？", "刚才动了哪几格", "一共改了几格", "你改了哪几段啊", "改了哪几个字")}, {"changes"})
+        self.assertEqual([textmod.fixed_phrase(x) for x in ("改了什么", "把改了的格子标黄", "改了哪几个文件")], [None] * 3)
+        self.assertEqual(self.sb.phrase("changes")["spoken"], "没有改过的表格和文档。")
+        self.there("费用.xlsx", cells.book(cells.FEES))
+        self.noted("改一下", self.call("edit_sheet", path="费用.xlsx", cells={"B2": "1500", "B7": "=SUM(B2:B6)*2"}), "改好了。")
+        said = "费用.xlsx，动了 2 格。B2，房租，金额，从 1200 改成 1500；B7，合计，金额，公式改了。"
+        self.assertTrue(until(lambda: self.store.turns[-1].get("note")))
+        self.assertEqual(self.sb.phrase("changes")["spoken"], said)
+        self.noted("写句话", self.write("a.md", "a\n"), "写好了。")
+        self.assertTrue(until(lambda: self.store.turns[-1].get("note")))
+        self.assertEqual(self.sb.phrase("changes")["spoken"], said)  # the last work in which a table became another one
+        self.assertEqual(self.sb.phrase("delivery")["spoken"], "1 个文件：a.md。")
+        self.noted("看看有几行", *self.by_script("change('费用.xlsx', '没有的', '也没有')"), "七行。")  # it was only saved again
+        self.assertTrue(until(lambda: self.store.turns[-1].get("note")))
+        self.assertEqual(self.sb.phrase("changes")["spoken"], said)
+
+    def test_many_places_and_many_files(self):
+        rows = [["名", "数"]] + [[f"第{i}个", i * 7 % 50] for i in range(60)]
+        for n in "甲乙丙丁":
+            self.there(f"{n}.xlsx", cells.book(rows))
+        some = [self.call("edit_sheet", path=f"{n}.xlsx", cells={f"B{r}": f"x{r}" for r in range(2, 60, 2)}) for n in "甲乙丙丁"]
+        note = self.noted("都改一下", *some, "好了。")
+        self.assertTrue(all(len(r["told"]["rows"]) <= delivery.CELLS and r["says"] == "改过：动了 29 格" for r in note["files"]))
+        self.assertRegex(delivery.cells_spoken(note), r"^甲\.xlsx，动了 29 格。.*乙\.xlsx，.*丙\.xlsx，.*还有 丁\.xlsx。$")
+        self.assertLessEqual(max(len(x) for x in delivery.told(note).split("\n")), 200)
+
+    def test_what_the_model_reads_of_the_changes(self):
+        self.there("费用.xlsx", cells.book(cells.FEES))
+        self.noted("改一下", self.call("edit_sheet", path="费用.xlsx", cells={"B2": "1500"}), "改好了。")
+        said = self.sb.control_request(self.line, "session_diffs", {})["message"]
+        self.assertRegex(said, r"费用\.xlsx \(edit\)\n动了 1 格：\n- B2（房租，金额）：1200 → 1500\n---? ")
 
 
 class OtherEngineTests(Case):

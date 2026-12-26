@@ -335,6 +335,10 @@ function answerOf(told = '') {
 /** The lines of a change, coloured; without the names of the file above them. */
 const diffLines = (diff) => el('div.diff', {}, el('pre', {}, diff.replace(/\n$/, '').split('\n').filter((l) => !/^(--- |\+\+\+ )/.test(l)).map((l) =>
   el('span' + (l[0] === '+' ? '.add' : l[0] === '-' ? '.del' : l.startsWith('@@') ? '.hunk' : ''), {}, l || ' '))));
+/** Which cells of a table, which words of a document are other ones (changed.py): where, and from what to what. */
+const cellRows = (told) => el('div.cells', {}, told.rows.map((r) => el('div.cell', {}, el('b', {}, r.at), r.of ? el('small', {}, r.of) : null,
+  r.says ? el('span', {}, r.says) : el('span', {}, r.was ? el('del', {}, r.was) : el('small', {}, '空'), ' → ', r.now ? el('ins', {}, r.now) : el('small', {}, '空')))),
+told.more > 0 && el('div.cell', {}, el('small', {}, `还有 ${told.more} 处没有列出`)));
 const inputText = (input) => (input && typeof input === 'object'
   ? Object.entries(input).map(([k, v]) => `${k}: ${typeof v === 'string' ? v : JSON.stringify(v, null, 2)}`).join('\n') : String(input ?? ''));
 
@@ -394,7 +398,8 @@ class Step {
     s.className = 'step-state' + (r.ok === false && !did && !this.held ? ' bad-word' : !this.over ? ' run' : '');
     const n = r.diff && !this.moved ? r.diff.split('\n').filter((l) => /^[+-](?!\+\+ |-- )/.test(l)) : [];
     const plus = n.filter((l) => l[0] === '+').length;
-    s.textContent = did ? (this.kept && this.undo.hidden ? '去掉了' : '') : this.moved && r.undone ? '放回去了' : r.ok === false ? (this.held ? '没有做' : this.moved ? '有的没动' : '没做成') : this.todos || this.moved ? '' : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : /__(ask_user|present_plan)$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
+    s.textContent = did ? (this.kept && this.undo.hidden ? '去掉了' : '') : this.moved && r.undone ? '放回去了' : r.ok === false ? (this.held ? '没有做' : this.moved ? '有的没动' : '没做成') : this.todos || this.moved ? '' : r.told ? r.told.says : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : /__(ask_user|present_plan)$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
+    s.title = r.told ? s.textContent : '';
     if (this.el.classList.contains('open')) this.fill();
   }
   fill() {
@@ -406,6 +411,7 @@ class Step {
       if (r.ok === false && r.output) kids.push(el('h5', {}, '结果'), el('pre', {}, r.output));
     } else if (r.diff) {
       if (r.path) kids.push(el('h5', {}, r.path));
+      if (r.told) kids.push(cellRows(r.told));
       kids.push(diffLines(r.diff));
       if (r.ok === false && r.output) kids.push(el('h5', {}, '结果'), el('pre', {}, r.output));
     } else {
@@ -470,6 +476,7 @@ class Thought {
 }
 const LONG_THOUGHT = 10; // seconds: a line of its own, also before a step
 const STEPS_SHOWN = 4;
+const CELLS_SHOWN = 5; // changed places that stand open in a delivery note
 class Turn {
   constructor(rec, running) {
     this.id = rec.id || '';
@@ -635,7 +642,7 @@ class Turn {
     const same = (s) => { const i = s.rec.input || {}, name = (s.rec.name || '').replace(/^mcp__.+?__/, ''); return !s.rec.diff && (moved ? LISTS.includes(name) && (s.rec.id === d.call || !s.over)
       : FILE_TOOLS.test(name) && baseName(i.path || i.file_path || i.notebook_path || '') === baseName(d.path) && s.rec.ok !== false); };
     const s = [...this.steps.values()].find(same) || this.step({ id: 'd-' + (d.id || this.steps.size), name: moved ? LISTS[+!!d.deleted] : 'edit_file', ok: true });
-    s.update({ diff: d.diff || '', diff_id: d.id, path: d.path, action: d.action, what: d.name, undone: !!d.undone });
+    s.update({ diff: d.diff || '', diff_id: d.id, path: d.path, action: d.action, what: d.name, told: d.told, undone: !!d.undone });
     this.drawTail();
   }
   /** why: the reason it failed. A vendor's refusal is the answer itself; any other stands in a box. */
@@ -690,18 +697,27 @@ class Turn {
     const all = ((note && note.files) || []).map((f, n) => ({ ...f, n })), code = all.filter((f) => f.code), many = code.length > 1;
     const stepOf = (call) => call && [this, ...S.turns].map((t) => t.steps.get(call)).find(Boolean); // (of an earlier turn, when the work took several)
     const open = (n, folder) => act('delivered', { line: S.active, turn: this.id, n, folder });
-    const file = (f) => el('div.slip-row', {}, svg(f.list ? 'folder' : 'file'),
-      f.list && stepOf(f.call) ? el('button.slip-name', { onclick: () => stepOf(f.call).show() }, f.name) : el('span.slip-name', { title: f.path }, f.name), el('span.slip-says', { title: f.says.length > 8 ? f.says : null }, f.says),
-      f.there && !this.old && !f.code && !f.list && el('button.act', { onclick: () => open(f.n, false) }, '打开'), f.there && !this.old && el('button.act', { onclick: () => open(f.n, true) }, '文件夹'));
+    const few = all.reduce((n, f) => n + (f.told ? f.told.rows.length + (f.told.more ? 9 : 0) : 0), 0) <= CELLS_SHOWN; // which cells are other ones is what you look for first
+    const file = (f) => {
+      const cells = f.told && cellRows(f.told), says = el(cells ? 'button.slip-says' : 'span.slip-says', { title: f.says.length > 8 ? f.says : null }, el('span', {}, f.says), cells && svg('open'));
+      if (cells) {
+        const fold = (hide) => { cells.hidden = hide; says.setAttribute('aria-expanded', String(!hide)); };
+        fold(!few);
+        says.addEventListener('click', () => fold(!cells.hidden));
+      }
+      return [el('div.slip-row', {}, svg(f.list ? 'folder' : 'file'),
+        f.list && stepOf(f.call) ? el('button.slip-name', { onclick: () => stepOf(f.call).show() }, f.name) : el('span.slip-name', { title: f.path }, f.name), says,
+        f.there && !this.old && !f.code && !f.list && el('button.act', { onclick: () => open(f.n, false) }, '打开'), f.there && !this.old && el('button.act', { onclick: () => open(f.n, true) }, '文件夹')), cells];
+    };
     const folded = (rows, shown, words) => {
       if (rows.length <= shown + (shown ? 1 : 0)) return rows; // (a button for one more row takes as much room as the row)
-      const rest = el('div', { hidden: true }, rows.slice(shown)), b = el('button.slip-more', { 'aria-expanded': 'false', onclick: () => { rest.hidden = !rest.hidden; b.setAttribute('aria-expanded', String(!rest.hidden)); } }, words, svg('open'));
+      const rest = el('div', { hidden: true }, rows.slice(shown).flat().filter(Boolean)), b = el('button.slip-more', { 'aria-expanded': 'false', onclick: () => { rest.hidden = !rest.hidden; b.setAttribute('aria-expanded', String(!rest.hidden)); } }, words, svg('open'));
       return [...rows.slice(0, shown), b, rest];
-    };
+    }; // (a row is one element, or a file's row and its cells)
     const line = (word, kind) => (x) => el(stepOf(x.call) ? 'button.slip-row' : 'div.slip-row', stepOf(x.call) ? { onclick: () => stepOf(x.call).show() } : {}, el('b.' + kind, {}, word), el('span', {}, x.text));
     const docs = all.filter((f) => !f.code || !many), more = (note && note.more) || 0, undone = ((note && note.undone) || []).map(line('没做成', 'bad-word')), check = ((note && note.check) || []).map(line('要核对', 'look-word'));
     const rows = [...folded(docs.map(file), 6, `还有 ${docs.length - 6} 个`), ...(many ? folded(code.map(file), 0, `代码和脚本 ${code.length} 个`) : []), more > 0 && el('div.slip-row', {}, `另外 ${more} 个没有列出`),
-      ...folded(undone, 6, `没做成的还有 ${undone.length - 6} 件`), ...folded(check, 6, `要核对的还有 ${check.length - 6} 处`)].filter(Boolean);
+      ...folded(undone, 6, `没做成的还有 ${undone.length - 6} 件`), ...folded(check, 6, `要核对的还有 ${check.length - 6} 处`)].flat().filter(Boolean);
     this.slip.className = rows.length ? 'slip' : '';
     this.slip.replaceChildren(...(rows.length ? [el('h5', {}, '交付单'), ...rows] : []));
   }

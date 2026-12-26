@@ -19,7 +19,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import access, paths, risk, self_dev
+from . import access, office, paths, risk, self_dev
 
 CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 MAX_TEXT_BYTES = 20 * 1024 * 1024
@@ -267,11 +267,95 @@ def refuse_command(command: str, cwd: str = "") -> str:
     return why
 
 
+# a command that may change files that it does not name: it runs a script or a program, or writes something
+_DOES = re.compile(r"(?<![\w.-])(?:python[\d.]*w?|pyw?|node|bun|deno|ruby|perl|php|rscript|powershell|pwsh|[cw]script|bash|sh|cmd|soffice|set-content|add-content|out-file|export-\w+)(?![\w-])"
+                   r"|-comobject|\]::write|\.save(?:as)?\b|>|\.(?:py|ps1|bat|cmd|js|vbs|sh|r)\b", re.I)
+_SCRIPTS = frozenset((".py", ".pyw", ".js", ".mjs", ".cjs", ".ts", ".ps1", ".bat", ".cmd", ".sh", ".vbs", ".r", ".rb", ".php", ".pl"))
+_GOES_THROUGH = re.compile(r"\b(?:i?r?glob|listdir|scandir|iterdir|walk|readdir(?:sync)?|get-childitem|gci|list\.files|filesystemobject)\b|\*\.\w|\bdir\s|\bfor\s+(?:/r\s+)?%", re.I)
+_CELLS_AND_WORDS = office.TYPES | {".csv", ".tsv"}  # what is told of cell by cell (changed.py)
+_WRITES = re.compile(r"save|write|to_(?:excel|csv)|['\"](?:[wax][bt]?\+?[bt]?|r[bt]?\+[bt]?)['\"]|copy|move|rename|replace|remove|unlink|delete|rmtree|\brm(?:sync)?\(|\.cp(?:sync)?\(|appendfile|truncate|tofile|inplace|convert|comobject|dispatch|subprocess|popen|system"
+                     r"|exec|spawn|put_|putcsv|(?:set|add|clear|export|new|out)-\w|import_module|__import__|require\(\s*['\"]\.|from\s+['\"]\.", re.I)
+_TO_NOWHERE = re.compile(r"(?:\d|\*|&)?>+\s*(?:&\s*\d|\$null\b|nul\b|/dev/null)|=>|->|<=|>=", re.I)
+_OFFICE = re.compile(r"comobject|win32com|comtypes|xlwings|createobject|activexobject|getactiveobject|pywpsrpc", re.I)
+_AND_BELOW = re.compile(r"\brglob\b|\bwalk\b|\*\*|-recurse\b|recursive\s*[=:]\s*true|/r\s+%|/s\b", re.I)
+
+
+def _code_of(command: str, cwd: str) -> tuple[list[str], dict[str, None], bool]:
+    """(the command and the scripts that it runs, with their own modules; the folders that a name in them can start from; could all of it be read?)"""
+    here = [p for p in risk._named(command, cwd)[:200] if _near(p, cwd)]
+    bases = dict.fromkeys([*(risk.places(command, cwd) or [cwd]), *(p for p in here if os.path.isdir(p))])
+    texts, whole, todo, seen = [command], True, [p for p in here if Path(p).suffix.lower() in _SCRIPTS and os.path.isfile(p)], set()
+    for name in re.findall(r"\s-m\s+([\w.]+)", command):  # python -m tools.fix
+        todo += [f for end in (".py", "/__main__.py") if os.path.isfile(f := os.path.join(cwd, name.replace(".", os.sep) + end))]
+    while todo:
+        p = todo.pop(0)
+        if (key := _norm(p)) in seen:
+            continue
+        seen.add(key)
+        try:
+            if len(texts) > 5 or os.path.getsize(p) > 256 * 1024:
+                raise NotText
+            texts.append(read_text(Path(p)).text)
+        except (OSError, NotText):
+            whole = False
+            continue
+        whole = whole and p.lower().endswith((".py", ".pyw", ".js", ".mjs", ".cjs", ".ts"))  # (in a shell's script one ">" is enough)
+        bases[folder := os.path.dirname(p)] = None
+        own = re.findall(r"^[^\S\n]*(?:from|import)\s+(\w+)", texts[-1], re.M) if p.lower().endswith((".py", ".pyw")) else []
+        todo += [f for name in dict.fromkeys(own) for f in (os.path.join(folder, f"{name}.py"), os.path.join(folder, name, "__init__.py")) if os.path.isfile(f)]
+    return texts, bases, whole
+
+
+def drives_office(command: str, cwd: str) -> bool:
+    """Does it work through Excel, Word or WPS itself? What such a program saves then is the command's."""
+    return any(map(_OFFICE.search, _code_of(command, cwd)[0]))
+
+
+def open_in_office(p: Path) -> bool:
+    """Does Excel, Word or WPS have it open? They put a small file beside it, and nobody else can write to it."""
+    if not any((p.parent / n).exists() for n in (f"~${p.name}", f"~${p.name[1:]}", f"~${p.name[2:]}", f".~{p.name}", f".~lock.{p.name}#")):
+        return False
+    try:
+        with open(p, "r+b"):
+            return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def documents_of(command: str, cwd: str, most: int = 60) -> list[str]:
+    """The tables, Word files and slides that a command may change without naming them: its script names them, or goes through the folder
+    that they lie in. None when it plainly only reads: somebody else may save them in the meantime."""
+    if not _DOES.search(command):
+        return []
+    texts, bases, whole = _code_of(command, cwd)
+    if whole and not any(map(_WRITES.search, texts)) and ">" not in _TO_NOWHERE.sub("", command):
+        return []
+    found = [m for t in texts for m in re.findall(r"'([^'\n]{1,260})'|\"([^\"\n]{1,260})\"|([^\s\"'(),;|=<>&]{2,260})", t)]
+    words = dict.fromkeys((a or b or c).replace("\\\\", "\\") for a, b, c in found if a or b or re.search(r"[\\/.]|[^\x00-\x7f]", c))
+    named = [w for w in words if Path(w).suffix.lower() in _CELLS_AND_WORDS and not re.search(r"[*?]", w)][:200]
+    heads = [w for w in dict.fromkeys(re.split(r"[\\/]?[^\\/]*[*?]", w, maxsplit=1)[0] for w in words) if len(w) > 1 and w.strip(". ")][:400]  # 账本/*.xlsx
+    folders = [f for w in heads for b in [*bases] for f in [os.path.normpath(os.path.join(b, w))] if _near(f, cwd) and os.path.isdir(f)][:20]
+    out = dict.fromkeys(p for b in [*bases, *folders] for w in named for x in (w, os.path.basename(w)) for p in [os.path.normpath(os.path.join(b, x))] if _near(p, cwd) and os.path.isfile(p))
+    if any(_GOES_THROUGH.search(t) for t in texts):
+        deep, until = any(_AND_BELOW.search(t) for t in texts), time.monotonic() + 1
+        for b in dict.fromkeys([*folders, *bases]):
+            for folder, below, names in os.walk(b):
+                below[:] = [d for d in below if deep and not d.startswith(".") and d not in ("node_modules", "site-packages", "__pycache__")]
+                out.update(dict.fromkeys(os.path.join(folder, n) for n in names if os.path.splitext(n)[1].lower() in _CELLS_AND_WORDS and not n.startswith("~$")))
+                if len(out) >= most or time.monotonic() > until:
+                    return list(out)[:most]
+    return list(out)[:most]
+
+
 def held_now(command: str, cwd: str, room: int) -> list[tuple[Path, bytes]]:
-    """What the files this command names, or copies others over, hold before it runs (up to `room` bytes in all), so that what it does
-    to them can be shown and taken back. Not those that are only in the cloud: reading would download them."""
-    out = []
-    for p in map(Path, dict.fromkeys([*risk.named_files(command, cwd)[:50], *risk.replaced_files(command, cwd)])):
+    """What the files this command names, copies others over, or changes with a script, hold before it runs (up to `room` bytes in all), so
+    that what it does to them can be shown and taken back. Not those that are only in the cloud: reading would download them."""
+    out, some = [], {}
+    for p in [*risk.named_files(command, cwd)[:50], *risk.replaced_files(command, cwd), *documents_of(command, cwd)]:  # (what it names first: there may not be room for all)
+        some.setdefault(os.path.normcase(p), Path(p))
+    for p in some.values():
         try:
             st = p.stat()
             if st.st_size <= room and not getattr(st, "st_file_attributes", 0) & 0x401000 and not secret_file(p):  # offline, recall
@@ -384,4 +468,4 @@ def run_command(command: str, cwd: str, timeout: float, stop: threading.Event, s
         proc.stdout.close()
     with lock:
         out = decode_output(bytes(head) + bytes(tail))
-    return proc.returncode, out.strip(), ended
+    return proc.returncode, re.sub(r"\A(?:[^\S\n]*\n)+", "", out).rstrip(), ended  # (a table can begin with blanks)

@@ -101,6 +101,20 @@ class TypeBoxTests(unittest.TestCase):
         self.assertTrue(self.wait_for(lambda: mock.call("恢复 1 个文件。") in a.speaker.say.call_args_list))
         self.assertFalse(a.client.say.called)
 
+    def test_which_cells_became_other_ones(self):
+        a = self.app
+        a.turn_open, a._turn_id = True, "t-1"
+        a._on_daemon("diff", {"line": "p-1", "turn": "t-1", "turn_id": "t-1", "id": "d-1", "path": r"C:\x\费用.xlsx", "action": "edit", "name": "", "diff": "--- a/费用.xlsx\n+++ b/费用.xlsx\n-| 2 | 1200 |\n+| 2 | 1500 |",
+                              "told": {"says": "动了 1 格", "rows": [{"at": "B2", "of": "房租，金额", "was": "1200", "now": "1500"}], "more": 0}})
+        self.pump()
+        self.assertIn("± 修改 费用.xlsx：动了 1 格  [查看 Diff / 回滚]", a.textbox.get("1.0", "end"))
+        a._show_diff_viewer("diff_1")
+        win = next(w for w in a.root.winfo_children() if isinstance(w, tk.Toplevel) and "费用.xlsx" in w.title())
+        text = next(w for w in win.winfo_children() if isinstance(w, tk.Text))
+        self.assertTrue(text.get("1.0", "end").startswith("动了 1 格：\n- B2（房租，金额）：1200 → 1500\n\n--- a/费用.xlsx\n"))
+        self.assertEqual(text.get(*text.tag_ranges("del")).strip(), "-| 2 | 1200 |")
+        win.destroy()
+
     def test_files_that_were_moved(self):
         a = self.app
         a.turn_open, a._turn_id = True, "t-1"

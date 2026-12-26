@@ -40,7 +40,7 @@ Manual install and the details of each provider are in the [manual](docs/guide.e
 
 ## Usage
 
-On the left are your conversations. Each has its own folder, model and context and goes on where it left off; when you change the model, what was said goes along. What it thought, every tool it used and every file it changed is listed in the conversation and opens on a click; 改回文件 puts the files back. When a piece of work is done, a [delivery note](docs/guide.en.md#the-delivery-note) stands under the answer: the files it made (a click opens them), what was not done, and what you should check.
+On the left are your conversations. Each has its own folder, model and context and goes on where it left off; when you change the model, what was said goes along. What it thought, every tool it used and every file it changed is listed in the conversation and opens on a click, tables and Word files with [the cells and words that are other ones now](docs/guide.en.md#which-cells-which-words); 改回文件 puts the files back. When a piece of work is done, a [delivery note](docs/guide.en.md#the-delivery-note) stands under the answer: the files it made (a click opens them), what was not done, and what you should check.
 
 | Keys | Effect |
 |---|---|
@@ -62,6 +62,7 @@ Some things are a single sentence, handled by the program itself without the mod
 | "把文件改回去" | The files it changed last are put back, after asking |
 | "放回原处", "把删掉的文件拿回来" | The files it just moved, renamed or deleted go back where they were |
 | "交付单", "做了哪些文件" | Reads out what the work has come to: its files, what was not done, what to check |
+| "改了哪几格", "改了哪几段" | Reads out what it just changed in a table or a Word file: B2, from 1200 to 1500 |
 | "打开白板", "白板过来" | This folder's whiteboard: it draws, you draw, 让它看 lets it look |
 | "看我剪贴板", "把刚复制的发给它" | Files or a screenshot in the clipboard go with your next sentence; files can also be dropped on the window or pasted with Ctrl+V |
 | "关掉朗读" / "打开朗读" | Answers are only shown, or read out |

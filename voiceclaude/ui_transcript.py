@@ -11,7 +11,7 @@ import time
 import tkinter as tk
 from pathlib import Path
 
-from . import opening, overlay as overlaymod, text as textmod
+from . import changed, opening, overlay as overlaymod, text as textmod
 from .ui_theme import JOB_WORDS, ask_title, heard_suffix, is_ascii, key_name, parse_job_note, truncate_to_width, wrap_mode
 from .ui_widgets import AnsweredCard, DockedCard, style_button
 from .risk import LISTS
@@ -232,7 +232,8 @@ class TranscriptMixin:
         moved = data.get("action") == "move"  # a whole list of files
         tag = f"diff_item:{did}"
         follow = self._begin_insert()
-        self.textbox.insert("end", f"± {data.get('name')}  [清单 / 放回原处]" if moved else f"± {action_word} {fname}  [查看 Diff / 回滚]", ("tool", tag))
+        cells = (data.get("told") or {}).get("says")
+        self.textbox.insert("end", f"± {data.get('name')}  [清单 / 放回原处]" if moved else f"± {action_word} {fname}{f'：{cells}' if cells else ''}  [查看 Diff / 回滚]", ("tool", tag))
         self.textbox.tag_config(tag, underline=True)
         self.textbox.tag_bind(tag, "<Button-1>", lambda e, k=did: self._show_diff_viewer(k))
         self._end_insert(follow)
@@ -243,7 +244,9 @@ class TranscriptMixin:
         code = [r for r in note["files"] if r["code"]]
         rows = [(n, r["name"] if r["list"] else f"{r['name']}（{r['says']}）") for n, r in enumerate(note["files"]) if not r["code"] or len(code) == 1]
         more = len(rows) - 6 + note["more"]
-        rows = rows[:6] + ([(None, f"还有 {more} 个")] if more > 0 else []) + ([(None, f"代码和脚本 {len(code)} 个")] if len(code) > 1 else [])
+        cells = {n: r["told"]["rows"] for n, r in enumerate(note["files"]) if r.get("told")}
+        few = sum(map(len, cells.values())) <= 3  # (more of them stand with the row of the change)
+        rows = [x for n, words in rows[:6] for x in ((n, words), *((None, changed.line(c)) for c in cells.get(n, ()) if few))] + ([(None, f"还有 {more} 个")] if more > 0 else []) + ([(None, f"代码和脚本 {len(code)} 个")] if len(code) > 1 else [])
         for before, k, left in (("", "undone", "没做成的还有 {} 件"), ("要核对：", "check", "要核对的还有 {} 处")):
             rows += [(None, before + x["text"]) for x in note[k][:6]] + ([(None, left.format(len(note[k]) - 6))] if len(note[k]) > 6 else [])
         tb, whole, entry, inner = self.textbox, f"delivery:{line}:{turn}", self._last_entry, True
@@ -324,6 +327,7 @@ class TranscriptMixin:
         txt.tag_config("del", foreground="#b02a37", background="#fdedec")
         txt.tag_config("hunk", foreground="#0a58ca")
         txt.pack(fill="both", expand=True)
+        txt.insert("end", f"{words}\n\n" if (words := changed.text(rec.get("told") or {}, changed.MOST)) else "")
         for line in (str(rec.get("diff") or "（无文本差异）")).splitlines(keepends=True):
             t = None if moved else "hunk" if line.startswith("@@") else ("add" if line.startswith("+") and not line.startswith("+++") else ("del" if line.startswith("-") and not line.startswith("---") else None))
             txt.insert("end", line, t if t else ())

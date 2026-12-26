@@ -504,6 +504,27 @@ class DeliveryTests(unittest.TestCase):
         self.assertEqual(r["asked"], [{"line": "l1", "turn": "t1", "n": 0, "folder": False}, {"line": "l1", "turn": "t1", "n": 9, "folder": True}])
         self.assertEqual((r["step"], r["came"]), ([True, True], ["交付单", "a.py 新建 文件夹"]))
 
+    def test_which_cells(self):
+        """改了哪几格: open when there are few of them; the count opens and closes them. In the row of the step they stand above the whole lines."""
+        r = run(self.NOTE + """
+            const rows3 = [{ at: 'B2', of: '房租，金额', was: '1200', now: '1500' }, { at: 'C4', of: '', was: '每月', now: '' }, { at: 'D6:D14（9 格）', of: '', says: '公式没有跟着挪' }];
+            const told = (rows, more = 0) => ({ says: `动了 ${rows.length + more} 格`, rows, more }), many = Array.from({ length: 6 }, (_, i) => ({ at: 'B' + i, of: '', was: '', now: 'x' }));
+            const diff = '--- a/费用.xlsx\\n+++ b/费用.xlsx\\n-| 2 | 1200 |\\n+| 2 | 1500 |';
+            const words = (e) => e.children.map((c) => c.childNodes.map((x) => x.textContent).join('|'));
+            showHistory({ line: LINE, turns: [{ id: 't1', user: '改', assistant: '好了。', status: 'ok', tools: [{ id: 'c1', name: 'edit_sheet', input: { path: '费用.xlsx' }, output: '改好了', ok: true }],
+                diffs: [{ id: 'd1', call: 'c1', path: 'D:\\\\费用.xlsx', action: 'edit', diff, told: told(rows3) }], note: { files: [file('费用.xlsx', { says: '改过：动了 3 格', told: told(rows3) })], undone: [], check: [], more: 0 } },
+              { id: 't2', user: '再改', assistant: '好了。', status: 'ok', note: { files: [file('大.xlsx', { says: '改过：动了 9 格', told: told(many, 3) }), file('a.md')], undone: [], check: [], more: 0 } }] });
+            const [t1, t2] = S.turns, s = t1.steps.get('c1'), cells = (t) => t.slip.querySelectorAll('.cells')[0];
+            out.state = [s.state.textContent, s.state.title]; s.toggle(); out.body = s.body.children.map((c) => (c.matches('h5') ? 'h5' : c.className)); out.cells = words(s.body.children[1]);
+            out.few = [cells(t1).hidden, words(cells(t1)), shows(t1)]; out.many = [cells(t2).hidden, shows(t2)];
+            const says = t2.slip.querySelectorAll('button')[0]; await says.click(); out.opened = [cells(t2).hidden, says.getAttribute('aria-expanded'), words(cells(t2)).slice(-2)]; await says.click(); out.closed = cells(t2).hidden;""")
+        self.assertEqual(r["state"], ["动了 3 格"] * 2)
+        self.assertEqual(r["body"], ["h5", "cells", "diff"])
+        self.assertEqual(r["cells"], ["B2|房租，金额|1200 → 1500", "C4|每月 → 空", "D6:D14（9 格）|公式没有跟着挪"])
+        self.assertEqual(r["few"], [False, r["cells"], ["交付单", "费用.xlsx 改过：动了 3 格 打开 文件夹"]])
+        self.assertEqual(r["many"], [True, ["交付单", "大.xlsx 改过：动了 9 格 打开 文件夹", "a.md 新建 打开 文件夹"]])
+        self.assertEqual((r["opened"], r["closed"]), ([False, "true", ["B5|空 → x", "还有 3 处没有列出"]], True))
+
     def test_it_comes_after_the_end(self):
         """Of a work of several turns under the last of them; its lines lead to the steps of the others."""
         r = run(self.NOTE + """

@@ -93,19 +93,39 @@ What it thought is there word for word with DeepSeek and Kimi, as a summary with
 
 ![A change](ui/workbench-diff.png)
 
-It keeps the old contents of every file it changes (up to 20 MB). 改回文件 under an answer, or "把文件改回去" for the latest one, puts them back; a file somebody changed since is left alone and named. A file it created is deleted. Changes made by commands are recognised for the common cases (delete, move, overwrite).
+It keeps the old contents of every file it changes (up to 20 MB). 改回文件 under an answer, or "把文件改回去" for the latest one, puts them back; a file somebody changed since is left alone and named. A file it created is deleted. Of what commands and scripts change, these can be put back too: files that the command names, deletes, moves or writes over, and the tables, Word files and slides that a script names or goes through.
 
 "撤回上一句" goes back in the conversation: that sentence and its answer no longer count. If those turns changed, moved or deleted files, it asks whether to put them back too.
+
+### Which cells, which words
+
+Of a table (.xlsx, .csv), a Word file (.docx) or slides (.pptx) it says which places have become what:
+
+```
+费用.xlsx：动了 2 格：                                2 cells
+- B2（房租，金额）：1200 → 1500                        (rent, amount)
+- B7（合计，金额）：=SUM(B2:B5) → =SUM(B2:B6)          (total, amount)
+```
+
+It stands in the question before the change, in the row of the step (open it for all of the places, with the whole lines before and after below them) and behind the file in the [delivery note](#the-delivery-note). Say "改了哪几格" (which cells did you change) to hear how many there are and what the first three are.
+
+- What a script or a command has changed is told as well: what was kept before is held against what is there now, whatever the script says of itself. A new file is held against the one it was made of. What you save in Excel or WPS while a command runs, or what another conversation changes, does not count as the command's, and is left alone when files are put back.
+- Rows that were put in, taken out or sorted are told as that, not as a change of every cell below. New results of formulas have a line of their own, and so have the formulas that should have moved along and did not, on other sheets too.
+- Also told: comments at cells, sheets and slides that were hidden or put in another order, paragraphs and tables that went elsewhere, the words below every slide, charts, pictures and text boxes that came or went.
+- Neighbours, and places that were changed in the same way, are one line. Up to 40 lines are listed of one change, up to 20 of a file in the delivery note.
+- 第 7 段 is the seventh paragraph: headings count, empty lines do not, tables are told by row and column.
+
+Not told: colours, fonts and widths, links, drop-down lists; files of more than 8 MB or 300,000 cells; the old formats. When many large files are changed at once there is no time to compare them all, and the last ones only say that they were changed. When Claude, or GPT with a ChatGPT subscription, changes a file with a command of its own, what it was before is not kept, and only the name of the file is told.
 
 ## The delivery note
 
 When a piece of work is done, a note stands under the answer (交付单), for the whole of the work, also when you put in a word on the way:
 
-- **Files** that it made, changed, renamed, moved or deleted, also those that a command or a script made; on the desktop, in Documents and so on only those whose names a command, a script or the answer has mentioned. 打开 opens one in its usual program, 文件夹 shows it in its folder, wherever it has been moved since. Code and scripts are one line that unfolds; they are never run from here, only shown.
+- **Files** that it made, changed, renamed, moved or deleted, also those that a command or a script made; on the desktop, in Documents and so on only those whose names a command, a script or the answer has mentioned. Tables, Word files and slides say [how many places are other ones](#which-cells-which-words) than before the work; up to five are listed, more unfold on a click. 打开 opens one in its usual program, 文件夹 shows it in its folder, wherever it has been moved since. Code and scripts are one line that unfolds; they are never run from here, only shown.
 - **Not done** (没做成): commands that failed and were not made up for, files it could not open and attachments it never looked at, what you said no to or did not answer, steps left on its list, files that you named and that are nowhere, background jobs that are still running.
-- **To check** (要核对): what it asked you and then decided itself, because no answer came, blanks left in a document (待补充, [姓名]) and cells that came out wrong (#REF!), words recognized on scans, documents that were read in part, addresses that no search has brought, files that the answer says are saved and that are nowhere.
+- **To check** (要核对): what it asked you and then decided itself, because no answer came, blanks left in a document (待补充, [姓名]) and cells that came out wrong (#REF!), formulas that did not move along when a row or column was put in, totals that leave the new one out, formulas that became plain numbers, charts, pictures, pivot tables and macros that are gone (not when you asked for it), words recognized on scans, documents that were read in part, addresses that no search has brought, files that the answer says are saved and that are nowhere.
 
-A click on a line of the last two goes to its step, where it has one. Say 交付单 to have it read out; an exported conversation has it too. The program works it out from what was really done and from the files as they are on the disk, never from what the model says. It cannot tell whether numbers are right; whether a formula came out wrong it knows once Excel or WPS has worked it out and saved it; it does not see files that one command has renamed or moved with a `*`, and it counts a file that another program saves into the same folder while a command runs.
+A click on a line of the last two goes to its step, where it has one. Say 交付单 to have it read out; an exported conversation has it too. The program works it out from what was really done and from the files as they are on the disk, never from what the model says. It cannot tell whether numbers are right; whether a formula came out wrong it knows once Excel or WPS has worked it out and saved it; it does not see files that one command has renamed or moved with a `*`, and it counts a file that another program saves into the same folder while a command runs, but for those that you have open in Excel or WPS.
 
 ## Tidying files
 
@@ -160,7 +180,7 @@ It does something at a time you name (定时任务), or just reminds you. Say it
 
 ## Word, Excel, PowerPoint, PDF
 
-No Office needed, and it works whichever model answers. It reads .docx, .xlsx and .pptx (save older or password-protected files in the new format first), and PDF, where scanned pages go through the text recognition of Windows, so check the numbers; writes new ones from what you say ("写个放假通知，存成 Word", "用这篇文章做个 PPT"): ordinary files you can go on editing, slides with a cover, parts, points, tables, pictures and speaker notes, in six colours; and changes existing ones in place ("把租金改成 3500", "把 B3 改成 1200"), leaving fonts, layout and formulas alone, in Word as tracked changes if you like. Changing a file is asked first and can be put back. It does not make charts, merged cells or official letterheads: give it a template and it fills in a copy. "转成 PDF" needs Word or WPS on the computer.
+No Office needed, and it works whichever model answers. It reads .docx, .xlsx and .pptx (save older or password-protected files in the new format first), and PDF, where scanned pages go through the text recognition of Windows, so check the numbers; writes new ones from what you say ("写个放假通知，存成 Word", "用这篇文章做个 PPT"): ordinary files you can go on editing, slides with a cover, parts, points, tables, pictures and speaker notes, in six colours; and changes existing ones in place ("把租金改成 3500", "把 B3 改成 1200", "把不同意那个框勾上": tick a box), leaving fonts, layout and formulas alone, in Word as tracked changes if you like. Changing a file is asked first, with what becomes of which cell, and can be put back. It does not make charts, merged cells or official letterheads: give it a template and it fills in a copy. The words of a SmartArt are read, not changed. "转成 PDF" needs Word or WPS on the computer.
 
 ## Usage and cost
 

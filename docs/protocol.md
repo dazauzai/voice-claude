@@ -50,7 +50,7 @@ client.rename_chat(line, title)
 client.delete_chat(line, force=False)    # 正在做事时不删，返回 "busy": True；force=True 照删
 client.switch(line)                      # 换到一条开着的线（窗口的线路列表用）
 client.rewind(line="", turn=None, steps=1)          # 撤回到一句话之前（5b）
-client.session_diffs(line="", limit=10)  # 这个对话改过的文件：每项 path、action、name、diff、turn_id、rolled_back
+client.session_diffs(line="", limit=10)  # 这个对话改过的文件：每项 path、action、name、diff、told（哪几格、哪几个字，同 `diff` 事件，没有就是空的）、turn_id、rolled_back
 client.rollback_diffs(line="", turn_id="", what="") # 把一轮改的、移动的、删掉的文件改回去；不给 turn_id = 最近一次还没改回的，
                                          # what="edits" 只找改过内容的，"moves" 只看最后一次移动、改名、删除，"deleted" 只把删掉的拿回来
 client.delivered(line, turn, n)          # 这一轮交付单（`note`）上第 n 个文件现在在哪："path"；窗口自己打开。不在了、在回收站里，"ok" 为假，"message" 说明
@@ -103,11 +103,11 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `tool` | `{"line", "turn", "name", "detail", "input", "id"}` | 开始用一个工具，显示一行 |
 | `tool_result` | `{"line", "turn", "id", "name", "ok", "output", …}` | 那个工具做完了 |
 | `todos` | `{"line", "turn", "now", "todos": [{"text", "state": "todo"/"doing"/"done"/"dropped"}]}` | 模型列的步骤变了：`now` 是一句"第 3 步，共 6 步：画图"。没有 `now` = 没有没做完的步骤了，收起来。各家模型列步骤的工具（`todo_write`、`TodoWrite`、`update_plan`）在 `tool` 事件里的 `input` 也是这个样子，见 `todos.py` |
-| `diff` | `{"line", "turn", "id", "path", "action", "diff"}` | 自己的引擎改了一个文件（紧跟在改它的那次 `tool` 后面）；`action` = 新建、修改还是删除。`action` 是 `move` 时是一次移动或改名（`move_files`）：`path` 是整理的文件夹，`name` 是一句"移动 37 个文件"，`diff` 是整张清单。删除（`delete_files`）也是 `move`，移进回收站，另有 `"deleted": true` |
+| `diff` | `{"line", "turn", "id", "path", "action", "diff"}` | 自己的引擎改了一个文件（紧跟在改它的那次 `tool` 后面）；`action` = 新建、修改还是删除。`action` 是 `move` 时是一次移动或改名（`move_files`）：`path` 是整理的文件夹，`name` 是一句"移动 37 个文件"，`diff` 是整张清单。删除（`delete_files`）也是 `move`，移进回收站，另有 `"deleted": true`。表格、Word、PPT 另有 `told`（`changed.py`）：`{"says": "动了 3 格", "rows": [{"at": "B2", "of": "房租，金额", "was": "1200", "now": "1500"} 或 {"at", "of", "says"}], "more": 没列出的处数, "check": {要核对的}}`；`was` 为空 = 原来是空的，`now` 为空 = 清空了，`of`、`check` 可能没有 |
 | `thought` | `{"line", "turn", "id", "text", "from", "secs", "done"}` | 它在想的一小段（最多每 0.15 秒一次）。`id` 在一轮里从 0 数起，`from` = `text` 从这一段想法的第几个字开始，`secs` = 从轮到它起过了几秒，`done` = 想完了。给屏幕看的，不念。小窗口不显示，只数秒 |
 | `writing` | `{"line", "turn", "tool", "chars", "seconds", "done"}` | 一个很长的工具参数还在写（比如写一个大文件），免得人以为卡住了 |
 | `done` | `{"line", "turn", "status": "ok"/"error"/"interrupted", "last": 最后一句, "kind": "needs_you"（它在问你）/"error"/""}` | 这一轮结束：念完剩余，把排队的话 `say` 出去。每一轮一定有一个，而且在下一轮开始之前到。是定时任务自己做的那一轮时带 `"task": 编号`，它的结果由 `task_over` 说。带 `"goes_on": true` 时活还没做完，是为排队的话停下的：队里没有话了，就 `say` 一句"（接着做）" |
-| `delivery` | `{"line", "turn", "note": {"files": [{"path", "name", "says": "新建", "there", "code", "list", "call", "number"}], "undone": [{"text", "call"}], "check": [{"text", "call"}], "more"}}` | 交付单（`delivery.py`）：这件活做了哪些文件、哪些没做成、哪些要核对。在 `done` 之后到，`turn` 是这件活的最后一轮；改回文件、后台任务结束以后会再来一次，`note` 为空 = 没有单子了。`there` = 能打开，`list` = 移动或删除的一批，`call` = 说的是哪一次工具调用（空 = 没有哪一次），`number` = 文件在硬盘上的号，改了名、换了地方也不变，`more` = 还有几个没列出。打开第几个用 `client.delivered`，不用 `path` |
+| `delivery` | `{"line", "turn", "note": {"files": [{"path", "name", "says": "新建", "there", "code", "list", "call", "number", "told", "of"}], "undone": [{"text", "call"}], "check": [{"text", "call"}], "more"}}` | 交付单（`delivery.py`）：这件活做了哪些文件、哪些没做成、哪些要核对。在 `done` 之后到，`turn` 是这件活的最后一轮；改回文件、后台任务结束以后会再来一次，`note` 为空 = 没有单子了。`there` = 能打开，`list` = 移动或删除的一批，`call` = 说的是哪一次工具调用（空 = 没有哪一次），`number` = 文件在硬盘上的号，改了名、换了地方也不变，`told` = 和这件活开始之前比动了哪几处（同 `diff` 事件，最多 20 条；没有就是空的或者不带），`of` = 新做的文件是和哪个比的（"改之前的 费用.xlsx" = 和它在这件活之前的样子比），`unkept` = 改之前的样子没有留下，`more` = 还有几个没列出。打开第几个用 `client.delivered`，不用 `path` |
 | `ask` | `{"request", "line", "line_name", "action", "question", "detail", "kind": "approve"/"choose"/"question", "always", "options": […], "many": bool, "seconds", "background": bool}` | 出一张卡片并念 `question`，听答复，`client.answer(request, …)`。`always` 不空 = 多一个按钮，写这几个字（「都允许」）。`choose`：从 `options` 里选（`many` = 能选几个），也可以自己说一句；`question`：把用户整句话作为 `text` 送回；其中 `action` 是 `plan` 的是一份方案，`detail` 是 Markdown，按钮送回的也是话（「就这么做」「算了」）。`approve` 里 `action` 是 `move_files`、`delete_files` 的是一张整理或删除文件的清单：可以、不行以外的话也是答复（"PDF 不要动"），`yes` 为假，整句话作为 `text` 送回；什么算同意见 `text.list_answer`（"删吧"只对删除算）。`seconds` = 后台等多久，0 = 一直等。同时可以有好几个。刚连上时，还没答的重新发一遍，带 `"again": true` |
 | `ask_closed` | `{"request"}` | 那个申请不用答了（过了时间、那条线停了或关了）：收起卡片 |
 | `allowed` | `{"line", "name"}` | 用户点了「都允许」：这个对话里以后不问 `name` |
@@ -159,6 +159,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `background_mode` | 进入后台模式 | 当前线继续干，换到总机；当前线没在干活就只回一句 |
 | `progress` | 做到哪了、还要多久、做完了吗 | 只在当前线有一轮没结束时算口令，平时是发给模型的话。`spoken` = 清单里的第几步、正在用什么工具、多久了 |
 | `delivery` | 交付单、做了哪些文件 | 念当前线最近一张交付单 |
+| `changes` | 改了哪几格、动了哪几段、改了哪几个字 | 念最近一件改过表格、Word、PPT 的活动了哪几处 |
 | `background_status` | 后台怎么样了 | 不换线；`spoken` 是各条线和任务的口头汇总 |
 | `keep_awake_on` / `keep_awake_off` | 干活时电脑不自动睡眠：开 / 关 | 立即，随后发 `awake` 事件 |
 | `shutdown_daemon` | 关掉后台服务 | 有任务或有线路在忙就先问，然后关掉所有线路退出；窗口随后收到 `bye` |

@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator
 
-from . import attachments, files, moves, paths, recycle, shortcuts, text as textmod, todos, undo
+from . import access, attachments, changed, files, moves, paths, recycle, shortcuts, text as textmod, todos, undo
 from .undo import MAX_SNAPSHOT_BYTES, snapshot
 
 log = logging.getLogger(__name__)
@@ -36,8 +36,6 @@ PAID_IN_YUAN = ("deepseek", "kimi")  # whose answers have a price (money.py)
 UNTITLED = "新对话"
 UNSENT = "（没有发出去）"  # the answer on record to a sentence that no engine was given
 HANDOFF = "（下面是这个对话之前说过的，你这里没有记录。接着往下做，做完的不要重做：）"  # and a line for each: export_handoff_context
-# what looks like a key in a tool's arguments or output is not kept (in JSON a line break before it is \n, in letters)
-_KEYS = re.compile(r"(?:\b|(?<=\\[nrt]))(sk-(?:ant-|proj-)?|ghp_|gho_|github_pat_|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{12,}", re.ASCII)  # (是sk-…, too)
 
 
 def title_from(said: str) -> str:
@@ -63,7 +61,7 @@ def session_file(line_id: str) -> Path:
 
 
 def hide_keys(text: str) -> str:
-    return _KEYS.sub(lambda m: m.group(1) + "…", text)
+    return access.KEYS.sub(lambda m: m.group(1) + "…", text)
 
 
 def both_ends(text: str, limit: int, where: str = "") -> str:
@@ -72,6 +70,22 @@ def both_ends(text: str, limit: int, where: str = "") -> str:
         return text
     head, tail = text[:limit * 2 // 5], text[-(limit * 3 // 5):]
     return f"{head}\n…（中间省略 {len(text) - len(head) - len(tail)} 字{'；' + where if where else ''}）…\n{tail}"
+
+
+_WRITTEN: dict[str, tuple[str, str, float]] = {}  # file -> (what a conversation has made of it, by its hash; which one; when)
+
+
+def _wrote(path: str, sha: str, line_id: str) -> None:
+    """This conversation did that: a command that runs in another one at the time has not done it."""
+    if len(_WRITTEN) > 5000:
+        _WRITTEN.clear()
+    _WRITTEN[os.path.normcase(os.path.abspath(path))] = (sha, line_id, time.time())
+
+
+def by_another(path: str | os.PathLike, raw: bytes | None, line_id: str, since: float) -> bool:
+    """Is it as it is because another conversation has made that of it since then? (An edit is recorded a moment before it is written.)"""
+    sha, who, at = _WRITTEN.get(os.path.normcase(os.path.abspath(path)), ("", line_id, 0.0))
+    return at >= since - 2 and who != line_id and sha == (hashlib.sha256(raw).hexdigest() if raw is not None else "")
 
 
 def _tidy(value: Any, limit: int = MAX_TOOL_INPUT_CHARS) -> Any:
@@ -571,29 +585,39 @@ class SessionStore:
             pass
 
     def record_file_diff(self, turn_id: str, path: str, before: str | bytes | None, after: str | bytes | None,
-                         *, existed: bool | None = None, was: os.stat_result | None = None) -> dict[str, Any]:
+                         *, existed: bool | None = None, was: os.stat_result | None = None, look: bool = True) -> dict[str, Any]:
         """A file written, changed or deleted by this turn. before / after: its content, None = not there. existed:
         the file was there although `before` could not be kept (too large). call: the tool call that did it (they run
         one at a time), so the page can show it in its place. was: how the file was before; it is known again by its number
-        when it has another name then (delivery.py)."""
+        when it has another name then (delivery.py). look: what is different is worked out; of many large files that takes too long."""
         b, a = _as_bytes(before), _as_bytes(after)
         existed = b is not None if existed is None else existed
+        told = changed.cut(changed.told(path, b, a), changed.MOST, hide_keys) if look else {}  # which cells, which words; of a large table it takes a moment
         with self.lock:
             turn = self.get_turn(turn_id) or self.latest_turn() or self.begin_turn("")
-            old, new = _as_text(b), _as_text(a)
-            readable = (old is not None or not existed) and (new is not None or a is None)
+            old, new = (_as_text(b), _as_text(a)) if look else (None, None)
+            readable = look and (old is not None or not existed) and (new is not None or a is None)
             rec = {"id": "d" + uuid.uuid4().hex[:8], "path": os.path.abspath(path),
                    "call": turn["tools"][-1]["id"] if turn.get("tools") else "",
                    "action": "delete" if a is None else "edit" if existed else "create",
                    "before_file": self._keep(b), "after_file": self._keep(a),
                    "after_hash": hashlib.sha256(a).hexdigest() if a is not None else "",
                    "diff": hide_keys(make_unified_diff(path, old if existed else None, new if a is not None else None)) if readable
-                   else "（不是文本，或者太大，不显示改动）", "timestamp": time.time()}
+                   else "（不是文本，或者太大，不显示改动）" if look else "（改的文件多，没有逐个对比）", "timestamp": time.time()}
+            if told:
+                rec["told"] = told
             if was is not None:
                 rec["number"], rec["born"] = was.st_ino, getattr(was, "st_birthtime", was.st_ctime)
+            _wrote(rec["path"], rec["after_hash"], self.line_id)
             self._one_more(turn, rec)
             self.save()
             return rec
+
+    def saved_by_others(self, turn_id: str, paths: list[str]) -> None:
+        """Files that somebody else has changed while the command ran that this turn is at: they are not its work (delivery.py)."""
+        with self.lock:
+            if (turn := self.get_turn(turn_id)) and turn.get("tools"):
+                turn["tools"][-1]["theirs"] = paths
 
     @staticmethod
     def _one_more(turn: dict[str, Any], rec: dict[str, Any]) -> None:
@@ -706,6 +730,8 @@ class SessionStore:
             return undo.put_back(records, self._kept, None if dry_run else self._taken_back, stop)
 
     def _taken_back(self, done: undo.Done, had: int) -> None:
+        for d in {d["path"]: d for d, *_ in reversed(done[had:]) if d["action"] != "move"}.values():  # of several changes of one file the first
+            _wrote(d["path"], d.get("before_file", ""), self.line_id)
         with self.lock:
             every = [d for t in self.turns for d in t.get("diffs") or []]
             at = {d["id"]: n for n, d in enumerate(every)}
@@ -767,7 +793,7 @@ class SessionStore:
 
     def list_diffs(self, limit: int = 10) -> list[dict[str, Any]]:
         with self.lock:
-            out = [{"turn_id": t["id"], "diff_id": d["id"], "path": d["path"], "action": d["action"], "name": d.get("name", ""), "diff": d["diff"],
+            out = [{"turn_id": t["id"], "diff_id": d["id"], "path": d["path"], "action": d["action"], "name": d.get("name", ""), "diff": d["diff"], "told": d.get("told") or {},
                     "rolled_back": d not in standing(t), "timestamp": d.get("timestamp", t.get("timestamp", 0))}
                    for t in reversed(self.turns) for d in reversed(t.get("diffs") or [])]
         return out[:limit]

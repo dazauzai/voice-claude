@@ -78,6 +78,10 @@ def save_auth(data: dict, path: Path | None = None) -> None:
     threading.Thread(target=_restrict_to_me, args=(path,), daemon=True, name="auth-acl").start()
 
 
+# what looks like a key, in a tool's arguments, its output or a file (in JSON a line break before it is \n, in letters)
+KEYS = re.compile(r"(?:\b|(?<=\\[nrt]))(sk-(?:ant-|proj-)?|ghp_|gho_|github_pat_|xox[abp]-|AKIA|AIza)[A-Za-z0-9_\-]{12,}", re.ASCII)  # (是sk-…, too)
+
+
 def redact(text: str) -> str:
     """Text on its way to a model or a file, without the keys saved here or set in the environment."""
     values = [v for v in load_auth().values() if isinstance(v, str)]

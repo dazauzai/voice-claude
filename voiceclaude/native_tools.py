@@ -17,13 +17,14 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import access, deletes, documents, files, moves, native_files, paths, pdf, risk, session_store, todos, web_search, wipes
+from . import access, changed, deletes, documents, files, moves, native_files, paths, pdf, risk, session_store, todos, web_search, wipes
 
 log = logging.getLogger(__name__)
 
 MAX_RESULT_CHARS = 30_000  # what the model is given of one result; the whole of a longer one is kept in a file
 MAX_COMMAND_CHARS = 20_000
 KEEP_OUTPUTS = 60
+COMPARING = 8.0  # seconds after a command for finding the cells and words that it changed; the files that are left then are only kept, to be put back
 
 
 def _stat(p: Path) -> os.stat_result | None:
@@ -384,8 +385,8 @@ class Toolbox:
 
     def _noted(self, job: Job, p: Path, rec: dict[str, Any]) -> str:
         self.emit(job, "diff", {"id": rec["id"], "turn_id": job.id, "path": str(p), "action": rec["action"], "diff": rec["diff"], "name": rec.get("name", ""),
-                                **({"deleted": True} if rec.get("deleted") else {})})
-        return rec["diff"]
+                                **({"deleted": True} if rec.get("deleted") else {}), **({"told": rec["told"]} if rec.get("told") else {})})
+        return changed.text(rec.get("told") or {}) or rec["diff"]
 
     def _move_files(self, job: Job, args: dict) -> tuple:
         how = self._how(job, args)
@@ -451,8 +452,11 @@ class Toolbox:
         return "" if ok else no or "用户没有同意，没有动。"
 
     @staticmethod
-    def _diff(p: Path, before: bytes | None, after: bytes) -> str:
-        return session_store.make_unified_diff(str(p), session_store._as_text(before), session_store._as_text(after), max_lines=60)
+    def _diff(p: Path, before: bytes | None, after: bytes) -> tuple[str, str]:
+        """What is to be changed: (in a few words, all of it)."""
+        told = changed.to_be(changed.told(p.name, before, after))
+        words = changed.text(told, changed.ALONE)
+        return changed.brief(told), (words + "\n" if words else "") + session_store.make_unified_diff(str(p), session_store._as_text(before), session_store._as_text(after), max_lines=60)
 
     def _change(self, job: Job, args: dict, edited: Callable[[Path, bytes], tuple[bytes, list[str]]]) -> tuple:
         """An existing file with a change: worked out, asked about, worked out anew if the file changed meanwhile."""
@@ -467,7 +471,8 @@ class Toolbox:
             after, notes = edited(p, before)
             if before == after:
                 return True, "改前改后一样，没有动。"
-            why = self._approve(job, p, f"要修改 {p.name}，可以吗？", self._diff(p, before, after), "update")
+            words, detail = self._diff(p, before, after)
+            why = self._approve(job, p, f"要修改 {p.name}{f'：{words}' if words else ''}，可以吗？", detail, "update")
             if why:
                 return False, why
             now = p.read_bytes()
@@ -528,7 +533,7 @@ class Toolbox:
             return False, f"{p.name} 改不了：{e}。"
         if after == before:
             return True, "内容和原来一样，没有动。"
-        why = self._approve(job, p, f"要把 {p.name} 整个重写，可以吗？", self._diff(p, before, after), "update")
+        why = self._approve(job, p, f"要把 {p.name} 整个重写，可以吗？", self._diff(p, before, after)[1], "update")
         if why:
             return False, why
         if session_store.snapshot(p) != (True, before):  # they said yes to the difference from what it was
@@ -553,13 +558,27 @@ class Toolbox:
             if not ok or never:
                 return False, never.told if never else why or "用户没有同意，没有运行。"
         timeout = max(5, min(600, int(args.get("timeout") or 120)))
-        held = [(p, before, _stat(p)) for p, before in native_files.held_now(cmd, self.cwd, 3 * session_store.MAX_SNAPSHOT_BYTES)]
+        began = time.time()
+        held = [(p, before, _stat(p), native_files.open_in_office(p)) for p, before in native_files.held_now(cmd, self.cwd, 3 * session_store.MAX_SNAPSHOT_BYTES)]
         code, out, ended = native_files.run_command(cmd, self.cwd, timeout, job.stop, str(args.get("shell") or ""))
-        for p, before, was in held:  # what it did to the files it names is shown and can be taken back, like an edit
+        did, theirs, until = [], [], time.monotonic() + COMPARING
+        for p, before, was, busy in held:  # what it did to them is shown and can be taken back, like an edit
             there, now = session_store.snapshot(p)
-            if now != before and (now is not None or not there):
-                self._noted(job, p, self.store.record_file_diff(job.id, str(p), before, now, existed=True, was=was))
+            if now == before or now is None and there:
+                continue
+            if session_store.by_another(p, now, self.store.line_id, began) or busy and native_files.open_in_office(p) and not native_files.drives_office(cmd, self.cwd):
+                theirs.append(p)  # taking it back would take away what you, or another conversation, have saved
+                continue
+            rec = self.store.record_file_diff(job.id, str(p), before, now, existed=True, was=was, look=time.monotonic() < until and not job.stop.is_set())
+            words = self._noted(job, p, rec)
+            did += [f"{p.name}：{words}"] if rec.get("told") else []
         out = shorten(access.redact(out), MAX_COMMAND_CHARS)
+        words = ["改动（程序对比出来的）：", *did] if did else []  # how the cells and words are now, and not only what the script says of itself
+        if theirs:
+            self.store.saved_by_others(job.id, [str(p) for p in theirs])
+            words.append(f"命令跑的时候，{'、'.join(p.name for p in theirs[:5])}{f' 等 {len(theirs)} 个文件' if len(theirs) > 5 else ''} 被别的程序或别的对话改过，不是这条命令改的。")
+        if words:
+            out = (f"{out.rstrip()}\n\n" if out.strip() else "") + shorten("\n".join(words), 4000)
         if ended == "stopped":
             return False, "（被用户打断，命令已经停掉）\n" + out
         if ended == "timeout":

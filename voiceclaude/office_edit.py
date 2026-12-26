@@ -4,12 +4,13 @@ layout, pictures, comments and macros are as they were."""
 from __future__ import annotations
 
 import difflib
+import functools
 import io
 import re
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Callable, Iterable, Iterator
 from xml.sax.saxutils import unescape
 
 from . import office
@@ -118,6 +119,9 @@ def _xml(z: zipfile.ZipFile, name: str) -> str:
 _NOT_TEXT = {"pPr", "rPr", "del", "moveFrom", "Fallback", "instrText", "delText", "drawing", "pict", "object", "fld", "endParaRPr"}
 _MARKS = re.compile(r"\s*(?:(?:#{1,6}|[-•]|第[一二三四五六七八九十百千零\d]+[条章节款项]|[（(]?[一二三四五六七八九十\d]{1,4}[）).、]|\d+(?:\.\d+)+)\s+)+")
 _NOTES = re.compile(r"\[(?:批注|脚注|尾注)\d+\]")
+_SMALL = "这一格里还有一张小表（写成 甲，1；乙，2 的那些）：改字就只写要改的那几个字，一次改一处；加行、删行就照它自己的行写：| 甲 | 1 |。"
+_HELD = re.compile(r"\[[^\[\]\n]*\]")  # a picture, and what is written in it
+_PAGE = re.compile(rf"^(?:## 第 \d+ 页(?:：|$)|备注：|{office.FOOT})|(?<=.)（隐藏的）$", re.M)
 _WORDS = re.compile(r"\d[\d,.]*\d|[A-Za-z]+|\s+|.", re.S)
 
 
@@ -142,6 +146,8 @@ class _Paragraph:
             text = {"tab": "\t", "br": "\n", "cr": "\n", "noBreakHyphen": "-"}.get(c.name) if run is not None or c.name == "br" else None
             if c.name == "t" and run is not None:
                 text = _plain(xml[c.inner:c.close])
+            elif c.name == "sym" and run is not None:
+                text = office._symbol(_attr(xml, c, "font"), _attr(xml, c, "char"))
             if text is not None:
                 self.pieces.append(_Piece(run, c, text, len(self.text)))
                 self.text += text
@@ -168,6 +174,26 @@ def differences(old: str, new: str) -> list[tuple[int, int, str]]:
     return ops
 
 
+_Letter = tuple[_Paragraph | None, int, str]  # which paragraph, where in it, what; None: the reader put it there
+
+
+def _inside(e: _Node, name: str) -> Iterator[_Node]:
+    """office._within, here."""
+    for k in e.kids:
+        if k.name == name:
+            yield k
+        elif k.name in ("sdt", "sdtContent", "customXml", "ins", "moveTo"):
+            yield from _inside(k, name)
+
+
+def _topmost(e: _Node, name: str) -> Iterator[_Node]:
+    for k in e.kids:
+        if k.name == name:
+            yield k
+        else:
+            yield from _topmost(k, name)
+
+
 class _Words:
     """One part of a .docx or .pptx, and what is to change in it."""
 
@@ -175,6 +201,7 @@ class _Words:
         self.xml, self.track, self.slides = xml, track, what == "pptx"
         self.root = _tree(xml)
         self.paragraphs = [_Paragraph(xml, n) for n in self.root.all("p") if not self._dead(n)]
+        self.of = {p.node.start: p for p in self.paragraphs}
         self.edits: list[tuple[int, int, str]] = []
         self.gone: list[_Node] = []  # paragraphs taken out
         self.next_id = max((int(x) for x in re.findall(r"\bw:id=\"(\d{1,9})\"", xml)), default=0) + 1 if track else 0
@@ -241,7 +268,7 @@ class _Words:
         for c in run.kids:
             if c.name == "rPr":
                 continue
-            items += [(f, t, True) for f, t in touched[id(c)]] if id(c) in touched else [("keep", self.raw(c), False)]
+            items += [("keep", self.raw(c), False)] if id(c) not in touched else self._sign(c, touched[id(c)]) if c.name == "sym" else [(f, t, True) for f, t in touched[id(c)]]
         up, inside = run, False
         while (up := up.up) is not None:
             inside |= up.name in ("ins", "moveTo")
@@ -271,6 +298,13 @@ class _Words:
             what = {"cut": "del", "new": "ins"}.get(flag, "")
             text += f"<{self.mark(w, what)}>{one}</{w}{what}>" if what and one else one
         return text
+
+    def _sign(self, n: _Node, segs: list[tuple[str, str]]) -> list[tuple[str, str, bool]]:
+        """A box that is ticked now: the same letter of the same font as everywhere, not a word that looks like it."""
+        raw, like = self.raw(n), {v: k for (font, k), v in reversed(office._TICKS.items()) if font == _attr(self.xml, n, "font").lower()}
+        if sum(f != "new" for f, _ in segs) > 1:  # half of [符号 F046]
+            return [("cut", raw, False), ("new", "".join(t for f, t in segs if f != "cut"), True)]
+        return [(f, raw, False) if f != "new" else (f, re.sub(r"(char\s*=\s*[\"'])\w*", rf"\g<1>F0{like[t]:02X}", raw), False) if t in like else (f, t, True) for f, t in segs]
 
     @staticmethod
     def _words(w: str, s: str, tag: str = "t") -> str:
@@ -413,7 +447,7 @@ class _Words:
                 props = tc.kid("tcPr")
                 merged = props.kid("vMerge") if props else None
                 span = _attr(self.xml, props.kid("gridSpan"), "val", "1") if props and props.kid("gridSpan") else _attr(self.xml, tc, "gridSpan", "1")
-                text = " ".join(" ".join(p.text for p in self.within(tc)).split())
+                text = "".join(x[2] for x in self.letters(tc))
                 cells.append((tc, "" if merged and _attr(self.xml, merged, "val") != "restart" else text))
                 cells += [(None, "")] * (int(span) - 1 if span.isdigit() and not self.slides else 0)
             out.append((tr, cells))
@@ -422,8 +456,46 @@ class _Words:
     def within(self, n: _Node) -> list[_Paragraph]:
         return [p for p in self.paragraphs if n.start <= p.node.start < n.end]
 
+    def letters(self, tc: _Node) -> list[_Letter]:
+        """What the reader shows for a cell: its paragraphs in one line, a table in it as 甲，1；乙，2."""
+        def joined(some: Iterable[list[_Letter]], by: str) -> list[_Letter]:
+            return [x for i, one in enumerate(filter(None, some)) for x in ([(None, 0, by)] if i else []) + one]
+
+        def lines(e: _Node) -> Iterator[list[_Letter]]:
+            for n in e.kids:
+                if n.name == "p":
+                    yield [(p, i, x) for p in ([self.of[n.start]] if n.start in self.of else []) for i, x in enumerate(p.text)]
+                elif n.name == "tbl":
+                    yield joined((joined((self.letters(c) for c in _inside(tr, "tc")), "，") for tr in _inside(n, "tr")), "；")
+                else:
+                    yield from lines(n)
+        out: list[_Letter] = []
+        for x in joined(lines(tc), " "):
+            if not x[2].isspace() or out and out[-1][2] != " ":
+                out.append(x if not x[2].isspace() else (x[0], x[1], " "))
+        return out[:-1] if out and out[-1][2] == " " else out
+
+    def spread(self, old: list[_Letter], new: str) -> bool:
+        """These letters made new, each in the paragraph it stands in. False: a change goes over the end of one, or it is not clear in which it belongs."""
+        by: dict[int, tuple[_Paragraph, list[tuple[int, int, str]]]] = {}
+        table = any(x[0] is None and x[2] in "，；" for x in old)
+        for a, b, text in differences("".join(x[2] for x in old), new):
+            after = a == b and a > 0 and old[a - 1][0] is not None  # behind the letter before it
+            at = old[a - 1:a] if after else old[a:max(b, a + 1)]
+            if not at or at[0][0] is None or any(x[0] is not at[0][0] for x in at) or table and re.search("[，；]", text):  # (one more cell, or a comma in this one)
+                return False
+            lo = at[0][1] + after
+            by.setdefault(id(at[0][0]), (at[0][0], []))[1].append((lo, at[-1][1] + 1 if a < b else lo, text))
+        for p, ops in by.values():
+            self.change(p, ops)
+        return True
+
     def set_cell(self, tc: _Node, text: str) -> None:
         some = self.within(tc)
+        if sum(bool(p.text.strip()) for p in some) > 1 and self.spread(self.letters(tc), text):
+            return
+        if next(tc.all("tbl"), None):
+            raise ValueError(_SMALL)
         main = next((p for p in some if p.text.strip()), some[0] if some else None)
         if main is None:
             raise ValueError("这一格里没有能写字的地方。")
@@ -469,7 +541,7 @@ class _Words:
     def _new_row(self, like: tuple[_Node, list], new: list[str]) -> str:
         """A row that looks like this one, with other words."""
         tr, w = like[0], self.prefix(like[0])
-        one = _Words(self.raw(tr), "pptx" if self.slides else "docx", False)
+        one = _Words(_put(self.raw(tr), [(t.start - tr.start, t.end - tr.start, "") for t in _topmost(tr, "tbl")]), "pptx" if self.slides else "docx", False)
         one._row(one.rows()[0], new)
         xml = _put(one.xml, one.edits)
         if self.track:
@@ -500,6 +572,8 @@ def edit_words(data: bytes, old: str, new: str, *, every: bool = False, track: b
         parts = {n: _Words(_xml(z, n), what, track and what == "docx") for n in names}
     seen = _looks(data) if what == "docx" else {}
 
+    shown = functools.cache(lambda: office.read(data))
+
     def looks(name: str) -> Callable[[_Node], str]:
         return lambda n: seen.get(name, {}).get(n.start, "")
     rows, news = _table_lines(old), _table_lines(new)
@@ -512,7 +586,7 @@ def edit_words(data: bytes, old: str, new: str, *, every: bool = False, track: b
         found = sum(n.values())
     else:
         found = 0
-        for a, b in _spellings(old, new):
+        for a, b in _spellings(old, new, what == "pptx", shown, lambda: "\n".join(p.text for w in parts.values() for p in w.paragraphs)):
             spots = [(name, x) for name, p in parts.items() for x in p.places(a)]
             if not spots:
                 continue
@@ -523,8 +597,14 @@ def edit_words(data: bytes, old: str, new: str, *, every: bool = False, track: b
                 if len(spots) > 1:  # more than one in a paragraph go in together
                     _everywhere([(parts[name], x) for name, x in spots if x[0] == x[2]], b)
             break
+    if not found:  # a piece of a cell, as it is shown in one line
+        cells = [(p, at[m.start():m.end()]) for p in parts.values() for tc in _topmost(p.root, "tc") if not p._dead(tc)
+                 for at in [p.letters(tc)] for m in re.finditer(re.escape(old), "".join(x[2] for x in at))]
+        found = len(cells)
+        if (found == 1 or every) and not all([p.spread(at, new) for p, at in cells]):
+            raise ValueError(_SMALL if any(x[0] is None and x[2] in "，；" for _, at in cells for x in at) else "这几个字不在同一段里：只写要改的那几个字，一次改一处。")
     if not found:
-        raise ValueError("没有找到 old_text。" + _nearest(parts, old))
+        raise ValueError("没有找到 old_text。" + _nearest(parts, old, old in shown()))
     if found > 1 and not every:
         raise ValueError(f"old_text 在文件里有 {found} 处：多带几个字让它只剩一处（表格就写整行），或者全部替换用 replace_all=true。")
     changed = {name: _put(p.xml, p.edits) for name, p in parts.items() if p.edits}
@@ -550,19 +630,28 @@ def _everywhere(spots: list[tuple[_Words, tuple]], new: str) -> None:
         part.change(p, [(a + s, a + e, t) for a, b in some for s, e, t in differences(p.text[a:b], new)])
 
 
-def _spellings(old: str, new: str):
-    """As given, and without what our reader writes before or into a paragraph (numbers, "# ", [批注1])."""
+def _spellings(old: str, new: str, slides: bool, shown: Callable[[], str], words: Callable[[], str]) -> Iterator[tuple[str, str]]:
+    """As given, and without what our reader writes before or into a paragraph (numbers, "# ", [批注1], what a picture says)."""
+    given = old
     yield old, new
+    if slides and _PAGE.search(old):
+        old, new = _PAGE.sub("", old).strip("\n"), _PAGE.sub("", new).strip("\n")
+        if old:
+            yield old, new
     marks = [_MARKS.match(x) for x in old.split("\n")]
     if any(marks) or _NOTES.search(old):
-        yield "\n".join(_NOTES.sub("", _MARKS.sub("", x, 1)) for x in old.split("\n")), "\n".join(_NOTES.sub("", _MARKS.sub("", x, 1)) for x in new.split("\n"))
+        old, new = ("\n".join(_NOTES.sub("", _MARKS.sub("", x, 1)) for x in s.split("\n")) for s in (old, new))
+        yield old, new
+    if (drawn := _HELD.findall(old)) and drawn == _HELD.findall(new) and given in shown() and not any(x in words() for x in drawn) and (bare := _HELD.sub("", old).strip("\n")).strip():
+        yield bare, _HELD.sub("", new).strip("\n")
 
 
-def _nearest(parts: dict[str, _Words], old: str) -> str:
+def _nearest(parts: dict[str, _Words], old: str, shown: bool) -> str:
     first = next(x.strip() for x in old.split("\n") if x.strip())
     texts = [p.text.strip() for w in parts.values() for p in w.paragraphs if p.text.strip()]
     near = difflib.get_close_matches(first, texts, 1, 0.5) or [t for t in texts if first[:8] in t][:1]
-    return f"最像的一段是：{near[0][:200]}" if near else "先用 read_file 看一眼原文，照着写。"
+    return ("它读得出来，但是在图（SmartArt）、公式或批注里，或者不在同一段、同一格里：图里的字请用户自己改，别的只写要改的那几个字。" if shown else "") \
+        + (f"最像的一段是：{near[0][:200]}" if near else "" if shown else "先用 read_file 看一眼原文，照着写。")
 
 
 def _looks(data: bytes) -> dict[str, dict[int, str]]:
@@ -744,6 +833,11 @@ def _corner(ref: str) -> tuple[int, int]:
 def _one(s: _Sheet, ref: str, value: str, style: str, book: office._Book, styles: "_Styles") -> str:
     words = value.startswith("'") or styles.is_text(style)
     value = value[1:] if value.startswith("'") else value
+    if not words and (unit := styles.hours(style)) and (m := re.fullmatch(r"\s*(-?)(\d{1,6}):([0-5]\d)(?::([0-5]\d))?\s*", value)):
+        n = (int(m[2]) * 60 + int(m[3])) * (60 if unit != "m" or m[4] else 1) + int(m[4] or 0)
+        value = m[1] + f"{n / 86400:.10f}".rstrip("0").rstrip(".")
+        if unit == "day" and n >= 86400:
+            style = styles.like(style, "46")
     plain = cell(ref, value, PLAIN, not words)
     m = re.match(r'<c r="[A-Z]+\d+" s="(\d+)"', plain)
     want = int(m[1])
@@ -783,6 +877,14 @@ class _Styles:
     def is_date(self, style: str) -> bool:
         f = self._fmt(style)
         return office._is_date(self.own[f]) if f in self.own else int(f) in office.DATE_FORMATS
+
+    def hours(self, style: str) -> str:
+        """"h", "m": how long, in hours or minutes; "day": a time of the day; "": something else, also a date with a time."""
+        f = self._fmt(style)
+        if f in self.own:
+            bare = re.sub(r'"[^"]*"|\\.|\[\$[^\]]*\]', "", self.own[f])
+            return office._span_of(self.own[f]) or ("day" if re.search("[hH时]", bare) and not re.search("[yYdD年日]", bare) else "")
+        return "h" if f == "46" else "day" if int(f) in (18, 19, 20, 21, 32, 33, 34, 35, 45, 47, 55, 56) else ""
 
     def is_percent(self, style: str) -> bool:
         f = self._fmt(style)
