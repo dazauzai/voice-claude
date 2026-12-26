@@ -253,6 +253,8 @@ class ServiceTests(tcv.Case):
         r = self.sb.delete_chat(a)
         with mock.patch.object(chat_bin, "back", side_effect=PermissionError(13, "in use")), self.assertLogs(switchboard.log, "WARNING"):
             self.assertEqual(self.sb.restore_chat(r["kept"]), {"ok": False, "message": "没有恢复：文件正被占着，再试一次。"})
+        with mock.patch.object(chat_bin, "back", return_value=""):  # somebody has just deleted it for good
+            self.assertEqual(self.sb.restore_chat(r["kept"]), {"ok": False, "message": "「最近删除」里没有这个对话。"})
         with mock.patch.object(chat_bin, "drop", lambda which: False):
             self.assertFalse(self.sb.purge_chat(r["kept"])["ok"])
         self.assertTrue(self.sb.restore_chat(r["kept"])["ok"])
@@ -304,6 +306,30 @@ class ServiceTests(tcv.Case):
         got = self.sb.select_chat(lid)["chat"]
         self.assertEqual((self.sb.lines[lid].session.resume, len(self.sb.lines[lid].store.turns), got["title"], got["provider"]), ("s-" + lid, 1, "旧的", "kimi"))
 
+    def test_nothing_of_another_project_goes(self):
+        """What another project goes on from stays; and so does this one's own when it could not be deleted."""
+        other = self.tmp / "other"
+        other.mkdir()
+        self.sb.index.append(projects.Project(key=projects.norm_key(str(other)), name="Other", display_name="Other", cwd=str(other), session_id=""))
+        some = []
+        for name in ("Work", "Other"):
+            self.sb.switch_to_project(name)
+            some.append(self.sb.active_id)
+            self.said(some[-1], "在吗")
+        self.sb._save_lines()
+        for lid in some:
+            self.sb._close_line(self.sb.lines.pop(lid), "test")
+        self.sb.active_id = switchboard.MANAGER  # (the one in front is opened again when it could not be deleted)
+        has = lambda: {r["session_id"] for r in json.loads(paths.LINES_FILE.read_text("utf-8")).values()}  # noqa: E731
+        both = {"s-" + lid for lid in some}
+        with mock.patch.object(chat_bin, "put", lambda store: None):
+            self.assertFalse(self.sb.delete_chat(some[1])["ok"])
+        self.assertEqual((len(both), has()), (2, both))
+        self.sb.delete_chat(some[1])
+        self.assertEqual((has(), self.sb.deleted_chats()["chats"][0]["cwd"]), ({"s-" + some[0]}, str(other)))
+        self.sb.restore_chat()
+        self.assertEqual(has(), both)
+
     def test_the_odd_jobs(self):
         """杂项 is always the same one: when there is a new one by then, the old one comes back beside it, in its folder."""
         lid = self.sb._ensure_scratch().id
@@ -349,8 +375,9 @@ class ServiceTests(tcv.Case):
     def test_for_good(self):
         for n in "一二三":
             self.sb.delete_chat(self.chat(n))
+        self.events.clear()
         self.assertTrue(self.sb.purge_chat(self.sb.deleted_chats()["chats"][0]["id"])["ok"])
-        self.assertEqual(self.deleted(), ["二", "一"])
+        self.assertEqual((self.deleted(), len(self.of("chats_changed"))), (["二", "一"], 1))
         self.assertTrue(self.sb.purge_chat("")["ok"])  # none is called so: not all of them
         self.assertEqual(len(self.deleted()), 2)
         self.assertEqual((self.sb.purge_chat(None)["ok"], self.deleted()), (True, []))
