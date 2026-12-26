@@ -10,6 +10,7 @@ import contextlib
 import json
 import logging
 import os
+import shutil
 import threading
 import time
 from pathlib import Path
@@ -42,8 +43,13 @@ def remove(path: Path) -> None:
     _patiently(lambda: Path(path).unlink(missing_ok=True))
 
 
+def remove_folder(folder: Path) -> None:
+    """A folder of ours, with all that is in it."""
+    _patiently(lambda: shutil.rmtree(folder))
+
+
 def move(folder: Path, to: Path) -> None:
-    """A folder of ours to another place on the same drive."""
+    """A folder of ours, or a file, to another place on the same drive."""
     _patiently(lambda: os.replace(folder, to))
 
 

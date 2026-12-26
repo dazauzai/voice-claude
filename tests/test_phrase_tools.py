@@ -1,7 +1,8 @@
 import unittest
+from unittest import mock
 
 from voiceclaude import mcp_server, switchboard, text
-from voiceclaude.app_requests import REQUEST_PATHS
+from voiceclaude.app_requests import REQUEST_PATHS, RequestsMixin
 
 
 class PhraseToolTests(unittest.TestCase):
@@ -18,6 +19,12 @@ class PhraseToolTests(unittest.TestCase):
             self.assertNotIn(never, tools)
         self.assertLessEqual({"open_board", "open_settings"}, switchboard.FRONTEND_PATHS)
         self.assertFalse({"switch_line", "background", "usage_status", "check_network"} & switchboard.FRONTEND_PATHS)
+
+    def test_a_page_that_the_small_window_does_not_have(self):
+        tools = {t.name for t in mcp_server.server._tool_manager.list_tools()}
+        for page, tool in (("tasks", "schedule_list"), ("own", "own_tools"), ("deleted", "deleted_chats")):
+            r = RequestsMixin._req_open_settings(mock.Mock(), {"page": page})
+            self.assertEqual((r["ok"], tool in r["message"], tool in tools), (False, True, True), page)
 
     def test_the_standby_tools(self):
         """守卫 (the wake-word standby) by voice: the window does it, as on the settings page."""
@@ -56,6 +63,12 @@ class PhraseToolTests(unittest.TestCase):
             self.assertEqual(text.fixed_phrase(w), "bring_back_files", w)
         for w in ("把删掉的那一段拿回来", "把删掉的拿回来", "删掉的文件在哪", "把文件删掉"):  # that may be about something else
             self.assertNotEqual(text.fixed_phrase(w), "bring_back_files", w)
+        for w in ("把删掉的对话找回来", "好，把刚删的对话找回来吧", "恢复删掉的对话", "帮我把删除的对话恢复一下", "找回刚才删掉的对话。", "撤销删除对话", "对话删错了"):
+            self.assertEqual(text.fixed_phrase(w), "restore_chat", w)
+        for w in ("恢复对话", "把对话找回来", "删掉的对话在哪", "把对话删掉", "把删掉的那句找回来", "把删掉的对话找回来再总结一下"):
+            self.assertNotEqual(text.fixed_phrase(w), "restore_chat", w)
+        self.assertIn("restore_chat", switchboard.PHRASES)
+        self.assertEqual(tools["deleted_chats"], ["restore"])
         for w in ("改回文件", "把文件改回来吧", "撤销文件改动"):
             self.assertEqual(text.fixed_phrase(w), "rollback_files", w)
         self.assertEqual({w: text.fixed_phrase(w) for w in ("关掉通知", "别弹通知了", "好，打开通知")},

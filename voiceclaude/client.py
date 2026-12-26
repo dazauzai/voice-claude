@@ -190,6 +190,17 @@ class DaemonClient:
     def delete_chat(self, line: str, force: bool = False) -> dict:
         return self._call("delete_chat", timeout=30.0, line=line, force=force)
 
+    def deleted_chats(self) -> dict:
+        """最近删除: chats, the latest first (docs/protocol.md), and how many days one stays."""
+        return self._call("deleted_chats")
+
+    def restore_chat(self, which: str) -> dict:
+        return self._call("restore_chat", timeout=30.0, which=which)
+
+    def purge_chat(self, which: str = "", every: bool = False) -> dict:
+        """For good: this one, or every one of them."""
+        return self._call("purge_chat", timeout=60.0, which=which, every=every)
+
     def chat_history(self, line: str, earlier: bool = False) -> dict:
         return self._call("chat_history", line=line, earlier=earlier)
 

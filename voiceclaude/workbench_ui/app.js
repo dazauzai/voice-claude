@@ -44,7 +44,7 @@ function el(spec, props = {}, ...kids) {
 const iconBtn = (icon, title, onclick) => el('button.icon-btn', { title, 'aria-label': title, onclick }, svg(icon));
 
 // ---------- the controller ----------
-const S = { loaded: false, ready: false, active: '', chats: [], providers: { providers: [] }, voice: {}, keys: {}, asks: [], attachments: [], jobs: [], reminders: [], tasks: { all: 0, on: 0, bad: 0 },
+const S = { loaded: false, ready: false, active: '', chats: [], providers: { providers: [] }, voice: {}, keys: {}, asks: [], attachments: [], jobs: [], reminders: [], tasks: { all: 0, on: 0, bad: 0 }, deleted: 0,
   turns: [], remembered: [], shortcuts: [], wordNotes: new Map(), forms: new Map(), historySeq: 0, theme: 'auto', page: null, answering: '', query: '', found: null, looking: false, goto: null, folded: false };
 let early = []; // events that came while the state was being loaded
 
@@ -273,7 +273,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^board_show$/, '放上白板', 'screen'], [/^board_look$/, '看白板', 'screen'], [/^board_(clear|page_delete)$/, '清白板', 'screen'],
   [/^open_board$/, '打开白板', 'screen'], [/^board_/, '白板', 'screen'], [/^record$/, '记下来', 'file'],
   [/^remember$/, '记一条', 'keep'], [/^forget$/, '不记了', 'keep'], [/^memories$/, '看记忆', 'keep'],
-  [/^search_chats$/, '找以前的对话', 'look'], [/^read_chat$/, '看以前的对话', 'look'], [/^export_chat$/, '导出对话', 'save'],
+  [/^search_chats$/, '找以前的对话', 'look'], [/^read_chat$/, '看以前的对话', 'look'], [/^deleted_chats$/, '最近删除的对话', 'look'], [/^export_chat$/, '导出对话', 'save'],
   [/^save_shortcut$/, '存常用语', 'quick'], [/^shortcuts$/, '看常用语', 'quick'], [/^fix_word$/, '记一个词', 'keep'],
   [/^own_tools$/, '看工具怎么用', 'file'], [/^use_own_tool$/, '用工具', 'tool'], [/^add_own$/, '装技能或工具', 'save'], [/^change_own$/, '改技能或工具', 'tool'],
   [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'],
@@ -1018,6 +1018,7 @@ function drawChats() {
   if (q && S.looking) kids.push(el('div.none', {}, '正在找…'));
   else if (!kids.length) kids.push(el('div.none', {}, q ? '没有找到' : '还没有对话'));
   else if (q && S.found && S.found.cut) kids.push(el('div.none', {}, '更早的没有列出'));
+  if (S.deleted) kids.push(el('button.deleted', { onclick: () => openSettings('deleted') }, svg('trash'), `最近删除 ${S.deleted}`));
   const top = box.scrollTop;
   box.replaceChildren(...kids.filter(Boolean));
   box.scrollTop = top;
@@ -1065,8 +1066,8 @@ async function newInFolder() {
   if (r.ok && r.path) newChat({ cwd: r.path });
 }
 async function removeChat(c) {
-  const busy = c.state === 'working' || c.state === 'waiting';
-  let a = await ask({ title: `删除「${c.title}」`, text: (busy ? '它还在做事，会一起停下。' : '') + '对话记录找不回来。', buttons: [['no', '取消'], ['yes', busy ? '停下并删除' : '删除']] });
+  const busy = c.state === 'working' || c.state === 'waiting', front = c.line === S.active;
+  let a = await ask({ title: `删除「${c.title}」`, text: (busy ? '它还在做事，会一起停下。' : '') + (busy || c.turn_count ? '30 天内能从「最近删除」里恢复。' : ''), buttons: [['no', '取消'], ['yes', busy ? '停下并删除' : '删除']] });
   if (!a || a.button !== 'yes') return;
   let r = await api('chats/delete', { line: c.line, force: busy });
   if (r.busy) { // it began meanwhile
@@ -1075,7 +1076,10 @@ async function removeChat(c) {
     r = await api('chats/delete', { line: c.line, force: true });
   }
   if (!r.ok) toast(r.message || '没有删掉');
-  else reloadAll();
+  else {
+    reloadAll();
+    if (r.kept) toast(`删除了「${c.title}」`, '撤销', async () => { const b = await act('chats/restore', { id: r.kept, open: front }); if (b.ok && front) opened(b); });
+  }
   box.focus();
 }
 /** What this conversation has cost, where the price is known. */
@@ -1449,7 +1453,7 @@ async function serverQuestion(d) {
 }
 
 // ---------- settings ----------
-const PAGES = { access: 'AI 服务商', look: '外观和通知', listen: '麦克风和断句', aloud: '朗读', wake: '唤醒和值守', persona: '人设', tasks: '定时任务', own: '技能和工具', memory: '记忆', words: '认错的词', permissions: '权限', search: '搜索', usage: '用量', about: '更新和文件' };
+const PAGES = { access: 'AI 服务商', look: '外观和通知', listen: '麦克风和断句', aloud: '朗读', wake: '唤醒和值守', persona: '人设', tasks: '定时任务', own: '技能和工具', memory: '记忆', words: '认错的词', permissions: '权限', search: '搜索', usage: '用量', deleted: '最近删除', about: '更新和文件' };
 let set = {}; // the last GET /api/settings
 async function openSettings(page) {
   S.page = page && PAGES[page] ? page : S.page || 'access';
@@ -1468,7 +1472,7 @@ async function drawPage(fresh) {
   let bad = '';
   if (!page) return;
   if (page === 'access') { if (fresh) api('providers/refresh', {}); } // what is known already is shown at once; the rest comes as an event
-  else if (page !== 'tasks' && page !== 'own' && (page !== 'usage' || fresh)) { set = await api('settings'); bad = set.ok === false ? set.message || '没有回应' : ''; }
+  else if (!['tasks', 'own', 'deleted'].includes(page) && (page !== 'usage' || fresh)) { set = await api('settings'); bad = set.ok === false ? set.message || '没有回应' : ''; }
   if (S.page !== page) return;
   const body = $('pageBody'), typing = body.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),textarea');
   if (typing && !fresh) return; // not under your fingers
@@ -1481,8 +1485,8 @@ async function drawPage(fresh) {
 }
 let redrawPage = 0, rowsMoved = 0;
 /** The bin of a row. The row below it moves up in its place: the second click of two is not for that one. */
-const bin = (go) => {
-  const b = iconBtn('trash', '删除', () => { if (!b.disabled && Date.now() - rowsMoved > TOO_SOON) { b.disabled = true; return go(); } });
+const bin = (go, word = '删除') => {
+  const b = iconBtn('trash', word, () => { if (!b.disabled && Date.now() - rowsMoved > TOO_SOON) { b.disabled = true; return go(); } });
   return b;
 };
 function pageChanged() { if (S.page && S.page !== 'usage') { clearTimeout(redrawPage); redrawPage = setTimeout(() => drawPage(false), 150); } }
@@ -1570,6 +1574,20 @@ function taskRow(t) {
     flip(t.on, t.title, () => go(t.on ? 'off' : 'on')),
     iconBtn('trash', '删除', drop)));
 }
+/** A conversation in 最近删除. */
+function deletedRow(c) {
+  const back = async (e) => {
+    if (Date.now() - rowsMoved < TOO_SOON) return;
+    e.currentTarget.disabled = true;
+    const r = await act('chats/restore', { id: c.id });
+    if (r.ok) toast(r.message, '打开', () => { closeSettings(); openChat(r.line); });
+    drawPage(false);
+  };
+  const drop = async () => { if (await sure(`彻底删除「${c.title}」`, '不能恢复。', '彻底删除')) await act('chats/purge', { id: c.id }); drawPage(false); };
+  return row(c.title, [el('button.btn', { onclick: back }, '恢复'), bin(drop, '彻底删除')],
+    [baseName(c.cwd), `${new Date(c.deleted_at * 1000).toLocaleDateString('zh-CN')} 删除`, `还留 ${c.days} 天`].filter(Boolean).join(' · '));
+}
+const sure = async (title, text, word) => { const a = await ask({ title, text, buttons: [['no', '取消'], ['yes', word]] }); return !!a && a.button === 'yes'; };
 const action = async (name, more = {}) => { const r = await act('action', { name, ...more }); return r; };
 
 // ---------- the user's own skills and MCP tools (own.py) ----------
@@ -1826,6 +1844,13 @@ const DRAW = {
     const u = await api('usage');
     return (u.rows || []).map((r) => row(r.name, r.pay && el('a.btn', { href: r.pay, target: '_blank', rel: 'noopener noreferrer' }, '充值'), r.value, r.warn));
   },
+  async deleted() {
+    const r = await api('deleted'), n = (r.chats || []).length;
+    if (r.ok) S.deleted = n; // the event about it draws nothing again
+    if (!r.ok || !n) return [row(r.ok ? '没有删掉的对话' : r.message, null, '', !r.ok)];
+    const all = async () => { if (await sure('清空「最近删除」', `${n} 个对话都彻底删除，不能恢复。`, '清空')) await act('chats/purge', { every: true }); drawPage(false); };
+    return [row(`${n} 个对话`, el('button.btn', { onclick: all }, '清空'), `删除后留 ${r.days} 天`), ...r.chats.map(deletedRow)];
+  },
   about() {
     const said = el('span', {}, `版本 ${set.version}`), go = el('button.btn.primary', { hidden: true, onclick: () => { go.disabled = true; go.textContent = '更新中…'; action('update'); } }, '更新');
     const check = el('button.btn', { onclick: async () => { check.disabled = true; check.textContent = '检查中…'; const r = await api('action', { name: 'check_update' }); check.disabled = false; check.textContent = '检查更新'; said.textContent = r.message || '没有查到'; go.hidden = !r.newer; } }, '检查更新');
@@ -1878,7 +1903,8 @@ function onEvent(name, d) {
     case 'hearing': drawHearing(d.text); break;
     case 'chats':
       if (d.seq <= S.historySeq) break;
-      S.chats = d.chats;
+      if (S.page === 'deleted' && d.deleted !== S.deleted) pageChanged();
+      Object.assign(S, { chats: d.chats, deleted: d.deleted });
       drawChats();
       drawAsks();
       if (d.active && d.active !== S.active && !S.opening) { S.active = d.active; reloadHistory(); }
@@ -1941,7 +1967,7 @@ async function load() {
   if (r.ok === false) { gone(r.message || '连不上 voice-claude'); setTimeout(reloadAll, 1500); return; }
   gone('');
   Object.assign(S, { ready: r.ready, problem: r.problem, chats: r.chats, providers: r.providers.providers ? r.providers : { providers: [] }, voice: r.voice, keys: r.keys, asks: r.asks,
-    attachments: r.attachments, jobs: r.jobs, reminders: r.reminders, tasks: r.tasks, shortcuts: r.shortcuts, active: r.active || '', loaded: true });
+    attachments: r.attachments, jobs: r.jobs, reminders: r.reminders, tasks: r.tasks, deleted: r.deleted, shortcuts: r.shortcuts, active: r.active || '', loaded: true });
   setTheme(r.theme);
   setSize(r.font_size);
   showHistory(r.history);

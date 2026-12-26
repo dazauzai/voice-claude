@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, awake, board, changed, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, own, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words, wipes
+from . import access as accessmod, allowed, attachments, awake, board, changed, chat_bin, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, own, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words, wipes
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -69,7 +69,7 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
            "forget_allowed", "rewind_last", "usage_status", "money", "network", "progress", "delivery", "changes", "memories", "export_chat", "shortcuts", "words", "own", "tasks",
-           "keep_awake_on", "keep_awake_off", *depths.PHRASES}
+           "keep_awake_on", "keep_awake_off", "restore_chat", *depths.PHRASES}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件、把文件放到别的电脑上，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
@@ -594,7 +594,7 @@ class Switchboard:
             else:
                 by_id[ln.id].update(self._chat_record(ln, ln.store.meta()))
         chats = sorted(by_id.values(), key=lambda c: -c.get("updated_at", 0))
-        return {"ok": True, "active": self.active_id, "chats": chats}
+        return {"ok": True, "active": self.active_id, "chats": chats, "deleted": len(chat_bin.listing())}
 
     def create_chat(self, title: str = "", cwd: str = "", provider: str = "") -> dict:
         """Create and immediately activate a brand-new conversation (no manager detour)."""
@@ -695,13 +695,16 @@ class Switchboard:
         return {"ok": True, "line": lid, "title": clean}
 
     def delete_chat(self, line_id: str, force: bool = False) -> dict:
+        """It goes into 最近删除 (chat_bin.py). kept: what it is called there, "" when nothing was ever said in it."""
         lid = (line_id or "").strip()
         if not lid or lid == MANAGER:
             return {"ok": False, "message": "不能删除总机线路"}
         line = self.lines.get(lid)
         if line is not None and line.in_turn and not force:
             return {"ok": False, "busy": True, "message": f"「{line.name}」还在做事，先停下再删。"}
+        store = line.store if line is not None else session_store.SessionStore(lid)
         if line is not None:
+            self._save_lines()  # the engine's own conversation behind it is kept with it, to be continued
             self._cancel_pending(lid)
             try:
                 line.close()
@@ -709,10 +712,10 @@ class Switchboard:
                 log.exception("[%s] close failed", lid)
             with self.lock:
                 self.lines.pop(lid, None)
-            self._forget_session(line)
-            gone = line.store.delete_file()
-        else:
-            gone = session_store.SessionStore(lid).delete_file()
+        key = self._session_into(store, lid, line)
+        kept = chat_bin.put(store)
+        if key and kept is not None:
+            self._forget_project(key)
         self.tasks.looked_at(self.tasks.table.of_chat(lid))
         if self.active_id == lid:
             remaining = [c for c in self.list_chats()["chats"] if not c["task"]]
@@ -720,7 +723,67 @@ class Switchboard:
                 self.select_chat(remaining[0]["line"])
             else:
                 self.active_id = MANAGER if MANAGER in self.lines else ""
-        return {"ok": True, "line": lid, "active": self.active_id} if gone else {"ok": False, "message": "没有删掉：文件正被占着，再试一次"}
+        return {"ok": True, "line": lid, "active": self.active_id, "kept": kept} if kept is not None else {"ok": False, "message": "没有删掉：文件正被占着，再试一次"}
+
+    def _session_into(self, store: session_store.SessionStore, lid: str, line: Line | None) -> str:
+        """A project's conversation or 杂项 is deleted, and may come back as one among others: its folder, name and vendor go into its file, and what
+        lines.json has of a project's. The project's key; "": it is no project's."""
+        if lid.startswith("chat-"):
+            return ""
+        had, project = store.meta(), next((p for p in self.index if self._project_line_id(p.key) == lid), None)
+        cwd = line.cwd if line is not None else str(paths.SCRATCH_DIR) if lid == SCRATCH else project.cwd if project is not None else had["cwd"]
+        key = "" if lid == SCRATCH else projects.norm_key(cwd) if cwd else next((k for k in projects.load_lines(paths.LINES_FILE) if self._project_line_id(k) == lid), "")
+        rec = self._read_line_record(key) if key else None
+        rec = rec if isinstance(rec, dict) else {}
+        if not store.blank:
+            name = line.name if line is not None else project.display_name if project is not None else ""
+            store.set_meta(title=had["title"] or "".join(session_store.title_from(str(t.get("user") or "")) for t in store.turns[:1]) or name, cwd=cwd,
+                           provider=line.provider if line is not None else had["provider"] or str(rec.get("provider") or ""))
+            store.set_session({"id": rec["session_id"], **{k: rec[k] for k in ("engine", "fork_at", "note") if rec.get(k)}} if rec.get("session_id") else None)
+        return key
+
+    def deleted_chats(self) -> dict:
+        """最近删除, the latest first."""
+        return {"ok": True, "days": chat_bin.DAYS, "chats": [{**r, "title": self._title(r["line_id"], r["title"])} for r in chat_bin.listing()]}
+
+    def restore_chat(self, which: str = "", open_it: bool = False) -> dict:
+        """A deleted conversation is in the list again, as it was. which: its id in 最近删除, or its title when only one is called so; "": the latest."""
+        some, which = self.deleted_chats()["chats"], which.strip()
+        found = some[:1] if not which else [c for c in some if c["id"] == which] or [c for c in some if c["title"] == which] or [c for c in some if which in c["title"]]
+        if len(found) != 1:
+            return {"ok": False, "message": "「最近删除」里是空的。" if not some else "「最近删除」里没有这个对话。" if not found else "有几个对话都叫这个。"}
+        try:
+            with self.lock:  # a project's may just be about to be opened with a new one
+                lid = chat_bin.back(found[0]["id"], self.lines)
+        except (OSError, ValueError) as e:
+            log.warning("%s was not brought back (%s)", found[0]["id"], e)
+            return {"ok": False, "message": "没有恢复：文件正被占着，再试一次。"}
+        if not lid:
+            return {"ok": False, "message": "「最近删除」里没有这个对话。"}
+        self._session_back(lid)
+        self.emit("chats_changed", {})
+        opened = self.select_chat(lid) if open_it else {"ok": True}
+        return {"ok": True, "line": lid, "title": found[0]["title"], "message": f"「{found[0]['title']}」恢复了" + ("。" if opened["ok"] else f"，但是{opened['message']}")}
+
+    def _session_back(self, lid: str) -> None:
+        """The other way round of _session_into: a project's is told by lines.json again."""
+        project = next((p for p in self.index if self._project_line_id(p.key) == lid), None) if lid.startswith("p-") else None
+        store = session_store.SessionStore(lid) if project is not None else None
+        saved = store.data.get("session") if store is not None else None
+        if not isinstance(saved, dict) or not saved.get("id"):
+            return
+        with self.lines_lock:
+            data = projects.load_lines(paths.LINES_FILE)
+            data[project.key] = {"session_id": saved["id"], "provider": store.meta()["provider"], "name": project.display_name, "last_used": time.time(),
+                                 **{k: saved[k] for k in ("engine", "fork_at", "note") if saved.get(k)}}
+            self._write_lines(data)
+        store.set_session(None)
+
+    def purge_chat(self, which: str | None) -> dict:
+        """One in 最近删除 (None: all of them) is deleted for good."""
+        gone = chat_bin.drop(which)
+        self.emit("chats_changed", {})
+        return {"ok": True} if gone else {"ok": False, "message": "没有删干净：文件正被占着，再试一次。"}
 
     def refresh_index(self) -> list[Project]:
         try:
@@ -1001,6 +1064,12 @@ class Switchboard:
         if path == "read_chat":
             ok, said = past.read(chat, turn, but=now)
             return {"ok": ok, "message": said}
+        if path == "deleted_chats":
+            which = str(data.get("restore") or "").strip()
+            if not which:
+                return {"ok": True, "message": past.deleted(self.deleted_chats()["chats"])}
+            r = self.restore_chat(which)
+            return {**r, "message": r["message"] + (f"在列表里，chat={r['line']}。用户要过去看，就用 open_chat。" if r["ok"] else "不给 restore 看有哪些，restore 写那里的 id。")}
         if path == "open_chat":
             if line_id != self.active_id:
                 return {"ok": False, "message": "用户现在在别的对话里，没有打开。"}
@@ -2006,6 +2075,8 @@ class Switchboard:
             return {"ok": True, "spoken": memory.spoken() if self.cfg.memory else "记忆关着。"}
         if key == "export_chat":
             return {"ok": True, "spoken": self.export_chat(self.active_id or MANAGER)["message"]}
+        if key == "restore_chat":
+            return {"ok": True, "spoken": self.restore_chat(open_it=True)["message"]}
         if key in depths.PHRASES:
             return {"ok": True, "spoken": self.choose_depth(self.active_id or MANAGER, depths.PHRASES[key])["message"]}
         if key == "shortcuts":
@@ -2629,7 +2700,7 @@ class Switchboard:
             return self.record_topic(line_id, data)
         if path in ("remember", "forget", "memories", "set_memory"):
             return self._memory_tool(line_id, path, data)
-        if path in ("search_chats", "read_chat", "open_chat", "export_chat"):
+        if path in ("search_chats", "read_chat", "open_chat", "export_chat", "deleted_chats"):
             return self._past_tool(line_id, path, data)
         if path in ("save_shortcut", "shortcuts"):
             return self._shortcut_tool(line_id, path, data)
@@ -3539,13 +3610,16 @@ class Switchboard:
         if line.id.startswith("chat-"):
             line.store.set_session(None)
             return
+        self._forget_project(projects.norm_key(line.cwd))
+
+    def _forget_project(self, key: str) -> None:
         with self.lines_lock:
-            self.forgotten.add(projects.norm_key(line.cwd))
+            self.forgotten.add(key)
             data = projects.load_lines(paths.LINES_FILE)
-            if data.pop(projects.norm_key(line.cwd), None) is not None:
+            if data.pop(key, None) is not None:
                 self._write_lines(data)
         for p in self.index:
-            if p.key == projects.norm_key(line.cwd):
+            if p.key == key:
                 p.session_id, p.session_engine = "", ""
 
     def on_job_change(self, job: Job) -> None:

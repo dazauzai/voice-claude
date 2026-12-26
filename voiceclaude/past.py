@@ -152,6 +152,14 @@ def listing(rows: list[dict], words: str, now: Callable[[], float] = time.time) 
     return _safe("\n".join(out))
 
 
+def deleted(rows: list[dict], now: Callable[[], float] = time.time) -> str:
+    """最近删除 (chat_bin.py), with nothing of what was said in them."""
+    out = ["最近删掉的对话，新的在前。要恢复哪个，restore 写它的 id。" if rows else "「最近删除」里是空的：删掉超过 30 天的已经没有了。"]
+    for n, r in enumerate(rows, 1):
+        out.append(f"{n}. 「{r['title']}」说过 {r['turn_count']} 轮，{_day(r['deleted_at'], now())}删的，还留 {r['days']} 天，文件夹 {r['cwd']}，id={r['id']}")
+    return _safe("\n".join(out))
+
+
 def read(line_id: str, turn: str = "", *, but: str = "", limit: int = PAGE, now: Callable[[], float] = time.time) -> tuple[bool, str]:
     """A conversation in words, from this turn on (without one, from its beginning), as much as fits."""
     turns = [t for t in _turns(*_raw(line_id)) if t["id"] != but] if line_id else []

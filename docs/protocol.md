@@ -34,7 +34,7 @@ client.phrase(key)                       # 窗口听出的固定说法（第 5 �
 client.reply(request, result)            # 回应一个 'request' 事件（第 4 节）
 
 # 对话
-client.list_chats()                      # {"active", "chats": [一项一个对话，最近用过的在前]}；不含总机
+client.list_chats()                      # {"active", "chats": [一项一个对话，最近用过的在前], "deleted": 「最近删除」里有几个}；不含总机
 client.create_chat(title="", cwd="", provider="")   # 新建并切过去；cwd 空 = 默认文件夹；返回 {"line", "chat", "turns"}
 client.select_chat(line)                 # 切过去（没开着就打开）；返回 {"line", "chat", "turns"}
 client.chat_history(line, earlier=False) # 只看，不切换也不打开；最近 120 轮在 "turns"，更早的有 "earlier" 轮（earlier=True 只取它们）；正在答的那一轮已经说出的话在 "reply"，正在想的在 "thinking"（secs = 轮到它有几秒了，在想时还有 id、text、at、after，见 thoughts），没做完的步骤在 "todos"，现在记着用户的哪些事在 "remembered"
@@ -47,7 +47,10 @@ client.drop_word(heard, means="", before=None)   # 配置文件 [replacements] �
 client.learn_words(heard, text, back="") # 听成 heard 的话，用户改成 text 再发出去：从里面学。back = 放回输入框时的样子，那时已经是对的不再学
 client.fix_words(line, turn, text)       # 「改错字」：存着的那句话换成 text（返回 "text"），从里面学，下一句话前面告诉模型
 client.rename_chat(line, title)
-client.delete_chat(line, force=False)    # 正在做事时不删，返回 "busy": True；force=True 照删
+client.delete_chat(line, force=False)    # 放进「最近删除」，返回 "kept" = 在那里的 id（没说过话的直接删掉，"kept" 是空的）。正在做事时不删，返回 "busy": True；force=True 照删
+client.deleted_chats()                   # 「最近删除」：{"days": 留几天, "chats": [{"id", "title", "cwd", "deleted_at", "days": 还留几天, "turn_count", …}]}，刚删的在前
+client.restore_chat(which)               # 恢复一个：它的 id，或者只有一个这样叫的名字，空 = 最近删的；返回 "line"、"title"、"message"。原来的编号有别的对话在用，就换一个新的。不切过去
+client.purge_chat(which="", every=False) # 彻底删除一个；every=True 是全部
 client.switch(line)                      # 换到一条开着的线（窗口的线路列表用）
 client.rewind(line="", turn=None, steps=1)          # 撤回到一句话之前（5b）
 client.session_diffs(line="", limit=10)  # 这个对话改过的文件：每项 path、action、name、diff、told（哪几格、哪几个字，同 `diff` 事件，没有就是空的）、turn_id、rolled_back
@@ -124,6 +127,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `remind_over` | `{"task"}` | 那张提醒卡片收起来 |
 | `task_over` | `{"task", "line", "line_name", "turn", "how": "ok"/"asks"/"failed"/"stopped", "why", "text"}` | 一个定时任务做完了一次：`text` 是它的回答，`asks` = 它以问句结束。`turn` 为空 = 一轮也没开始。窗口有空时念出来；那一轮正在前面、已经边答边念过的就不再念 |
 | `own` | `{}` | 自己加的技能或 MCP 工具变了：重新取一遍 `own("list")` |
+| `chats_changed` | `{}` | 有对话恢复了，或者彻底删除了：重新取 `list_chats()` |
 | `goto` | `{"line", "turn"}` | 用户要看以前的一处（模型用 `open_chat`）：那个对话已经在前面了，滚到这一轮 |
 | `rewound` | `{"line", "turn", "text"}` | 对话退回到这一句之前了，不管是谁发起的 |
 | `rolled_back` | `{"line", "turn"}` | 这一轮改的文件改回去了，移动的、删掉的放回原处了，或者其中一部分（对话不变） |
@@ -146,7 +150,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 窗口 15 秒不回（`check_update` 40 秒，`update` 240 秒），后台替它回"语音端没有响应"；没有窗口连着时回"语音端没有连接，这件事做不了"。
 
-其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`move_files`、`delete_files`、`search_chats` / `read_chat` / `open_chat` / `export_chat`、`save_shortcut` / `shortcuts`、`fix_word`、`delivery_note`、`own_tools` / `use_own_tool` / `add_own` / `change_own`、`schedule_create` / `schedule_list` / `schedule_change`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
+其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`move_files`、`delete_files`、`search_chats` / `read_chat` / `open_chat` / `deleted_chats` / `export_chat`、`save_shortcut` / `shortcuts`、`fix_word`、`delivery_note`、`own_tools` / `use_own_tool` / `add_own` / `change_own`、`schedule_create` / `schedule_list` / `schedule_change`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
 
 ## 5. 固定说法（窗口听，后台做）
 
@@ -169,6 +173,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `money` | 花了多少钱、余额还有多少 | 念今天、这个月、当前线花的钱，账户余额 |
 | `forget_allowed` | 以后还是问我 | 收回当前线里的「都允许」 |
 | `memories` | 你都记得我什么 | 念记着用户的哪些事 |
+| `restore_chat` | 把删掉的对话找回来 | 恢复最近删除的那个对话，并切过去 |
 | `export_chat` | 导出这个对话 | 当前线的对话存成 Word，`spoken` 说叫什么、在哪 |
 | `shortcuts` | 有哪些常用语 | 念出名字 |
 | `own` | 有哪些自己加的工具 | 念出加过的技能和 MCP 工具 |

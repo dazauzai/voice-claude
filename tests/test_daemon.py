@@ -196,7 +196,7 @@ class TickerTests(unittest.TestCase):
         day = 86400.0
         for name, moves, held in (("three days ahead for a minute", {3: 3 * day, 5: -3 * day}, [3, 4]), ("a month behind, and it stays so", {3: -30 * day}, list(range(3, 24))),
                                   ("an hour is no matter", {3: 3600.0}, []), ("it slept", {}, [])):
-            t, ticks, n = {"real": 1.8e9, "steady": 50.0}, [], [-1]
+            t, ticks, cleared, n = {"real": 1.8e9, "steady": 50.0}, [], [], [-1]
 
             def sleeps(seconds):
                 n[0] += 1
@@ -205,9 +205,10 @@ class TickerTests(unittest.TestCase):
                 return n[0] >= 30
             sb, stopped = mock.Mock(), mock.Mock(wait=sleeps)
             sb.tasks.tick.side_effect = lambda: ticks.append(n[0])
-            with self.subTest(name), mock.patch.object(daemon, "time", mock.Mock(time=lambda: t["real"], monotonic=lambda: t["steady"])):
+            with self.subTest(name), mock.patch.object(daemon, "time", mock.Mock(time=lambda: t["real"], monotonic=lambda: t["steady"])), \
+                    mock.patch.object(daemon.chat_bin, "forget_old", lambda: cleared.append(n[0])):  # nothing is thrown away by a wrong clock
                 daemon.ticker(sb, stopped)
-                self.assertEqual([k for k in range(30) if k not in ticks], held)
+                self.assertEqual(([k for k in range(30) if k not in ticks], cleared), (held, ticks))
 
 
 class OnlyOneTests(unittest.TestCase):

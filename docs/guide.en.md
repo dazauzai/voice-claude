@@ -13,7 +13,7 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 **On the left, the conversations.** Each has its own folder, model and context, and goes on where it left off.
 
 - ＋ 新对话 (Ctrl+N) starts one in the default working folder; the folder button next to it lets you pick a folder first. Files are read and written there, and commands run there.
-- Hover a conversation to rename, export or delete it. Deleting removes its history for good.
+- Hover a conversation to rename, export or delete it. A deleted one stays for 30 days, see [earlier conversations](#earlier-conversations).
 - 搜索对话 (Ctrl+K) looks through what was said too, see [earlier conversations](#earlier-conversations).
 - A blue dot means it is working, a yellow one that it waits for your answer, a number how many answers you have not seen, a small clock that it belongs to a [scheduled task](#scheduled-tasks). Work goes on while you look at another conversation.
 - Dark / light and settings (Ctrl+,) are at the top, running background jobs and the scheduled tasks at the bottom.
@@ -34,7 +34,7 @@ An independent open-source project, not affiliated with or endorsed by Anthropic
 
 Shortcuts: Ctrl+N, Ctrl+K, Ctrl+, and Esc (closes the settings; stops when you are not typing).
 
-The settings have twelve pages: AI service, appearance and notifications, microphone and pauses, reading aloud, wake word and standby, personas, scheduled tasks, memory, permissions, search, usage, updates and files. Changes take effect at once and are remembered.
+The settings have fifteen pages: AI service, appearance and notifications, microphone and pauses, reading aloud, wake word and standby, personas, scheduled tasks, skills and tools, memory, misheard words, permissions, search, usage, recently deleted, updates and files. Changes take effect at once and are remembered.
 
 ![Settings](ui/workbench-settings.png)
 
@@ -140,6 +140,7 @@ A click on a line of the last two goes to its step, where it has one. Say 交付
 - Type a few words into 搜索对话: names, folders, what you said, the answers and the files made are all searched, and with several words all of them must be there. A click on a line found opens the conversation at that place; Enter opens the first.
 - Or ask: "上周那个表格放哪了" (where did that table from last week go) makes it look through the earlier conversations and answer; "带我过去" (take me there) opens the place.
 - "导出这个对话" (export this conversation) writes a Word file into its folder; the button in the list lets you choose the place, or .md and .txt. It has what you said, the answers, the files attached and changed, not the steps between.
+- A deleted conversation stays for 30 days: 撤销 (undo) right after deleting it, 最近删除 (recently deleted) at the end of the list later on, or "把删掉的对话找回来" (bring the deleted conversation back) for the latest. What was said, the steps and the old contents of changed files are all there, and it goes on where it was. Until it is restored, the search does not find it and the model sees only its name. After the 30 days, or with 彻底删除 (delete for good) or 清空 (empty), it is gone. One in which nothing was said is not kept.
 
 ## Shortcuts
 
@@ -368,7 +369,7 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 - What is given to an MCP server of yours goes where it runs; the address is shown before you install it.
 - When a provider cannot be reached, it tries to connect to Baidu and Bing to see whether the network works: a connection is made, nothing is sent over it.
 - The manager's prompt includes the project index from `~/.claude/projects`: paths, last use, aliases and the first lines of each `MEMORY.md`.
-- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `shortcuts.json`, `words.json`, `tasks.json`, `skills/`, `skills.json`, `mcp.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `alarm.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
+- Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files; deleted conversations stay in its `deleted/` for 30 days), `memory.json`, `shortcuts.json`, `words.json`, `tasks.json`, `skills/`, `skills.json`, `mcp.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `alarm.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
 
 ## Bundled skills
 

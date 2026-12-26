@@ -69,6 +69,8 @@ root.append(document.body);
 document.activeElement = document.body;
 globalThis.window = globalThis;
 globalThis.innerHeight = 800;
+globalThis.innerWidth = 1200;
+globalThis.getComputedStyle = () => ({ fontSize: '16px' });
 globalThis.location = { search: '?token=t', hash: '' };
 globalThis.history = { replaceState() {} };
 globalThis.addEventListener = () => {};

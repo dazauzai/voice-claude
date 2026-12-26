@@ -34,7 +34,7 @@ MANAGER = "manager"  # its line id
 LINE_EVENTS = {"thought", "text", "writing", "tool", "tool_result", "todos", "diff", "done", "delivery"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
 SETTINGS_PAGES = {"access": "AI 服务商", "look": "外观和通知", "listen": "麦克风和断句", "aloud": "朗读", "wake": "唤醒和值守", "persona": "人设",
-                  "tasks": "定时任务", "own": "技能和工具", "memory": "记忆", "words": "认错的词", "permissions": "权限", "search": "搜索", "usage": "用量", "about": "更新和文件"}  # as in app.js
+                  "tasks": "定时任务", "own": "技能和工具", "memory": "记忆", "words": "认错的词", "permissions": "权限", "search": "搜索", "usage": "用量", "deleted": "最近删除", "about": "更新和文件"}  # as in app.js
 HALF_SAID = "（没说完）"
 # what the voice side also writes as notes for the classic window; the page shows each of these in its own way
 SHOWN_OTHERWISE = ("· ", "——", "附件：", "出错：", "（撤销了排队", "提醒：", "定时任务 · ")
@@ -240,7 +240,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             log.warning("no list of conversations: %s", e)
             return
         if r.get("ok"):
-            self.bus.publish("chats", {"active": self._front(r), "chats": r.get("chats") or []})
+            self.bus.publish("chats", {"active": self._front(r), "chats": r.get("chats") or [], "deleted": r.get("deleted") or 0})
 
     def _push_providers(self) -> dict:
         r = self.client.list_providers()
@@ -491,6 +491,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         elif kind == "tasks_changed":
             self.bus.publish("tasks", {k: data.get(k) or 0 for k in self.tasks})
             self._chats_dirty = True  # whose conversations are a task's, and which of them you have not looked at
+        elif kind == "chats_changed":
+            self._chats_dirty = True
+            return
         elif kind == "notice" and data.get("greeting"):  # where the microphone is: the page shows it
             return
         elif kind in ("rewound", "rolled_back"):  # the history is shorter now, or its files are as they were
@@ -825,11 +828,11 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                                "asks": self.cards(), "dialogs": [w["shown"] for w in list(self.dialogs.values())],
                                "attachments": self._files(), "jobs": self._running_jobs(),
                                "reminders": list(self.reminders.values()), "tasks": self.tasks,
-                               "active": "", "chats": [], "history": None, "shortcuts": shortcuts.load(), "hearing": self._hearing,
+                               "active": "", "chats": [], "deleted": 0, "history": None, "shortcuts": shortcuts.load(), "hearing": self._hearing,
                                "providers": {"default": self.cfg.provider, "providers": []}}
         if self.ready and not self.daemon_gone:
             r = self.client.list_chats()
-            out["chats"], out["active"] = r.get("chats") or [], self._front(r)
+            out["chats"], out["deleted"], out["active"] = r.get("chats") or [], r.get("deleted") or 0, self._front(r)
             out["providers"] = self.client.list_providers()
             if out["active"]:
                 h = self.history(out["active"])
@@ -887,6 +890,12 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             self._caught_up()
             self._chats_dirty = True
         return r
+
+    def restore_chat(self, d: dict) -> dict:
+        """open: it was in front when it was deleted, and is again."""
+        r = self.client.restore_chat(str(d.get("id") or ""))
+        self._chats_dirty = True
+        return self.select_chat({"line": r["line"]}) if r.get("ok") and d.get("open") else r
 
     def export_chat(self, d: dict) -> dict:
         new = past.place(str(d.get("cwd") or ""), str(d.get("title") or ""))
@@ -1198,6 +1207,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "GET /api/devices": self.devices,
             "GET /api/usage": self.usage,
             "GET /api/tasks": lambda d: self.client.tasks(),
+            "GET /api/deleted": lambda d: self.client.deleted_chats(),
             "POST /api/tasks": lambda d: self.client.task(str(d.get("task") or ""), str(d.get("do") or "")),
             "GET /api/own": lambda d: self.client.own("list"),
             "POST /api/own/look": self.own_look,
@@ -1223,6 +1233,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/chats/select": self.select_chat,
             "POST /api/chats/rename": self.rename_chat,
             "POST /api/chats/delete": self.delete_chat,
+            "POST /api/chats/restore": self.restore_chat,
+            "POST /api/chats/purge": lambda d: self.client.purge_chat(str(d.get("id") or ""), every=d.get("every") is True),
             "POST /api/chats/search": lambda d: self.client.search_chats(str(d.get("words") or "")),
             "POST /api/chats/export": self.export_chat,
             "POST /api/words/save": lambda d: self.client.save_word(str(d.get("heard") or ""), str(d.get("means") or ""), str(d.get("was") or "")),

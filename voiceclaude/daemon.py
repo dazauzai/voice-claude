@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import alarm, config, files, memory, past, paths, schedule, standby, testing, webwindow, words
+from . import alarm, chat_bin, config, files, memory, past, paths, schedule, standby, testing, webwindow, words
 from .control import ControlServer
 from .jobs import Jobs, born, pid_running
 from .switchboard import Switchboard
@@ -596,6 +596,12 @@ class DaemonServer:
             return sb.rename_chat(str(cmd.get("line", "") or ""), str(cmd.get("title", "") or ""))
         if name == "delete_chat":
             return sb.delete_chat(str(cmd.get("line", "") or ""), bool(cmd.get("force")))
+        if name == "deleted_chats":
+            return sb.deleted_chats()
+        if name == "restore_chat":
+            return sb.restore_chat(str(cmd.get("which", "") or ""))
+        if name == "purge_chat":
+            return sb.purge_chat(None if cmd.get("every") is True else str(cmd.get("which", "") or ""))
         if name == "chat_history":
             return sb.chat_history(str(cmd.get("line", "") or ""), bool(cmd.get("earlier")))
         if name == "search_chats":
@@ -757,9 +763,10 @@ def ticker(sb, stopped, wait: float = 5.0) -> None:
     us is connected; whatever goes wrong in one tick, the next one comes."""
     last, clock = time.monotonic(), schedule.Steady(time.time, time.monotonic)
     while not stopped.wait(wait):
-        ticks, wait = [sb.tasks.tick] if clock.believed() else [], 30.0
+        believed = clock.believed()
+        ticks, wait = [sb.tasks.tick] if believed else [], 30.0
         if time.monotonic() - last >= IDLE_EVERY:
-            ticks.append(sb.tick)
+            ticks += [sb.tick, chat_bin.forget_old] if believed else [sb.tick]
             last = time.monotonic()
         for tick in ticks:
             try:

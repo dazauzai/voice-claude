@@ -106,6 +106,13 @@ def open_chat(chat: str, turn: str = "") -> str:
 
 
 @tool
+def deleted_chats(restore: str = "") -> str:
+    """用户删掉的对话，30 天内能恢复。不给 restore：列出有哪些；restore：恢复这一个，写列表里的 id。用户说“上次删掉的那个对话还能找回来吗”“把那个对话恢复一下”
+    时用；拿不准是哪个，先列出来问用户。不用确认。你不能删对话，用户在窗口左边的列表里自己删。"""
+    return call("deleted_chats", restore=restore)
+
+
+@tool
 def export_chat(path: str = "", chat: str = "") -> str:
     """把一个对话存成文件：你说的、我答的、改了哪些文件。默认是这个对话，存成 Word，放在它的文件夹里。path：用户要放在别处，或者要 .md、.txt，
     给完整路径；chat：别的对话，用 search_chats 给的。用户说“把这个对话导出来”“存一份给同事看”时用。"""
@@ -410,7 +417,7 @@ def check_network() -> str:
 @tool
 def open_settings(page: str = "settings") -> str:
     """打开设置窗口。page：access（AI 服务商：填 key、登录）、look（外观和通知）、listen（麦克风和断句）、aloud（朗读）、wake（唤醒和值守）、persona（人设）、
-    tasks（定时任务）、own（技能和工具：用户自己加的技能和 MCP 工具）、memory（记忆：记着用户的哪些事）、words（认错的词：语音认错、改过一次的）、permissions（权限）、search（搜索）、usage（用量）、about（更新和文件）；不给就是上次看的那页。用户想看设置、要去填 key 时调用，不用确认。"""
+    tasks（定时任务）、own（技能和工具：用户自己加的技能和 MCP 工具）、memory（记忆：记着用户的哪些事）、words（认错的词：语音认错、改过一次的）、permissions（权限）、search（搜索）、usage（用量）、deleted（最近删除：删掉的对话，能恢复）、about（更新和文件）；不给就是上次看的那页。用户想看设置、要去填 key 时调用，不用确认。"""
     return call("open_settings", page=page)
 
 

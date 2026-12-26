@@ -198,6 +198,8 @@ class SessionStore:
         self._written = 0.0
         self._dirty = False
         self._hands_off = False  # deleted, or there but not readable: not written (again)
+        self._gone = False  # deleted
+        self._unread = False  # there, but not readable
         self._heard: dict[str, str] = {}  # a turn about to begin -> what was recognized
         self.data: dict[str, Any] = self._load()
 
@@ -218,7 +220,7 @@ class SessionStore:
                 pass
             except OSError as e:
                 log.warning("cannot read %s (%s); left as it is, what is said now is not saved", self.path, e)
-                self._hands_off = True
+                self._hands_off = self._unread = True
             if isinstance(d, dict) and isinstance(d.get("turns"), list):
                 d["turns"] = [t for t in d["turns"] if isinstance(t, dict) and t.get("id")]
                 for t in d["turns"]:
@@ -557,7 +559,7 @@ class SessionStore:
 
     def _keep(self, raw: bytes | None) -> str:
         """The bytes under their hash; "" when there is nothing to keep."""
-        if raw is None or len(raw) > MAX_SNAPSHOT_BYTES:
+        if raw is None or len(raw) > MAX_SNAPSHOT_BYTES or self._gone:
             return ""
         sha = hashlib.sha256(raw).hexdigest()
         f = self.files_dir / sha
@@ -867,10 +869,19 @@ class SessionStore:
                 ok = False
         return ok
 
+    @property
+    def blank(self) -> bool:
+        """Nothing was ever said in it. (What could not be read may hold anything.)"""
+        return not (self.turns or self.earlier_count or self._unread)
+
+    def retire(self) -> None:
+        """It is deleted: a turn that is still ending must not bring its files back."""
+        self._hands_off = self._gone = True
+
     def delete_file(self) -> bool:
-        """False: something holds on to it, and it would be in the list again."""
+        """For good (chat_bin.py keeps one for a while). False: something holds on to it, and it would be in the list again."""
         with self.lock:
-            self._hands_off = True  # a turn still ending must not bring the file back
+            self.retire()
             self.data["turns"] = []
             self._drop_unused_files()
             ok = self._remove(self.path, self.earlier_file, self.context_file)
@@ -889,25 +900,25 @@ def without_handoff(note: str) -> str:
 _listed: dict[str, tuple[tuple[int, int], dict[str, Any]]] = {}  # path -> ((mtime, size), its row): read once per change
 
 
-def list_all_sessions() -> list[dict[str, Any]]:
-    """What the sidebar needs of every saved conversation, newest first."""
-    items: list[dict[str, Any]] = []
-    for fp in sessions_dir().glob("*.json"):
-        try:
-            st = fp.stat()
-            seen, row = _listed.get(str(fp), (None, None))
-            if row is not None and seen == (st.st_mtime_ns, st.st_size):
-                items.append(dict(row))
-                continue
+def listed(fp: Path) -> dict[str, Any] | None:
+    """What the sidebar needs of a saved conversation; None when it cannot be read."""
+    try:
+        st = fp.stat()
+        seen, row = _listed.get(str(fp), (None, None))
+        if row is None or seen != (st.st_mtime_ns, st.st_size):
             raw = json.loads(files.read_text(fp))
             turns, earlier = raw["turns"] if isinstance(raw.get("turns"), list) else [], int(raw.get("earlier") or 0)
-            lid = str(raw.get("line_id") or fp.stem)
             title = str(raw.get("title") or "") or (title_from(str(turns[0].get("user") or "")) if turns else "")
             mtime = st.st_mtime
-            items.append({"line_id": lid, "title": title or UNTITLED, "cwd": str(raw.get("cwd") or ""),
-                          "provider": str(raw.get("provider") or ""), "created_at": float(raw.get("created_at") or raw.get("updated_at") or mtime),
-                          "updated_at": float(raw.get("updated_at") or mtime), "turn_count": len(turns) + earlier})
-            _listed[str(fp)] = ((st.st_mtime_ns, st.st_size), dict(items[-1]))
-        except Exception:
-            continue
-    return sorted(items, key=lambda x: x["updated_at"], reverse=True)
+            row = {"line_id": str(raw.get("line_id") or fp.stem), "title": title or UNTITLED, "cwd": str(raw.get("cwd") or ""),
+                   "provider": str(raw.get("provider") or ""), "created_at": float(raw.get("created_at") or raw.get("updated_at") or mtime),
+                   "updated_at": float(raw.get("updated_at") or mtime), "turn_count": len(turns) + earlier}
+            _listed[str(fp)] = ((st.st_mtime_ns, st.st_size), row)
+        return dict(row)
+    except Exception:
+        return None
+
+
+def list_all_sessions() -> list[dict[str, Any]]:
+    """Every saved conversation, newest first."""
+    return sorted(filter(None, map(listed, sessions_dir().glob("*.json"))), key=lambda x: x["updated_at"], reverse=True)

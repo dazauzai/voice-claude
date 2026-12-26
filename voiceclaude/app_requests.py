@@ -120,8 +120,9 @@ class RequestsMixin:
         if page == "access":
             self.ui_q.put(("call", self._open_access))
             return {"ok": True, "message": "AI 服务商页打开了"}
-        if page in ("tasks", "own"):
-            return {"ok": False, "message": f"小窗口里没有这一页：用 {'schedule_list' if page == 'tasks' else 'own_tools'} 看了说给用户。"}
+        instead = {"tasks": "schedule_list", "own": "own_tools", "deleted": "deleted_chats"}.get(page)
+        if instead:
+            return {"ok": False, "message": f"小窗口里没有这一页：用 {instead} 看了说给用户。"}
         self.ui_q.put(("call", self._open_settings))
         return {"ok": True, "message": "设置页打开了"}
 

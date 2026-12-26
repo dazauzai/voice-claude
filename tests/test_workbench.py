@@ -1325,6 +1325,7 @@ class SettingsTests(Case):
         js = (workbench_server.UI_DIR / "app.js").read_text("utf-8")
         pages = dict(re.findall(r"(\w+): '([^']+)'", re.search(r"const PAGES = \{(.*?)\}", js).group(1)))
         self.assertEqual(pages, workbench.SETTINGS_PAGES)
+        self.assertIn(f"页：{'、'.join(pages.values())}。", (workbench_server.UI_DIR.parent.parent / "docs" / "guide.md").read_text("utf-8"))
         self.assertEqual(self.ctrl._req_open_settings({"page": "memory"})["message"], "设置的「记忆」打开了")
         self.assertTrue(until(lambda: [d["page"] for d in self.page.of("show_page")] == ["memory"]))
         self.assertTrue(self.ctrl._req_open_settings({})["ok"])
