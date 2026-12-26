@@ -52,7 +52,7 @@ def fresh(width=None, height=None) -> App:
     app.root.geometry(f"{px(width or 420)}x{px(height or 560)}+{px(40)}+{px(40)}")
     app.root.attributes("-alpha", 0.0)
     app.ready = True
-    app.speaker, app.player = mock.Mock(quiet=False), mock.Mock()
+    app.speaker, app.player = mock.Mock(quiet=False, loading=False), mock.Mock()
     app.endpointer, app.answer_endpointer = mock.Mock(active=False), mock.Mock(active=False)
     app.client.active = "p-1"
     app.client.info = {"ok": True, "access": {"ok": True, "method": "subscription", "message": "已登录", "account": "pro"}}
