@@ -271,6 +271,27 @@ class HearingTests(SoundCase):
         self.answers()
         self.assertEqual((self.hears.began, w.asks), (1, {}))
 
+    def test_a_yes_before_the_question_is_heard(self):
+        """The voice that is to read it out is still being loaded: what you say now may be about something else."""
+        w, room = self.w, np.full(audio.BLOCK, 0.0005, np.float32)
+        self.hears.model.create_stream.return_value.result.text = "可以"
+        self.reads.go.clear()
+        self.ask()
+        self.assertTrue(until(lambda: w.speaker.loading))
+        self.hear(n=8)
+        self.hear(room, 40)
+        self.assertTrue(until(lambda: self.hears.model.decode_stream.call_count == 1 and not w.pending))
+        self.hear(n=4)
+        self.reads.go.set()  # it begins to be heard in the middle of your word
+        self.assertTrue(until(lambda: w.approval.begun))
+        self.hear(n=4)
+        self.hear(room, 40)
+        self.assertTrue(until(lambda: len(w.player.played) == 2 and w.speaker.idle()))  # read out once more
+        w.client.answer.assert_not_called()
+        self.hear(n=8)
+        self.hear(room, 40)
+        self.assertEqual(self.answers()[0][:2], ("r1", True))
+
     def test_it_cannot_be_loaded(self):
         w = self.w
         self.hears.fails = 99
