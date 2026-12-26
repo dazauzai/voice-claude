@@ -213,6 +213,15 @@ class SettingsTests(SettingsWindow):
         a._change_permission("screenshot", "deny")
         self.assertEqual(a.perm_message.cget("text"), "正在回答，请稍后再试")
 
+    def test_live_text_row(self):
+        a = self.app
+        a._toggle_settings()
+        self.assertTrue(a.live_text_var.get())
+        self.assertEqual(a._req_set_live_text({"on": False}), {"ok": True, "message": "边说边出字关掉了，说完才出字。"})
+        self.assertEqual((a.live_text_var.get(), a.cfg.live_text), (False, False))
+        a._set_live_text(True)
+        self.assertEqual((a.live_text_var.get(), a.cfg.live_text), (True, True))
+
     def test_awake_row_asks_the_service_and_shows_what_it_reports(self):
         a = self.app
         a._toggle_settings()

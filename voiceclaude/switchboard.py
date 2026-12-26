@@ -65,7 +65,7 @@ def normalize_model(text: str) -> str | None:
     named = re.fullmatch(r"(?:claude-?)?(opus|sonnet|fable)[-.\d]*", t)
     return named[1] if named else MODEL_ALIASES.get(t)
 FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_microphone", "set_speaker",
-                  "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
+                  "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_live_text", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
            "forget_allowed", "rewind_last", "usage_status", "money", "progress", "delivery", "memories", "export_chat", "shortcuts", "words", "own", "tasks",

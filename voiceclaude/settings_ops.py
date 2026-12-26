@@ -149,6 +149,12 @@ class SettingsOps:
             self.cfg.keep_awake = on
             self._show_saved()
 
+    def _set_live_text(self, on: bool) -> str:
+        """What you say is shown while you say it (live_text.py), or once you have finished."""
+        self.cfg.live_text = bool(on)
+        self._persist("audio", "live_text", bool(on))
+        return "边说边出字打开了。" if on else "边说边出字关掉了，说完才出字。"
+
     def _set_end_by(self, mode: str) -> str:
         """停顿模式 (pause) or 说完了模式 (phrase); remembered. The words said back."""
         mode = "phrase" if mode == "phrase" else "pause"

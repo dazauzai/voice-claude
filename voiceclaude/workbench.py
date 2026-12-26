@@ -66,6 +66,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self._lines_snapshot: tuple = ({}, "", "")
         self._devices = ("", "")
         self._level = 0.0
+        self._hearing = ""  # what you are saying, as far as it is known
         self._shown_voice: dict = {}
         self._chats_dirty = False
         self._chats_at = 0.0
@@ -200,6 +201,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             item[1]()
         elif kind == "level":
             self._level = max(self._level, float(item[1]))
+        elif kind == "hearing":
+            self._hearing = item[1]
+            self.bus.publish("hearing", {"text": item[1]})
         elif kind == "font":
             self.bus.publish("font", {"size": item[1]})
         elif kind == "devices":
@@ -762,6 +766,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 self._flip_mute()  # only a mute button here: a question has buttons of its own
         return no or {"ok": True}
 
+    def drop_said(self, d: dict) -> dict:
+        return {"ok": True} if self._drop_said() else {"ok": False, "message": "这句已经发出去了"}
+
     # ---------- conversations ----------
 
     def _bring_front(self, line: str) -> dict:
@@ -818,7 +825,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                                "asks": self.cards(), "dialogs": [w["shown"] for w in list(self.dialogs.values())],
                                "attachments": self._files(), "jobs": self._running_jobs(),
                                "reminders": list(self.reminders.values()), "tasks": self.tasks,
-                               "active": "", "chats": [], "history": None, "shortcuts": shortcuts.load(),
+                               "active": "", "chats": [], "history": None, "shortcuts": shortcuts.load(), "hearing": self._hearing,
                                "providers": {"default": self.cfg.provider, "providers": []}}
         if self.ready and not self.daemon_gone:
             r = self.client.list_chats()
@@ -991,7 +998,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 "read_aloud": self.cfg.read_aloud, "engine": engine, "engines": [{"id": k, "name": n} for k, n in self.ENGINE_NAMES.items()],
                 "engine_price": money.reading_words(engine),
                 "voice": voice, "voices": options, "speed": self.speaker.speed,
-                "end_by": self.cfg.end_by, "silence": self.cfg.silence_seconds,
+                "end_by": self.cfg.end_by, "silence": self.cfg.silence_seconds, "live_text": self.cfg.live_text,
                 "keys": {"fish": access.mask(fish) if fish else "", "minimax": access.mask(minimax) if minimax else "", "group": group,
                          "search": access.mask(search) if search else ""},
                 "search": web_search.which(service.get("search") or "auto") or str(service.get("search")),
@@ -1069,6 +1076,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     def _change_end_by(self, value) -> str:
         return self._set_end_by(str(value))
+
+    def _change_live_text(self, value) -> str:
+        return self._set_live_text(bool(value))
 
     def _change_silence(self, value) -> str:
         return self._set_silence(float(value))
@@ -1230,6 +1240,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/voice/tap": self.tap,
             "POST /api/voice/talk": self.talk,
             "POST /api/voice/mute": self.mute,
+            "POST /api/voice/drop": self.drop_said,
             "POST /api/attach/clipboard": self.attach_clipboard,
             "POST /api/attach/pick": self.attach_pick,
             "POST /api/attach/remove": self.attach_remove,

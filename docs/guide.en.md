@@ -57,6 +57,8 @@ One key (**right Ctrl** by default), and a second one (**right Alt**) for mute a
 
 A pause under 2 seconds does not cut you off. For pauses of any length say "切到说完了模式": then only a closing "说完了" (or "好了", "发吧") sends. Code blocks are shown, not read out. With loudspeakers set `[audio] barge_in = false`.
 
+While you speak, the words heard so far are shown above the text box. When you have finished, the whole of it is recognized once more, and that is what is sent; it may differ from what you saw in a few characters. In the workbench, the × beside the words drops them. On a slow computer they come less often. "关掉边说边出字" (don't show the words while I speak), or the microphone page of the settings, turns this off.
+
 The phrases the program handles itself, without the model, are listed in the [README](../README.en.md#usage) and, in full, in the [Chinese manual](guide.md#固定说法).
 
 ## Misheard words

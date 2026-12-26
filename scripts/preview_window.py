@@ -112,6 +112,7 @@ def scenario_small_listening():
     app.ui_q.put(("level", 0.03))
     app.root.after(50, app._drain_ui)
     pump(app, 0.7)
+    app.ui_q.put(("hearing", "好，把那3张列出来，再看看是哪一步"))
     app.ui_q.put(("level", 0.04))
     pump(app, 0.3)
     capture(app, "preview-small-listening")

@@ -2,7 +2,7 @@
 questions you answer (voice_asks.py), and the service's events (docs/protocol.md). The classic window (app.py) and the
 workbench (workbench.py) are both this class with a face of their own.
 
-What it wants to show goes through `self.ui_q` as ("status" | "line" | "append" | "note" | "level" | "devices" |
+What it wants to show goes through `self.ui_q` as ("status" | "line" | "append" | "note" | "level" | "hearing" | "devices" |
 "lines" | "font" | "call", …); the window takes it from there on its own thread. A window also provides:
 _show_transparent, _open_board, _open_access, _insert_labelled, _step_aside, _record_tool_event, _record_tool_result,
 _insert_diff_notice, _insert_delivery, _mark_turn, _rewound_here, _settings_undo_update, _usage_changed, _focus_back, _unfold, _restart_audio,
@@ -19,7 +19,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import __version__, attachments, audio, money, paths, self_dev, shortcuts, testing, text as textmod, todos, tts, usage_view, wake, words
+from . import __version__, attachments, audio, live_text, money, paths, self_dev, shortcuts, testing, text as textmod, todos, tts, usage_view, wake, words
 from .app_quit import APPROVING, BUSY, IDLE, LISTENING, RECORDING
 from .asr import Recognizer
 from .client import DaemonClient
@@ -118,6 +118,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         self._told_waiting: dict[str, str] = {}  # line -> the turn it was told your words wait for
         self._init_attachments()  # files and pictures waiting to go out with the next turn (app_attachments.py)
         self.transcribing = 0  # utterances handed to ASR whose text has not been handled yet
+        self.pending: dict[int, bool] = {}  # they and the answers to questions, by the id of their sound, oldest first; False: 不发了
         self.muted = False  # microphone chunks are dropped (you went to watch a video)
         self.record_buf: list[np.ndarray] = []
         self.record_started = 0.0
@@ -135,6 +136,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         self.ui_q: queue.Queue = queue.Queue()
         self.client = DaemonClient(self._on_event)
         self.recognizer: Recognizer | None = None
+        self.live = live_text.LiveText(self._being_said, lambda sound: self.recognizer.transcribe(sound), lambda text: self.ui_q.put(("hearing", text)), self._put_right)
         self.speaker: Speaker | None = None
         self.player: audio.Player | None = None
         self.endpointer: audio.Endpointer | None = None
@@ -206,6 +208,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         else:
             self._open_microphone()
         threading.Thread(target=self._audio_worker, daemon=True, name="audio").start()
+        self.live.start()
         self._note(f"· 扬声器：{self.player.name}" + missing_note(self.player.missing))  # the port is in the log only
 
     def _open_microphone(self) -> None:
@@ -285,6 +288,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             self.speaker.say(said)
 
     def _close_sound(self) -> None:
+        self.live.stop()
         for part in (self.hotkey, self.send_hotkey, self.mic, self.speaker):
             if part is not None:
                 try:
@@ -602,6 +606,8 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                 continue
             with self.lock:
                 state, conv = self.state, self.conversation
+                if state != IDLE:
+                    self.live.listening()
                 if state == RECORDING:
                     self.record_buf.append(chunk)
                     continue
@@ -631,6 +637,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                         a.early = self._too_early(a)
                     utt = self._ear(a).feed(chunk)
                     if utt is not None:
+                        self._ended(utt)
                         threading.Thread(target=self._answer, args=(a, utt, a.early), daemon=True).start()
                     continue
                 if state == BUSY and conv and self.cfg.barge_in:
@@ -649,8 +656,57 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                         self._cut_by_this, self.cut = self.cut, False
                         self._start_utterance(utt)
 
+    def _being_said(self) -> audio.Said | None:
+        """For the words that are shown while you speak (live_text.py): only looked at, nothing is taken out."""
+        with self.lock:
+            if not self.cfg.live_text or self.recognizer is None or self.endpointer is None:
+                return None
+            if self.state == RECORDING:  # the key says that you speak: no need to be clearly above the room (it may have been louder just before)
+                return audio.Said(self.record_buf, list(self.record_buf), min(self.endpointer.min_level, self.endpointer.floor * self.endpointer.level_ratio))
+            ear = self._listening_with()
+            return ear.so_far() if ear is not None else None
+
+    def _listening_with(self) -> audio.Endpointer | None:
+        """Lock held: where what you say goes at this moment (_audio_worker); None: nowhere."""
+        a = self.approval
+        if self.muted:
+            return None
+        if self.state == APPROVING:
+            return self._ear(a) if a is not None and (a.listening or self.conversation) else None
+        return self.endpointer if self.state == LISTENING or self.state == BUSY and self.conversation and self.cfg.barge_in else None
+
+    def _drop_said(self) -> bool:
+        """不发了, beside the words that are shown while you speak. False: it has been sent already."""
+        with self.lock:
+            if self._being_said() is None:  # you have finished; it may still be being recognized
+                last = next((k for k, wanted in reversed(self.pending.items()) if wanted), None)
+                if last is None:
+                    return False
+                self.pending[last] = False
+            elif self.state == RECORDING:
+                self.record_buf = []
+                self._as_before()
+            else:
+                self._listening_with().drop()
+                self.player.duck(False)
+                self.cut = False
+            self.live.dropped()
+            audio.tone("stop")
+            return True
+
+    def _ended(self, samples: np.ndarray) -> None:
+        """Lock held: you have finished, and what you said goes to the recognizer."""
+        self.live.ended()
+        self.pending[id(samples)] = True
+
+    def _known(self, samples: np.ndarray) -> bool:
+        """Lock held: that is recognized now. False: it is not wanted any more."""
+        self.live.over()
+        return self.pending.pop(id(samples), True)
+
     def _start_utterance(self, samples: np.ndarray):
         """Called with the lock held."""
+        self._ended(samples)
         self.transcribing += 1
         threading.Thread(target=self._utterance, args=(samples,), daemon=True).start()
 
@@ -670,21 +726,24 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         text = self._put_right(raw)
         log.info("you: %s", text)
         with self.lock:
+            wanted = self._known(samples)
             if self.state != BUSY:
                 return
             if self._gone():
                 self.conversation = False
                 self.state = IDLE
                 return
-            if not text or textmod.is_filler(text):
+            if not wanted or not text or textmod.is_filler(text):
                 if self.turn_open:
                     return  # a thinking sound while Claude works
                 if self.conversation or self.held:
                     self._listen(keep_audio=True)
                 else:
-                    self._note("（没听清）")
+                    if wanted:
+                        self._note("（没听清）")
                     self.state = IDLE
                     self._status("空闲")
+                    self._send_queued()  # what waited to go out with it
                 return
             self._was_said(text, raw)
             text = self._collect(text)
@@ -879,9 +938,10 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             if not self.turn_open:
                 self._after_turn()
             return None
-        if key in ("read_aloud_on", "read_aloud_off", "notify_on", "notify_off"):  # a window setting, said back while it is still read out
+        if key in ("read_aloud_on", "read_aloud_off", "notify_on", "notify_off", "live_text_on", "live_text_off"):  # a window setting, said back while it is still read out
             self._line("你", text)
-            self._say_back((self._set_read_aloud if key.startswith("read") else self._set_notify)(key.endswith("_on")))
+            what, _, on = key.rpartition("_")
+            self._say_back(getattr(self, f"_set_{what}")(on == "on"))
             if not self.turn_open:
                 self._after_turn()
             return None

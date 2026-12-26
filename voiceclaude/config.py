@@ -92,6 +92,7 @@ class Config:
     silence_seconds: float = 2.0
     end_by: str = "pause"  # what ends what you say: "pause" (silence_seconds of quiet) or "phrase" (说完了 / 好了 / 发吧, or the key)
     barge_in: bool = True
+    live_text: bool = True  # what you say is shown while you are saying it (live_text.py)
     duck_seconds: float = 0.3  # you talk this long over Claude -> its voice is lowered
     cut_seconds: float = 1.5  # ... this long -> its voice stops (the task keeps running)
     min_level: float = 0.003  # sound counts as speech only above this level (RMS, 0..1; 0 = any) ...
@@ -176,6 +177,7 @@ def load(path: Path | None = None) -> Config:
     if c.end_by not in END_BY:
         c.end_by = "pause"
     c.barge_in = bool(au.get("barge_in", c.barge_in))
+    c.live_text = bool(au.get("live_text", c.live_text))
     c.duck_seconds = float(au.get("duck_seconds", c.duck_seconds))
     c.cut_seconds = float(au.get("cut_seconds", c.cut_seconds))
     c.min_level = float(au.get("min_level", c.min_level))

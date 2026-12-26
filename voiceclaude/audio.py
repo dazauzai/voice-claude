@@ -7,7 +7,7 @@ import os
 import queue
 import threading
 import time
-from typing import Callable
+from typing import Callable, NamedTuple
 
 import numpy as np
 import sounddevice as sd
@@ -158,6 +158,14 @@ class Microphone:
             self.stream = None
 
 
+class Said(NamedTuple):
+    """What is being said at this moment (live_text.py)."""
+    whose: list  # the list it is collected in, which grows. Another list is another sentence
+    sound: list[np.ndarray]  # the blocks that are in it now
+    gate: float  # a block louder than this is a voice
+    left: float = float("inf")  # seconds until it counts as finished if nothing more is said
+
+
 class Endpointer:
     """Collects one utterance: starts at the first speech, ends after `silence_seconds` without speech. An utterance
     starts only on sound clearly above the room's noise floor (`level_ratio` times it, and at least `min_level`):
@@ -189,10 +197,34 @@ class Endpointer:
         self.active = False
         self.speech_blocks = 0
         self.silent_blocks = 0
+        self.dropping = 0  # > 0: so much more quiet before anything counts again
+
+    DROP_SECONDS = 0.8
+
+    def drop(self) -> None:
+        """What is being said is not wanted, and the rest of it neither: up to a pause, nothing counts. Otherwise its end would be a sentence
+        of its own, and a 可以 in it a yes."""
+        quiet = self.silent_blocks
+        self.reset()
+        self.dropping = max(0, self._pause() - quiet)
+
+    def _pause(self) -> int:
+        return min(self.silence_blocks, int(self.DROP_SECONDS * SAMPLE_RATE / BLOCK))
 
     @property
     def speech_seconds(self) -> float:
         return self.speech_blocks * BLOCK / SAMPLE_RATE
+
+    @property
+    def gate(self) -> float:
+        """Louder than this is clearly above the room."""
+        return max(self.min_level, self.floor * self.level_ratio)
+
+    def so_far(self) -> Said | None:
+        """The utterance that is being spoken; None while there is none, or none long enough to be one."""
+        if not self.active or self.speech_blocks < self.min_speech_blocks:
+            return None
+        return Said(self.buf, list(self.buf), self.gate, (self.silence_blocks - self.silent_blocks) * BLOCK / SAMPLE_RATE)
 
     def _speech(self, chunk: np.ndarray) -> bool:
         self.vad.accept_waveform(chunk)
@@ -214,8 +246,11 @@ class Endpointer:
         level = float(np.sqrt(np.mean(chunk * chunk))) if len(chunk) else 0.0
         if not speaking:
             self._learn(level)
-        elif not self.active and level < max(self.min_level, self.floor * self.level_ratio):
+        elif not self.active and level < self.gate:
             speaking = False  # the detector heard something, but not clearly above the room: no start
+        if self.dropping:
+            self.dropping = self._pause() if speaking else self.dropping - 1
+            return None
         if not self.active:
             self.pre.append(chunk)
             del self.pre[:-self.pre_roll_blocks]

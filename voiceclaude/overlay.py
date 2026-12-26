@@ -25,6 +25,10 @@ def one_line(text: str, limit: int = LINE_CHARS) -> str:
     return t if len(t) <= limit else t[: limit - 1] + "…"
 
 
+def last(text: str, limit: int = LINE_CHARS) -> str:
+    return text if len(text) <= limit else "…" + text[1 - limit:]
+
+
 class Overlay:
     def __init__(self, root: tk.Tk, theme):
         self.root, self.theme = root, theme

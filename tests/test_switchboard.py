@@ -1337,12 +1337,12 @@ class SwitchboardTests(unittest.TestCase):
     def test_voice_tools_reach_the_front_end(self):
         for path, data in (("list_voices", {}), ("set_voice", {"name": "小山"}), ("set_speed", {"speed": 1.1}),
                            ("set_silence_seconds", {"seconds": 3.0}), ("set_end_by", {"mode": "phrase"}),
-                           ("set_tts_engine", {"engine": "openai"})):
+                           ("set_tts_engine", {"engine": "openai"}), ("set_live_text", {"on": False})):
             r = self.sb.control_request("", path, data)
             self.assertEqual(r["message"], "前台做了", path)
-        self.assertEqual(self.forwarded[-6:], [("list_voices", {}), ("set_voice", {"name": "小山"}), ("set_speed", {"speed": 1.1}),
+        self.assertEqual(self.forwarded[-7:], [("list_voices", {}), ("set_voice", {"name": "小山"}), ("set_speed", {"speed": 1.1}),
                                                ("set_silence_seconds", {"seconds": 3.0}), ("set_end_by", {"mode": "phrase"}),
-                                               ("set_tts_engine", {"engine": "openai"})])
+                                               ("set_tts_engine", {"engine": "openai"}), ("set_live_text", {"on": False})])
         from voiceclaude import prompts
         self.assertIn("set_end_by", prompts.PROJECT_PROMPT)
 

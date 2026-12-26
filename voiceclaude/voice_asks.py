@@ -226,8 +226,11 @@ class AsksMixin:
     def _let_go(self) -> None:
         """Lock held: the voice goes back to what was going on before the question."""
         self._hush()
-        if self.state != APPROVING:
-            return
+        if self.state == APPROVING:
+            self._as_before()
+
+    def _as_before(self) -> None:
+        """Lock held: a question is over, or a recording that is not sent. What was going on goes on."""
         if self.turn_open or self.queued or not self.speaker.idle():
             self.state = BUSY
             self._status("思考中…" if self.turn_open else "在说…")
@@ -295,6 +298,7 @@ class AsksMixin:
         elif a.kind != "approve":  # words: the talk key ends the sentence, or starts one
             utt = self._ear(a).finish()
             if utt is not None:
+                self._ended(utt)
                 threading.Thread(target=self._answer, args=(a, utt, a.early), daemon=True, name="hear-answer").start()
             elif self._too_early(a):
                 self._ask_again(a)
@@ -322,12 +326,16 @@ class AsksMixin:
             raw = self.recognizer.transcribe(samples)
         except Exception:
             log.exception("asr failed")
+            with self.lock:
+                self._known(samples)
             return
         text, plain = self._put_right(raw), self._put_right(raw, learned=False)
         if text != plain and (self._verdict(a, text) != self._verdict(a, plain) or a.options and textmod.choice(plain, a.options, a.many)):
             text = plain  # no remembered word makes a yes of a no, or another of the options of the one that was named
         log.info("you (answer): %s", text)
         with self.lock:
+            if not self._known(samples):
+                return
             self._was_said(text, raw)  # (it may turn out to be a message)
             out = self._take_answer(a, text, early) if self.approval is a and text and not textmod.is_filler(text) else None
         if out:

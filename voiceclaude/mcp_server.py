@@ -375,6 +375,12 @@ def set_end_by(mode: str) -> str:
 
 
 @tool
+def set_live_text(on: bool) -> str:
+    """用户说话的时候，听到的字当场显示（on=true），还是说完才显示（false）。发出去的都是说完以后整句再认一遍的那一份。不需要确认。"""
+    return call("set_live_text", on=bool(on))
+
+
+@tool
 def switch_line(to: str) -> str:
     """把用户带回总机（to="manager"）或接到杂项线（to="scratch"）。用户想回总机、想去问点和这件事无关的小事时调用，不用确认，
     不必等他说准"回到总机"。调用后这条线就不在前台了，这一轮不要再说话。去别的项目要先回总机，由总机转接。"""

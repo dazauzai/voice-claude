@@ -22,6 +22,10 @@ class OneLineTests(unittest.TestCase):
     def test_newlines_become_spaces(self):
         self.assertEqual(overlay.one_line("第一行\n第二行"), "第一行 第二行")
 
+    def test_the_end_of_what_you_say(self):
+        self.assertEqual(overlay.last("帮我查一下"), "帮我查一下")
+        self.assertEqual(overlay.last("一二三四五六", 4), "…四五六")
+
 
 if __name__ == "__main__":
     unittest.main()

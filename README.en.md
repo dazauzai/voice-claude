@@ -50,7 +50,7 @@ On the left are your conversations. Each has its own folder, model and context a
 | Right Alt, one tap | Mute / unmute the microphone; on a request = yes |
 | Right Alt, two taps | Stop this turn and send what you just said |
 
-In continuous conversation with headphones on, just start talking to stop its voice; your words are queued. Pauses under 2 seconds don't cut you off; for pauses of any length say "切到说完了模式" and end with "说完了" to send.
+The words are shown while you speak; what is sent is the whole of it, recognized once more when you have finished. In continuous conversation with headphones on, just start talking to stop its voice; your words are queued. Pauses under 2 seconds don't cut you off; for pauses of any length say "切到说完了模式" and end with "说完了" to send.
 
 Some things are a single sentence, handled by the program itself without the model (a lead-in like 好 or 帮我 is fine):
 

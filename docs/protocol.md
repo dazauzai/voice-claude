@@ -142,7 +142,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 工具服务器在后台服务那边，有些事只有窗口能做，后台就把它们原样转过来。`data` 是工具调用的参数，`reply` 返回 `{"ok", "message"}`：
 
-`get_settings`、`list_devices`、`set_microphone`、`set_speaker`、`set_font_size`、`set_theme`、`set_silence_seconds`、`set_end_by`、`set_read_aloud`、`set_notify`、`set_tts_engine`、`list_voices`、`set_voice`、`set_speed`、`apply_persona`、`open_settings`、`open_board`、`standby`、`set_wake_word`、`check_update`、`update`、`clipboard`、`add_own`（`{look}`：模型要加一个还差 key 的 MCP 工具，打开填的那一页；小窗口没有地方填，回 `ok: false`）。
+`get_settings`、`list_devices`、`set_microphone`、`set_speaker`、`set_font_size`、`set_theme`、`set_silence_seconds`、`set_end_by`、`set_live_text`、`set_read_aloud`、`set_notify`、`set_tts_engine`、`list_voices`、`set_voice`、`set_speed`、`apply_persona`、`open_settings`、`open_board`、`standby`、`set_wake_word`、`check_update`、`update`、`clipboard`、`add_own`（`{look}`：模型要加一个还差 key 的 MCP 工具，打开填的那一页；小窗口没有地方填，回 `ok: false`）。
 
 窗口 15 秒不回（`check_update` 40 秒，`update` 240 秒），后台替它回"语音端没有响应"；没有窗口连着时回"语音端没有连接，这件事做不了"。
 
@@ -175,7 +175,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `transparent_on` / `transparent_off` | 打开 / 关闭通透模式 | 见 5a |
 | `think_deeper` / `think_less` / `think_deep` / `think_on` / `think_off` | 思考调深一点 / 思考调浅一点 / 打开深度思考 / 打开思考 / 关掉思考 | `choose_depth(当前线, …)`，见 7b |
 
-这些由窗口自己做：停一下（`stop`，= 单按打断）、别念了（`hush`，这一轮剩下的不念，活照做），两个都只在有东西可停时算口令；知道了（`got_it`，不在 `text._FIXED` 里：有念过的提醒、或刚念完任务的结果时才算，对结果"好的""谢谢"也算）；新对话、把文件改回去（`rollback_files`）、放回原处（`put_back_files`）、把删掉的文件拿回来（`bring_back_files`）、打开 / 关掉朗读、打开 / 关掉通知、再问一遍、撤销排队、看我剪贴板、打开白板、打开接入页、退回上一版、说完了模式 / 停顿模式。"结束对话"也是窗口自己处理。
+这些由窗口自己做：停一下（`stop`，= 单按打断）、别念了（`hush`，这一轮剩下的不念，活照做），两个都只在有东西可停时算口令；知道了（`got_it`，不在 `text._FIXED` 里：有念过的提醒、或刚念完任务的结果时才算，对结果"好的""谢谢"也算）；新对话、把文件改回去（`rollback_files`）、放回原处（`put_back_files`）、把删掉的文件拿回来（`bring_back_files`）、打开 / 关掉朗读、打开 / 关掉通知、打开 / 关掉边说边出字、再问一遍、撤销排队、看我剪贴板、打开白板、打开接入页、退回上一版、说完了模式 / 停顿模式。"结束对话"也是窗口自己处理。
 
 ## 5a. 通透模式
 

@@ -218,8 +218,8 @@ button.slip-row:hover, .slip-more:hover, button.slip-name:hover { background: va
   border: 1px solid var(--line-2); box-shadow: var(--shadow); display: flex; align-items: center; justify-content: center; z-index: 5; }
 
 /* below the conversation */
-.below { padding: 0 1.4rem 1.1rem; flex: none; position: relative; }
-.below > :not(.to-end) { max-width: 54rem; margin-left: auto; margin-right: auto; }
+.below { padding: 0 1.4rem 1.1rem; position: relative; min-height: 0; display: flex; flex-direction: column; }
+.below > :not(.to-end) { flex: none; width: 100%; max-width: 54rem; margin-left: auto; margin-right: auto; }
 .todos { position: relative; overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--card); margin-bottom: .6rem; }
 .todo-head { width: 100%; display: flex; align-items: center; gap: .55rem; padding: .4rem .85rem; font-size: .92rem; text-align: left; }
 .todo-head:hover { background: var(--hover); }
@@ -238,10 +238,11 @@ button.slip-row:hover, .slip-more:hover, button.slip-name:hover { background: va
 .todo-list .doing { color: var(--text); font-weight: 600; }
 .todo-list .doing i { border: 4.5px solid var(--accent); }
 .asks { display: flex; flex-direction: column; gap: .5rem; margin-bottom: .7rem; max-height: 55vh; overflow-y: auto; }
+.below > .asks { flex: 0 1 auto; min-height: 4rem; } /* in a low window they scroll sooner: the text box stays in it (4rem: less than a card has) */
 .asks.limited { position: relative; z-index: 55; } /* over the settings too: a question of theirs runs out in a minute */
 .ask { flex: none; border: 1.5px solid var(--amber-line); background: var(--amber-bg); border-radius: 13px; padding: .8rem 1rem; position: relative; overflow: hidden; }
 .ask b { display: block; font-weight: 600; white-space: pre-wrap; overflow-wrap: anywhere; }
-#reminders { max-height: 24vh; gap: .4rem; }
+.below > #reminders { min-height: 3rem; max-height: 24vh; gap: .4rem; }
 .ask.remind { display: flex; align-items: center; gap: 1rem; padding: .55rem .8rem .55rem 1rem; }
 .ask.remind > div { flex: 1; min-width: 0; }
 .ask.remind .from { display: block; font-size: .87rem; }
@@ -271,6 +272,11 @@ button.slip-row:hover, .slip-more:hover, button.slip-name:hover { background: va
 .queued { display: flex; align-items: center; gap: .5rem; font-size: .92rem; color: var(--text-2); background: var(--user); border-radius: 9px; padding: .15rem .3rem .15rem .8rem; }
 .queued span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queued em { font-style: normal; font-size: .82rem; color: var(--text-3); }
+.below > .hearing { flex: 0 1000 auto; min-height: 0; overflow: hidden; display: flex; flex-direction: column; justify-content: flex-end; } /* where there is no room for it, the text box stays */
+.below:has(> .asks:not([hidden])) > .hearing { order: -1; } /* above the questions: what you are about to click does not move */
+.hearing > div { flex: none; display: flex; align-items: flex-end; gap: .5rem; background: var(--user); border-radius: 9px; padding: .3rem .3rem .3rem .8rem; margin-bottom: .6rem; }
+.hearing em { flex: none; font-style: normal; font-size: .82rem; line-height: 2; color: var(--text-3); }
+.hearing span { flex: 1; min-width: 0; max-height: 4.8em; line-height: 1.6; overflow: hidden; overflow-wrap: anywhere; display: flex; flex-direction: column; justify-content: flex-end; } /* the last three lines */
 .composer { position: relative; background: var(--card); border: 1px solid var(--line-2); border-radius: 16px; padding: .65rem .7rem .55rem; box-shadow: var(--shadow); }
 .composer:focus-within { border-color: var(--accent); }
 .composer textarea { display: block; width: 100%; border: 0; background: none; resize: none; outline: none; max-height: 40vh; padding: .2rem .4rem .45rem; font-size: 1.04rem; line-height: 1.6; }
@@ -295,7 +301,7 @@ button.slip-row:hover, .slip-more:hover, button.slip-name:hover { background: va
 .files { display: flex; flex-wrap: wrap; gap: .4rem; padding: 0 .3rem .5rem; }
 .file { display: inline-flex; align-items: center; gap: .3rem; background: var(--user); border-radius: 8px; padding: .1rem .15rem .1rem .6rem; font-size: .88rem; max-width: 20rem; }
 .file span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.file .icon-btn, .queued .icon-btn { width: 1.7rem; height: 1.7rem; font-size: .85rem; }
+.file .icon-btn, .queued .icon-btn, .hearing .icon-btn { width: 1.7rem; height: 1.7rem; font-size: .85rem; }
 
 /* over everything */
 .mask { position: fixed; inset: 0; background: rgba(0, 0, 0, .4); z-index: 50; display: flex; align-items: center; justify-content: center; padding: 1.4rem; }

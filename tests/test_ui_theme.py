@@ -86,6 +86,12 @@ class TextTests(unittest.TestCase):
         self.assertEqual(t.ellipsize("voice-claude-is-long", 12), "voice-claude…")
         self.assertEqual(t.ellipsize("Atlas"), "Atlas")
 
+    def test_the_last_part(self):
+        self.assertEqual(t.last_part("abcdef", len, 6), "abcdef")
+        self.assertEqual(t.last_part("abcdefghij", len, 6), "…fghij")
+        self.assertEqual(t.last_part("abcde fghij", len, 7), "…fghij")
+        self.assertEqual(t.last_part("abc", len, 1), "…")
+
     def test_wrap_mode(self):
         col = 38 * 2  # a column of 38 Chinese characters when measure = len * 2 per character
         measure = lambda s: 2 * len(s)

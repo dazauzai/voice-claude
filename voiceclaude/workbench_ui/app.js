@@ -1289,6 +1289,14 @@ function drawVoice() {
   drawAsks();
 }
 
+/** What you are saying, while you say it. What is sent is recognized once more, as a whole. */
+const saying = el('span');
+$('hearing').append(el('div', {}, el('em', {}, '你在说'), saying, iconBtn('x', '不发了', () => act('voice/drop'))));
+function drawHearing(text) {
+  $('hearing').hidden = !text;
+  saying.textContent = text;
+}
+
 // ---------- what waits for your answer ----------
 const ANSWERS = { rewind_files: ['不改', '改回去'], stop_jobs: ['不停', '停掉'], shutdown: ['不关', '关掉'], switch_to: ['不接', '接过去'], delete_files: ['不删', '删除'], fix_word: ['不改', '都改'], add_own: ['不装', '装上'] };
 const askCards = new Map(); // a question's id -> its card
@@ -1733,7 +1741,7 @@ const DRAW = {
     const out = [];
     if (off) out.push(row(el('span', {}, '语音'), null, off, !s.loading));
     const mic = el('span', {}, s.microphone || '…'), spk = el('span', {}, s.speaker || '…');
-    out.push(row('麦克风', mic), row('扬声器', spk),
+    out.push(row('麦克风', mic), row('扬声器', spk), row('边说边出字', toggle(set.live_text, 'live_text', '边说边出字')),
       row('什么时候算说完', seg(set.end_by, [['pause', '停顿'], ['phrase', '说「说完了」']], (v) => change('end_by', v))));
     if (set.end_by === 'pause') out.push(row('停顿多久', stepper(set.silence, 0.5, 0.5, 10, (v) => change('silence', v), ' 秒')));
     if (s.ready) api('devices').then((d) => { // half a second: the page does not wait for it
@@ -1850,6 +1858,7 @@ function onEvent(name, d) {
   switch (name) {
     case 'voice': S.voice = d; drawVoice(); break;
     case 'level': $('level').firstElementChild.style.width = Math.min(100, Math.sqrt(d.level) * 160) + '%'; break;
+    case 'hearing': drawHearing(d.text); break;
     case 'chats':
       if (d.seq <= S.historySeq) break;
       S.chats = d.chats;
@@ -1919,7 +1928,7 @@ async function load() {
   setTheme(r.theme);
   setSize(r.font_size);
   showHistory(r.history);
-  drawVoice(); drawFiles(); drawJobs(); drawTasks(); drawReminders();
+  drawVoice(); drawHearing(r.hearing); drawFiles(); drawJobs(); drawTasks(); drawReminders();
   r.dialogs.forEach(serverQuestion);
   const late = early;
   early = [];
@@ -1929,7 +1938,7 @@ let events = null, lost = 0;
 function connect() {
   events = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
   events.addEventListener('hello', () => { clearTimeout(lost); lost = 0; reloadAll(); });
-  for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_heard', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'tasks', 'reminders', 'draft', 'font', 'theme', 'saved', 'awake', 'show_page',
+  for (const n of [...Object.keys(ON), 'voice', 'level', 'hearing', 'chats', 'providers', 'ask', 'ask_heard', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'tasks', 'reminders', 'draft', 'font', 'theme', 'saved', 'awake', 'show_page',
     'usage_changed', 'memory', 'shortcuts', 'word', 'words', 'own', 'own_add', 'goto', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
   events.onerror = () => { if (!lost) lost = setTimeout(() => gone('连不上 voice-claude'), 2500); };
 }

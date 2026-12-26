@@ -24,6 +24,7 @@ description: 用户要改 voice-claude 自己的设置（颜色、字号、麦�
 | "搜索换成百度" | `set_search` baidu / bing_cn / parallel / bocha / auto |
 | "别那么快打断我 / 停顿长一点" | `set_silence_seconds` 当前 +0.5 |
 | "切到说完了模式 / 停顿模式" | `set_end_by` phrase / pause |
+| "边说边出字 / 说完再出字" | `set_live_text` true / false |
 | "现在的设置是什么" | `get_settings` |
 | "改快捷键 / 默认的工作文件夹" | 改 config.toml 那一个键，让用户重启 |
 
@@ -39,7 +40,7 @@ description: 用户要改 voice-claude 自己的设置（颜色、字号、麦�
 | 颜色、要不要念、看不到窗口时弹不弹通知、干活时电脑睡不睡 | `set_theme` / `set_read_aloud` / `set_notify` / `set_keep_awake` | 立刻 |
 | 切线路、新对话、后台模式、用量、打开设置页 | `switch_line` / `new_chat` / `background` / `usage_status` / `open_settings` | 立刻 |
 | 搜索引擎 | `set_search`（博查的 key 用户在设置页填） | 立刻 |
-| 停顿几秒算说完 / 断句方式 | `set_silence_seconds` / `set_end_by` | 立刻 |
+| 停顿几秒算说完 / 断句方式 / 说话时当场出不出字 | `set_silence_seconds` / `set_end_by` / `set_live_text` | 立刻 |
 | 模型、厂商、权限、通透模式 | 见 model-switch、permissions-and-transparent | 立刻或下一轮 |
 | 记不记用户的习惯和情况 | 见 records-and-memory | 立刻 |
 | 唤醒词、开机值守 | 见 wake-and-standby | 立刻 |

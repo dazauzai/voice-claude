@@ -115,6 +115,33 @@ class AsideTests(unittest.TestCase):
         a._drain_ui()
         self.assertTrue(a._aside)
 
+    def test_what_you_are_saying(self):
+        a = self.app
+        a.root.update()
+        a.ui_q.put(("hearing", "帮我查一下高铁"))
+        a._drain_ui()
+        a.root.update_idletasks()
+        self.assertEqual((a.hearing_label.cget("text"), a.hearing_label.winfo_manager()), ("帮我查一下高铁", "pack"))
+        a.ui_q.put(("hearing", "帮我查一下" * 60))
+        a._drain_ui()
+        a.root.update_idletasks()
+        shown = a.hearing_label.cget("text")
+        self.assertTrue(shown.startswith("…") and shown.endswith("帮我查一下"), shown)
+        self.assertLessEqual(a.hearing_label.winfo_reqheight(), 3.5 * a.theme.font("body").metrics("linespace"))
+        a.overlay = mock.Mock(shown=True)  # the window is a small bar now
+        a.ui_q.put(("hearing", "先别点"))
+        a._drain_ui()
+        a.overlay.set_status.assert_called_once_with("你在说：先别点")
+        a._status("思考中…")  # what goes on meanwhile does not write over it
+        for a.cut in (True, False):
+            a._drain_ui()
+        a._step_aside()
+        self.assertEqual({c.args[0] for c in a.overlay.set_status.call_args_list}, {"你在说：先别点"})
+        a.ui_q.put(("hearing", ""))
+        a._drain_ui()
+        a.overlay.set_status.assert_called_with(a.status_var.get())
+        self.assertEqual(a.hearing_label.winfo_manager(), "")
+
     def test_it_can_be_turned_off(self):
         a = self.app
         a._set_aside(False)

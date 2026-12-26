@@ -43,8 +43,8 @@ class PhraseToolTests(unittest.TestCase):
 
     def test_reading_out_colours_search_and_conversations(self):
         tools = {t.name: list(t.parameters.get("properties", {})) for t in mcp_server.server._tool_manager.list_tools()}
-        self.assertEqual({k: tools.get(k) for k in ("set_read_aloud", "set_notify", "set_theme", "set_search", "new_chat", "rollback_diffs")},
-                         {"set_read_aloud": ["on"], "set_notify": ["on"], "set_theme": ["theme"], "set_search": ["provider"], "new_chat": ["title", "folder"],
+        self.assertEqual({k: tools.get(k) for k in ("set_read_aloud", "set_notify", "set_live_text", "set_theme", "set_search", "new_chat", "rollback_diffs")},
+                         {"set_read_aloud": ["on"], "set_notify": ["on"], "set_live_text": ["on"], "set_theme": ["theme"], "set_search": ["provider"], "new_chat": ["title", "folder"],
                           "rollback_diffs": ["turn_id", "only_deleted"]})
         self.assertLessEqual({"set_read_aloud", "set_notify", "set_theme"}, switchboard.FRONTEND_PATHS)
         self.assertLessEqual({"set_read_aloud", "set_notify", "set_theme"}, set(REQUEST_PATHS))

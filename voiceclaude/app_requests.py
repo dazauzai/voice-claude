@@ -30,6 +30,7 @@ REQUEST_PATHS = {
     "set_notify": "_req_set_notify",
     "set_theme": "_req_set_theme",
     "set_end_by": "_req_set_end_by",
+    "set_live_text": "_req_set_live_text",
     "list_voices": "_req_list_voices",
     "set_voice": "_req_set_voice",
     "set_speed": "_req_set_speed",
@@ -75,7 +76,7 @@ class RequestsMixin:
                                        f"声音 {self._online_voice() or voices.name_of(self.speaker.voice)}；语速 {self.speaker.speed}；"
                                        f"停顿阈值 {self.cfg.silence_seconds:g} 秒；断句："
                                        + ("说完了再发（说完了模式）" if self.cfg.end_by == "phrase" else "停顿就发（停顿模式）")
-                                       + f"；通知{'开' if self.cfg.notify else '关'}；人设 {personas.current()[0] or '无'}"}
+                                       + f"；边说边出字{'开' if self.cfg.live_text else '关'}；通知{'开' if self.cfg.notify else '关'}；人设 {personas.current()[0] or '无'}"}
 
     def _req_apply_persona(self, args: dict) -> dict:
         """persona_switch's voice half: the engine (tried first, as set_tts_engine does), its voice and the speed."""
@@ -199,6 +200,9 @@ class RequestsMixin:
 
     def _req_set_notify(self, args: dict) -> dict:
         return {"ok": True, "message": self._set_notify(bool(args.get("on", True)))}
+
+    def _req_set_live_text(self, args: dict) -> dict:
+        return {"ok": True, "message": self._set_live_text(bool(args.get("on", True)))}
 
     def _req_set_theme(self, args: dict) -> dict:
         return {"ok": False, "message": "这个小窗口只有一种颜色，工作台才能换"}

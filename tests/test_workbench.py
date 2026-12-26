@@ -19,7 +19,8 @@ from unittest import mock
 from tests import test_deletes, word_lists
 from tests.test_task_runs import Clock
 from tests.test_voice_asks import SAMPLES, Mouth
-from voiceclaude import access, alarm, config, daemon, native_api, notify, paths, session_store, testing, tts, web_search, webwindow, words, workbench, workbench_server
+from voiceclaude import access, alarm, config, daemon, native_api, notify, paths, session_store, testing, tts, voice_loop, web_search, webwindow, words, workbench, workbench_server
+from voiceclaude.app_quit import IDLE, RECORDING
 from voiceclaude.switchboard import MANAGER
 
 KEY = "sk-test-0123456789abcdef0123456789abcd"
@@ -1669,6 +1670,33 @@ class WindowTests(Case):
         self.assertTrue(tap.called and double.called)
         self.page("voice/mute", {})
         self.assertTrue(self.ctrl.voice()["muted"])
+
+    def test_what_you_are_saying_is_on_the_page(self):
+        self.ctrl.voice_ready = True
+        for text in ("帮我查一下", "帮我查一下高铁"):
+            self.ctrl.ui_q.put(("hearing", text))
+        self.assertTrue(until(lambda: len(self.page.of("hearing")) == 2))
+        self.assertEqual([d["text"] for d in self.page.of("hearing")], ["帮我查一下", "帮我查一下高铁"])
+        self.assertEqual(self.page("state")["hearing"], "帮我查一下高铁")  # for a page that is loaded meanwhile
+        self.assertFalse(self.page("voice/drop", {})["ok"])  # it has been sent
+        c = self.ctrl
+        c.endpointer, c.recognizer, c.player, c.speaker = mock.Mock(floor=0.001, level_ratio=2.0, min_level=0.003), mock.Mock(), mock.Mock(), mock.Mock()
+        c.state, c.record_buf = RECORDING, []
+        with mock.patch.object(voice_loop.audio, "tone"):
+            self.assertTrue(self.page("voice/drop", {})["ok"])
+        self.assertEqual(self.ctrl.state, IDLE)
+        self.ctrl.ui_q.put(("hearing", ""))
+        self.assertTrue(until(lambda: self.page.of("hearing")[-1]["text"] == ""))
+
+    def test_the_words_while_you_speak_are_switched(self):
+        self.assertTrue(self.page("settings")["live_text"])
+        self.assertEqual(self.page("settings", {"name": "live_text", "value": False})["message"], "边说边出字关掉了，说完才出字。")
+        self.assertEqual((self.page("settings")["live_text"], self.ctrl.cfg.live_text), (False, False))
+        self.assertIn(("audio", "live_text", False), self.saved)
+        self.assertEqual(self.sb.control_request(self.first, "set_live_text", {"on": True})["message"], "边说边出字打开了。")  # as the model's tool does
+        self.assertTrue(self.ctrl.cfg.live_text)
+        self.assertTrue(self.page("send", {"text": "关掉边说边出字", "line": self.ctrl.client.active})["ok"])
+        self.assertTrue(until(lambda: not self.ctrl.cfg.live_text))
 
     def test_it_never_opens_in_a_test(self):
         self.assertEqual(workbench.unavailable(), testing.REFUSAL)

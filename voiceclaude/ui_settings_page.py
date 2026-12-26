@@ -55,6 +55,12 @@ class SettingsPageMixin(SettingsOps):
             self.aloud_var.set(self.cfg.read_aloud)
         return said
 
+    def _set_live_text(self, on: bool) -> str:
+        said = super()._set_live_text(on)
+        if hasattr(self, "live_text_var"):
+            self.live_text_var.set(self.cfg.live_text)
+        return said
+
     def _set_end_by(self, mode: str) -> str:
         said = super()._set_end_by(mode)
         if hasattr(self, "end_by_var"):
@@ -319,6 +325,9 @@ class SettingsPageMixin(SettingsOps):
         self.end_by_var = tk.BooleanVar(value=self.cfg.end_by == "phrase")
         CheckRow(body, t, "说「说完了」再发", self.end_by_var, lambda on: self._set_end_by("phrase" if on else "pause"), bg).pack(
             fill="x", padx=(pad - px(2), pad), pady=(px(2), 0))
+
+        self.live_text_var = tk.BooleanVar(value=self.cfg.live_text)
+        CheckRow(body, t, "边说边出字", self.live_text_var, self._set_live_text, bg).pack(fill="x", padx=(pad - px(2), pad), pady=(px(2), 0))
 
         g = group("唤醒词")
         keyword, _ = self.wake_settings()

@@ -219,6 +219,27 @@ class LookPageTests(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "no Node here")
+class HearingTests(unittest.TestCase):
+    def test_what_you_are_saying(self):
+        r = run("""
+            const row = $('hearing'), [, words, x] = row.children[0].children, look = () => [row.hidden, words.textContent];
+            onEvent('hearing', { text: '帮我查一下' }); out.first = look();
+            onEvent('hearing', { text: '帮我查一下 <b>高铁</b>' }); out.next = look();
+            await x.click(); await rest(2); out.sent = asked.pop(); out.name = x.attrs['aria-label'];
+            onEvent('hearing', { text: '' }); out.over = look();""")
+        self.assertEqual(r, {"first": [False, "帮我查一下"], "next": [False, "帮我查一下 <b>高铁</b>"], "sent": ["voice/drop", {}], "name": "不发了", "over": [True, ""]})
+
+    def test_the_switch(self):
+        r = run("""
+            const set = { ok: true, live_text: true, sound: { ready: true, microphone: '甲', speaker: '乙' }, silence: 2, end_by: 'pause' };
+            answers.settings = set; S.page = 'listen'; await drawPage(true); await rest(2);
+            const flip = () => $('pageBody').querySelectorAll('button').find((b) => b.attrs['aria-label'] === '边说边出字');
+            out.on = flip().attrs['aria-checked']; answers.settings = { ...set, live_text: false }; await flip().click(); await rest(2);
+            out.sent = asked.filter((a) => a[0] === 'settings' && a[1]).pop(); out.off = flip().attrs['aria-checked'];""")
+        self.assertEqual(r, {"on": "true", "sent": ["settings", {"name": "live_text", "value": False}], "off": "false"})
+
+
+@unittest.skipUnless(NODE, "no Node here")
 class OwnTests(unittest.TestCase):
     """技能和工具: their page, and what is told before one is installed."""
     PRESS = """Date.now = () => clock.ms;

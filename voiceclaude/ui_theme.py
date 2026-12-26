@@ -234,6 +234,20 @@ def truncate_to_width(text: str, measure, max_px: int, ellipsis: str = "…") ->
     return text[:lo].rstrip() + ellipsis
 
 
+def last_part(text: str, measure, max_px: int) -> str:
+    """The other end of it: the longest rest of text (after an ellipsis) that fits."""
+    if measure(text) <= max_px:
+        return text
+    lo, hi = 0, len(text)
+    while lo < hi:
+        mid = (lo + hi) // 2
+        if measure("…" + text[mid:]) <= max_px:
+            hi = mid
+        else:
+            lo = mid + 1
+    return "…" + text[lo:].lstrip()
+
+
 def ellipsize(name: str, limit: int = 12) -> str:
     return name if len(name) <= limit else name[:limit] + "…"
 

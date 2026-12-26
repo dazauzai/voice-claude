@@ -22,7 +22,7 @@ from .config import Config
 from .line import for_how_long
 from .ui_settings_page import CONFIG_CAPTION, SettingsPageMixin  # noqa: F401
 from .ui_theme import (BAND_COLORS, COLORS, STATES, Theme, band_for, classify_status, fit_hint, hint_for,
-                       key_name, status_display)
+                       key_name, last_part, status_display)
 from .ui_transcript import TranscriptMixin
 from .ui_widgets import BackToLatest, DockedCard, LineChip, LinePanel, StateOrb, TypeBox, flat_button, place_button, style_button
 from .voice_loop import VoiceLoop, missing_note  # noqa: F401
@@ -205,6 +205,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         self._build_main()
         self.overlay: overlaymod.Overlay | None = None  # status + last lines, shown while the window is aside
         self._recent: list[list[str]] = []  # [who, text] of the last lines, for the overlay
+        self._hearing = ""  # what you are saying, as far as it is known
         if not testing.under_test_runner():
             try:
                 self.overlay = overlaymod.Overlay(self.root, self.theme)
@@ -306,6 +307,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         self.textbox.configure(yscrollcommand=self._on_scroll)
         self.scrollbar.pack(side="right", fill="y", pady=px(4))
         self.textbox.pack(side="left", fill="both", expand=True)
+        self.hearing_label = tk.Label(page, font=t.font("body"), fg=COLORS["text_secondary"], bg=COLORS["bg_card"], anchor="w", justify="left")
         self.textbox.bind("<Configure>", self._on_text_configure)
         self.textbox.bind("<Button-3>", self._on_transcript_menu)
         self.back_btn = BackToLatest(page, t, self._to_latest)
@@ -405,7 +407,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         self.root.geometry(f"{w}x{h}+{x}+{y}")
         self._aside = True
         if self.overlay is not None:
-            self.overlay.set_status(self.status_var.get())
+            self.overlay.set_status(self._aside_line())
             self.overlay.set_lines([tuple(e) for e in self._recent])
             self.overlay.show(above_y=y)
 
@@ -607,6 +609,24 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         """A question's card is about to open: which window you are in now (foreground_outside is replaced here by tests)."""
         self._fg_before_card = foreground_outside(self.root)
 
+    # ----- what you are saying, while you say it -----
+    def _show_hearing(self, text: str) -> None:
+        """Its last lines, above the text box; while the window is aside, where the status stands."""
+        px, label = self.theme.px, self.hearing_label
+        self._hearing = text
+        if self.overlay is not None and self.overlay.shown:
+            self.overlay.set_status(self._aside_line())
+        if not text:
+            label.pack_forget()
+            return
+        wide = max(px(120), self.textbox.winfo_width() - 2 * px(12))
+        label.configure(text=last_part(text, self.theme.font("body").measure, int(2.7 * wide)), wraplength=wide)  # three lines, broken before they are full
+        if not label.winfo_manager():
+            label.pack(side="bottom", fill="x", padx=px(12), pady=(px(4), 0), before=self.scrollbar)
+
+    def _aside_line(self) -> str:
+        return f"你在说：{overlaymod.last(self._hearing)}" if self._hearing else self.status_var.get()
+
     # ----- the queue the voice side fills -----
     def _drain_ui(self):
         try:
@@ -617,6 +637,8 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
                     self._status_raw, self._status_at = item[1], time.monotonic()
                 elif kind == "level":
                     self._level = float(item[1])
+                elif kind == "hearing":
+                    self._show_hearing(item[1])
                 elif kind == "font":
                     self._apply_font()
                 elif kind == "devices":
@@ -694,7 +716,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
             self._band_shown = shown
             self.status_var.set(text)
             if self.overlay is not None and self.overlay.shown:
-                self.overlay.set_status(text)
+                self.overlay.set_status(self._aside_line())
             self.root.after_idle(self._fit_chip)
             self.band.configure(bg=bg)
             self.edge.configure(bg=COLORS[edge_token] if edge_token else bg)
