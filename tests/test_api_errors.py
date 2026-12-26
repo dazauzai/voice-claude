@@ -2,12 +2,13 @@
 streams no text then, so the turn ended empty. The stream shapes below are what Claude Code 2.1 emits in stream-json
 against an endpoint answering with DeepSeek's error bodies (probed against a local fake endpoint)."""
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import access, config, paths
+from voiceclaude import access, config, network, paths
 from voiceclaude.claude import ClaudeSession
 from voiceclaude.line import Line
 
@@ -64,6 +65,48 @@ class EngineTests(unittest.TestCase):
 
     def kinds(self):
         return [k for k, d in self.events]
+
+    def test_nobody_answered(self):
+        asked = []
+        with mock.patch.object(network, "explain", lambda *a: asked.append(a) or "电脑没有联网：看看 Wi-Fi 或者网线。"):
+            for provider, text in (("claude", "API Error: Unable to connect to API (ConnectionRefused)"), ("deepseek", "API Error: Request timed out"), ("claude", "API Error: odd")):
+                self.session(provider)._handle(result(text, None))
+        self.assertEqual([d["text"] for k, d in self.events if k == "api_error"], ["电脑没有联网：看看 Wi-Fi 或者网线。"] * 2 + ["Claude 出错了：API Error: odd"])
+        self.assertEqual([a[:2] + a[3:4] for a in asked], [("https://api.anthropic.com", "Claude", False), ("https://api.deepseek.com/v1/chat/completions", "DeepSeek", True)])
+
+    def test_stopped_while_it_is_looked_at(self):
+        """That takes seconds. 停 counts in the meantime, and after 全部停下 the end is not the next process's."""
+        nobody = result("API Error: Unable to connect to API (ConnectionRefused)", None)
+        for how, want in (("interrupt", [("done", "interrupted")]), ("kill", []), ("close", [])):
+            self.events.clear()
+            s, going, go = self.session("claude"), threading.Event(), threading.Event()
+            s.proc.pid, s.proc.wait, s.proc.kill = 0, lambda *a, **k: None, lambda *a, **k: None
+            with mock.patch.object(network, "look", lambda url, windows, stop: going.set() or go.wait(5) or network.Found(network.Stop("there", "silent"), level=1)), \
+                    mock.patch("subprocess.run"):
+                reading = threading.Thread(target=s._handle, args=(nobody,))
+                reading.start()
+                self.assertTrue(going.wait(5))
+                getattr(s, how)()
+                go.set()
+                reading.join(5)
+            self.assertEqual([(k, d.get("status")) for k, d in self.events], want, how)
+
+    def test_while_it_tries_again(self):
+        off = network.Found(network.Stop("proxy", "refused"), network.Way("127.0.0.1", 7890), level=3)
+        looked = []
+        with mock.patch.object(network, "look", lambda *a: looked.append(a) or off):
+            s = self.session("claude", "subscription")
+            s.turn_active = False
+            s.send("你好")
+            for n in range(1, 5):
+                s._handle(retry(None, "unknown", n))
+                time.sleep(0.05)
+            until = time.monotonic() + 5
+            while not self.events and time.monotonic() < until:
+                time.sleep(0.01)
+        ((kind, told),) = self.events
+        self.assertEqual((kind, told["final"], told["text"].split("（")[0], told["text"][-5:]), ("api_error", False, "代理开着，可是代理软件没开", "正在重试。"))
+        self.assertEqual((looked[0][:2], s.api_status, s.turn_active), (("https://api.anthropic.com", False), 0, True))
 
     def test_no_balance_becomes_the_answer(self):
         s = self.session()
@@ -175,7 +218,7 @@ class LineTests(unittest.TestCase):
         self.line.on_session("api_error", {"status": 429, "text": "DeepSeek 限流了，正在重试。", "final": False})
         self.line.on_session("text", "好的。")
         self.line.on_session("done", {"status": "ok", "message": ""})
-        self.assertEqual(self.line.reply, "DeepSeek 限流了，正在重试。好的。")
+        self.assertEqual(self.line.reply, "DeepSeek 限流了，正在重试。\n好的。")
         self.assertEqual([d for k, d in self.events if k == "done"][-1]["status"], "ok")
 
     def test_a_quiet_turn_says_nothing(self):

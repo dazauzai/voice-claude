@@ -312,11 +312,16 @@ class LineTests(only_fixture(tsb.SwitchboardTests)):
         self.at(20, "api_error", status=503, text="DeepSeek 服务器忙，正在重试。", final=False)
         self.at(23, "thought", text="再想", done=False, at=2)
         self.at(24, "tool", id="c1", name="list_dir", input={})
-        shown = "一共\nDeepSeek 服务器忙，正在重试。"
+        shown = "一共\nDeepSeek 服务器忙，正在重试。\n"
         self.assertEqual([(t["secs"], t["at"]) for t in self.turn["thoughts"]], [(2.0, 0), (4.0, 2)])  # timed from that sentence on
         seen = self.sb.chat_history(self.line.id)
         self.assertEqual((seen["reply"], [t["at"] for t in seen["turns"][-1]["thoughts"]]), (shown, [0, len(shown)]))
         self.assertEqual([t["at"] for t in self.turn["thoughts"]], [0, 2])  # (what is kept is as it was)
+        self.at(40, "api_error", status=0, text="连不上 DeepSeek，正在重试。", final=False)  # and once more, for another reason
+        self.at(43, "thought", text="又想", done=False, at=2)
+        self.at(44, "text", "两步。")
+        seen, more = self.sb.chat_history(self.line.id), shown + "连不上 DeepSeek，正在重试。\n"
+        self.assertEqual((seen["reply"], [t["at"] for t in seen["turns"][-1]["thoughts"]]), (more + "两步。", [0, len(shown), len(more)]))
 
     def test_not_in_a_turn_of_our_own(self):
         self.at(1, "done", status="ok", message="")

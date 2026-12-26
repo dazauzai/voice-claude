@@ -401,6 +401,13 @@ def usage_status() -> str:
 
 
 @tool
+def check_network() -> str:
+    """查一下网络：这个对话用的 AI 厂商连不连得上，key 能不能用。连不上时说是哪一段：电脑没联网、代理开着但代理软件没开、厂商那边有问题，
+    还有怎么办。只看这一家，别的网站打不开它不知道。不改设置，不花钱。用户说"查一下网络""是不是断网了""代理是不是没开"，就调用，不用确认。"""
+    return call("check_network")
+
+
+@tool
 def open_settings(page: str = "settings") -> str:
     """打开设置窗口。page：access（AI 服务商：填 key、登录）、look（外观和通知）、listen（麦克风和断句）、aloud（朗读）、wake（唤醒和值守）、persona（人设）、
     tasks（定时任务）、own（技能和工具：用户自己加的技能和 MCP 工具）、memory（记忆：记着用户的哪些事）、words（认错的词：语音认错、改过一次的）、permissions（权限）、search（搜索）、usage（用量）、about（更新和文件）；不给就是上次看的那页。用户想看设置、要去填 key 时调用，不用确认。"""

@@ -15,6 +15,7 @@ from . import daemon as daemonmod
 log = logging.getLogger(__name__)
 
 COMMAND_TIMEOUT = 15.0
+LOOKS = 60.0  # one that may have to find out why a vendor cannot be reached
 
 
 class DaemonClient:
@@ -147,7 +148,7 @@ class DaemonClient:
         return self._call("forget_allowed", line=line, what=what)
 
     def phrase(self, key: str) -> dict:
-        return self._call("phrase", key=key)
+        return self._call("phrase", key=key, timeout=LOOKS if key == "network" else COMMAND_TIMEOUT)
 
     def persona_switch(self, name: str) -> dict:
         return self._call("persona_switch", name=name)
@@ -251,10 +252,10 @@ class DaemonClient:
 
     def set_provider_key(self, provider: str, key: str, switch: bool = False) -> dict:
         """switch=True: save and make it the default right away (the page's "save and use")."""
-        return self._call("set_provider_key", provider=provider, key=key, switch=bool(switch))
+        return self._call("set_provider_key", timeout=LOOKS, provider=provider, key=key, switch=bool(switch))
 
     def clear_provider_key(self, provider: str) -> dict:
-        return self._call("clear_provider_key", provider=provider)
+        return self._call("clear_provider_key", timeout=LOOKS, provider=provider)
 
     def test_provider(self, provider: str) -> dict:
         """Starts a real claude process (and, for openai, the translation gateway) once: 5-40 s, off the UI thread."""
@@ -262,10 +263,10 @@ class DaemonClient:
 
     def switch_provider(self, provider: str, line: str = "") -> dict:
         """line="" = the default (new lines; open lines follow after their turns); a line id = that line only."""
-        return self._call("switch_provider", provider=provider, line=line)
+        return self._call("switch_provider", timeout=LOOKS, provider=provider, line=line)
 
     def choose_model(self, line: str, model: str) -> dict:
-        return self._call("choose_model", line=line, model=model)
+        return self._call("choose_model", timeout=LOOKS, line=line, model=model)
 
     def set_permission(self, name: str, value: str) -> dict:
         """Picked by the user on a settings page: changed without asking again."""

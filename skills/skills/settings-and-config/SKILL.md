@@ -20,6 +20,7 @@ description: 用户要改 voice-claude 自己的设置（颜色、字号、麦�
 | "回到总机 / 去杂项线" | `switch_line` manager / scratch |
 | "进入后台模式 / 后台怎么样了" | `background` on / status |
 | "今天用了多少 / 花了多少钱 / 余额还有多少" | `usage_status` |
+| "查一下网络 / 怎么连不上" | `check_network` |
 | "开个新对话" | `new_chat`，要在某个文件夹里开就给 folder |
 | "搜索换成百度" | `set_search` baidu / bing_cn / parallel / bocha / auto |
 | "别那么快打断我 / 停顿长一点" | `set_silence_seconds` 当前 +0.5 |
@@ -38,7 +39,7 @@ description: 用户要改 voice-claude 自己的设置（颜色、字号、麦�
 | 麦克风 / 扬声器 | `set_microphone` / `set_speaker`（先 `list_devices`） | 立刻 |
 | 朗读的声音（本机或在线）/ 语速 / 引擎 | `set_voice`（先 `list_voices`）/ `set_speed` / `set_tts_engine` | 立刻 |
 | 颜色、要不要念、看不到窗口时弹不弹通知、干活时电脑睡不睡 | `set_theme` / `set_read_aloud` / `set_notify` / `set_keep_awake` | 立刻 |
-| 切线路、新对话、后台模式、用量、打开设置页 | `switch_line` / `new_chat` / `background` / `usage_status` / `open_settings` | 立刻 |
+| 切线路、新对话、后台模式、用量、查网络、打开设置页 | `switch_line` / `new_chat` / `background` / `usage_status` / `check_network` / `open_settings` | 立刻 |
 | 搜索引擎 | `set_search`（博查的 key 用户在设置页填） | 立刻 |
 | 停顿几秒算说完 / 断句方式 / 说话时当场出不出字 | `set_silence_seconds` / `set_end_by` / `set_live_text` | 立刻 |
 | 模型、厂商、权限、通透模式 | 见 model-switch、permissions-and-transparent | 立刻或下一轮 |

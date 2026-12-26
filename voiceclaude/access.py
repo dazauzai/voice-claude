@@ -13,8 +13,6 @@ import logging
 import os
 import re
 import shutil
-import socket
-import ssl
 import subprocess
 import sys
 import threading
@@ -23,8 +21,10 @@ import urllib.request
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlsplit
 
-from . import files, paths, testing
+from . import files, network, paths, testing
+from .mcp_links import loopback
 
 log = logging.getLogger(__name__)
 
@@ -309,32 +309,53 @@ def known_provider(pid: str) -> bool:
     return pid in _defaults()
 
 
-PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy")
+CLAUDE_URL, CHATGPT_URL = "https://api.anthropic.com", "https://chatgpt.com"  # where Claude Code and Codex go with a login of their own
 
 
-def reachable(host: str, port: int = 443, timeout: float = 3.0) -> tuple[bool, str]:
-    """A cheap TLS handshake with the vendor, so "this network blocks it" shows up in three seconds instead of
-    after Claude Code's two minutes of retries (some networks reset the handshake to a vendor's host by SNI).
-    Skipped when a proxy is configured, since the handshake here would go direct."""
-    if not host:
-        return True, ""
-    if any(os.environ.get(k) for k in PROXY_VARS):
-        return True, ""
-    try:
-        ctx = ssl.create_default_context()
-        with socket.create_connection((host, port), timeout=timeout) as sock:
-            with ctx.wrap_socket(sock, server_hostname=host) as tls:
-                tls.getpeercert()
-        return True, ""
-    except socket.gaierror as e:
-        return False, f"解析不了 {host}（{e}）：看看网络和 DNS。"
-    except (OSError, ssl.SSLError) as e:  # ConnectionResetError and TimeoutError are OSErrors
-        return False, f"连不上 {host}（{type(e).__name__}：TLS 握手被重置或超时，可能是所在网络屏蔽了它）。"
+def address(pid: str, cfg=None) -> tuple[str, bool]:
+    """Where a provider's requests go, "" when Claude Code or Codex knows that itself; and whether they go by the proxy that is
+    set in Windows (Claude Code goes by the environment only)."""
+    p = provider_for(pid, cfg)
+    if p.via == "native":
+        from . import native_api
+        return native_api.chat_url(pid, cfg), True
+    own = p.base_url if urlsplit(p.base_url).hostname == p.host else ""
+    return own or (f"https://{p.host}" if p.host else ""), p.via == "litellm"
 
 
 def check_reach(pid: str, cfg=None) -> tuple[bool, str]:
-    """reachable() for a provider's host (Claude's own route is not probed: Claude Code handles its own endpoints)."""
-    return reachable(provider_for(pid, cfg).host) if known_provider(pid) else (True, "")
+    """Does a request get through to this provider? Else what is in the way, which shows here in seconds instead of after
+    minutes of retries. (Claude's own route is not looked at: Claude Code handles its own endpoints.)"""
+    url, windows = address(pid, cfg) if known_provider(pid) else ("", True)
+    return network.check(url, vendor(pid, cfg), windows) if url else (True, "")
+
+
+def tell_network(pid: str, cfg=None, method: str = "") -> tuple[bool, str]:
+    """「查一下网络」: is the way to this provider open, and does it take the key? (Asked for the list of its models, which
+    costs nothing.) method: how it is signed in to (AccessStatus)."""
+    from . import native_api
+    v, own_login = vendor(pid, cfg), method == "codex_login"
+    url, windows = address(pid, cfg)
+    if own_login or not url:
+        url, windows = (CHATGPT_URL, True) if own_login else (CLAUDE_URL, False)
+    network.look_anew()
+    there, why = network.check(url, v, windows)
+    if not there:
+        return False, why
+    via = network.way(url, windows)
+    fine = f"连得上 {v}{f'（走代理 {via.address}）' if via.host else ''}"
+    if own_login or provider_for(pid, cfg).via != "native":
+        return True, f"{fine}。"
+    if not provider_key(pid):
+        return False, f"{fine}。还没填 API key：设置 → AI 服务商。"
+    e = native_api.list_models(pid, cfg)
+    if e is None:
+        return True, f"{fine}，API key 能用。"
+    if e.status <= 0:
+        return False, f"网是通的，可是 {v} 没有回答：过一会儿再说。" if e.status == 0 else e.raw
+    if e.status >= 500 or e.status in (401, 402) and "scope" not in e.raw.lower():  # (a key can be good for asking only)
+        return False, "网是通的，" + api_error_line(pid, e.status, e.kind, e.raw, method=f"{pid}_key", cfg=cfg)
+    return True, f"{fine}。"
 
 
 def provider_for(pid: str, cfg=None) -> Provider:
@@ -345,8 +366,7 @@ def provider_for(pid: str, cfg=None) -> Provider:
         if over.get(k):
             setattr(p, k, str(over[k]))
     if over.get("base_url") and not over.get("host"):
-        from urllib.parse import urlparse
-        p.host = urlparse(str(over["base_url"])).hostname or p.host
+        p.host = urlsplit(str(over["base_url"])).hostname or p.host
     if isinstance(over.get("models"), dict):
         p.models = {str(k): str(v) for k, v in over["models"].items()}
     if "thinking" in over:
@@ -363,10 +383,17 @@ class _StayHere(urllib.request.HTTPRedirectHandler):
         return None
 
 
+class _Proxies(urllib.request.ProxyHandler):
+    """A program on this computer is never asked by a proxy: one on another computer would look for it there."""
+
+    def proxy_open(self, req, proxy, type):
+        return None if loopback(urlsplit(req.full_url).hostname or "") else super().proxy_open(req, proxy, type)
+
+
 def opener(*handlers) -> urllib.request.OpenerDirector:
     """For a request that carries a key: sent on to another address, urllib would take the key along, also without
     encryption. Here that is an HTTPError. (Made for each request: it goes by the proxy the computer uses now.)"""
-    return urllib.request.build_opener(_StayHere, *handlers)
+    return urllib.request.build_opener(_StayHere, _Proxies, *handlers)
 
 
 def provider_key(pid: str, path: Path | None = None) -> str:
@@ -386,7 +413,7 @@ def valid_provider_key(pid: str, key: str) -> bool:
     k = key.strip()
     if pid == "claude":
         return valid_key_shape(k)
-    return k.startswith("sk-") and len(k) >= 20 and " " not in k
+    return k.startswith("sk-") and len(k) >= 20 and k.isascii() and not re.search(r"\s", k)
 
 
 def set_provider_key(pid: str, key: str, path: Path | None = None) -> tuple[bool, str]:
@@ -806,9 +833,10 @@ def test_provider(pid: str, command: str = "claude", *, cfg=None, timeout: float
         from . import engine_codex
         return engine_codex.quick_probe(cfg if cfg is not None else __import__("voiceclaude.config", fromlist=["x"]).Config(), timeout)
     t0 = time.time()
+    network.look_anew()
     ok, why = check_reach(pid, cfg)
     if not ok:
-        return {"ok": False, "message": f"{why} 没有发起请求。", "seconds": time.time() - t0}
+        return {"ok": False, "message": why, "seconds": time.time() - t0}
     if pid not in ("", "claude") and provider_for(pid, cfg).via == "native" and run is subprocess.run:
         from . import native_api
         return native_api.probe(pid, cfg if cfg is not None else __import__("voiceclaude.config", fromlist=["x"]).Config(), timeout)

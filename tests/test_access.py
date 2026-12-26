@@ -271,7 +271,7 @@ class ProviderTests(unittest.TestCase):
             return R()
         access.set_provider_key("deepseek", self.KEY)
         with mock.patch.dict("os.environ", {"CLAUDECODE": "1", "MCP_CONNECTION_NONBLOCKING": "1", "CLAUDE_CODE_SESSION_ID": "s"}), \
-                mock.patch.object(access, "reachable", lambda host, port=443, timeout=3.0: (True, "")):
+                mock.patch.object(access.network, "check", lambda *a: (True, "")):
             self.assertTrue(access.test_provider("deepseek", run=run, find=lambda c: r"C:\claude.exe")["ok"])
         env = calls[0]
         for k in ("CLAUDECODE", "MCP_CONNECTION_NONBLOCKING", "CLAUDE_CODE_SESSION_ID"):
@@ -292,7 +292,7 @@ class ProviderTests(unittest.TestCase):
             calls.append((argv, kw["env"]))
             return R()
         access.set_provider_key("deepseek", self.KEY)
-        with mock.patch.object(access, "reachable", lambda host, port=443, timeout=3.0: (True, "")):  # no network in tests
+        with mock.patch.object(access.network, "check", lambda *a: (True, "")):  # no network in tests
             r = access.test_provider("deepseek", run=run, find=lambda c: r"C:\claude.exe")
         self.assertTrue(r["ok"], r)
         self.assertIn("DeepSeek", r["message"])
@@ -305,47 +305,14 @@ class ProviderTests(unittest.TestCase):
 
 
 class ReachTests(unittest.TestCase):
-    def test_reachable(self):
-        import socket
-        self.assertEqual(access.reachable(""), (True, ""))
-        with mock.patch.dict("os.environ", {"HTTPS_PROXY": "http://127.0.0.1:7890"}):
-            self.assertEqual(access.reachable("api.deepseek.com"), (True, ""))  # a proxy would carry it: not probed
-        with mock.patch.dict("os.environ", {k: "" for k in access.PROXY_VARS}):
-            with mock.patch("socket.create_connection", side_effect=ConnectionResetError(10054, "reset")):
-                ok, why = access.reachable("api.deepseek.com")
-            self.assertFalse(ok)
-            self.assertIn("api.deepseek.com", why)
-            self.assertIn("屏蔽", why)
-            with mock.patch("socket.create_connection", side_effect=socket.gaierror("no such host")):
-                self.assertIn("解析不了", access.reachable("nope.example")[1])
-
-            class FakeTLS:
-                def __enter__(self):
-                    return self
-
-                def __exit__(self, *a):
-                    return False
-
-                def getpeercert(self):
-                    return {}
-            with mock.patch("socket.create_connection", return_value=FakeTLS()), \
-                    mock.patch("ssl.create_default_context", return_value=mock.Mock(wrap_socket=lambda s, server_hostname: FakeTLS())):
-                self.assertEqual(access.reachable("api.deepseek.com"), (True, ""))
-        self.assertEqual(access.check_reach("claude"), (True, ""))  # Claude's own route is not probed
-        with mock.patch.object(access, "reachable", lambda host, port=443, timeout=3.0: (False, host)):
-            self.assertEqual(access.check_reach("deepseek"), (False, "api.deepseek.com"))
-            from voiceclaude import config
-            cfg = config.Config()
-            cfg.providers = {"deepseek": {"base_url": "https://mirror.example.cn/anthropic"}}
-            self.assertEqual(access.check_reach("deepseek", cfg), (False, "mirror.example.cn"))
-
     def test_test_provider_does_not_start_claude_when_the_vendor_is_unreachable(self):
         calls = []
+        access.network._shut["a task that waits"] = (1.0, 1.0, "代理软件没开")  # it is looked at anew
         with mock.patch.object(access, "provider_key", lambda pid, path=None: "sk-0123456789abcdef0123456789"), \
-                mock.patch.object(access, "reachable", lambda host, port=443, timeout=3.0: (False, f"连不上 {host}（屏蔽）")):
+                mock.patch.object(access.network, "check", lambda *a: (bool(access.network._shut), "电脑没有联网：看看 Wi-Fi 或者网线。")):
             r = access.test_provider("deepseek", run=lambda *a, **k: calls.append(a), find=lambda c: r"C:\claude.exe")
         self.assertFalse(r["ok"])
-        self.assertIn("没有发起请求", r["message"])
+        self.assertEqual(r["message"], "电脑没有联网：看看 Wi-Fi 或者网线。")
         self.assertEqual(calls, [])
 
 

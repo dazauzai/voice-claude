@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest import mock
 
-from voiceclaude import config, engine_codex, todos
+from voiceclaude import config, engine_codex, network, todos
 from voiceclaude.engine_codex import CodexSession
 
 
@@ -130,6 +130,14 @@ class FakeAppServer:
                 {"path": "C:\\w\\a.md", "kind": {"type": "update", "move_path": "C:\\w\\b.md"}, "diff": ""}, {"path": "C:\\w\\c.md", "kind": {"type": "add"}, "diff": "x"}]}})
         if text == "steps":
             self._emit("turn/plan/updated", {**base, "explanation": None, "plan": [{"step": "读表", "status": "completed"}, {"step": "画图", "status": "inProgress"}]})
+        if text in ("nobody", "nobody at all"):
+            lost = {"message": "Reconnecting... waiting for network", "codexErrorInfo": {"responseStreamDisconnected": {"httpStatusCode": None}}}
+            for _ in range(3):
+                self._emit("error", {**base, "error": lost, "willRetry": True})
+            self.script["go"].wait(5)
+            if text == "nobody at all":
+                self._emit("turn/completed", {"threadId": "t", "turn": {"id": tid, "status": "failed", "error": {**lost, "message": "error sending request"}}})
+                return
         if text == "fail":
             self._emit("error", {**base, "error": {"message": "quota exhausted"}, "willRetry": False})
             self._emit("turn/completed", {"threadId": "t", "turn": {"id": tid, "status": "failed", "error": {"message": "quota exhausted"}}})
@@ -187,6 +195,25 @@ class CodexSessionTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.fake.resumed == "thread-fork"))  # the line goes on in the forked thread
         self.assertTrue(wait_for(lambda: ("ready", {"session_id": "thread-fork", "base_turn": "turn-b"}) in self.events))  # lines.json keeps it
         self.assertEqual(self.s.session_id, "thread-fork")
+
+    def test_nobody_answers(self):
+        """As a real Codex tells it: it tries for as long as it takes, and never says why."""
+        off = network.Found(network.Stop("proxy", "refused"), network.Way("127.0.0.1", 7890), level=3)
+        why = "代理开着，可是代理软件没开（127.0.0.1:7890 上没有程序）：打开代理软件。"
+        told = lambda: [d for k, d in self.events if k == "api_error"]
+        self.s.start()
+        self.assertTrue(wait_for(lambda: self.s.ready.is_set()))
+        with mock.patch.object(network, "look", lambda *a: off):
+            for text, end in (("nobody", ("ok", "好的")), ("nobody at all", ("error", "error sending request"))):
+                self.script["go"], _ = threading.Event(), self.events.clear()
+                self.s.send(text)
+                self.assertTrue(wait_for(told))
+                self.script["go"].set()
+                self.assertTrue(wait_for(self.dones))
+                self.assertEqual([(d["text"], d["final"]) for d in told()], [(why + "正在重试。", False), ("试了几次，还是连不上。", True)][:1 + (text != "nobody")])
+                self.assertEqual((self.dones()[0]["status"], self.dones()[0]["message"]), end)
+        self.assertFalse(engine_codex.nobody_answered({"codexErrorInfo": {"httpConnectionFailed": {"httpStatusCode": 503}}}))
+        self.assertFalse(engine_codex.nobody_answered({"message": "x", "codexErrorInfo": "usageLimitExceeded"}))
 
     def test_a_patch_that_renames_a_file(self):
         self.s.start()

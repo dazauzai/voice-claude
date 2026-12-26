@@ -312,6 +312,15 @@ python -m venv .venv
 
 and, for Claude without the official Claude Code, `.venv\Scripts\pip install claude-agent-sdk`.
 
+### When it cannot connect
+
+It looks where the way ends and says so in one sentence, with what to do; "查一下网络" (check the network) or 测试 on the AI 服务商 page asks for it. It tells apart: no network; a proxy that is still set in Windows while its program is not running (then nothing gets out); a proxy program that has no way out itself, or does not let this one provider through; names that cannot be looked up (DNS); a network that wants a login first; a wrong date, or a program that opens encrypted connections; only the provider out of reach; a key that is not accepted, an empty account.
+
+- It goes on trying for some minutes. Start the proxy program meanwhile and the answer comes; you need not ask again.
+- Only the provider of this conversation is looked at, not other sites.
+- It does not change the proxy settings.
+- The proxy is the one in the environment variable `HTTPS_PROXY`, or else the one set in Windows; HTTP proxies only, no SOCKS and no PAC script. Claude Code goes by the environment only.
+
 ## Run
 
 Double-click `run.bat`, or:
@@ -337,6 +346,7 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 - Screenshots the model takes go to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 to deny if you don't want it.
 - Searches go to Bing China and Baidu, and to Parallel when those give nothing of use; after two such searches in a row, to Parallel first for half an hour. With a Bocha key they go to Bocha first. Parallel is a US company whose [terms](https://parallel.ai/customer-terms) allow it to train its models on them. Pick Bing 中国 or 百度 in settings → 搜索 to leave it out.
 - What is given to an MCP server of yours goes where it runs; the address is shown before you install it.
+- When a provider cannot be reached, it tries to connect to Baidu and Bing to see whether the network works: a connection is made, nothing is sent over it.
 - The manager's prompt includes the project index from `~/.claude/projects`: paths, last use, aliases and the first lines of each `MEMORY.md`.
 - Kept on your computer and yours to delete, in `~/.voice-claude/`: `sessions/` (conversations, tool output, pictures it looked at, old contents of changed files), `memory.json`, `shortcuts.json`, `words.json`, `tasks.json`, `skills/`, `skills.json`, `mcp.json`, `records/`, `boards/`, `clips/`, `daemon.log`, `alarm.log`, `manager/log/`, `jobs/`, `gateway.log`, `lines/`; in the program folder `voice-claude.log` and `desktop.log`. Keys never reach the logs or the window, and what looks like a key is blanked out in saved conversations.
 

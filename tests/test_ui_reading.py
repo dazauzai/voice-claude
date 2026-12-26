@@ -187,6 +187,18 @@ class ReadingTests(unittest.TestCase):
         self.assertEqual(a.speaker.said, ["这一轮出错了，看一下屏幕。"])  # not dropped by the queued turn opening
         self.assertTrue(a.turn_open)
 
+    def test_why_nobody_answered_is_told_once(self):
+        a, notes = self.app, []
+        why = "电脑没有联网：看看 Wi-Fi 或者网线。"
+        for text, last, said in ((why + "正在重试。\n试了几次，还是连不上。", why, []), ("做到一半", "boom", ["出错：boom"])):
+            notes.clear()
+            with a.lock:
+                a._begin_turn()
+            with mock.patch.object(a, "_note", notes.append):
+                a._on_daemon("text", {"line": "p-1", "text": text})
+                a._on_daemon("done", {"line": "p-1", "status": "error", "last": last})
+            self.assertEqual(notes, said)
+
     def test_the_rewinds_result_is_heard_before_the_queued_words_go(self):
         a = self.app
         a.queued.append("再来一次")

@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, depths, mcp_client, money, native_api, native_calls, native_context, native_files, native_responses, native_tools, ok_use_mcp, plan, risk, \
+from . import access, depths, mcp_client, money, native_api, native_calls, native_context, native_files, native_responses, native_tools, network, ok_use_mcp, plan, risk, \
     session_store, testing, todos, wipes
 from . import text as textmod
 from .config import Config
@@ -66,7 +66,7 @@ class _Turn(native_tools.Job):
         self.ctx = ctx  # its own: a restart gives the session a new one
         self.dead = False  # the session was closed or restarted under it: nothing it still says counts
         self.text = ""
-        self.retry_said = False
+        self.told: set = set()  # what has failed while it is tried again, and the sentences about it that were said
         self.repeats = native_calls.Repeats()
         self.stuck = False
         self.goes_on = False  # it ended in the middle of the work, for the user's next words
@@ -398,10 +398,15 @@ class NativeSession:
             if turn.stop.is_set():
                 status = "interrupted"
         except native_api.ApiError as e:
-            status, api_status, refused = "error", e.status, e.refused and ctx.refuse(turn.id)
-            message = refusal = self._api_words(e)
             log.warning("[%s] %s refused: %s %s", self.line_id, self.provider, e.status, e.raw[:300])
-            self._emit(turn, "api_error", {"status": e.status, "kind": "api_error", "text": message, "final": True})
+            words = self._api_words(e, turn.stop)  # (may take seconds)
+            if turn.stop.is_set() and not e.status:
+                status = "interrupted"
+            else:
+                status, api_status, refused = "error", e.status, e.refused and ctx.refuse(turn.id)
+                message = refusal = words
+                self._emit(turn, "api_error", {"status": e.status, "kind": "api_error", "why": words, "final": True,
+                                               "text": network.STILL if f"{words}正在重试。" in turn.told else words})
         except Exception as e:
             log.exception("[%s] native turn failed", self.line_id)
             status, message = "error", str(e) or type(e).__name__
@@ -418,13 +423,12 @@ class NativeSession:
                 done = {"status": status, "message": message or turn.text, "turn_id": turn.id}
                 self.on_event("done", {**done, **({"api_status": api_status} if api_status else {}), **({"goes_on": True} if turn.goes_on else {})})
 
-    def _api_words(self, e: native_api.ApiError) -> str:
-        v = access.vendor(self.provider, self.cfg)
+    def _api_words(self, e: native_api.ApiError, stop: threading.Event, retrying: bool = False) -> str:
         if e.status == -1:
             return e.raw
         if e.status == 0:
-            return f"连不上 {v}：{e.raw[:80]}。"
-        return access.api_error_line(self.provider, e.status, e.kind, e.raw, method=f"{self.provider}_key", cfg=self.cfg)
+            return network.explain(native_api.chat_url(self.provider, self.cfg), access.vendor(self.provider, self.cfg), e.raw, stop=stop, retrying=retrying)
+        return access.api_error_line(self.provider, e.status, e.kind, e.raw, method=f"{self.provider}_key", retrying=retrying, cfg=self.cfg)
 
     def _asking(self, turn: _Turn) -> tuple[Callable[[list[dict], Callable[[str], None]], dict], dict[str, dict]]:
         """ask(messages, say) -> the model's answer to them, and the tools it is offered: name -> what they take."""
@@ -435,11 +439,13 @@ class NativeSession:
         offered = {t["function"]["name"]: t["function"]["parameters"] for t in tools}
 
         def busy(e: native_api.ApiError) -> None:
-            if not turn.retry_said:
-                turn.retry_said = True
-                text = f"连不上 {v}，正在重试。" if not e.status else access.api_error_line(
-                    self.provider, e.status, e.kind, e.raw, method=f"{self.provider}_key", retrying=True, cfg=self.cfg)
+            """Told once each: looked at anew only when it fails in another way."""
+            if (e.status, e.raw) in turn.told:
+                return
+            text = self._api_words(e, turn.stop, retrying=True)
+            if text not in turn.told and not turn.stop.is_set():
                 self._emit(turn, "api_error", {"status": e.status, "kind": "", "final": False, "text": text})
+            turn.told |= {(e.status, e.raw), text}
 
         def ask(messages: list[dict], say: Callable[[str], None]) -> dict:
             effort = self.effort
@@ -464,6 +470,8 @@ class NativeSession:
                     return self.llm_call(url, key, {**payload, "messages": bare}, on_delta, turn.stop)
             try:
                 res = native_api.answer(once, messages, offered, say, turn.stop, RETRY_WAITS, busy)
+                if any(k[0] == 0 for k in turn.told if isinstance(k, tuple)):  # the network was back: when it goes again, that is news
+                    turn.told.clear()
                 used = res["usage"]
                 return res
             except native_api.ApiError as e:

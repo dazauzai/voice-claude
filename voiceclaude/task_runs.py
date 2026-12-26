@@ -24,7 +24,7 @@ ALONE = {  # what a task at work by itself may have of the service. Not on it: t
     "ask", "ask_user", "present_plan", "desktop_check", "brake", "point", "frontend_pid", *native_tools.OF_THE_SERVER, "web_search", "web_fetch",
     "delivery_note", "session_diffs", "rollback_diffs", "run_in_background", "job_status", "job_cancel", "record", "memories", "search_chats", "read_chat",
     "export_chat", "shortcuts", "own_tools", "use_own_tool", "schedule_list", "board_show", "board_look", "board_clear", "board_focus", "board_pan", "board_zoom",
-    "board_page_list", "board_page_new", "board_page_switch", "board_page_delete", "board_status", "usage_status", "get_permissions",
+    "board_page_list", "board_page_new", "board_page_switch", "board_page_delete", "board_status", "usage_status", "check_network", "get_permissions",
     "list_projects", "background_status", "provider_ready", "tts_ready", "persona_list", "self_dev_diff"}
 CLOSED_TOO = {"closed_on": True, "closed_off": False}  # do: voice-claude 关着的时候也做
 AFTER_LOGIN = "电脑重启以后，要先打开一次 voice-claude 才会做。"
@@ -143,9 +143,9 @@ class Runs:
         return line if line is not None and line.state not in (DEAD, CLOSED) else None
 
     def about_to(self) -> bool:
-        """Does one begin in a moment, by itself? It is being started, or waits until you have done talking in its conversation (and not for
+        """Does one begin in a moment, by itself? It is being started (and not only tried again, for the network), or waits until you have done talking in its conversation (and not for
         your answer to a question there)."""
-        return bool(self.starting) or any(t.waiting == TALKING and not ((line := self._line(t)) and line.in_turn) for t in self.table.all())
+        return bool(self.starting - self.tried.keys()) or any(t.waiting == TALKING and not ((line := self._line(t)) and line.in_turn) for t in self.table.all())
 
     def _at_it(self, t: Task, stopped: bool) -> bool:
         """Also when it has stopped at a step for what you have said meanwhile, which is on its way (behind your answer to a card, say)."""
@@ -248,7 +248,7 @@ class Runs:
             raise RuntimeError(st.message)
         there, why = (True, "") if sb._own_route(st) else sb.reach(provider, sb.cfg)
         if not there:
-            raise RuntimeError(why or "没有网络") if asked else NotNow(NO_NET)
+            raise RuntimeError(why or "没有网络") if asked else NotNow(f"{why.split('：')[0].rstrip('。')}，连上就做" if why else NO_NET)
         if store is None:
             t.chat = "chat-" + uuid.uuid4().hex[:8]
         try:

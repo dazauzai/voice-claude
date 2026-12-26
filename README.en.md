@@ -91,6 +91,7 @@ More, with the details in the [manual](docs/guide.en.md):
 - [Standby and the wake word](docs/guide.en.md#standby-and-the-wake-word): double-click `standby.bat`, say "hi chat" and a small window opens listening.
 - [Personas](docs/guide.en.md#personas): a name, a voice and a speaking style; none bundled, it builds yours with you.
 - [Changing itself](docs/guide.en.md#changing-itself): it edits a copy of its own code, runs the tests, and swaps it in after your yes; a version that does not start within 60 seconds is rolled back.
+- [When it cannot connect](docs/guide.en.md#when-it-cannot-connect): no network, a proxy program that is not running, the provider itself, or a bad key: it looks, and tells you in one sentence what to do.
 - [Updating](docs/guide.en.md#updating): if GitHub is out of reach it uses a relay or a Gitee mirror.
 - [Bundled skills](docs/guide.en.md#bundled-skills): a manual the model reads; for multi-step requests it lays out the options first, then carries the chosen one through.
 

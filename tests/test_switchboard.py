@@ -1298,10 +1298,13 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual((r["ok"], len(self.forwarded)), (False, n))
         self.assertIn("总机没有白板", r["message"])
         self.assertEqual(self.sb.control_request(line.id, "usage_status", {})["message"], self.sb.phrase("usage_status")["spoken"] + "还没有花费记录。")
+        with mock.patch.object(access, "tell_network", lambda pid, cfg, method: (False, f"{pid} {method}：查过了。")):
+            self.assertEqual(self.sb.control_request(line.id, "check_network", {})["message"], self.sb.phrase("network")["spoken"])
+            self.assertTrue(self.sb.phrase("network")["spoken"].startswith(line.provider + " "))
         self.assertEqual(self.sb.control_request(line.id, "background", {"mode": "status"})["message"],
                          self.sb.background_status_text())
         from voiceclaude import prompts
-        for name in ("open_settings", "usage_status", "set_transparent", "switch_line", "background", "open_board",
+        for name in ("open_settings", "usage_status", "check_network", "set_transparent", "switch_line", "background", "open_board",
                      "standby", "set_wake_word"):
             self.assertIn(name, prompts.PROJECT_PROMPT, name)
         self.assertNotIn("open_board", prompts.SCRATCH_PROMPT)  # only project lines have a board
@@ -1673,6 +1676,24 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual(sb.lines[MANAGER].provider, "deepseek")
         self.assertTrue(sb.switch_to_project("Atlas")["ok"])
         self.assertEqual(sb.active().provider, "deepseek")
+
+    def test_started_while_the_network_is_broken(self):
+        """The proxy program comes up a little later, say: it opens all the same, on the model, and says itself what is in the way."""
+        from voiceclaude import access, engine_native
+        from voiceclaude.managers import RulesSession
+        self.cfg.provider = "deepseek"
+        sb = Switchboard(self.cfg, jobs=self.jobs, emit=lambda k, d: self.events.append((k, d)), forward=lambda p, d: {"ok": True},
+                         scan_projects=lambda: list(self.projects), now=lambda: self.clock[0], ask_timeout=0.3, patience=0.3,
+                         detect_access=lambda cmd: access.AccessStatus(False, "none", "没装 Claude Code，也没有 API key。"))
+        self._deepseek_ok(sb)
+        sb.reach = lambda pid, cfg=None: (False, "电脑没有联网：看看 Wi-Fi 或者网线。")
+        with mock.patch.object(engine_native.NativeSession, "start", lambda s: None):
+            sb.start()
+            self.assertIsInstance(sb.lines[MANAGER].session, engine_native.NativeSession)
+            r = sb.create_chat("新对话", str(self.tmp) if hasattr(self, "tmp") else ".")
+        self.assertTrue(r["ok"], r)
+        self.assertFalse(sb.manager_fallback)
+        self.assertNotIsInstance(sb.active().session, RulesSession)
 
     def test_a_key_saved_while_its_host_is_out_of_reach(self):
         """Nothing else can answer: it is the default all the same, and the reason is told."""

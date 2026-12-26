@@ -14,7 +14,7 @@ from datetime import timedelta
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import access, config, documents, engine_native as en, native_api as api, native_context, session_store, todos
+from voiceclaude import access, config, documents, engine_native as en, native_api as api, native_context, network, session_store, todos
 
 from . import test_deletes
 
@@ -779,6 +779,53 @@ class TalkTests(Case):
         self.assertEqual((done["status"], self.store.turns[-1]["assistant"]), ("error", "说了一半"))
         self.assertIn("连不上 DeepSeek", self.of("api_error")[-1]["text"])
         self.assertEqual(self.s.messages[-1]["content"], "说了一半")
+
+    def test_a_dead_proxy_is_named_and_the_turn_goes_on_when_it_is_back(self):
+        looked, off = [], network.Found(network.Stop("proxy", "refused"), network.Way("127.0.0.1", 7890), level=3)
+        with mock.patch.object(network, "look", lambda *a: looked.append(a) or off):
+            self.assertEqual(self.turn("你好", *[api.ApiError(0, "10061")] * 3, says("好"))["status"], "ok")
+            (told,), why = self.of("api_error"), "代理开着，可是代理软件没开（127.0.0.1:7890 上没有程序）：打开代理软件，或者到 Windows 设置 → 网络和 Internet → 代理，关掉「使用代理服务器」。"
+            self.assertEqual((told["text"], told["final"], len(looked)), (why + "正在重试。", False, 1))  # looked at once, and said once
+            self.assertEqual((looked[0][0], self.store.turns[-1]["assistant"]), ("https://api.deepseek.com/v1/chat/completions", "好"))
+            done = self.turn("还在吗", *[api.ApiError(0, "10061")] * 4)
+        end = self.of("api_error")[-1]
+        self.assertEqual((done["status"], done["message"], end["why"], end["text"], end["final"]), ("error", why, why, "试了几次，还是连不上。", True))  # (it has just been said)
+        words = "API key 里有不该有的字符：设置 → AI 服务商，重新粘贴一次。"
+        self.turn("你好", api.ApiError(-1, words))  # it has not left the computer: told as it is
+        self.assertEqual(self.of("api_error")[-1]["text"], words)
+
+    def test_it_breaks_in_the_middle_of_an_answer_and_again_later(self):
+        """Whoever knows can open the proxy program in time."""
+        off = lambda name: network.Found(network.Stop("proxy", "refused"), network.Way("127.0.0.1", name), level=3)
+        broke, found = lambda raw="10061": api.ApiError(0, raw), []
+
+        def half(on_delta, stop):
+            on_delta("一共两步，先")
+            return broke()
+        with mock.patch.object(network, "look", lambda *a: found.pop(0)):
+            found += [off(7890), off(7890), off(7891), off(7891)]
+            self.assertEqual(self.turn("怎么办", half, broke(), broke(), says("一共两步，先看看。"))["status"], "ok")
+            self.assertEqual([e["text"].split("（")[1][:14] for e in self.of("api_error")], ["127.0.0.1:7890"])
+            # a hiccup, then a step, then it breaks again: told again. A busy vendor in every step is told once
+            self.events.clear()
+            self.turn("再看看", broke(), broke(), tools(call("list_dir")), broke(), broke(), broke("timed out"), says("好"))
+            self.assertEqual([e["text"].split("（")[1][:14] for e in self.of("api_error")], ["127.0.0.1:7890", "127.0.0.1:7891"])
+            self.assertEqual(found, [])
+        self.events.clear()
+        busy = lambda: api.ApiError(503, "busy")
+        self.turn("再来", busy(), busy(), tools(call("list_dir")), busy(), busy(), says("好"))
+        self.assertEqual([e["text"] for e in self.of("api_error")], ["DeepSeek 服务器忙，正在重试。"])
+
+    def test_stopped_while_it_is_looked_at(self):
+        """It takes seconds to find out what is in the way: 停 counts in the meantime, and nothing is told after it."""
+        def look(url, windows, stop):
+            self.s.interrupt()
+            return network.Found(network.Stop("there", "silent"))
+        with mock.patch.object(network, "look", look):
+            for n in (4, 2):  # after the last try, and before another one
+                done = self.turn("你好", *[api.ApiError(0, "[WinError 10060] A connection attempt failed")] * n, says("好"))
+                self.assertEqual((done["status"], self.of("api_error"), self.store.turns[-1]["status"]), ("interrupted", [], "interrupted"))
+                self.script.clear()
 
     def test_a_long_answer_is_brought_to_its_end(self):
         self.assertEqual(self.turn("写", says("上半，", finish="length"), says("下半。"))["message"], "上半，下半。")

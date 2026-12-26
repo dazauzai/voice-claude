@@ -14,6 +14,10 @@ class CleanTests(unittest.TestCase):
         self.assertEqual(clean_for_speech("## 标题\n- 第一点\n1. 第二点"), "标题 第一点 第二点")
         self.assertEqual(clean_for_speech("**晴**，一共 **3** 份，***都***在，*x* 是 2*3*4"), "晴，一共 3 份，都在，x 是 2*3*4")  # one letter only
         self.assertEqual(clean_for_speech("详见 https://example.com/a?b=c 这里"), "详见 链接 这里")
+        for said, aloud in (("地址是 https://example.com/a，然后点开", "地址是 链接，然后点开"), ("看 https://zh.wikipedia.org/wiki/苹果_(公司)。", "看 链接。"),
+                            ("https://a.cn/search?q=网络代理&type=x 里", "链接 里"), ("（见 https://a.cn/b）", "（见 链接）"),
+                            ("代理软件没开（127.0.0.1:7890 上没有程序）：打开它。", "代理软件没开：打开它。"), ("填好（http://127.0.0.1:7890），再重开", "填好，再重开"), ("新版（1.2.3）", "新版（1.2.3）")):
+            self.assertEqual(clean_for_speech(said), aloud)
 
     def test_underscores_in_identifiers_survive(self):
         self.assertEqual(clean_for_speech("变量 snake_case_name 没问题"), "变量 snake_case_name 没问题")

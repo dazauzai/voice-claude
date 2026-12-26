@@ -15,8 +15,9 @@ from email.utils import formatdate, parsedate_to_datetime
 from typing import Any, Callable, Iterable, Iterator
 from urllib.parse import urlsplit
 
-from . import access, native_calls, native_context, native_responses, testing
+from . import access, native_calls, native_context, native_responses, network, testing
 from .config import Config
+from .mcp_links import loopback
 
 CHAT = "/chat/completions"
 URLS = {
@@ -185,6 +186,24 @@ class _Handler(urllib.request.HTTPSHandler):
         return self.do_open(_Connection, req, context=self._context)
 
 
+def _refusal(e: Exception) -> ApiError:
+    """What a request ended with, as an ApiError."""
+    if isinstance(e, ValueError) and ("header value" in str(e) or getattr(e, "encoding", "") == "latin-1"):  # (its text can have the key in it)
+        return ApiError(-1, "API key 里有不该有的字符：设置 → AI 服务商，重新粘贴一次。")
+    if isinstance(e, UnicodeError) or isinstance(e, http.client.InvalidURL) and "control characters" in str(e):  # it has not left the computer
+        return ApiError(-1, "服务商的地址里有不该有的字符：看看 config.toml 里的 base_url。")
+    if not isinstance(e, urllib.error.HTTPError):
+        return ApiError(0, str(getattr(e, "reason", "") or e) or type(e).__name__)
+    try:
+        body = e.read().decode("utf-8", errors="replace")[:2000]
+    except Exception:
+        body = ""
+    said, kind, about = error_text(body)
+    err = ApiError(e.code, said or str(e), kind, about, _wait(e.headers))
+    err.final = (e.headers or {}).get("x-should-retry") == "false"
+    return err
+
+
 def _read(req: urllib.request.Request, timeout: float, lines: queue.Queue, held: dict) -> None:
     """In its own thread, so a stop never waits for the network: the answer's lines, then None or the exception."""
     try:
@@ -202,17 +221,8 @@ def _read(req: urllib.request.Request, timeout: float, lines: queue.Queue, held:
                 if held.get("stop"):
                     return
         lines.put(None)
-    except urllib.error.HTTPError as e:
-        try:
-            body = e.read().decode("utf-8", errors="replace")[:2000]
-        except Exception:
-            body = ""
-        said, kind, about = error_text(body)
-        err = ApiError(e.code, said or str(e), kind, about, _wait(e.headers))
-        err.final = (e.headers or {}).get("x-should-retry") == "false"
-        lines.put(err)
     except Exception as e:
-        lines.put(ApiError(0, str(getattr(e, "reason", "") or e) or type(e).__name__))
+        lines.put(_refusal(e))
 
 
 def _hang_up(held: dict) -> None:
@@ -436,11 +446,28 @@ def answer(ask: Callable[[list[dict], Callable[[str], None]], dict], messages: l
             raise broke
         if broke.reasoning and not text:
             visible.thought("\n\n")  # what it thinks now is thought anew
-        if (tries or broke.wait > SILENTLY_S) and not said:
+        if tries or broke.wait > SILENTLY_S:
             busy(broke)
         stop.wait(max(waits[tries], broke.wait))
         tries += 1
     return {"content": said, "reasoning": reasoning, "tool_calls": [], "usage": usage, "finish": "stopped", "garbled": False}
+
+
+def list_models(pid: str, cfg: Config | None = None, timeout: float = 10.0) -> ApiError | None:
+    """The vendor is asked which models it has, which costs nothing and takes a key that is good. None: it told; else what it
+    said. (404 also for a list from somebody else's address: there it may be shown to everybody.)"""
+    url = chat_url(pid, cfg).rstrip("/").removesuffix(CHAT).removesuffix(native_responses.ENDING)
+    host = urlsplit(url).hostname or ""
+    if testing.under_test_runner() and not loopback(host):
+        raise RuntimeError(testing.REFUSAL)
+    req = urllib.request.Request(url + "/models", headers={
+        "Authorization": f"Bearer {access.provider_key(pid)}", "Accept": "application/json", "User-Agent": "voice-claude/2"})
+    try:
+        with access.opener().open(req, timeout=timeout) as resp:
+            told = resp.read(1 << 20)
+    except Exception as e:
+        return _refusal(e)
+    return None if b'"data"' in told and host in (*network.HOME, *network.ABROAD) else ApiError(404, "no list of its own")
 
 
 def probe(pid: str, cfg: Config, timeout: float = 30.0) -> dict[str, Any]:
@@ -457,7 +484,7 @@ def probe(pid: str, cfg: Config, timeout: float = 30.0) -> dict[str, Any]:
             "model": chat_model(p.model), "messages": [{"role": "user", "content": "只回答一个字：好"}], **options}, lambda s: None,
             threading.Event(), timeout)
     except ApiError as e:
-        words = f"连不上 {v}：{e.raw[:80]}。" if e.status == 0 else access.api_error_line(pid, e.status, e.kind, e.raw, method=f"{pid}_key", cfg=cfg)
+        words = e.raw if e.status == -1 else network.explain(chat_url(pid, cfg), v, e.raw) if e.status == 0 else access.api_error_line(pid, e.status, e.kind, e.raw, method=f"{pid}_key", cfg=cfg)
         return {"ok": False, "message": words, "seconds": time.time() - t0}
     except Exception as e:
         return {"ok": False, "message": f"连不上 {v}：{e}。", "seconds": time.time() - t0}

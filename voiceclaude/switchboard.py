@@ -68,7 +68,7 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_live_text", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
-           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "delivery", "memories", "export_chat", "shortcuts", "words", "own", "tasks",
+           "forget_allowed", "rewind_last", "usage_status", "money", "network", "progress", "delivery", "memories", "export_chat", "shortcuts", "words", "own", "tasks",
            "keep_awake_on", "keep_awake_off", *depths.PHRASES}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件、把文件放到别的电脑上，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
@@ -111,7 +111,7 @@ class Switchboard:
         self.control_port = control_port
         self.detect_access = detect_access  # Claude (subscription / key); tests patch it
         self.detect_provider = detect_provider  # the other providers
-        self.reach = reach or accessmod.check_reach  # 3-second TLS probe of a vendor before Claude Code is started on it
+        self.reach = reach or accessmod.check_reach  # does a vendor answer? Before Claude Code starts on it, before a key or a switch counts
         self.access = accessmod.AccessStatus(False, "none", "还没检测接入方式")
         # Who answers by default (new lines, and the manager): [providers] default. Each line keeps its own.
         self.provider = str(getattr(cfg, "provider", "claude") or "claude").lower()
@@ -764,10 +764,7 @@ class Switchboard:
             return s
         if line.provider != "claude" and accessmod.provider_for(line.provider, self.cfg).via == "native":
             # Direct native Python engine (DeepSeek / Kimi / OpenAI API key): zero claude.exe and zero LiteLLM.
-            line.engine = "native"
-            ok, why = self.reach(line.provider, self.cfg)
-            if not ok:
-                raise RuntimeError(why)
+            line.engine = "native"  # (it comes up without a network as well: it says itself what is in the way, and goes on when the way is open)
             s = engine_native.NativeSession(
                 self.cfg, self._engine_prompt(prompt, line.engine), line.on_session, cwd=line.cwd, line_id=line.id, resume=resume,
                 model=model, effort=self._effort(line, model=will_be), provider=line.provider, servers=servers, store=line.store,
@@ -777,9 +774,10 @@ class Switchboard:
             s.port = self.control_port
             return s
         line.engine = "claude"
-        ok, why = self.reach(line.provider, self.cfg)
-        if not ok:
-            raise RuntimeError(why)
+        if line.kind != MANAGER:  # (that one would stay on plain rules when the way is open again)
+            ok, why = self.reach(line.provider, self.cfg)
+            if not ok:
+                raise RuntimeError(why)
         self._ensure_gateway(line.provider)  # raises when the translation layer cannot serve this provider
         self._tell_if_no_skills()
         s = ClaudeSession(self.cfg, prompt, line.on_session, cwd=line.cwd, line_id=line.id, resume=resume,
@@ -1979,6 +1977,8 @@ class Switchboard:
     def phrase(self, key: str) -> dict:
         if key in ("usage_status", "money"):
             return {"ok": True, "spoken": self._usage_words(self.active(), used=key == "usage_status", spent=key == "money")}
+        if key == "network":
+            return {"ok": True, "spoken": self._network_words(self.active())}
         if key == "rewind_last":
             r = self.rewind(self.active_id or MANAGER, steps=1)
             return {"ok": r["ok"], "spoken": r["message"], "text": r.get("text", ""), "files_restored": r.get("files_restored", 0)}
@@ -2059,6 +2059,11 @@ class Switchboard:
             return {"ok": True, "message": "通透模式本来就是关的。"}
         self._set_transparent(False)
         return {"ok": True, "message": "通透模式已关闭。"}
+
+    def _network_words(self, line: Line | None) -> str:
+        """Whether the vendor of this conversation can be reached and takes the key, else what is in the way."""
+        pid = line.provider if line else self.provider
+        return accessmod.tell_network(pid, self.cfg, self.provider_status(pid).method)[1]
 
     def _usage_words(self, line: Line | None, used: bool, spent: bool) -> str:
         """used: the tokens of today and Claude's limits. spent: the money of today, this month and this conversation."""
@@ -2784,6 +2789,8 @@ class Switchboard:
             return self._background_tool(line_id, str(data.get("mode", "")).strip().lower())
         if path == "usage_status":
             return {"ok": True, "message": self._usage_words(self.lines.get(line_id), used=True, spent=True)}
+        if path == "check_network":
+            return {"ok": True, "message": self._network_words(self.lines.get(line_id))}
         return {"ok": False, "message": f"不认识的操作 {path}"}
 
     def _document_tool(self, line_id: str, name: str, data: dict) -> dict:

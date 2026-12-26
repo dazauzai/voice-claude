@@ -14,6 +14,7 @@ from tests import test_conversations as tc
 from tests.test_conversations import KEY, Case as Conv, until
 from voiceclaude import access, alarm, files, native_api, paths, plan, schedule, session_store, task_runs, text
 from voiceclaude.line import CLOSED, DEAD, IDLE, STOPPED, WAITING, WORKING
+NO_WAY = "电脑没有联网：看看 Wi-Fi 或者网线。"
 
 
 class Clock:
@@ -136,9 +137,9 @@ class RunTests(Case):
 
     def test_without_a_network_it_waits(self):
         self.set()
-        self.sb.reach = lambda p, cfg=None: (False, "连不上")
+        self.sb.reach = lambda p, cfg=None: (False, NO_WAY)
         self.tick("2027-03-04 09:00")
-        self.assertEqual((self.row()["state"], self.task().chat, self.over()), ("没有网络，连上就做", "", []))
+        self.assertEqual((self.row()["state"], self.task().chat, self.over()), ("电脑没有联网，连上就做", "", []))
         n = len(self.of("tasks_changed"))
         self.tick()
         self.assertEqual(len(self.of("tasks_changed")), n)  # said once
@@ -146,7 +147,7 @@ class RunTests(Case):
         self.clock.to("2027-03-04 10:00")
         self.sb.tasks.page({"task": "1", "do": "now"})
         self.assertTrue(until(lambda: self.over()))
-        self.assertEqual((self.over(), self.row()["state"]), ([("failed", "连不上")], "没有网络，连上就做"))  # nine o'clock is still to be done
+        self.assertEqual((self.over(), self.row()["state"]), ([("failed", NO_WAY)], "电脑没有联网，连上就做"))  # nine o'clock is still to be done
         self.sb.reach = lambda p, cfg=None: (True, "")
         line = self.run_it(at="2027-03-04 10:30")
         self.assertIn("2027-03-04 09:00 周四到点", line.session.sent[0])
@@ -155,15 +156,15 @@ class RunTests(Case):
 
     def test_no_network_all_day(self):
         self.set()
-        self.sb.reach = lambda p, cfg=None: (False, "连不上")
+        self.sb.reach = lambda p, cfg=None: (False, NO_WAY)
         self.tick("2027-03-04 09:00")
         self.tick("2027-03-05 07:00")
-        self.assertEqual((self.row()["last"], self.row()["state"], self.row()["bad"], self.task().on), ("昨天上午9点错过了：没有网络，连上就做", "", True, True))
+        self.assertEqual((self.row()["last"], self.row()["state"], self.row()["bad"], self.task().on), ("昨天上午9点错过了：电脑没有联网，连上就做", "", True, True))
         self.assertEqual(self.of("tasks_changed")[-1]["bad"], 1)
         self.sb.tasks.rows()
         self.assertEqual(self.sb.tasks.state()["bad"], 1)
         self.sb.tasks.look()  # you have opened the list
-        self.assertEqual((self.of("tasks_changed")[-1]["bad"], self.row()["last"]), (0, "昨天上午9点错过了：没有网络，连上就做"))
+        self.assertEqual((self.of("tasks_changed")[-1]["bad"], self.row()["last"]), (0, "昨天上午9点错过了：电脑没有联网，连上就做"))
 
     def test_no_key_and_no_folder_are_told_once(self):
         gone = self.tmp / "gone"
@@ -242,7 +243,7 @@ class RunTests(Case):
 
     def test_one_that_cannot_begin_does_not_hold_up_the_others(self):
         self.set()
-        self.sb.reach = lambda p, cfg=None: (p != "deepseek", "连不上")
+        self.sb.reach = lambda p, cfg=None: (p != "deepseek", NO_WAY)
         self.assertTrue(self.sb.switch_provider("kimi", self.a)["ok"])
         self.set("二", time="09:01")
         self.tick("2027-03-04 09:05")
@@ -251,15 +252,15 @@ class RunTests(Case):
         self.assertEqual((self.row()["state"], self.row("2")["state"]), ("等前一个做完", "正在做"))
         self.at_work("2").session.answers("二好了")
         self.tick()
-        self.assertEqual((self.row()["state"], self.over()), ("没有网络，连上就做", [("ok", "")]))
+        self.assertEqual((self.row()["state"], self.over()), ("电脑没有联网，连上就做", [("ok", "")]))
 
     def test_several_without_a_network(self):
         self.set()
         self.set("二")
-        self.sb.reach = lambda p, cfg=None: (False, "连不上")
+        self.sb.reach = lambda p, cfg=None: (False, NO_WAY)
         for _ in range(3):
             self.tick("2027-03-04 09:00")
-        self.assertEqual([self.row(i)["state"] for i in "12"], [task_runs.NO_NET] * 2)  # none of them waits for another one
+        self.assertEqual([self.row(i)["state"] for i in "12"], ["电脑没有联网，连上就做"] * 2)  # none of them waits for another one
         n = len(self.of("tasks_changed"))
         self.tick()
         self.assertEqual(len(self.of("tasks_changed")), n)
@@ -990,10 +991,10 @@ class ClosedTests(Case):
         self.tick("2027-03-04 08:59")
         self.clock.t += 45
         self.assertEqual(self.done_until(), self.clock() - 45)
-        self.sb.reach = lambda p, cfg=None: (False, "连不上")
+        self.sb.reach = lambda p, cfg=None: (False, NO_WAY)
         self.tick("2027-03-04 09:00")
         nine = self.clock()
-        self.assertEqual((self.row()["state"], self.done_until()), (task_runs.NO_NET, nine - 1))
+        self.assertEqual((self.row()["state"], self.done_until()), ("电脑没有联网，连上就做", nine - 1))
         self.sb.reach = lambda p, cfg=None: (True, "")
         self.tick("2027-03-04 09:02")
         self.assertIsNotNone(self.at_work())

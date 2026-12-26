@@ -164,6 +164,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `shutdown_daemon` | 关掉后台服务 | 有任务或有线路在忙就先问，然后关掉所有线路退出；窗口随后收到 `bye` |
 | `rewind_last` | 撤回上一句 | `rewind(当前线, steps=1)`，`spoken` 就是那句总结 |
 | `usage_status` | 用量怎么样 | 念一句总结 |
+| `network` | 查一下网络 | 念连不连得上当前线那一家、key 能不能用，或者断在哪一段；连不上时要十来秒 |
 | `money` | 花了多少钱、余额还有多少 | 念今天、这个月、当前线花的钱，账户余额 |
 | `forget_allowed` | 以后还是问我 | 收回当前线里的「都允许」 |
 | `memories` | 你都记得我什么 | 念记着用户的哪些事 |
@@ -261,6 +262,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 - `client.test_access()` → 用当前方式真起一次 Claude 问一个字，5–20 秒，**在 UI 线程外调**；返回 `{"ok", "message", "seconds", "access"}`。
 - `set_api_key`、`clear_api_key`、`test_access` 是 7b 里 `provider="claude"` 的简写。
 - Claude Code 程序的查找顺序：PATH 里的 `claude` → `~/.local/bin/claude.exe` → pip 包 `claude-agent-sdk` 自带的 `_bundled/claude.exe`。
+- 连不连得上（`voiceclaude/network.py`）：填 key、换一家、开一条用 Claude Code 的项目线路、定时任务到点之前先握一次手（`access.check_reach`；自己的引擎、Codex 和总机不等这一步，连不上由那一轮自己说），走的是请求真正走的路：地址是设置里的那个，代理看环境变量，没有再看 Windows 的设置（Claude Code 只看环境变量）。不通就再看一次：同时去连百度和必应，有代理时不走代理也各连一次，加上 Windows 自己说的联网状态，合起来说成一句（没联网、代理软件没开、代理的节点坏了、只有这一家连不上……）。一轮里没有回答时也这样，这一句接上“正在重试。”写进回复里；最后还是不行，回复里写“试了几次，还是连不上。”，`done` 的 `why` 是完整的那一句。隔不到 45 秒又问的（定时任务在等网），十分钟里答一样的话，不再去连百度和必应。固定说法 `network` 和模型的工具 `check_network` 还会用 key 要一次模型名单（`GET …/models`，不花钱），看 key 能不能用。只看，不改代理设置。
 - **总机不依赖接入**：`access.ok` 为假时总机仍然上线，只是换成不用模型的"规则总机"（`voiceclaude/managers.py`：认项目名、新建项目、后台怎么样了、有哪些项目、以后叫它 X、切到哪一家；没接入时转接不了），开场白说缺什么、去哪里填；接入好了它自动换成真正的脑子。配置 `[manager] engine = auto | claude | rules`。窗口不用区分，事件一样。
 - 日志和事件里永远只出现遮掩后的 key（…后四位）。
 

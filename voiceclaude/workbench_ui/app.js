@@ -640,7 +640,8 @@ class Turn {
   }
   /** why: the reason it failed. A vendor's refusal is the answer itself; any other stands in a box. */
   finished(status, why, message) {
-    if (status === 'error' && why && this.text.join('').trimEnd().endsWith(why)) this.end('ok');
+    const said = this.text.join('').trimEnd();
+    if (status === 'error' && why && (said.endsWith(why) || said.includes(why + '正在重试。'))) this.end('ok');
     else this.end(status, status === 'error' && why ? `${this.text.length ? '没有答完' : '出错了'}：${why}` : message);
   }
   end(status, message) {

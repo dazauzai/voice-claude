@@ -136,7 +136,7 @@ class Line:
         self._say_lock = threading.RLock()  # one sentence goes out at a time
         self._running: object | None = None  # the turn the session is at (a sentence: its entry in turn_log); None once its `done` has been passed on
         self.thinking: dict | None = None  # what it is thinking: {id, text, told (letters passed on), at, kept_at, after, since}
-        self._put_in = (0, 0, 0)  # a sentence of ours in `reply` that the own engine does not count: (its length, steps and thoughts before it)
+        self._put_in: list[tuple[int, int, int]] = []  # sentences of ours in `reply` that the own engine does not count: (its length, steps and thoughts before it)
         self._word_since = 0.0  # when it was its turn last (you had said something, a tool was done): a thought is timed from there
         self._told_at = 0.0
         self._waiting: set[object] = set()  # sentences on their way to the session (behind a turn that still has to end)
@@ -293,7 +293,7 @@ class Line:
         mine = self._say_seq
         self._running = entry
         self.turn_log.append(entry)  # before sending: the engine's ids for it may come back at once
-        self.reply, self.api_error, self.goes_on, self.thinking, self._put_in = "", "", False, None, (0, 0, 0)
+        self.reply, self.api_error, self.goes_on, self.thinking, self._put_in = "", "", False, None, []
         self.last_said, self._word_since, self.taken = text, self.now(), False
         self.busy_since = self.now()
         if self.quiet and not getattr(self.session, "turn_active", False):
@@ -554,9 +554,9 @@ class Line:
 
     def in_reply(self, turn: dict) -> dict:
         """The running turn, its steps and thoughts where they stand in `reply`."""
-        n, *before = self._put_in
-        return turn if not n else {**turn, **{k: [{**x, "at": int(x.get("at") or 0) + n * (i >= first)} for i, x in enumerate(turn[k])]
-                                              for k, first in zip(("tools", "thoughts"), before) if turn.get(k)}}
+        on = lambda i, which: sum(put[0] for put in self._put_in if i >= put[which])
+        return turn if not self._put_in else {**turn, **{k: [{**x, "at": int(x.get("at") or 0) + on(i, which)} for i, x in enumerate(turn[k])]
+                                                         for which, k in enumerate(("tools", "thoughts"), 1) if turn.get(k)}}
 
     # ---------- events from the session ----------
 
@@ -642,17 +642,17 @@ class Line:
         elif kind == "api_error":
             # the vendor refused (no balance, a bad key, a rate limit): said and shown as this turn's answer, in the
             # window's words; Claude Code itself streams nothing then
-            text = str(data.get("text") or "")
-            sep = "\n" if self.reply and not self.reply.endswith("\n") else ""
+            text = str(data.get("text") or "") + ("" if data.get("final") else "\n")
+            text = ("\n" if self.reply and not self.reply.endswith("\n") else "") + text
             at = len(self.reply)
-            self.reply += sep + text
+            self.reply += text
             self.last_text = self.reply
             if data.get("final"):
-                self.api_error = text
+                self.api_error = str(data.get("why") or data.get("text") or "")
             elif self.engine == "native" and self.turn_log:
                 t = self.store.get_turn(self.turn_log[-1]["turn"]) or {}
-                self._put_in = (len(sep + text), len(t.get("tools") or []), len(t.get("thoughts") or []))
-            self.on_event(self.id, "text", {"text": sep + text, "at": at})
+                self._put_in.append((len(text), len(t.get("tools") or []), len(t.get("thoughts") or [])))
+            self.on_event(self.id, "text", {"text": text, "at": at})
         elif kind == "mark":
             # the engine's ids for the current turn (Claude Code prompt / last entry uuid, Codex turn id, Native turn id)
             if self.turn_log:

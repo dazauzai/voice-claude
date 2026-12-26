@@ -306,6 +306,9 @@ class AtWorkTests(test_switchboard.SwitchboardTests):
 
     def test_a_task_that_is_about_to_begin(self):
         self.sb.tasks.starting.add("k1")
+        self.sb.tasks.tried["k1"] = 1.0  # tried again every half minute, for the network: that may take all night
+        self.assertEqual(self.sb.at_work(), [])
+        self.sb.tasks.tried.clear()
         self.assertEqual(self.sb.at_work(), ["定时任务"])
         self.sb.say(MANAGER, "你好")
         self.assertEqual(self.sb.at_work(), [f"「{self.line().name}」"])

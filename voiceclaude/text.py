@@ -10,7 +10,9 @@ SOFT_MIN = 24  # split at a comma only once the sentence is this long (chars)
 FIRST_SOFT_MIN = 12  # the first sentence of a reply may be shorter, so speech starts sooner
 
 _LINK = re.compile(r"\[([^\]]+)\]\([^)]*\)")
-_URL = re.compile(r"https?://\S+")
+_ADDRESS = re.compile(r"https?://[^\s<>\"'`\\|（）()\[\]【】「」『』“”‘’《》，。；、！？\u4e00-\u9fff]+", re.I)
+_ALOUD = re.compile(r"https?://[^\s<>\"'`\\|，。；、！？）】」』”’》]+", re.I)  # to its last letter, also through Chinese ones and brackets
+_PLACE = re.compile(r"（[^（）]*\d+(?:\.\d+){3}[^（）]*）")  # （127.0.0.1:7890 上没有程序）
 _MARKER = re.compile(r"^\s{0,3}(#{1,6}\s*|[-*+]\s+|\d+[.)]\s+|>\s?)", re.M)
 _EMPH = re.compile(r"(?<![\w*_])[*_]{1,3}([^\s*_](?:[^*_\n]*?[^\s*_])?)[*_]{1,3}(?![\w*_])")
 _STARS = re.compile(r"\*\*+")
@@ -20,7 +22,7 @@ _WS = re.compile(r"\s+")
 
 def clean_for_speech(s: str) -> str:
     s = _LINK.sub(r"\1", s)
-    s = _URL.sub("链接", s)
+    s = _ALOUD.sub("链接", _PLACE.sub("", s))
     s = _MARKER.sub("", s)
     s = _EMPH.sub(r"\1", s)
     s = _STARS.sub("", s).replace("`", "").replace("|", " ")
@@ -482,6 +484,8 @@ _FIXED = [
     # (not 一共花了多少钱, 还剩多少钱, 余额多少: just as often about the user's own; the model has a tool for the rest)
     ("money", ("花了多少钱", "花多少钱了", "花了多少钱了", "今天花了多少钱", "余额还有多少", "余额还剩多少", "还剩多少余额", "还有多少余额", "查一下余额",
                "看一下余额", "余额够不够", "余额还够吗")),
+    ("network", ("查一下网络", "查下网络", "查查网络", "检查网络", "检查一下网络", "检查下网络", "看一下网络", "看看网络", "测一下网络", "网络通不通", "网通不通",
+                 "网络正常吗", "网络有没有问题", "网络是不是断了", "是不是断网了", "是不是没网了")),
     ("memories", ("你记得我什么", "记得我什么", "都记得我什么", "你记住了什么", "记住了什么", "都记住了什么", "你记着什么", "记着什么", "都记着什么",
                   "你记了我什么", "记了我什么", "都记了我什么", "都记了什么", "看看记忆", "看一下记忆", "看看你的记忆", "你有什么记忆", "有什么记忆")),
     ("tasks", ("定时任务", "有哪些定时任务", "有什么定时任务", "定时任务有哪些", "看一下定时任务", "看看定时任务", "我的定时任务")),
@@ -616,9 +620,6 @@ def asks(words: str) -> bool:
         if asked or after > 14:
             return after <= 14
     return False
-
-
-_ADDRESS = re.compile(r"https?://[^\s<>\"'`\\|（）()\[\]【】「」『』“”‘’《》，。；、！？\u4e00-\u9fff]+", re.I)
 
 
 def link(url: str) -> str:

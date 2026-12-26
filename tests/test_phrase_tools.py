@@ -11,13 +11,13 @@ class PhraseToolTests(unittest.TestCase):
     def test_the_tools_and_their_arguments(self):
         tools = {t.name: list(t.parameters.get("properties", {})) for t in mcp_server.server._tool_manager.list_tools()}
         want = {"open_board": [], "open_settings": ["page"], "switch_line": ["to"],
-                "background": ["mode"], "usage_status": [], "set_transparent": ["on"]}
+                "background": ["mode"], "usage_status": [], "check_network": [], "set_transparent": ["on"]}
         for name, args in want.items():
             self.assertEqual(tools.get(name), args, name)
         for never in ("rewind_last", "cancel_queue", "shutdown_daemon", "open_access", "transparent"):
             self.assertNotIn(never, tools)
         self.assertLessEqual({"open_board", "open_settings"}, switchboard.FRONTEND_PATHS)
-        self.assertFalse({"switch_line", "background", "usage_status"} & switchboard.FRONTEND_PATHS)
+        self.assertFalse({"switch_line", "background", "usage_status", "check_network"} & switchboard.FRONTEND_PATHS)
 
     def test_the_standby_tools(self):
         """守卫 (the wake-word standby) by voice: the window does it, as on the settings page."""

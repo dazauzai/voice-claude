@@ -14,11 +14,12 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, own_skills, paths, plan, session_store, skills, testing, wipes
+from . import access, network, own_skills, paths, plan, session_store, skills, testing, wipes
 from .config import ROOT, Config
 from .line import GONE, Unsent
 
 log = logging.getLogger(__name__)
+_NOBODY = re.compile(r"unable to connect|connection (?:error|refused|reset|closed)|fetch failed|ECONN|ENOTFOUND|ETIMEDOUT|timed out|timeout", re.I)  # no answer at all
 
 # Speed bumps against the worst mistake (deleting data). Prefix patterns only; the auto-mode
 # permission checker is the real guard.
@@ -127,6 +128,7 @@ class ClaudeSession:
         self.access_method = ""  # how this process reaches its provider (access.detect_for): login / api_key / key
         self.api_status = 0  # this turn's vendor refusal, once the user has been told (0: none)
         self.api_retry_said = False  # this turn's "正在重试" said
+        self.lost = self._nobody()  # of this turn
         self.turn_done = threading.Event()
         self.turn_done.set()
         self.write_lock = threading.Lock()
@@ -479,6 +481,7 @@ class ClaudeSession:
             self._still(proc, reader)
             self.interrupted = False
             self.api_status, self.api_retry_said = 0, False
+            self.lost = self._nobody()
             self.turn_done.clear()
             self.turn_active = True
             if self._write({"type": "user", "message": {"role": "user", "content": text}}, proc) is False:
@@ -490,11 +493,13 @@ class ClaudeSession:
         with self._going:
             if self.turn_active:
                 self.interrupted = True
+                self.lost.over.set()
                 self._write({"type": "control_request", "request_id": str(uuid.uuid4()),
                              "request": {"subtype": "interrupt"}})
 
     def close(self):
         self._writing_done()  # a call half written goes with the process
+        self.lost.over.set()
         proc, self.proc = self.proc, None  # the reader sees proc is not self.proc and stays quiet about its end
         if proc and proc.poll() is None:
             self._leaving = proc
@@ -510,6 +515,7 @@ class ClaudeSession:
     def kill(self):
         """The emergency brake: the whole process tree (claude, its tool servers, any command it is running)."""
         self._writing_done()
+        self.lost.over.set()
         proc, self.proc = self.proc, None
         if proc and proc.poll() is None:
             subprocess.run(["taskkill", "/T", "/F", "/PID", str(proc.pid)], capture_output=True,
@@ -756,19 +762,33 @@ class ClaudeSession:
         elif t == "result":
             self._writing_done()
             self._report_usage(d)
-            status = "interrupted" if self.interrupted else ("error" if d.get("is_error") else "ok")
             message = d.get("result") if isinstance(d.get("result"), str) else ""
             if d.get("is_error") and not message and isinstance(d.get("errors"), list):
                 message = "；".join(str(x) for x in d["errors"])
             if d.get("is_error") and not self.api_status and (d.get("api_error_status") or d.get("terminal_reason") == "api_error"):
                 # the vendor refused (402 balance, say): Claude Code's whole answer is "API Error: 402 ...", never streamed
+                proc = self.proc
                 self._api_error(int(d.get("api_error_status") or 0), "", message or "", retrying=False)
+                if proc is not self.proc:  # it took seconds, and it was replaced meanwhile: this is not the next one's end
+                    return
+            self.lost.over.set()
+            self.lost = self._nobody()  # (it may begin a turn by itself)
+            status = "interrupted" if self.interrupted else ("error" if d.get("is_error") else "ok")
             asked, self.turn_active = self.turn_active, False
             self.turn_done.set()  # before the event: what follows a turn (a record nudge) is sent from inside it
             self.on_event("done", {"status": "error" if self.api_status else status, "message": message or "",
                                    "subtype": d.get("subtype"), "api_status": self.api_status, **({} if asked else {"unasked": True})})
 
+    def _nobody(self) -> network.Lost:
+        """What tells the user when nobody answers."""
+        return network.Lost(lambda event: self.on_event("api_error", event))
+
     def _api_error(self, status: int, kind: str, raw: str, retrying: bool) -> None:
+        if not retrying and not status and _NOBODY.search(raw):
+            url, windows = access.address(self.provider, self.cfg)
+            if self.lost.ends(url or access.CLAUDE_URL, access.vendor(self.provider, self.cfg), raw, windows):
+                self.api_status = -1
+            return
         text = access.api_error_line(self.provider, status, kind, raw, self.access_method, retrying, cfg=self.cfg)
         if not retrying:
             self.api_status = status or -1
@@ -791,6 +811,9 @@ class ClaudeSession:
         if lasting and (self.provider != "claude" or self.access_method == "api_key" or int(d.get("attempt") or 0) >= 2):
             self._api_error(status, kind, "", retrying=False)
             self.interrupt()
+        elif not status and kind in ("", "unknown"):  # (Claude Code has no number and no word for it when nobody answered)
+            url, windows = access.address(self.provider, self.cfg)
+            self.lost.again(url or access.CLAUDE_URL, access.vendor(self.provider, self.cfg), windows)
         elif not lasting and not self.api_retry_said:
             self.api_retry_said = True
             self._api_error(status, kind, "", retrying=True)

@@ -30,7 +30,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import __version__, access, paths, session_store, testing, wipes
+from . import __version__, access, network, paths, session_store, testing, wipes
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -41,6 +41,7 @@ HANDSHAKE_TIMEOUT = 60.0
 TOOL_TIMEOUT = 86_400  # seconds Codex waits for one of our tools, which may be waiting for the user (its own default: 60)
 READY_TIMEOUT = 90.0  # send() waits this long for the thread to exist (MCP servers start inside thread/start)
 TURN_STATUS = {"completed": "ok", "interrupted": "interrupted", "failed": "error"}
+NOBODY = ("httpConnectionFailed", "responseStreamConnectionFailed", "responseStreamDisconnected", "responseTooManyFailedAttempts")
 
 
 def find_codex() -> str | None:
@@ -51,6 +52,12 @@ def find_codex() -> str | None:
         return str(local)
     found = shutil.which("codex.exe")
     return found if found and found.lower().endswith(".exe") else None
+
+
+def nobody_answered(error: dict) -> bool:
+    """Codex's word for how a request ended, without a number of the vendor's: it got no answer."""
+    info = error.get("codexErrorInfo")
+    return isinstance(info, dict) and any(k in NOBODY and not (v or {}).get("httpStatusCode") for k, v in info.items())
 
 
 def codex_shim() -> str:
@@ -170,6 +177,7 @@ class CodexSession:
         self.text = ""
         self._thinks = ("", "")  # the item it is thinking in, and what comes of it: a summary, or the text itself
         self.last_error = ""
+        self.lost = network.Lost()  # of this turn: nobody answers
         self.next_id = 0
         self.pending: dict[int, dict] = {}
         self.write_lock = threading.Lock()
@@ -277,6 +285,7 @@ class CodexSession:
             self.turn_active = False
             raise
         self.text, self.last_error, self.turn_id = "", "", None
+        self.lost = network.Lost(lambda event: self.on_event("api_error", event))
         params = {"threadId": self.session_id, "input": [{"type": "text", "text": text}],
                   "sandboxPolicy": {"type": "readOnly"} if self.looks_only() else
                                    {"type": "workspaceWrite", "writableRoots": [self.cwd], "networkAccess": False}}
@@ -302,11 +311,13 @@ class CodexSession:
         if not self.turn_active:
             return
         self.interrupted = True
+        self.lost.over.set()
         if self.turn_id and self.session_id:
             threading.Thread(target=self._request, args=("turn/interrupt", {"threadId": self.session_id, "turnId": self.turn_id}, 15.0),
                              daemon=True).start()
 
     def close(self) -> None:
+        self.lost.over.set()
         old = self.generation
         self.generation += 1  # retired first: the waiters woken below see it is stale
         self._fail_pending(old)
@@ -320,6 +331,7 @@ class CodexSession:
                 log.debug("[%s] close failed", self.line_id, exc_info=True)
 
     def kill(self) -> None:
+        self.lost.over.set()
         old = self.generation
         self.generation += 1
         self._fail_pending(old)
@@ -517,15 +529,24 @@ class CodexSession:
         elif method == "turn/completed":
             turn = p.get("turn") or {}
             status = TURN_STATUS.get(str(turn.get("status")), "ok")
+            err, now = turn.get("error") or {}, self.generation
+            message = self.text if status != "error" else (err.get("message") or self.last_error or self.text or "Codex 出错了")
+            if status == "error" and nobody_answered(err):
+                told = self.lost.ends(access.CHATGPT_URL, access.vendor(self.provider, self.cfg), message)
+                if now != self.generation:  # it took seconds, and it was closed meanwhile
+                    return
+                status, message = (status, message) if told else ("interrupted", self.text)
+            self.lost.over.set()
             if self.interrupted and status == "ok":
                 status = "interrupted"
-            err = turn.get("error") or {}
-            message = self.text if status != "error" else (err.get("message") or self.last_error or self.text or "Codex 出错了")
             self.turn_active = False
             self.turn_id = None
             self.on_event("done", {"status": status, "message": message, "subtype": turn.get("status")})
         elif method == "error":
-            self.last_error = str((p.get("error") or {}).get("message", ""))
+            err = p.get("error") or {}
+            self.last_error = str(err.get("message", ""))
+            if p.get("willRetry") and nobody_answered(err):  # it tries for as long as it takes, and does not say why
+                self.lost.again(access.CHATGPT_URL, access.vendor(self.provider, self.cfg))
             log.warning("[%s] codex error: %s (retry=%s)", self.line_id, self.last_error[:200], p.get("willRetry"))
         elif method == "mcpServer/startupStatus/updated":
             if p.get("status") == "failed" or p.get("error"):

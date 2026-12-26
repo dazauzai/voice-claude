@@ -41,7 +41,7 @@ def missing_note(name: str) -> str:
 
 NEW_CHAT = "新对话"
 GO_ON = "（接着做）"  # said for you when you took back the words it had stopped for
-ABOUT_ANYTHING = ("progress", "delivery", "money", "usage_status")  # fixed phrases that are as well a question about your files ...
+ABOUT_ANYTHING = ("progress", "delivery", "money", "usage_status", "network")  # fixed phrases that are as well a question about your files ...
 EVERYDAY = (*ABOUT_ANYTHING, "stop", "hush", "got_it", "put_back_files", "bring_back_files", "keep_awake_on", "keep_awake_off")  # ... or a part of what you dictate
 
 
@@ -1352,7 +1352,9 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                     for s in self.splitter.flush():
                         self.speaker.say(s)
                 elif status == "error":
-                    self._note(f"出错：{data.get('last', '')}")
+                    why = str(data.get("last") or "")
+                    if not why or why not in self.reply:  # (a refusal has been shown and read as part of the answer)
+                        self._note(f"出错：{why}")
                     audio.tone("error")
                     self.speaker.say("这一轮出错了，看一下屏幕。")
                 self.splitter = None

@@ -53,7 +53,7 @@ window (pythonw -m voiceclaude)             background service (pythonw -m voice
 
 Each line has its own provider; `[providers] default` is used for new lines and the manager. Keys live only in `~/.voice-claude/auth.json` (readable by the user only) and never appear in logs or events (masked to the last four characters). voice-claude never performs a vendor login itself: the button runs the vendor's own program (`claude auth login`, `codex login`).
 
-Before a line starts on a vendor, a 3-second TLS probe (`access.reachable`) tells "this network blocks it" apart from a slow model.
+Before a key is taken, a provider switched to, a project line started on Claude Code or a scheduled task begun, `access.check_reach` shakes hands with the vendor (the own engine, Codex and the manager's line start without: the turn itself tells it), at the address its requests really go to and by the way they go (the proxy of the environment, or else Windows' own; Claude Code goes by the environment only). When that fails, and when a request gets no answer, `network.py` finds out where the way ends: the same handshake once more, one each with Baidu and Bing, all of them without the proxy as well if there is one, and what Windows says about the network (`GetNetworkConnectivityHint`). Everybody is asked at the same time, nine seconds at most. `words` makes one sentence of it. Nothing is changed, and no key or text goes out; only 查一下网络 also asks the vendor for the list of its models, to see whether it takes the key.
 
 ## A conversation on disk
 
