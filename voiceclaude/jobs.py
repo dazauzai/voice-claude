@@ -43,6 +43,7 @@ class Job:
     exit_code: int | None = None
     state: str = "running"
     turn: str = ""  # of the conversation, in which it was started
+    endless: bool = False  # the model said that it does not end by itself
 
     @property
     def spoken(self) -> str:
@@ -54,8 +55,11 @@ class Job:
 
 
 _ENDLESS = (re.compile(r"\bping\b(?![^&|]*\s-n\b)", re.I),  # Windows ping without -n (and especially -t) runs forever
-            re.compile(r"\btail\b[^&|]*\s(-f|--follow)\b", re.I),
-            re.compile(r"\b(watch|top|htop)\b", re.I))
+            re.compile(r"\b(?:tail|journalctl|(?:docker|podman|kubectl|docker-compose)\b[^&|;]*\slogs)\b[^&|;]*\s(?:-\w*f\w*|--follow)\b", re.I),
+            re.compile(r"\b(Get-Content|gc|cat|type)\b[^&|;]*\s-Wait\b", re.I),
+            re.compile(r"\bnodemon\b|\btsc\b[^&|;]*\s-w\b|(?:^|[&|;(])\s*h?top\b", re.I),
+            # not a folder or an address with the word in it (youtube.com/watch?v=…), nor what ends once it has seen it (gh run watch)
+            re.compile(r"(?:^|[&|;])(?!\s*gh\s)[^&|;]*(?<![\w/\\.])(?<!no-)watch(?:all)?\b(?![?/\\]|[ =]false\b)", re.I))
 
 
 def looks_endless(command: str) -> bool:
@@ -94,6 +98,11 @@ def born(pid: int) -> int:
         return 0
 
 
+def still_there(job: Job) -> bool:
+    """Is it the job's own process that has its number? Once the computer was restarted, another program may have been given it."""
+    return pid_running(job.pid) and born(job.pid) / 1e7 - 11_644_473_600 <= job.started + 2  # (Windows counts from 1601)
+
+
 class Jobs:
     def __init__(self, dir: Path, file: Path, on_change: Callable[[Job], None], poll_seconds: float = 2.0):
         self.dir, self.file, self.on_change = dir, file, on_change
@@ -120,7 +129,7 @@ class Jobs:
                     job = Job(**rec)
                 except TypeError:
                     continue
-                if job.state == "running" and not pid_running(job.pid):
+                if job.state == "running" and not still_there(job):
                     job.state, job.ended = "done", time.time()
                 self.jobs[jid] = job
         self._save()
@@ -137,7 +146,7 @@ class Jobs:
 
     # ---------- starting / stopping ----------
 
-    def start(self, command: str, cwd: str, line: str, note: str = "", turn: str = "") -> Job:
+    def start(self, command: str, cwd: str, line: str, note: str = "", turn: str = "", endless: bool = False) -> Job:
         self.dir.mkdir(parents=True, exist_ok=True)
         jid = secrets.token_hex(2)
         while jid in self.jobs:
@@ -157,7 +166,7 @@ class Jobs:
         finally:
             out.close()  # the child holds its own handle
         job = Job(id=jid, command=command, cwd=cwd, line=line, note=note, pid=proc.pid, log=str(logfile),
-                  started=time.time(), turn=turn)
+                  started=time.time(), turn=turn, endless=endless)
         with self.lock:
             self.jobs[jid] = job
             self._procs[jid] = proc
@@ -175,6 +184,9 @@ class Jobs:
         with self.lock:
             job = self.jobs.get(jid)
             if not job or job.state != "running" or jid in self._cancelling:
+                return False
+            if jid not in self._procs and not still_there(job):  # it has ended: its number may be another program's
+                self._finish(job, "done", None)
                 return False
             self._cancelling.add(jid)
         try:
@@ -247,5 +259,5 @@ class Jobs:
                     rc = proc.poll()
                     if rc is not None:
                         self._finish(job, "done" if rc == 0 else "failed", rc, watcher=True)
-                elif not pid_running(job.pid):  # recovered after a daemon restart: exit code unknown
+                elif not still_there(job):  # recovered after a daemon restart: exit code unknown
                     self._finish(job, "done", None, watcher=True)

@@ -479,7 +479,7 @@ class ServiceTests(tcv.Case):
         self.assertEqual(self.depth(), "max")
         self.assertEqual(tool(model="pro", thinking="浅")["message"], "现在用的就是 pro。思考改成「浅」。（这个模型能选：不思考、浅、深、最深）")
         self.sb.forward = lambda p, d: {"ok": True, "message": "字号 14"}
-        settings = lambda line: self.sb.control_request(line, "get_settings", {})["message"]
+        settings = lambda line: self.sb.control_request(line, "get_settings", {})["message"].removesuffix("；干活时电脑不自动睡眠开")
         self.sb.lines[MANAGER].engine = "native"
         self.assertEqual(settings(self.line), "字号 14；这个对话的模型 deepseek-v4-pro，思考「浅」（能选：不思考、浅、深、最深）")
         self.assertIn("思考「", settings(MANAGER))

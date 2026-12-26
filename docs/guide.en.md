@@ -240,6 +240,13 @@ Ask it to look something up, or give it an address. No key and nothing to set up
 
 Say "放后台跑" for downloads, builds and long scripts: it asks, then runs the command on its own and tells you when it is done. The × beside a job at the bottom left stops it. Quitting voice-claude stops the jobs, after asking; a window that crashes does not.
 
+While it is answering or a job is running, the computer does not go to sleep by itself; the screen goes off as usual, and forty seconds after the work the computer may sleep again. The switch is 设置 → 外观和通知 → 干活时电脑不自动睡眠, with what keeps it awake just now below it; or say "让电脑照常睡" (let the computer sleep as usual).
+
+- Closing the lid, the power button and Sleep in the Start menu put it to sleep all the same.
+- On battery, Windows gives a newer laptop only five minutes more than usual. For long work with nobody there, leave it plugged in and open.
+- Not counted as work: a question that has waited for you for ten minutes, and a program in the background that never ends (a web server, a file watcher) and has done nothing for five. The question and the program are still there when the computer wakes up. A program that was not recognised as one that never ends keeps the computer awake until it is stopped (the × at the bottom left): its name stands below the switch.
+- With voice or standby on, the microphone stays open, and some computers do not go to sleep because of that; it has nothing to do with this switch.
+
 ## Reading aloud
 
 The local Kokoro voice by default. Settings → 朗读 changes the voice and speed or switches to an online engine with livelier prosody:

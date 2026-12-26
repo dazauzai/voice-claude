@@ -1440,13 +1440,14 @@ async function openSettings(page) {
 function closeSettings() { $('settings').hidden = true; S.page = null; box.focus(); }
 async function drawPage(fresh) {
   const page = S.page;
+  let bad = '';
   if (!page) return;
   if (page === 'access') { if (fresh) api('providers/refresh', {}); } // what is known already is shown at once; the rest comes as an event
-  else if (page !== 'tasks' && page !== 'own' && (page !== 'usage' || fresh)) set = await api('settings');
+  else if (page !== 'tasks' && page !== 'own' && (page !== 'usage' || fresh)) { set = await api('settings'); bad = set.ok === false ? set.message || '没有回应' : ''; }
   if (S.page !== page) return;
   const body = $('pageBody'), typing = body.contains(document.activeElement) && document.activeElement.matches('input:not([type=checkbox]),textarea');
   if (typing && !fresh) return; // not under your fingers
-  const kids = await DRAW[page]();
+  const kids = bad ? [row(bad)] : await DRAW[page]();
   if (S.page !== page) return;
   const top = body.scrollTop;
   body.replaceChildren(...kids.filter(Boolean));
@@ -1724,6 +1725,7 @@ const DRAW = {
     row('颜色', seg(set.theme, [['auto', '跟随系统'], ['light', '浅色'], ['dark', '深色']], (v) => { setTheme(v); change('theme', v); })),
     row('字号', stepper(set.font_size, 1, 8, 24, (v) => change('font_size', v))),
     row('看不到窗口时弹通知', toggle(set.notify, 'notify', '看不到窗口时弹通知')),
+    row('干活时电脑不自动睡眠', toggle(set.awake.on, 'awake', '干活时电脑不自动睡眠'), set.awake.why),
   ],
   async listen() {
     const s = set.sound, off = s.loading ? '正在加载语音模型' : s.ready ? '' : `语音没有加载${s.problem ? '：' + s.problem : ''}`;
@@ -1877,6 +1879,7 @@ function onEvent(name, d) {
     case 'font': setSize(d.size); pageChanged(); break;
     case 'theme': setTheme(d.theme); pageChanged(); break;
     case 'saved': pageChanged(); break;
+    case 'awake': if (S.page === 'look') pageChanged(); break;
     case 'show_page': openSettings(d.page === 'settings' ? '' : d.page); break;
     case 'memory':
       if (d.seq <= S.historySeq) break;
@@ -1926,7 +1929,7 @@ let events = null, lost = 0;
 function connect() {
   events = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
   events.addEventListener('hello', () => { clearTimeout(lost); lost = 0; reloadAll(); });
-  for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_heard', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'tasks', 'reminders', 'draft', 'font', 'theme', 'saved', 'show_page',
+  for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_heard', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'tasks', 'reminders', 'draft', 'font', 'theme', 'saved', 'awake', 'show_page',
     'usage_changed', 'memory', 'shortcuts', 'word', 'words', 'own', 'own_add', 'goto', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
   events.onerror = () => { if (!lost) lost = setTimeout(() => gone('连不上 voice-claude'), 2500); };
 }

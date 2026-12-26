@@ -265,11 +265,12 @@ class OnlyOneTests(unittest.TestCase):
         """The service's own process, with everything it does taken away."""
         server = SimpleNamespace(port=1, token="", stopped=threading.Event(), serve_forever=lambda: None, on_lost=None)
         server.stopped.set()
+        self.sb_of_main = mock.Mock()
         with mock.patch.object(paths, "ensure"), mock.patch.object(daemon.logging, "FileHandler"), mock.patch.object(daemon.logging, "basicConfig"), \
                 mock.patch.object(daemon, "read_info", lambda: None), mock.patch.object(daemon, "in_host_job", lambda: False), mock.patch.object(daemon, "describe_job", lambda **k: ""), \
                 mock.patch.object(daemon, "only_one", return_value=only_one), mock.patch.object(standby, "let_go") as let_go, mock.patch.object(config, "load", config.Config), \
                 mock.patch.object(daemon, "write_info"), mock.patch.object(daemon, "wait_finished"), \
-                mock.patch.object(daemon, "build", return_value=(server, mock.Mock(), None, SimpleNamespace(port=2)), **kw) as build:
+                mock.patch.object(daemon, "build", return_value=(server, self.sb_of_main, None, SimpleNamespace(port=2)), **kw) as build:
             try:
                 return daemon.main([]), build.called, server, let_go
             finally:
@@ -278,6 +279,7 @@ class OnlyOneTests(unittest.TestCase):
     def test_its_process(self):
         code, built, server, let_go = self.main((True, 77))
         self.assertEqual((code, built, let_go.call_args_list), (0, True, [mock.call(77)]))
+        self.sb_of_main.awake.run.assert_called_once_with(server.stopped)  # the computer stays awake while there is work
         with mock.patch.object(alarm, "start") as start:
             server.on_lost()  # the window has crashed
         self.assertAlmostEqual(start.call_args.args[0], time.time(), delta=5)

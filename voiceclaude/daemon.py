@@ -564,12 +564,14 @@ class DaemonServer:
             return sb.forget(str(cmd.get("what", "")))
         if name == "set_memory":
             return sb.set_memory(bool(cmd.get("on")))
+        if name == "set_keep_awake":
+            return sb.set_keep_awake(bool(cmd.get("on")))
         if name == "service_settings":  # what the settings page shows of the service's own settings
             line = sb.active()
             return {"ok": True, "message": "", "permissions": dict(sb.cfg.permissions), "transparent": bool(sb.cfg.transparent),
                     "allowed": line.store.allowed() if line else [], "allowed_in": line.name if line else "",
                     "search": str((sb.cfg.search or {}).get("provider") or "auto"), "memory": {"on": sb.cfg.memory, "list": memory.load()},
-                    "words": words.listing(sb.cfg.replacements)}
+                    "words": words.listing(sb.cfg.replacements), "awake": {"on": sb.cfg.keep_awake, "why": sb.awake.told()}}
         if name == "login_provider":
             return sb.login_provider(str(cmd.get("provider", "")), str(cmd.get("mode", "browser") or "browser"))
         if name == "logout_provider":
@@ -814,6 +816,7 @@ def serve(args) -> int:
     threading.Thread(target=server.serve_forever, daemon=True, name="accept").start()
     server.on_lost = lambda: alarm.start(time.time())  # a window for the next 定时任务: a reminder needs one
     threading.Thread(target=ticker, args=(sb, server.stopped), daemon=True, name="tick").start()
+    threading.Thread(target=sb.awake.run, args=(server.stopped,), daemon=True, name="awake").start()
     try:
         server.stopped.wait()
         wait_finished(server)

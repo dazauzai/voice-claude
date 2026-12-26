@@ -242,6 +242,7 @@ class ArgsTests(unittest.TestCase):
         s._handle({"type": "user", "uuid": "r1", "message": {"content": [{"type": "tool_result", "tool_use_id": "x"}]}})
         s._handle({"type": "user", "uuid": "sub", "parent_tool_use_id": "t", "message": {"content": "subagent"}})
         self.assertEqual([d for k, d in events if k == "mark"], [{"prompt": "p1", "last": "p1"}, {"last": "a1"}, {"last": "r1"}])
+        self.assertEqual(events[-1], ("beat", {}))  # a subagent's words are not the conversation's, but somebody is at it
 
         class Pipe:
             def __init__(self):

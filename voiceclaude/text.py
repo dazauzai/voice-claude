@@ -464,6 +464,11 @@ _FIXED = [
                    "关掉思考", "关闭思考", "思考关掉", "把思考关掉", "把思考关了")),
     ("notify_off", ("关掉通知", "关闭通知", "关通知", "把通知关掉", "把通知关了", "通知关掉", "别弹通知", "别弹通知了", "不要弹通知", "不要弹通知了")),
     ("notify_on", ("打开通知", "开启通知", "开通知", "把通知打开", "通知打开", "恢复通知")),
+    # (not 别让电脑睡着 alone: that may be meant for the whole night, work or not; the model has a tool, and the words for it)
+    ("keep_awake_on", ("干活时别让电脑睡着", "干活时不要让电脑睡着", "干活的时候别让电脑睡着", "干活的时候不要让电脑睡着", "干活时电脑别睡着", "干活时别睡眠", "做事时别让电脑睡着",
+                       "打开防睡眠", "开启防睡眠", "把防睡眠打开", "防睡眠打开")),
+    ("keep_awake_off", ("让电脑照常睡眠", "让电脑照常睡", "干活时让电脑照常睡", "干活时让电脑照常睡眠", "关掉防睡眠", "关闭防睡眠", "把防睡眠关掉",
+                        "把防睡眠关了", "防睡眠关掉")),
     ("ask_again", ("再问一遍", "再问一次", "再问我一遍", "刚才问什么", "刚才问我什么", "刚才问了什么", "什么在等我", "什么在等我回答", "有什么要我回答",
                    "有什么要我回答的", "有没有要我回答的")),
     ("forget_allowed", ("以后还是问我", "以后还是要问我", "以后都问我", "以后都要问我", "以后每次都问我", "以后先问我", "还是每次都问我", "每次都问我",
@@ -569,7 +574,7 @@ def fixed_phrase(text: str) -> str | None:
     after_stop = _without_lead_ins("".join(clauses))
     for key, phrases in _FIXED:
         if t in phrases or core in phrases or (key in _STOPPING and after_stop in phrases):
-            return key
+            return None if key in ("keep_awake_on", "keep_awake_off") and text.rstrip().endswith(("?", "？")) else key  # asked, not told
     return "got_it" if acknowledges(text) == "知道了" else None  # (the window's: only for what a 定时任务 has said, voice_tasks.py)
 
 

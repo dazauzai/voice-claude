@@ -142,6 +142,11 @@ class Runs:
         line = self.sb.lines.get(t.chat)
         return line if line is not None and line.state not in (DEAD, CLOSED) else None
 
+    def about_to(self) -> bool:
+        """Does one begin in a moment, by itself? It is being started, or waits until you have done talking in its conversation (and not for
+        your answer to a question there)."""
+        return bool(self.starting) or any(t.waiting == TALKING and not ((line := self._line(t)) and line.in_turn) for t in self.table.all())
+
     def _at_it(self, t: Task, stopped: bool) -> bool:
         """Also when it has stopped at a step for what you have said meanwhile, which is on its way (behind your answer to a card, say)."""
         line = self._line(t)

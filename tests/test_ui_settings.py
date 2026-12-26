@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from voiceclaude import app as appmod, app_quit, config
+from voiceclaude.ui_widgets import CheckRow
 
 
 class FakeClient:
@@ -22,10 +23,15 @@ class FakeClient:
         self.shutdown_reply = shutdown_reply or {"ok": True, "message": "后台服务正在关闭"}
         self.said = []
         self.phrases = []
+        self.awake = []
 
     def phrase(self, key):
         self.phrases.append(key)
         return {"ok": True, "spoken": ""}
+
+    def set_keep_awake(self, on):
+        self.awake.append(on)
+        return {"ok": True, "message": ""}
 
     def shutdown(self, jobs="ask", lines_confirmed=False):
         self.shutdowns.append(jobs)
@@ -206,6 +212,35 @@ class SettingsTests(SettingsWindow):
         a._open_permissions()
         a._change_permission("screenshot", "deny")
         self.assertEqual(a.perm_message.cget("text"), "正在回答，请稍后再试")
+
+    def test_awake_row_asks_the_service_and_shows_what_it_reports(self):
+        a = self.app
+        a._toggle_settings()
+        row = next(w for w in a.settings_body.winfo_children() if isinstance(w, CheckRow) and w.label.cget("text") == "干活时电脑不自动睡眠")
+        self.assertTrue(a.awake_var.get())
+        row.toggle()  # not ready: nothing is sent
+        self.assertEqual((a.config_caption.cget("text"), a.awake_var.get()), ("后台服务未连接", True))
+        a.client, a.ready = FakeClient(), True
+        row.toggle()
+        for _ in range(100):
+            if a.client.awake:
+                break
+            time.sleep(0.01)
+        self.assertEqual((a.client.awake, a.awake_var.get()), ([False], True))
+        a._on_daemon("awake", {"on": True})  # only what it stays awake for has changed: nothing was saved
+        self.pump()
+        self.assertEqual((a.awake_var.get(), a.saved_hint.cget("text")), (True, ""))
+        a._on_daemon("awake", {"on": False})
+        self.pump()
+        self.assertEqual((a.awake_var.get(), a.cfg.keep_awake, a.saved_hint.cget("text")), (False, False, "已保存"))
+        with mock.patch.object(a.client, "set_keep_awake", return_value={"ok": False, "message": "不认识的命令 set_keep_awake"}), mock.patch.object(a, "_note") as note:
+            row.toggle()
+            for _ in range(200):
+                if note.called:
+                    break
+                time.sleep(0.01)
+        note.assert_called_once_with("（不认识的命令 set_keep_awake）")
+        self.assertFalse(a.awake_var.get())
 
     def test_transparent_row_asks_the_service_and_shows_what_it_reports(self):
         a = self.app

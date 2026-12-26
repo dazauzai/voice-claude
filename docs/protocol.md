@@ -60,10 +60,11 @@ client.board_of(line)                    # 这条线的白板：{"project": 打�
 client.status()                          # {"active", "access", "transparent", "lines": [...], "jobs": [...], "unread": n}
 client.usage()                           # 用量（5c）
 client.spoke(line, provider, chars, cny) # 用要花钱的声音给这个对话念了多少字、多少元（5c）
-client.service_settings()                # {"permissions": {键: ask/allow/deny}, "transparent", "search", "allowed": 前面那个对话里点过的「都允许」, "allowed_in": 它的名字, "memory": {"on", "list": [{"text", "folder"（空 = 哪里都算）, "at"}]}, "words": 认错的词，同事件 words}
+client.service_settings()                # {"permissions": {键: ask/allow/deny}, "transparent", "search", "allowed": 前面那个对话里点过的「都允许」, "allowed_in": 它的名字, "memory": {"on", "list": [{"text", "folder"（空 = 哪里都算）, "at"}]}, "words": 认错的词，同事件 words, "awake": {"on": 干活时电脑不自动睡眠, "why": 现在为了什么没睡，空 = 可以睡}}
 client.remember(text, instead_of="")     # 设置页里添一条记忆，或改一条（instead_of = 原来那条的原话）
 client.forget(what)                      # 去掉一条：原话，或其中几个字
 client.set_memory(on)
+client.set_keep_awake(on)                # 干活时电脑不自动睡眠；随后发 awake 事件
 client.set_permission(name, value)       # 在窗口里点的，不再问
 client.tasks()                           # 定时任务：{"more": "还有 1 个这一版读不懂……"（没有就空）, "closed": voice-claude 关着的时候也做, "startup": 开机启动项有什么问题（没有就空）, "tasks": [{"task": 编号, "title", "what", "when": "每天上午9点", "next": 下一次的说法, "at": 它的时间（0 = 没有了）, "state": 正在做 / 等你回答 / 为什么还没开始, "last": 上次怎样, "bad": 上次没成, "cny": 上次花的钱, "on", "running", "remind": 只是提醒, "once": 只做一次, "line": 它的对话（空 = 还没做过）, "unseen"}]}，看过就不再算没看过的失败
 client.task(task, do)                    # do：on / off / now / skip（跳过下一次）/ delete；提醒的「知道了」是 seen；task 写 ""，closed_on / closed_off = 关着的时候也做 / 不做，应答里 "problem" 为真 = 改了，但开机启动项有问题（见 message）
@@ -127,6 +128,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `rewound` | `{"line", "turn", "text"}` | 对话退回到这一句之前了，不管是谁发起的 |
 | `rolled_back` | `{"line", "turn"}` | 这一轮改的文件改回去了，移动的、删掉的放回原处了，或者其中一部分（对话不变） |
 | `transparent` | `{"on": bool}` | 通透模式开了或关了 |
+| `awake` | `{"on": bool}` | 「干活时电脑不自动睡眠」开了或关了，或者没睡的原因变了（原因在 `service_settings` 的 `awake.why`） |
 | `board` | `{"line", "want": "look"}` | 模型往白板上画了东西，窗口可以打开它 |
 | `relay_waiting`、`relay_reply`、`relay_done` | 见 5d | 发给别的 Claude 会话的消息 |
 | `request` | `{"request", "path", "data"}` | 只有窗口能做的事（第 4 节）；做完 `client.reply(request, {...})` |
@@ -158,6 +160,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `progress` | 做到哪了、还要多久、做完了吗 | 只在当前线有一轮没结束时算口令，平时是发给模型的话。`spoken` = 清单里的第几步、正在用什么工具、多久了 |
 | `delivery` | 交付单、做了哪些文件 | 念当前线最近一张交付单 |
 | `background_status` | 后台怎么样了 | 不换线；`spoken` 是各条线和任务的口头汇总 |
+| `keep_awake_on` / `keep_awake_off` | 干活时电脑不自动睡眠：开 / 关 | 立即，随后发 `awake` 事件 |
 | `shutdown_daemon` | 关掉后台服务 | 有任务或有线路在忙就先问，然后关掉所有线路退出；窗口随后收到 `bye` |
 | `rewind_last` | 撤回上一句 | `rewind(当前线, steps=1)`，`spoken` 就是那句总结 |
 | `usage_status` | 用量怎么样 | 念一句总结 |

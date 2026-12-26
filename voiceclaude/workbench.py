@@ -297,6 +297,10 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def _show_saved(self, text: str = "已保存") -> None:
         self.bus.publish("saved")
 
+    def _show_keep_awake(self, on: bool) -> None:
+        self.cfg.keep_awake = on
+        self.bus.publish("awake")
+
     def _show_autostart(self, on: bool) -> None:
         self.bus.publish("saved")
 
@@ -998,6 +1002,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                                 for k, label in config.PERMISSION_LABELS.items()],
                 "transparent": bool(service.get("transparent", self.transparent)),
                 "memory": service.get("memory") or {"on": False, "list": []}, "words": service.get("words") or [],
+                "awake": service.get("awake") or {"on": self.cfg.keep_awake, "why": ""},
                 "allowed": [{"what": a["what"], "name": a["name"]} for a in service.get("allowed") or []],
                 "wake": {"keyword": keyword, "problem": self._wake_problem(), "running": standby.standby_running(),
                          "autostart": standby.autostart_enabled(), "on_quit": self.cfg.standby_on_quit,
@@ -1049,6 +1054,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     def _change_notify(self, value) -> str:
         return self._set_notify(bool(value))
+
+    def _change_awake(self, value) -> dict:
+        return self.client.set_keep_awake(bool(value))
 
     def _change_engine(self, value) -> dict:
         return self._req_set_tts_engine({"engine": value})

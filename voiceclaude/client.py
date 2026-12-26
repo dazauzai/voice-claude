@@ -289,6 +289,9 @@ class DaemonClient:
     def set_memory(self, on: bool) -> dict:
         return self._call("set_memory", on=bool(on))
 
+    def set_keep_awake(self, on: bool) -> dict:
+        return self._call("set_keep_awake", on=bool(on))
+
     def service_settings(self) -> dict:
         """The permission table, 通透模式, the search engine and what is remembered, as the service has them."""
         return self._call("service_settings")

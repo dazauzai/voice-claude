@@ -191,6 +191,34 @@ class ThoughtTests(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "no Node here")
+class LookPageTests(unittest.TestCase):
+    """设置 → 外观和通知."""
+    OPEN = """clock.ms = 5000; const soon = () => rest(2);
+    const body = () => $('pageBody'), rows = () => body().children.map((r) => r.textContent), flip = () => body().querySelectorAll('button').find((b) => b.attrs['aria-label'] === '干活时电脑不自动睡眠');
+    const look = { ok: true, theme: 'auto', font_size: 12, notify: true, awake: { on: true, why: '「周报」还没做完，电脑先不睡' } };
+    S.page = 'look';
+    """
+
+    def test_the_computer_stays_awake(self):
+        r = run(self.OPEN + """
+            answers.settings = look; await drawPage(true); await soon();
+            out.on = [rows().pop(), flip().attrs['aria-checked']];
+            answers.settings = { ...look, awake: { on: false, why: '' } }; await flip().click(); await soon();
+            out.sent = asked.filter((a) => a[0] === 'settings' && a[1]).pop(); out.off = [rows().pop(), flip().attrs['aria-checked']];
+            await flip().click(); await soon(); out.back = asked.filter((a) => a[0] === 'settings' && a[1]).pop();
+            answers.settings = look; onEvent('awake', {}); await rest(250); out.drawn = rows().pop();""")
+        self.assertEqual(r, {"on": ["干活时电脑不自动睡眠「周报」还没做完，电脑先不睡", "true"], "sent": ["settings", {"name": "awake", "value": False}],
+                             "off": ["干活时电脑不自动睡眠", "false"], "back": ["settings", {"name": "awake", "value": True}],
+                             "drawn": "干活时电脑不自动睡眠「周报」还没做完，电脑先不睡"})
+
+    def test_a_service_that_does_not_answer(self):
+        r = run(self.OPEN + """
+            answers.settings = { ok: false, message: '后台服务 15 秒没有回应' }; await drawPage(true); await soon(); out.look = rows();
+            S.page = 'permissions'; await drawPage(true); await soon(); out.permissions = rows();""")
+        self.assertEqual(r, {k: ["后台服务 15 秒没有回应"] for k in ("look", "permissions")})
+
+
+@unittest.skipUnless(NODE, "no Node here")
 class OwnTests(unittest.TestCase):
     """技能和工具: their page, and what is told before one is installed."""
     PRESS = """Date.now = () => clock.ms;

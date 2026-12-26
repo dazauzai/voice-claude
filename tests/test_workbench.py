@@ -1263,6 +1263,18 @@ class SettingsTests(Case):
         self.assertTrue(self.page("settings", {"name": "memory", "value": False})["ok"])
         self.assertEqual(self.page("settings")["memory"], {"on": False, "list": []})
 
+    def test_the_computer_stays_awake_while_it_works(self):
+        self.assertEqual(self.page("settings")["awake"], {"on": True, "why": ""})
+        self.say("帮我写一个待办清单")
+        self.assertTrue(until(lambda: self.sb.at_work()))
+        self.sb.awake.look()  # (the service does so by itself every few seconds)
+        self.assertEqual(self.page("settings")["awake"], {"on": True, "why": "「帮我写一个待办清单」还没做完，电脑先不睡"})
+        self.assertTrue(until(lambda: len(self.page.of("awake")) == 1), "an open page is drawn anew when the reason changes")
+        self.assertEqual(self.page("settings", {"name": "awake", "value": False})["message"], "好，电脑照常睡眠，干活时也一样。")
+        self.assertTrue(until(lambda: len(self.page.of("awake")) > 1), "also when the switch was a sentence")
+        self.assertEqual((self.page("settings")["awake"], self.ctrl.cfg.keep_awake), ({"on": False, "why": ""}, False))
+        self.assertFalse(self.sb.awake.held)
+
     def test_what_was_said_is_found_and_exported(self):
         store = self.sb.lines[self.first].store
         turn = store.begin_turn("把工资表发我一份")

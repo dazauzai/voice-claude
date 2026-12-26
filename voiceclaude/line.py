@@ -93,7 +93,8 @@ class Line:
         self.api_error = ""  # this turn's vendor refusal, as told to the user (claude.py's api_error)
         self.last_text = ""
         self.busy_since: float | None = None
-        self.last_used = now()
+        self.last_used = self.heard = now()  # heard: anything at all from its engine
+        self.stirred = 0.0  # Claude Code only: what goes on there without a turn of yours was heard of last; 0 = nothing does
         self.turns = 0
         self.turns_since_record = 0  # the user's turns since this line last wrote a record (records.py)
         self.record_asked = False  # nudged since; a new turn of the user's clears it
@@ -560,6 +561,12 @@ class Line:
     # ---------- events from the session ----------
 
     def on_session(self, kind: str, data: Any) -> None:
+        self.heard = self.now()
+        if kind == "exit" or kind == "done" and data.get("unasked"):
+            self.stirred = 0.0
+        elif self.engine == "claude" and (kind == "tool" and (data.get("input") or {}).get("run_in_background") is True
+                                          or kind in ("beat", "text", "thought", "tool", "tool_result") and not self.in_turn):
+            self.stirred = self.heard  # an agent it has sent to the background, or the turn it begins by itself when that is done
         if kind == "exit":
             self._gone(data)
             return

@@ -38,6 +38,17 @@ class SettingsPageMixin(SettingsOps):
             self.notify_var.set(self.cfg.notify)
         return said
 
+    def _set_keep_awake(self, on: bool) -> None:
+        self.awake_var.set(self.cfg.keep_awake)  # it changes once the service says so
+        if not self.ready:
+            return self._open_problem("后台服务未连接")
+        super()._set_keep_awake(on)
+
+    def _show_keep_awake(self, on: bool) -> None:
+        super()._show_keep_awake(on)
+        if hasattr(self, "awake_var"):
+            self.awake_var.set(on)
+
     def _set_read_aloud(self, on: bool) -> str:
         said = super()._set_read_aloud(on)
         if hasattr(self, "aloud_var"):
@@ -349,6 +360,8 @@ class SettingsPageMixin(SettingsOps):
         CheckRow(body, t, "显示快捷键提示", self.hints_var, self._set_hints, bg).pack(fill="x", padx=ring)
         self.notify_var = tk.BooleanVar(value=self.cfg.notify)
         CheckRow(body, t, "看不到窗口时弹通知", self.notify_var, self._set_notify, bg).pack(fill="x", padx=ring)
+        self.awake_var = tk.BooleanVar(value=self.cfg.keep_awake)
+        CheckRow(body, t, "干活时电脑不自动睡眠", self.awake_var, self._set_keep_awake, bg).pack(fill="x", padx=ring)
 
         g = group("高级")
         r = row(g, f"版本 {__version__}")

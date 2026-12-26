@@ -2,6 +2,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -91,10 +92,36 @@ class JobsTests(unittest.TestCase):
         self.assertIsNone(other.get(job.id).exit_code)  # unknown after a restart, but it is over
         other.close()
 
+    def test_another_program_with_its_number_is_left_alone(self):
+        """The computer was restarted while the job ran: its number belongs to somebody else by now."""
+        p = subprocess.Popen([sys.executable, "-c", "input()"], stdin=subprocess.PIPE)
+        self.addCleanup(p.communicate, b"\n")
+        now = time.time()
+        old = {k: jobs.Job(id=k, command="run", cwd="", line="l1", note="", pid=p.pid, log="", started=t) for k, t in (("aaaa", now - 3600), ("bbbb", now))}
+        jobs.files.write_json(self.tmp / "other.json", {k: jobs.asdict(j) for k, j in old.items()})
+        other = jobs.Jobs(self.tmp / "jobs", self.tmp / "other.json", self.record, poll_seconds=30)
+        self.addCleanup(other.close)
+        other.load()
+        self.assertEqual({k: j.state for k, j in other.jobs.items()}, {"aaaa": "done", "bbbb": "running"})
+        other.jobs["bbbb"].started = now - 3600  # given away since the last look
+        self.assertFalse(other.cancel("bbbb"))
+        self.assertEqual((other.get("bbbb").state, p.poll()), ("done", None))
+        other.jobs["bbbb"].state, other.poll_seconds = "running", 0.05
+        other.thread = threading.Thread(target=other._monitor, daemon=True)
+        other.thread.start()
+        self.assertTrue(wait_for(lambda: other.get("bbbb").state == "done"))
+        self.assertIsNone(p.poll())
+
     def test_looks_endless(self):
-        for cmd in ("ping -t 127.0.0.1", "ping 127.0.0.1", "tail -f x.log", "watch nvidia-smi", "ping -t 1.1.1.1 & echo"):
+        for cmd in ("ping -t 127.0.0.1", "ping 127.0.0.1", "tail -f x.log", "watch nvidia-smi", "ping -t 1.1.1.1 & echo",
+                    "npx tsc -p . -w", "npm run watch", "npx vite build --watch", "nodemon app.js", "docker logs -f web", "top", "cd x && htop",
+                    'powershell -NoProfile -Command "Get-Content run.log -Tail 5 -Wait"', "docker compose logs -f web", "docker logs -ft web", "tail -100f x.log",
+                    "npm run css:watch", "npm run build-watch", "cd app && npx jest --watchAll", "gh run view 1 && npm run watch"):
             self.assertTrue(jobs.looks_endless(cmd), cmd)
-        for cmd in ("ping -n 20 127.0.0.1", "echo hi", "tail -n 5 x.log", "python train.py", "make build"):
+        for cmd in ("ping -n 20 127.0.0.1", "echo hi", "tail -n 5 x.log", "python train.py", "make build", "python rank.py --top 100",
+                    "npx tsc -p .", 'powershell -NoProfile -Command "Start-Process setup.exe -Wait"', "docker logs web", r"cd D:\top && python train.py",
+                    'yt-dlp "https://www.youtube.com/watch?v=abc"', "gh run watch 123 --exit-status", "gh pr checks 12 --watch", "cd app && gh run watch 1",
+                    "python train.py --logs runs -f config.yaml", "tar -cz logs -f logs.tgz", r"python D:\watch\run.py", "npx ng test --watch=false", "npx vite build --no-watch"):
             self.assertFalse(jobs.looks_endless(cmd), cmd)
 
     def test_cancel_all(self):

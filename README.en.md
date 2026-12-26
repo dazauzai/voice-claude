@@ -78,6 +78,7 @@ More, with the details in the [manual](docs/guide.en.md):
 - [Word, Excel, PowerPoint, PDF](docs/guide.en.md#word-excel-powerpoint-pdf): reads them all, scans too; writes and edits the first three in place, without Office installed.
 - [The web](docs/guide.en.md#the-web): searches with Bing China, then Baidu, then Parallel, without a key; when nothing is found it says why.
 - [The desktop](docs/guide.en.md#desktop-control): with [ok-use](https://github.com/ok-oldking/ok-use) installed it works windows and the browser in the background, leaving your mouse and keyboard alone.
+- [Background jobs](docs/guide.en.md#background-jobs): downloads, builds and other long work run on their own while you go on talking; until it is done, a computer that is plugged in does not go to sleep by itself.
 - [Reading aloud](docs/guide.en.md#reading-aloud): the local voice by default; for natural prosody switch to DeepSeek (the key that answers you, about ¥0.3 per 1000 characters), MiniMax, OpenAI or Fish Audio (a public voice library, searched by name). Switching tries one sentence first; when the online voice fails, the local one reads and the window says why.
 - [Whiteboard](docs/guide.en.md#whiteboard): one Excalidraw canvas per folder; mouse, touch and pen all draw.
 - [Earlier conversations](docs/guide.en.md#earlier-conversations): everything said can be searched, or just ask "上周那个表格放哪了" (where did that table go); a whole conversation exports to Word.

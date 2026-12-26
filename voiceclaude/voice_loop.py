@@ -42,7 +42,7 @@ def missing_note(name: str) -> str:
 NEW_CHAT = "新对话"
 GO_ON = "（接着做）"  # said for you when you took back the words it had stopped for
 ABOUT_ANYTHING = ("progress", "delivery", "money", "usage_status")  # fixed phrases that are as well a question about your files ...
-EVERYDAY = (*ABOUT_ANYTHING, "stop", "hush", "got_it", "put_back_files", "bring_back_files")  # ... or a part of what you dictate
+EVERYDAY = (*ABOUT_ANYTHING, "stop", "hush", "got_it", "put_back_files", "bring_back_files", "keep_awake_on", "keep_awake_off")  # ... or a part of what you dictate
 
 
 class Sending(NamedTuple):
@@ -1173,6 +1173,9 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             return
         if kind == "transparent":
             self.ui_q.put(("call", lambda: self._show_transparent(bool(data.get("on")))))
+            return
+        if kind == "awake":
+            self.ui_q.put(("call", lambda: self._show_keep_awake(bool(data.get("on")))))
             return
         if kind == "usage":  # after each turn: the line under the reply (the line in front only)
             if data.get("turn") and data.get("line") in (None, "", self.client.active):  # (no turn: the service's own work, or a closing)

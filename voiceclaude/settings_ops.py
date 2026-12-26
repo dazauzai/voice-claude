@@ -135,6 +135,20 @@ class SettingsOps:
         self._persist("ui", "notify", bool(on))
         return "通知打开了。" if on else "通知关掉了。"
 
+    def _set_keep_awake(self, on: bool) -> None:
+        """The service has this one: it asks Windows, and tells the windows what it is now."""
+        def change() -> None:
+            r = self._safe(self.client.set_keep_awake, bool(on))
+            if r and not r.get("ok"):
+                self._note(f"（{r.get('message') or '没有改成'}）")
+        threading.Thread(target=change, daemon=True, name="keep-awake").start()
+
+    def _show_keep_awake(self, on: bool) -> None:
+        """It comes also when only what the computer stays awake for has changed."""
+        if on != self.cfg.keep_awake:
+            self.cfg.keep_awake = on
+            self._show_saved()
+
     def _set_end_by(self, mode: str) -> str:
         """停顿模式 (pause) or 说完了模式 (phrase); remembered. The words said back."""
         mode = "phrase" if mode == "phrase" else "pause"

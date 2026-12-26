@@ -78,6 +78,7 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 - [Word、Excel、PPT、PDF](docs/guide.md#wordexcelpptpdf)：看合同和扫描件、做表格、出 PPT、改一处不动别处，不用装 Office。
 - [上网](docs/guide.md#上网)：搜索依次用 Bing 中国、百度、Parallel（国外），不用 key；没搜成会说明原因。
 - [操作桌面](docs/guide.md#桌面控制)：装了 [ok-use](https://github.com/ok-oldking/ok-use) 就在后台操作窗口和浏览器，不占你的鼠标键盘。
+- [后台任务](docs/guide.md#后台任务)：下载、编译这类要很久的放到后台，你接着说别的；活没做完，插着电的电脑不会自己睡着。
 - [朗读](docs/guide.md#朗读)：默认本机声音；要真人语调换 DeepSeek（和回答用同一个 key，每千字约 0.3 元）、MiniMax、OpenAI 或 Fish Audio（公开音色库，报个名字就能搜）。切过去先试念一句，不能用就不换；读不出来时自动换回本机声音并说原因。
 - [白板](docs/guide.md#白板)：每个文件夹一块 Excalidraw 画布，鼠标、触屏、笔都能画。
 - [以前的对话](docs/guide.md#以前的对话)：说过的每一句都搜得到，也可以直接问"上周那个表格放哪了"；一整个对话能导出成 Word。

@@ -698,7 +698,8 @@ class ClaudeSession:
         if t == "user" and self._gated:
             self._gated_results(d)
         if d.get("parent_tool_use_id"):
-            return  # subagent chatter
+            self.on_event("beat", {})  # subagent chatter: only that somebody is at it
+            return
         if t == "system" and d.get("subtype") == "init":
             if self.fork_at and d.get("session_id") and d.get("session_id") != self.resume:
                 self.fork_at = None  # the forked session exists now; later restarts resume it plainly

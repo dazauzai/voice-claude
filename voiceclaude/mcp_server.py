@@ -281,12 +281,13 @@ def board_status(line: str = "") -> str:
 
 
 @tool
-def run_in_background(command: str, note: str = "") -> str:
+def run_in_background(command: str, note: str = "", endless: bool = False) -> str:
     """把一条要跑很久的命令（下载、编译、跑测试、长脚本）放到后台独立运行：它会先向用户口头申请一次，用户说可以后，
     命令脱离你的进程运行，输出记到日志文件，你退出、语音程序重启都不影响它。命令由 cmd 运行；PowerShell 的写法要包成
     powershell -NoProfile -Command "……"。note：一句话说明这是干什么的（会念给用户听）。
+    endless：命令自己不会结束就填 true（网页服务、盯着文件夹的脚本、一直开着的机器人）：没事做的时候，电脑不为它醒着。
     返回任务编号；之后用 job_status 看进度。前台跑超过一两分钟的命令请改用这个。"""
-    return call("run_in_background", command=command, note=note)
+    return call("run_in_background", command=command, note=note, endless=bool(endless))
 
 
 @tool
@@ -427,6 +428,14 @@ def set_wake_word(keyword: str) -> str:
 def set_notify(on: bool) -> str:
     """打开或关掉 Windows 通知：用户在看别的窗口时，有问题等他回答、久一点的活做完了、后台任务结束了，弹一条。用户说"打开通知""别弹通知了"时调用，不用确认。"""
     return call("set_notify", on=bool(on))
+
+
+@tool
+def set_keep_awake(on: bool) -> str:
+    """干活时（正在回答、后台任务没跑完）电脑到点睡不睡：on=true 不自动睡眠，做完照常睡；false 照常睡。屏幕照常关。合上盖子、按电源键照样睡；
+    用电池时，新一些的笔记本到点只多等五分钟。
+    用户说"干活时别让电脑睡着""让电脑照常睡"时调用，不用确认。没在干活时也不让它睡，这个做不到：请用户在 Windows 设置的「系统 → 电源」里改。"""
+    return call("set_keep_awake", on=bool(on))
 
 
 @tool

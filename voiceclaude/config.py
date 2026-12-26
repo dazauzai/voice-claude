@@ -101,6 +101,7 @@ class Config:
     max_lines: int = 3
     idle_minutes: int = 10
     start_with: str = "manager"
+    keep_awake: bool = True  # the computer does not go to sleep by itself while there is work (awake.py)
     # [manager] the switchboard line
     manager_model: str = "sonnet"
     manager_effort: str = "low"
@@ -183,6 +184,7 @@ def load(path: Path | None = None) -> Config:
     c.max_lines = int(dm.get("max_lines", c.max_lines))
     c.idle_minutes = int(dm.get("idle_minutes", c.idle_minutes))
     c.start_with = str(dm.get("start_with", c.start_with))
+    c.keep_awake = bool(dm.get("keep_awake", c.keep_awake))
     c.manager_model = str(mg.get("model", c.manager_model))
     c.manager_effort = str(mg.get("effort", c.manager_effort))
     c.manager_engine = str(mg.get("engine", c.manager_engine)).lower()
@@ -238,7 +240,8 @@ def save(section: str, key: str, value, path: Path | None = None) -> None:
     path = user_config_path() if path is None else path
     lines = files.read_text(path).splitlines() if path.exists() else []
     new_line = f"{key} = {_literal(value)}"
-    start = next((i for i, l in enumerate(lines) if l.strip() == f"[{section}]"), None)
+    header = re.compile(rf"\s*\[\s*{re.escape(section)}\s*\]\s*(#.*)?")
+    start = next((i for i, l in enumerate(lines) if header.fullmatch(l)), None)
     if start is None:
         lines += ["", f"[{section}]", new_line]
     else:

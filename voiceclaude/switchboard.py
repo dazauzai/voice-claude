@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, board, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, own, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words, wipes
+from . import access as accessmod, allowed, attachments, awake, board, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, own, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words, wipes
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -68,7 +68,8 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
                   "list_voices", "set_voice", "set_speed", "set_silence_seconds", "set_end_by", "set_tts_engine", "set_read_aloud", "set_theme", "set_notify",
                   "open_board", "open_settings", "standby", "set_wake_word", "check_update", "clipboard"}
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
-           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "delivery", "memories", "export_chat", "shortcuts", "words", "own", "tasks", *depths.PHRASES}
+           "forget_allowed", "rewind_last", "usage_status", "money", "progress", "delivery", "memories", "export_chat", "shortcuts", "words", "own", "tasks",
+           "keep_awake_on", "keep_awake_off", *depths.PHRASES}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件、把文件放到别的电脑上，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
@@ -141,6 +142,9 @@ class Switchboard:
         self.balances = money.Balances(cfg, self.usage, self._balance_came)
         self.tasks = task_runs.Runs(self, paths.TASKS_FILE, clock)  # 定时任务
         self.own = own.Own(self)  # the user's own skills and MCP servers
+        self.stands_by = awake.StandsBy()
+        self.awake = awake.Awake(self.at_work, lambda: self.cfg.keep_awake,  # looks once the service runs (daemon.serve)
+                                 changed=lambda: self.emit("awake", {"on": self.cfg.keep_awake}))
         self.boards = board.Boards(paths.BOARDS_DIR)  # the shared whiteboard, one per project (board.py)
         self.boards.on_user_snapshot = self.board_shown_by_user
         self.last_usage: dict[str, dict] = {}  # line -> its latest "usage" event
@@ -2012,6 +2016,8 @@ class Switchboard:
             return {"ok": True, "spoken": self.own.spoken()}
         if key == "tasks":
             return {"ok": True, "spoken": self.tasks.words()}
+        if key in ("keep_awake_on", "keep_awake_off"):
+            return {"ok": True, "spoken": self.set_keep_awake(key == "keep_awake_on")["message"]}
         if key == "shutdown_daemon":
             return self.request_shutdown()
         if key == "transparent_on":
@@ -2519,9 +2525,12 @@ class Switchboard:
                 if was_working:
                     line.state = WAITING
             if was_working:
+                line.heard = line.now()
                 self._emit_line(line)
             self.emit("ask", {**slot["card"], "background": line_id != self.active_id})
             slot["event"].wait(limit)
+            if line:
+                line.heard = line.now()  # you have been here: another question of the same turn may be open still
             if not slot.get("answered"):  # time ran out, or what asked is gone (stopped, closed, deleted)
                 self.emit("ask_closed", {"request": request})
             with self.lock:
@@ -2584,6 +2593,9 @@ class Switchboard:
                 some, level = self._depths(line), self._effort(line)
                 deep = f"，思考「{depths.NAMES[level]}」" + (f"（能选：{depths.named(some)}）" if line.kind != MANAGER else "") if level in some else ""
                 r = {**r, "message": f"{r.get('message') or ''}；这个对话的模型 {getattr(line.session, 'model', '') or '用默认的'}{deep}"}
+            if path == "get_settings" and r.get("ok"):
+                told = self.awake.told(self._why_awake(line))
+                r = {**r, "message": f"{r['message']}；干活时电脑不自动睡眠{'开' if self.cfg.keep_awake else '关'}{f'（{told}）' if told else ''}"}
             return r
         if path == "ask":
             q = str(data.get("question", "")).strip()
@@ -2661,7 +2673,7 @@ class Switchboard:
         if path.startswith("schedule_"):
             return self.tasks.tool(line_id, path, data)
         if path == "run_in_background":
-            return self._run_in_background(line_id, str(data.get("command", "")).strip(), str(data.get("note", "")).strip())
+            return self._run_in_background(line_id, str(data.get("command", "")).strip(), str(data.get("note", "")).strip(), bool(data.get("endless")))
         if path == "job_status":
             return self._job_status(str(data.get("id", "")).strip())
         if path == "job_cancel":
@@ -2705,6 +2717,8 @@ class Switchboard:
                 return {"ok": False, "message": f"没有这个文件夹：{folder}"}
             r = self.create_chat(str(data.get("title") or ""), folder)
             return {"ok": True, "message": "新对话开好了，用户已经在那边了。"} if r["ok"] else r
+        if path == "set_keep_awake":
+            return self.set_keep_awake(bool(data.get("on")))
         if path == "set_search":
             return self.set_search_provider(str(data.get("provider", "")), line_id)
         if path == "web_fetch":
@@ -2960,6 +2974,35 @@ class Switchboard:
         config_save("search", "provider", pid)
         return {"ok": True, "message": f"搜索换成{web_search.PROVIDER_NAMES[pid]}了"}
 
+    # ---------- the computer stays awake while there is work (awake.py) ----------
+
+    def at_work(self) -> list[str]:
+        """What it stays awake for, in the user's words. Not for a question that has waited for you a while, nor for a background job that
+        only stands by."""
+        lines = [l for l in list(self.lines.values()) if l.in_turn and (l.state != WAITING or l.now() - l.heard < awake.UNHEARD)
+                 or l.state not in (DEAD, CLOSED) and l.now() - l.stirred < awake.UNHEARD]
+        running = self.jobs.running()
+        self.stands_by.only([j.id for j in running])
+        return [*(f"「{session_store.hide_keys(l.name)}」" for l in lines), *(["定时任务"] if not lines and self.tasks.about_to() else []),
+                *(f"后台任务「{session_store.hide_keys(j.note or j.command)[:40]}」" for j in running if not self.stands_by(j))]
+
+    def _why_awake(self, line: Line | None) -> list[str]:
+        """The same for the model of this conversation. Of the others it hears only how many: they may be with another vendor, and an unnamed
+        one is called by what the user said there first."""
+        own, why = f"「{session_store.hide_keys(line.name)}」" if line else "", self.awake.why
+        chats = [w for w in why if w.startswith("「")]
+        others = len(chats) - (own in chats)
+        return [*(["这个对话"] if own in chats else []), *(w for w in why if w not in chats), *([f"另外 {others} 个对话"] if others else [])]
+
+    def set_keep_awake(self, on: bool) -> dict:
+        config_save("daemon", "keep_awake", on)
+        self.cfg.keep_awake = on
+        self.awake.look()
+        self.emit("awake", {"on": on})
+        if on and self.awake.refused:
+            return {"ok": True, "message": "开了，可是 Windows 没有答应，电脑到点还是会睡。"}
+        return {"ok": True, "message": "好，插着电的时候，活没做完电脑不会自己睡着；合上盖子还是会睡。" if on else "好，电脑照常睡眠，干活时也一样。"}
+
     def forget_allowed(self, line_id: str, what: str = "") -> dict:
         """收回「都允许」 of one conversation: all of them, or the one the settings page names."""
         line = self.lines.get(line_id)
@@ -2991,17 +3034,17 @@ class Switchboard:
             msg += "各条线这一轮结束后会重新连接 Claude，对话会保留。"
         return {"ok": True, "message": msg}
 
-    def _run_in_background(self, line_id: str, command: str, note: str) -> dict:
+    def _run_in_background(self, line_id: str, command: str, note: str, endless: bool = False) -> dict:
         if not command:
             return {"ok": False, "message": "没有给出命令"}
         line = self.lines.get(line_id)
         cwd = line.cwd if line else os.path.expanduser(self.cfg.working_directory)
-        warn = "这个命令不会自己结束，要停得说停。" if looks_endless(command) else ""
+        warn = "这个命令不会自己结束，要停得说停。" if endless or looks_endless(command) else ""
         ok, why = self.gate(line_id, "background_job", f"我想在后台运行：{command[:80]}，输出记到日志。{warn}可以吗？", command,
                             {"kind": "shell", "command": command, "cwd": cwd})
         if not ok:
             return {"ok": False, "message": why}
-        job = self.jobs.start(command, cwd, line_id, note, self._turn_now(line) if line else "")
+        job = self.jobs.start(command, cwd, line_id, note, self._turn_now(line) if line else "", endless)
         return {"ok": True, "message": f"后台任务 {job.id} 已启动（进程 {job.pid}），日志在 {job.log}。用 job_status 看进度；它独立于你运行，你退出也不影响。",
                 "job": job.id}
 
