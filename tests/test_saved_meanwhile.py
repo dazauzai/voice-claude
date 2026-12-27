@@ -356,6 +356,32 @@ class WatchTests(unittest.TestCase):
             self.later(w)
             self.assertEqual(w.whose(self.f), (watch.YOURS, OLD, WATER, WATER))
 
+    def test_opened_right_after_the_command_wrote_it(self):
+        with mock.patch.object(watch, "OFFICE", {"python.exe"}), mock.patch.object(watch, "EVERY", 0):
+            w = self.watch("费用.csv", b"a,1")
+            self.f.write_bytes(b"a,2")
+            excel = Excel(self.f, "")
+            self.later(w)
+            self.assertEqual((self.file.steps, self.file.taken), ([[watch.ITS, b"a,2"]], True))
+            excel.save(b"a,3")
+            self.later(w)
+            excel.close()
+            self.assertEqual(w.whose(self.f), (watch.ITS, b"a,1", b"a,2", b"a,3"))
+
+    def test_let_go_of_as_it_is_asked(self):
+        """No small file tells of it; saved and closed since the last look, and this time it is asked first who has the table."""
+        self.f.with_name("费用.csv").write_bytes(b"a,1")
+        excel = Excel(self.f.with_name("费用.csv"), "")
+        with mock.patch.object(watch, "OFFICE", {"python.exe"}), mock.patch.object(watch, "EVERY", 0):
+            with mock.patch.object(Path, "write_bytes"):
+                w = self.watch("费用.csv", b"a,1")
+            self.assertTrue(self.file.taken)
+            excel.save(b"a,2")
+            excel.close()
+            self.later(w)
+            self.assertFalse(self.file.taken)
+            self.assertEqual(w.whose(self.f), (watch.PERHAPS, b"a,1", b"a,2", b"a,2"))
+
     def test_locked(self):
         self.f.write_bytes(OLD)
         self.assertFalse(watch._locked(self.f))
@@ -413,7 +439,7 @@ class WatchTests(unittest.TestCase):
             open_.append(1)
             time.sleep(0.35)
             self.f.write_bytes(b"a,2")
-            self.assertEqual(w.whose(self.f), (watch.YOURS, b"a,1", b"a,2", b"a,2"))  # asked as it was written
+            self.assertEqual(w.whose(self.f), (watch.PERHAPS, b"a,1", b"a,2", b"a,2"))  # asked as it was written: open by now, but was it then?
             with mock.patch.object(watch, "_Drive", side_effect=OSError("not here")):
                 open_.clear()
                 w = self.watch("费用.csv", b"a,1")

@@ -140,6 +140,13 @@ class _File:
         except OSError:
             self.lost = True
 
+    def ask(self) -> bool:
+        """No small file tells whether Excel or WPS has it. Have they opened it since the last time?"""
+        was, self.taken, self.asked = self.taken, _office(self.path), time.monotonic()
+        if was and not self.taken:
+            self.let_go = self.asked
+        return self.taken and not was
+
 
 def _small(p: Path) -> bool:
     return any(moves.there(p.with_name(n)) for n in native_files.beside(p.name))
@@ -199,8 +206,9 @@ class Watch:
     def look(self) -> None:
         """What has happened since the last time."""
         try:
-            self._ask_around()
-            self._take()
+            self._take()  # with what was known before of who has it open
+            if self._ask_around():
+                self._take()
         except Exception:
             log.exception("watching")
             for f in self.files.values():
@@ -254,14 +262,12 @@ class Watch:
         if f.small:
             f.taken = f.taken or native_files.open_in_office(f.path)
             return YOURS if f.taken else ITS if _small(f.path) and not _in_use(f.path) else PERHAPS
-        if f.plain and (f.taken or now - f.asked > 0.3):
-            was, f.taken, f.asked = f.taken, _office(f.path), now
-            if f.taken or was:
-                return YOURS if f.taken else PERHAPS
-        return PERHAPS if now - f.let_go < AFTER else ITS
+        if f.plain and (f.taken or now - f.asked > 0.3) and f.ask():
+            return PERHAPS  # opened since then: before this change, or after it?
+        return YOURS if f.taken else PERHAPS if now - f.let_go < AFTER else ITS
 
-    def _ask_around(self) -> None:
-        """Who has them open by now."""
+    def _ask_around(self) -> bool:
+        """Who has them open by now. Was one read?"""
         now = time.monotonic()
         for f in self.files.values():
             while f.tries < len(TRIES) and now - f.came >= TRIES[f.tries]:
@@ -271,10 +277,10 @@ class Watch:
         if self.plain and now - self.asked >= EVERY:
             self.asked, self.next = now, (self.next + 1) % len(self.plain)
             f = self.plain[self.next]
-            if not f.small:
-                was, f.taken, f.asked = f.taken, _office(f.path), now
-                if f.taken and not was:
-                    self._read(f)
+            if not f.small and f.ask():
+                self._read(f)
+                return True
+        return False
 
     def whose(self, p: Path) -> tuple[str, bytes | None, bytes | None, bytes | None]:
         """After the command: (who has changed it, what it was before the command's own change, what that has made of it, what it is now)."""
