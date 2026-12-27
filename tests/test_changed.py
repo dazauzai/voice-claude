@@ -629,6 +629,8 @@ class ToolTests(engine.Case):
         return p
 
     def run_script(self, text: str, args: str = "") -> dict:
+        """It really runs: one that starts Excel would start the Excel of whoever runs the tests."""
+        self.assertNotRegex(text, r"(?i)dispatch\w*\(|createobject|comobject|getobject\(")
         self.made("fix.py", (CHANGE + text).encode())
         self.turn("跑一下", engine.tools(engine.call("run_shell", command=f'& "{sys.executable}" fix.py {args}'.strip())), engine.says("好了"))
         return self.result()
@@ -713,7 +715,7 @@ class ToolTests(engine.Case):
     def test_what_you_save_in_excel_in_the_meantime(self):
         """It has the file open before and after: a script cannot have written into it. Unless it works through Excel."""
         now = book(with_(FEES, B3=88))
-        for text, n in (("Path('结果.txt').write_text('1')\nprint('费用.xlsx')", 0), ("import win32com.client as w\nw.Dispatch('Excel.Application').Open('费用.xlsx')", 1)):
+        for text, n in (("Path('结果.txt').write_text('1')\nprint('费用.xlsx')", 0), ("by = 'win32com'\nprint('费用.xlsx')", 1)):
             fees = self.made("费用.xlsx", book(FEES))
             with self.subTest(text=text), self.meanwhile(lambda: fees.write_bytes(now)), mock.patch.object(native_files, "open_in_office", lambda p: p.name == "费用.xlsx"):
                 before = len(self.of("diff"))
