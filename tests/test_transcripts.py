@@ -169,7 +169,8 @@ while (l := orders.get()) is not None:
             say(at=float(at), whole=1000.0, before=0.0)
             time.sleep(0.02)
             if name[0] == "长" and not orders.empty():
-                orders.get()
+                if orders.get() is None:  # nobody is there any more
+                    os._exit(0)
                 became("没转完", why="停下了", at=float(at), again=True, over=True, text=os.path.join(out, name + "（没转完）.txt"))
                 break
     else:

@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from voiceclaude import attachments, documents, past, paths, session_store
+from voiceclaude import attachments, documents, minutes, past, paths, session_store
 
 NOW = time.mktime((2026, 12, 24, 10, 0, 0, 0, 0, -1))
 DAY = 86400
@@ -122,6 +122,40 @@ class FindTests(Case):
     def test_a_damaged_conversation_is_passed_over(self):
         session_store.session_file("bad").write_text('{"turns": [{"id": "x", "user": "工资', "utf-8")
         self.assertEqual(self.names("工资"), ["周报", "三月工资"])
+
+
+class MinutesTests(Case):
+    """What stands in the 会议纪要 of a turn is a part of its answer."""
+
+    def setUp(self):
+        super().setUp()
+        s = self.chat("a", "周会", ("写会议纪要", "定了一件事。"), days=3)
+        f = str(self.work / "周会.txt")
+        talk = minutes.Talk([(f, "周会.m4a（04:48）\n\n[00:55] 那开业时间就定在下个月18号。\n[01:01] 小林你今天下午就去约消防检查。\n")])
+        state = minutes.go_on(talk, None, {"title": "新店开业周会", "about": "开业在赶。", "decided": [{"what": "开业定在 18 号", "said": "开业时间就定在下个月18号"}],
+                                           "todo": [{"what": "预约消防检查", "who": "小林", "said": "就去约消防检查"}]})[0]
+        s.note_down("a-0", "minutes", **state)
+        s.save()
+
+    def test_found_by_its_words(self):
+        self.assertEqual((self.names("消防检查"), self.names("消防检查 小林 定了"), self.names("消防检查 没说过")), (["周会"], ["周会"], []))
+        [hit] = self.find("消防检查")[0]["hits"]
+        self.assertEqual((hit["who"], "预约消防检查" in hit["text"]), ("answer", True))
+        self.assertEqual([self.names(w) for w in ("要做的 小林", "01:01", "还没定的", "02:02")], [["周会"], ["周会"], ["周会"], []])  # as they are read, not as they are kept
+
+    def test_long_ones_are_read_whole(self):
+        s, talk = self.chat("b", "长会", ("写会议纪要", "写好了。" + "好" * 4000)), minutes.Talk([("D:\\长会.txt", "".join(f"[{m:02}:00] 第{m}件事定下来了。\n" for m in range(60)))])
+        s.note_down("b-0", "minutes", **minutes.go_on(talk, None, {"title": "长会", "about": "很多。", "decided": [{"what": f"第 {m} 件事定了，照上次说好的那样去做，不再改来改去，下个月之前全部做完，做完了再说别的", "said": f"第{m}件事定下来了"} for m in range(60)]})[0])
+        s.save()
+        text = past.read("b", now=lambda: NOW)[1]
+        self.assertEqual([m for m in range(60) if f"第 {m} 件事定了，" not in text], [])
+        self.assertIn("中间省略", text)  # of the answer beside them
+
+    def test_read_again_and_as_a_document(self):
+        self.assertIn("回答：新店开业周会\n录音：周会.m4a，04:48。\n开业在赶。\n\n定下来的\n1. 开业定在 18 号（00:55）\n\n要做的\n2. 预约消防检查（小林）（01:01）\n\n还没定的\n没有\n定了一件事。", past.read("a", now=lambda: NOW)[1])
+        text = past.document("a", "周会", str, lambda: NOW)
+        self.assertIn("## 新店开业周会\n\n录音：周会.m4a，04:48。\n\n开业在赶。\n\n### 定下来的\n\n1. 开业定在 18 号。（00:55）", text)
+        self.assertIn("### 还没定的\n\n没有。\n\n定了一件事。", text)
 
 
 class ToldTests(Case):

@@ -18,7 +18,7 @@ MOST = 12_000  # characters of a plan; what is refused has to be written, and pa
 
 LOOKS = {
     # the native engine's own, and the same for the others (mcp_server.py)
-    "read_file", "list_dir", "search_files", "web_search", "web_fetch", "todo_write", "read_document", "delivery_note", "session_diffs", "self_dev_diff",
+    "read_file", "list_dir", "search_files", "web_search", "web_fetch", "todo_write", "read_document", "minutes", "delivery_note", "session_diffs", "self_dev_diff",
     # the desktop: the screenshot kind of ok_use_mcp.DESKTOP_KINDS
     "screenshot", "zoom", "inspect_window", "find_elements", "element_text", "list_controls", "list_windows", "clipboard_read",
     "ok_use_status", "wait",
@@ -42,4 +42,6 @@ def looks(tool: str, args: dict | None = None) -> bool:
         return str(args.get("skill") or "").startswith("voice-claude:")
     if name in LISTS:  # only the list
         return str(args.get("dry_run") or "").lower() in ("true", "1")
+    if name == "minutes" and args.get("save_as"):
+        return False
     return name in LOOKS and not args.get("isolation")  # a subagent of Claude Code's in a copy of the project: that makes one

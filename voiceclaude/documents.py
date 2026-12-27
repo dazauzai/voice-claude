@@ -61,6 +61,15 @@ def made(path: Path, content: str) -> bytes:
     return office_make.workbook(content) if ext == ".xlsx" else (office_slides.make if ext == ".pptx" else office_make.word)(content, picture)
 
 
+def same(a: bytes, b: bytes) -> bool:
+    """Are two documents alike in all but the time at which they were made?"""
+    try:
+        its = [{(i.filename, i.file_size, i.CRC) for i in zipfile.ZipFile(io.BytesIO(x)).infolist() if i.filename != "docProps/core.xml"} for x in (a, b)]
+    except (zipfile.BadZipFile, NotImplementedError, ValueError):
+        return False
+    return its[0] == its[1]
+
+
 def _picture(folder: Path, src: str) -> tuple[bytes, str, int, int] | None:
     p = Path(os.path.expandvars(os.path.expanduser(src.strip().removeprefix("file:///"))))
     p = p if p.is_absolute() else folder / p

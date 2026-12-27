@@ -23,7 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, depths, mcp_client, money, native_api, native_calls, native_context, native_files, native_responses, native_tools, network, ok_use_mcp, plan, risk, \
+from . import access, depths, mcp_client, minutes, money, native_api, native_calls, native_context, native_files, native_responses, native_tools, network, ok_use_mcp, plan, risk, \
     session_store, testing, todos, wipes
 from . import text as textmod
 from .config import Config
@@ -34,6 +34,7 @@ log = logging.getLogger(__name__)
 MAX_TOOL_ROUNDS = 60
 RETRY_WAITS = (1.0, 3.0, 8.0, 15.0, 30.0, 60.0)
 RECORD_TOOL = "mcp__voiceclaude__record"
+MINUTES_TOOL = "mcp__voiceclaude__minutes"
 NOTES = {RECORD_TOOL, "todo_write"}  # after these alone it has nothing more to say
 QUIET = "q"  # how the id of a turn of the service's own begins: it is not in the user's record
 SUM_TOOL = "summarize"  # not a tool of the model's: how the page shows that a long conversation was summed up
@@ -51,6 +52,7 @@ MEANWHILE = "（用户在你做事的时候说了下面这句。前面没做完�
 UNDONE = "（清单里还有没做的：{}。{}能做就接着做；不用做了，或者要等用户决定，就把清单改对，不用再说一遍。）"
 HALT = "用户刚才要是叫你停下，就停着，清单不用动，也不用再说话。要不然，"
 LIST_WAITS = "没有执行：先看用户对上一张清单说了什么。"
+NUMBERS_WAIT = "没有执行：同时还有一次调用，条目的号可能变了。照这之后列出来的号再给一次。"
 # Asked in Chinese, DeepSeek still thinks in English. This, as the last words of the prompt, holds (tried 2026-12-25: 95 of 95 thoughts, 1 of 16 without it; no slower).
 # Not while it does not think: it can take it for something to say.
 THINK_IN_CHINESE = "\n\n思考过程从头到尾都用中文写，用工具前后也一样，用户会点开看。"
@@ -561,7 +563,7 @@ class NativeSession:
             todo = [self._read_call(tc, offered, cut_short=finish == "length" and tc is calls[-1]) for tc in calls]
             ctx.add(turn.id, {"role": "assistant", "content": content, **thought, "tool_calls": [tc for tc, _, _ in todo]})
             pictures: list[str] = []
-            handed_in = turn.list_refused = False
+            handed_in = turn.list_refused = numbers = False
             for tc, args, wrong in todo:
                 if turn.stop.is_set():
                     break  # settle() says for the rest that they did not run
@@ -570,6 +572,11 @@ class NativeSession:
                     args, wrong = None, plan.WAITS
                 if turn.list_refused and name in risk.LISTS:
                     args, wrong = None, LIST_WAITS
+                if name == MINUTES_TOOL and args:  # the numbers of its items are those from before the call beside this one
+                    if numbers and (args.get("drop") or args.get("change")):
+                        args, wrong = None, NUMBERS_WAIT
+                    else:
+                        numbers = numbers or any(args.get(k) for k in ("drop", *minutes.KINDS)) or "kind" in str(args.get("change"))
                 handed_in = handed_in or name.endswith("present_plan")
                 # the list as it was, beside other steps, is no going round in circles; alone it is
                 pictures += self._call(turn, ctx, tc["id"], name, args, wrong, counts=notes or name != "todo_write")

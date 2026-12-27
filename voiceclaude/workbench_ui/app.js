@@ -276,7 +276,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^search_chats$/, '找以前的对话', 'look'], [/^read_chat$/, '看以前的对话', 'look'], [/^deleted_chats$/, '最近删除的对话', 'look'], [/^export_chat$/, '导出对话', 'save'],
   [/^save_shortcut$/, '存常用语', 'quick'], [/^shortcuts$/, '看常用语', 'quick'], [/^fix_word$/, '记一个词', 'keep'],
   [/^own_tools$/, '看工具怎么用', 'file'], [/^use_own_tool$/, '用工具', 'tool'], [/^add_own$/, '装技能或工具', 'save'], [/^change_own$/, '改技能或工具', 'tool'],
-  [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'], [/^transcribe$/, '转文字', 'file'],
+  [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'], [/^transcribe$/, '转文字', 'file'], [/^minutes$/, '写会议纪要', 'list'],
   [/^read_document$/, '读文件', 'file'], [/^write_document$/, '写文件', 'pen'], [/^edit_(document|sheet)$/, '改文件', 'pen'], [/^move_files$/, '整理文件', 'folder'],
   [/^delete_files$/, '删除文件', 'trash'], [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
   [/^schedule_/, '定时任务', 'clock'], [/^delivery_note$/, '看交付单', 'list'], [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
@@ -332,6 +332,8 @@ function answerOf(told = '') {
   const [, picks = '', words = ''] = told.match(/^(?:用户选了：(.*?)。)?(?:用户说：「([^]*)」(?:\n（.*）)?)?$/) || [];
   return [...[...picks.matchAll(/「(.*?)」/g)].map((m) => m[1].split(/[：:]/)[0]), words].filter(Boolean).join('、') || '没有回答';
 }
+/** Which part of a long text a step of 会议纪要 has given the model to read. */
+const partOf = (r) => (/__minutes$/.test(r.name) && /^[^\n]*（(第 \d+ 部分，共 \d+ 部分)/m.exec(r.output || '') || [])[1];
 /** The lines of a change, coloured; without the names of the file above them. */
 const diffLines = (diff) => el('div.diff', {}, el('pre', {}, diff.replace(/\n$/, '').split('\n').filter((l) => !/^(--- |\+\+\+ )/.test(l)).map((l) =>
   el('span' + (l[0] === '+' ? '.add' : l[0] === '-' ? '.del' : l.startsWith('@@') ? '.hunk' : ''), {}, l || ' '))));
@@ -401,7 +403,7 @@ class Step {
     s.className = 'step-state' + (r.ok === false && !did && !this.held ? ' bad-word' : !this.over ? ' run' : '');
     const n = r.diff && !this.moved ? r.diff.split('\n').filter((l) => /^[+-](?!\+\+ |-- )/.test(l)) : [];
     const plus = n.filter((l) => l[0] === '+').length;
-    s.textContent = did ? (this.kept && this.undo.hidden ? '去掉了' : '') : this.moved && r.undone ? '放回去了' : r.ok === false ? (this.held ? '没有做' : this.moved ? '有的没动' : '没做成') : this.todos || this.moved ? '' : r.told ? r.told.says : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? r.progress || '进行中' : /__(ask_user|present_plan)$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
+    s.textContent = did ? (this.kept && this.undo.hidden ? '去掉了' : '') : this.moved && r.undone ? '放回去了' : r.ok === false ? (this.held ? '没有做' : this.moved ? '有的没动' : '没做成') : this.todos || this.moved ? '' : r.told ? r.told.says : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? r.progress || '进行中' : /__(ask_user|present_plan)$/.test(r.name) && r.ok ? answerOf(r.output) : partOf(r) || took(r.duration_ms || 0);
     s.title = r.told ? s.textContent : '';
     if (this.el.classList.contains('open')) this.fill();
   }
@@ -426,6 +428,25 @@ class Step {
     }
     this.body.replaceChildren(...kids);
   }
+}
+
+/** 会议纪要 (minutes.py), below the step that wrote them. old: put away with its turn, only to be read. */
+function minutesCard(m, old) {
+  const words = el('div.md'), copy = el('button.act', { onclick: () => copyText(m.plain, copy) }, svg('copy'), '复制');
+  const save = old ? null : el('button.act.to-word', { onclick: () => {
+    save.disabled = true; // (twice would be two files)
+    setTimeout(() => { save.disabled = false; }, 4000);
+    send(`把《${m.title}》存成 Word`, true);
+  } }, svg('save'), '存成 Word');
+  MD.draw(words, m.text);
+  const card = el('section.minutes', {}, el('div.minutes-top', {}, el('b', {}, '会议纪要'), copy, save), words);
+  card.dataset.title = m.title;
+  return card;
+}
+/** Of several of one name the last one is what those words are about. */
+function lastMinutes() {
+  const all = [...feed.querySelectorAll('.minutes')], last = new Map(all.map((c) => [c.dataset.title, c]));
+  for (const c of all) if (c.querySelector('.to-word')) c.querySelector('.to-word').hidden = last.get(c.dataset.title) !== c;
 }
 
 // ---------- one turn: what you said and the answer ----------
@@ -488,6 +509,7 @@ class Turn {
     this.text = [];
     this.steps = new Map();
     this.parts = [];
+    this.texts = new Set(); // of recordings (transcripts.py)
     this.thinking = null; // what it is thinking, until something comes of it
     this.thought = -1; // the latest one known here
     this.since = performance.now(); // when it was its turn last
@@ -517,7 +539,10 @@ class Turn {
   static stored(rec) {
     const t = new Turn(rec, rec.status === 'running');
     const text = chars(rec.assistant || ''), diffs = rec.diffs || [], placed = new Set();
-    const changes = (of) => diffs.forEach((d) => { if (!placed.has(d) && of(d)) { placed.add(d); t.diff(d); } });
+    const changes = (of) => {
+      diffs.forEach((d) => { if (!placed.has(d) && of(d)) { placed.add(d); t.diff(d); } });
+      (rec.minutes || []).forEach((m) => { if (!placed.has(m) && of(m)) { placed.add(m); t.minutes(m); } });
+    };
     let at = 0;
     const things = [...(rec.tools || []).map((c, i) => ({ ...c, i })), ...(rec.thoughts || []).map((c) => ({ ...c, i: c.after - 0.5, thinks: true, whole: true }))];
     const now = (t.running && rec.thinking) || {};
@@ -648,12 +673,23 @@ class Turn {
   }
   diff(d) {
     if (d.id && [...this.steps.values()].some((s) => s.rec.diff_id === d.id)) return;
-    if (d.call && this.steps.has(d.call) && this.steps.get(d.call).sound) { this.made = true; this.drawTail(); return; } // its text: the 交付单 has it
+    if (d.call && this.steps.has(d.call) && this.steps.get(d.call).sound) { this.texts.add(baseName(d.path)); this.drawTail(); return; } // the 交付单 has it
     const moved = d.action === 'move';
     const same = (s) => { const i = s.rec.input || {}, name = (s.rec.name || '').replace(/^mcp__.+?__/, ''); return !s.rec.diff && (moved ? LISTS.includes(name) && (s.rec.id === d.call || !s.over)
       : FILE_TOOLS.test(name) && baseName(i.path || i.file_path || i.notebook_path || '') === baseName(d.path) && s.rec.ok !== false); };
     const s = [...this.steps.values()].find(same) || this.step({ id: 'd-' + (d.id || this.steps.size), name: moved ? LISTS[+!!d.deleted] : 'edit_file', ok: true });
     s.update({ diff: d.diff || '', diff_id: d.id, path: d.path, action: d.action, what: d.name, told: d.told, yours: d.yours, undone: !!d.undone });
+    this.drawTail();
+  }
+  /** Written anew in this turn, they take the place of those before. */
+  minutes(m) {
+    this.flush();
+    this.ledTo();
+    const had = this.parts.findIndex((p) => p.minutes === m.key), card = minutesCard(m, this.old);
+    if (had >= 0) this.parts.splice(had, 1)[0].el.remove();
+    this.parts.push({ minutes: m.key, el: card });
+    this.body.append(card);
+    lastMinutes();
     this.drawTail();
   }
   /** why: the reason it failed. A vendor's refusal is the answer itself; any other stands in a box. */
@@ -670,8 +706,14 @@ class Turn {
     this.steps.forEach((s) => s.end());
     this.flush();
   }
-  get hasDiffs() { return !!this.made || [...this.steps.values()].some((s) => s.rec.diff); }
-  get onlyMoved() { return !this.made && [...this.steps.values()].every((s) => !s.rec.diff || s.moved); }
+  get hasDiffs() { return !!this.texts.size || [...this.steps.values()].some((s) => s.rec.diff); }
+  get onlyMoved() { return !this.texts.size && [...this.steps.values()].every((s) => !s.rec.diff || s.moved); }
+  /** The one recording's text that there can be minutes of. */
+  get talk() {
+    const before = [...this.steps.values()].flatMap((s) => (s.sound ? [...(s.rec.output || '').matchAll(/ 以前转过：(.+?)（要从头重转/g)] : [])).map((m) => baseName(m[1]));
+    const all = new Set([...this.texts, ...before]), [text] = all;
+    return all.size === 1 && !/（没转完）/.test(text) && !this.old && !this.rolledBack && !this.parts.some((p) => p.minutes) && S.providers.providers.some((p) => p.ok) ? text : '';
+  }
   drawTail() {
     const kids = [];
     if (this.running) {
@@ -691,6 +733,7 @@ class Turn {
       const b = el('button.act', { onclick: () => copyText(this.text.join(''), b) }, svg('copy'), '复制');
       acts.push(b);
     }
+    if (!this.running && this.talk) acts.push(el('button.act', { onclick: () => send(`把 ${this.talk} 写成会议纪要`, true) }, svg('list'), '写会议纪要'));
     if (!this.running && this.hasDiffs && !this.old) {
       const [did, will] = this.onlyMoved ? ['已放回原处', '放回原处'] : ['文件已改回', '改回文件'];
       acts.push(this.asked && this.onlyMoved ? el('span.used', {}, '正在放回…') : this.rolledBack ? el('span.used', {}, did) : el('button.act.put-back', { onclick: () => this.rollBack() }, svg('back'), will));
@@ -833,6 +876,7 @@ function showHistory(h) {
     S.turns.push(t);
     feed.append(t.el);
   }
+  lastMinutes();
   drawTodos((h && h.todos) || {});
   drawSpent(h && h.spent);
   for (const [name, d] of h ? recent : []) if (d.line === h.line && d.seq > S.historySeq) ON[name](d); // came while it was on its way
@@ -934,6 +978,7 @@ const ON = {
   progress(d) { const t = turnFor(d); if (t) t.progress(d.text); },
   todos(d) { drawTodos(d); },
   diff(d) { const t = turnFor(d); if (t) t.diff(d); },
+  minutes(d) { const t = turnFor(d); if (t) t.minutes(d); },
   writing(d) {
     const t = S.turns.find((x) => x.id === d.turn);
     if (!t || !t.running) return;
@@ -1159,7 +1204,8 @@ function drawSend() {
   b.replaceChildren(svg(stop ? 'stop' : 'send'));
 }
 let sending = false;
-async function send(text) {
+/** keep: the files above the text box are not for these words. */
+async function send(text, keep = false) {
   const mine = text === undefined;
   if (sending || (mine && !box.value.trim() && !S.attachments.length)) return;
   const kept = mine && S.shortcuts.find((s) => s.name === box.value.trim() && unfinished(s.text));
@@ -1168,7 +1214,7 @@ async function send(text) {
   if (mine) fillSame();
   const said = mine ? box.value : text, answering = mine ? S.answering : '', fresh = !mine || anew;
   if (mine) { box.value = ''; S.answering = ''; hadText = false; anew = true; fitBox(); drawSend(); } // what you type meanwhile is the next message
-  const r = await act('send', { text: said, line: S.active, answering, anew: fresh });
+  const r = await act('send', { text: said, line: S.active, answering, anew: fresh, keep });
   sending = false;
   if (r.ok) toEnd();
   else if (mine) setBox(said, !fresh);
@@ -1898,7 +1944,7 @@ const tight = () => document.documentElement.classList.contains('tight'); // the
 const showList = (on) => $('app').classList.toggle(tight() ? 'peek' : 'folded', on === undefined ? undefined : tight() ? on : !on);
 
 // ---------- events ----------
-const OF_TURNS = new Set(['turn_start', 'turn_failed', 'thought', 'text', 'writing', 'tool', 'tool_result', 'progress', 'todos', 'diff', 'done', 'delivery', 'usage', 'spent']);
+const OF_TURNS = new Set(['turn_start', 'turn_failed', 'thought', 'text', 'writing', 'tool', 'tool_result', 'progress', 'todos', 'diff', 'minutes', 'done', 'delivery', 'usage', 'spent']);
 let recent = []; // the latest of these: a history that is just on its way may be older than they are
 function onEvent(name, d) {
   if (!S.loaded) { early.push([name, d]); return; }
@@ -1927,7 +1973,7 @@ function onEvent(name, d) {
       if (d.active && d.active !== S.active && !S.opening) { S.active = d.active; reloadHistory(); }
       drawTop();
       break;
-    case 'providers': S.providers = d; drawTop(); drawHello(); if (S.page === 'access') pageAccess(); break;
+    case 'providers': S.providers = d; drawTop(); drawHello(); S.turns.forEach((t) => t.drawTail()); if (S.page === 'access') pageAccess(); break;
     case 'ask': S.asks = [...S.asks.filter((a) => a.id !== d.id), d]; drawAsks(); break;
     case 'ask_heard': {
       const c = askCards.get(d.id), a = S.asks.find((x) => x.id === d.id);

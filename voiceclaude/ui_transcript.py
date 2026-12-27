@@ -238,6 +238,9 @@ class TranscriptMixin:
         self.textbox.tag_bind(tag, "<Button-1>", lambda e, k=did: self._show_diff_viewer(k))
         self._end_insert(follow)
 
+    def _insert_minutes(self, data: dict) -> None:
+        self._insert_labelled("claude", "会议纪要", str(data.get("plain") or ""))
+
     def _insert_delivery(self, data: dict) -> None:
         """交付单, under the answer it belongs to: a click on a file opens it. A later one of the same work takes its place."""
         note, line, turn = data["note"], str(data.get("line") or ""), str(data.get("turn") or "")

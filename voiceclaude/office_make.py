@@ -103,6 +103,24 @@ INLINE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!|~<>])|(`+)(.+?)\2|!\[([^\]]*)\]\(\
                      r"|(?<!\w)_(?=[^\s_])(.+?)(?<=[^\s_])_(?!\w)|<br\s*/?>", re.S)
 
 
+def bare(text: str) -> str:
+    """The words without their marks."""
+    return INLINE.sub(lambda m: m[1] or m[3] or m[4] or bare(next((g for g in (m[6], *m.groups()[7:]) if g), "")), text)
+
+
+def _columns(rows: list[list[str]], across: int) -> list[int]:
+    """Each as wide as its longest words. Where there is not so much room the short ones are, and the long ones share what is left."""
+    need = [220 + 110 * max(4, *(width(bare(x)) for r in rows for x in re.split(r"<br\s*/?>", r[i]))) for i in range(len(rows[0]))]  # (220: the margins of a cell)
+    if sum(need) <= across:
+        return [round(across * w / sum(need)) for w in need]
+    long, left = set(range(len(need))), across
+    while short := {i for i in long if need[i] <= left / len(long)}:
+        long -= short
+        left -= sum(need[i] for i in short)
+    share = {i: min(need[i], 2 * left / len(long)) for i in long}
+    return [round(left * share[i] / sum(share.values())) if i in long else w for i, w in enumerate(need)]
+
+
 class _Doc:
     def __init__(self, picture: Picture | None):
         self.picture, self.body, self.starts = picture, [], []
@@ -169,9 +187,7 @@ class _Doc:
         return f'<w:p><w:pPr><w:pStyle w:val="{style}"/>{ppr}</w:pPr>{self.inline(text)}</w:p>'
 
     def table(self, rows: list[list[str]], aligned: list[str]) -> str:
-        n = len(rows[0])
-        weight = [min(40, max(4, *(width(r[i]) for r in rows))) for i in range(n)]
-        widths = [round(8306 * w / sum(weight)) for w in weight]
+        widths = _columns(rows, 8306)
         borders = "".join(f'<w:{side} w:val="single" w:sz="4" w:space="0" w:color="7F7F7F"/>' for side in ("top", "left", "bottom", "right", "insideH", "insideV"))
         out = [f'<w:tbl><w:tblPr><w:tblW w:w="5000" w:type="pct"/><w:jc w:val="center"/><w:tblBorders>{borders}</w:tblBorders>'
                '<w:tblCellMar><w:left w:w="100" w:type="dxa"/><w:right w:w="100" w:type="dxa"/></w:tblCellMar></w:tblPr><w:tblGrid>'

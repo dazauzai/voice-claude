@@ -151,9 +151,24 @@ Drop a recording or a video on the window and say "转成文字" (make it into t
 - The result is a .txt in the conversation's folder, named like the recording, a line for each sentence with its time. A file of that name is never written over: the new one gets (2).
 - Several are done one after the other. One that cannot be read says why, and the others go on.
 - One that was done in this folder before gives you the text of the last time at once; "重新转" does it anew.
-- Then ask on: "里面说了什么" (what does it say), "写个总结" (sum it up), or all in one: "转成文字，再写个总结". Then the text goes to the company that answers you.
+- Then ask on: "里面说了什么" (what does it say), "写个总结" (sum it up), or all in one: "转成文字，再写个总结". Then the text goes to the company that answers you. For meetings, see [below](#meeting-minutes).
 
 It reads what Windows can play: mp3, m4a, wav, wma, aac, flac, mp4, mov, mkv, avi, wmv and the like, but not opus, ogg and flv. It does not tell who is speaking, and mishears people who are far away, speak with a strong accent or all at once: listen again, by the time in the line, where a name or a number matters.
+
+## Meeting minutes
+
+Once a recording is text, click 写会议纪要 below it, or say so. One that is not text yet: drop it in and say "把这段录音写成会议纪要" (make minutes of this recording), and it does both.
+
+- Three blocks: what was settled (定下来的), what is to be done (要做的), what is still open (还没定的); what matters and cannot be made out goes into one of its own. Behind each item stands its time in the recording, so that you can listen to that place again.
+- What is to be done says who and when. The text does not tell who is speaking, so a name is written only where somebody was named; the others are listed below the table. "Tomorrow" and "next Wednesday" stay as they were said.
+- Of a long meeting the AI reads one part after the other. How far it is and what it has found are kept: after a stop, or when the program was closed, "继续" (go on) goes on from there.
+- The words of every item have to stand in the text, and its time is taken from there; what is not found goes back to the AI.
+- To change them, say so: "第三条是小王做" (the third is for Xiao Wang), "去掉第五条" (drop the fifth), "加一条：周五之前把合同寄出去" (add one: send the contract by Friday).
+- 存成 Word, clicked or said (or 存成文档), saves them in the conversation's folder; a file that is there stays, and the new one gets (2). Another place or another name: say so.
+- A recording that is only partly text will do as well, and the minutes say up to which minute they go; ask again when all of it is text, and you get those of the whole meeting. A meeting in several recordings: drop them in together and get one set of minutes.
+- So will the text that another program has made of a meeting: a .txt with times, subtitles (srt, vtt), a Word file. Where it has no times, the minutes have none.
+
+The AI that answers you writes them: the text goes to that company, the recording does not.
 
 ## Shortcuts
 
@@ -377,7 +392,7 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 
 ## Privacy
 
-- Recognition and the local voice run on your computer; recordings are not stored or uploaded. With an online voice, the text to be read goes to that company. Recordings and videos become text on your computer as well, and neither is uploaded; when you ask about what is said in them, the text goes to the company that answers you.
+- Recognition and the local voice run on your computer; recordings are not stored or uploaded. With an online voice, the text to be read goes to that company. Recordings and videos become text on your computer as well, and neither is uploaded; when you ask about what is said in them, or want minutes of a meeting, the text goes to the company that answers you.
 - What you say, the files and pages it reads, the output of commands, what it remembers about you and what it finds in earlier conversations for you go to the provider that answers.
 - Screenshots the model takes go to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 to deny if you don't want it.
 - Searches go to Bing China and Baidu, and to Parallel when those give nothing of use; after two such searches in a row, to Parallel first for half an hour. With a Bocha key they go to Bocha first. Parallel is a US company whose [terms](https://parallel.ai/customer-terms) allow it to train its models on them. Pick Bing 中国 or 百度 in settings → 搜索 to leave it out.

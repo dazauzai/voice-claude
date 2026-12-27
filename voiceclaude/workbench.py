@@ -31,7 +31,7 @@ from .workbench_server import EventBus, make_http_server
 log = logging.getLogger("voiceclaude.workbench")
 
 MANAGER = "manager"  # its line id
-LINE_EVENTS = {"thought", "text", "writing", "tool", "tool_result", "progress", "todos", "diff", "done", "delivery"}  # shown in the conversation they belong to
+LINE_EVENTS = {"thought", "text", "writing", "tool", "tool_result", "progress", "todos", "diff", "minutes", "done", "delivery"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
 SETTINGS_PAGES = {"access": "AI 服务商", "look": "外观和通知", "listen": "麦克风和断句", "aloud": "朗读", "wake": "唤醒和值守", "persona": "人设",
                   "tasks": "定时任务", "own": "技能和工具", "memory": "记忆", "words": "认错的词", "permissions": "权限", "search": "搜索", "usage": "用量", "deleted": "最近删除", "about": "更新和文件"}  # as in app.js
@@ -351,7 +351,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def _record_tool_event(self, item: dict) -> None:
         """Shown from the event itself (_line_event); likewise a result and a file change."""
 
-    _record_tool_result = _insert_diff_notice = _insert_delivery = _record_tool_event
+    _record_tool_result = _insert_diff_notice = _insert_delivery = _insert_minutes = _record_tool_event
 
     def _refresh_lines(self) -> None:
         active = self.client.active
@@ -660,7 +660,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         return waiting
 
     def send(self, d: dict) -> dict:
-        """The text box. answering: the question of this conversation that was on the page when you began to type. anew: it was empty then."""
+        """The text box. answering: the question of this conversation that was on the page when you began to type. anew: it was empty then.
+        keep: a button that says it for you: what waits above the text box is for something else, and stays there."""
         text, line = str(d.get("text") or "").strip(), str(d.get("line") or "")
         if not text and not self.attachments:
             return {"ok": False, "message": ""}
@@ -685,7 +686,9 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                     return {"ok": True}
             if d.get("anew"):  # nothing of what had come back is in it
                 self._in_box = []
+            waiting, self.attachments = (self.attachments, []) if d.get("keep") else ([], self.attachments)
             out = self._route(text, typed=True)
+            self.attachments[:0] = waiting
             self.endpointer.reset()  # a sound picked up while you typed must not hold back the turn's requests
         if out:
             threading.Thread(target=self._say, args=(out,), daemon=True).start()

@@ -163,6 +163,12 @@ button.slip-row:hover, .slip-more:hover, button.slip-name:hover { background: va
 .cutoff { color: var(--text-3); font-size: .9rem; }
 .note { text-align: center; font-size: .86rem; color: var(--text-3); margin: .2rem auto 1.1rem; max-width: 44rem; white-space: pre-wrap; overflow-wrap: anywhere; }
 .order { text-align: right; font-size: .9rem; color: var(--text-3); margin-bottom: 1rem; }
+.minutes { border: 1px solid var(--line); border-radius: 10px; background: var(--card); margin: .85rem 0; padding: .55rem .95rem .95rem; }
+.minutes-top { display: flex; align-items: center; gap: .3rem; margin-bottom: .35rem; }
+.minutes-top > b { flex: 1; font-size: .8rem; color: var(--text-3); font-weight: 600; }
+.minutes .md { font-size: 1rem; line-height: 1.65; }
+.minutes th, .minutes td:nth-child(n + 3) { word-break: keep-all; overflow-wrap: break-word; }
+.minutes .md h1 { font-size: 1.2rem; } .minutes .md h2 { font-size: 1.03rem; }
 .relay { border-left: 3px solid var(--blue); padding: .2rem 0 .2rem .9rem; margin-bottom: 1.5rem; }
 .relay > b { font-size: .88rem; color: var(--blue); }
 

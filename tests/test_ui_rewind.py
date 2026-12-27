@@ -67,6 +67,19 @@ class RewindTests(unittest.TestCase):
         self.pump(lambda: "不在了" in box.get("1.0", "end"))
         self.assertIn("（一.md 不在了。）", box.get("1.0", "end"))
 
+    def test_the_minutes_of_a_meeting(self):
+        """As plain words, between the step and what is said of them; not read aloud."""
+        a, box = self.app, self.app.textbox
+        self.send("写会议纪要")
+        self.pump(until=lambda: a._turns)
+        a._on_daemon("minutes", {"line": "p-1", "turn": "t1", "title": "周会", "text": "# 周会", "plain": "周会\n录音：周会.m4a，04:48。\n\n定下来的\n1. 开业定在 18 号（00:55）", "key": "k", "call": "c1"})
+        a._on_daemon("text", {"line": "p-1", "turn": "t1", "text": "定了一件事。"})
+        a._on_daemon("minutes", {"line": "p-2", "turn": "t1", "title": "别的", "text": "# 别的", "plain": "别处的会", "key": "k", "call": "c1"})  # another conversation's
+        self.pump(until=lambda: "定了一件事" in box.get("1.0", "end"))
+        text = box.get("1.0", "end").strip()
+        self.assertTrue(text.endswith("会议纪要 周会\n录音：周会.m4a，04:48。\n\n定下来的\n1. 开业定在 18 号（00:55）\n定了一件事。"), text)
+        self.assertEqual([c.args[0] for c in a.speaker.say.call_args_list if "开业" in str(c)], [])
+
     def test_which_cells(self):
         """Few of them stand under their file; many only as a count."""
         def row(name, n):

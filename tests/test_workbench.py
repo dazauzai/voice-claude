@@ -335,6 +335,28 @@ class TalkTests(Case):
         self.assertEqual((turn["user"], turn["status"], turn["tools"][0]["at"], turn["tools"][0]["output"]), ("你好", "ok", 5, "1\tx"))
         self.assertEqual({d["line"] for k, d in self.page.events if k in ("turn_start", "text", "done")}, {self.first})
 
+    def test_the_minutes_of_a_meeting(self):
+        """A card of their own: it comes as an event, and stands in the history of a page that is opened later. 「存成 Word」 beside it is the program's."""
+        (self.work / "周会.txt").write_text("周会.m4a（04:48）\n\n[00:55] 那开业时间就定在下个月18号。\n", "utf-8")
+        self.say("写会议纪要")
+        self.sb.control_request(self.first, "minutes", {"files": ["周会.txt"], "title": "新店开业周会", "about": "开业在赶。", "decided": [{"what": "开业定在 18 号", "said": "开业时间就定在下个月18号"}]})
+        self.assertTrue(until(lambda: self.page.of("minutes")))
+        [d] = self.page.of("minutes")
+        [t] = self.page("history?line=" + self.first)["turns"]
+        self.assertEqual((d["line"], d["turn"], d["title"], t["minutes"]), (self.first, t["id"], "新店开业周会", [{k: d[k] for k in ("title", "text", "plain", "key", "call")}]))
+        self.assertIn("1. 开业定在 18 号。（00:55）", d["text"])
+        self.sessions[self.first].says("定了一件事。")
+        self.sessions[self.first].done()
+        self.voice(busy=False)
+        (self.work / "报价.xlsx").write_bytes(b"PK")
+        self.ctrl.attach_paths([str(self.work / "报价.xlsx")])  # it is there for the next question
+        self.assertTrue(self.page("send", {"text": f"把《{d['title']}》存成 Word", "line": self.first, "keep": True})["ok"])
+        self.assertTrue(until(lambda: len(self.page.of("done")) == 2))
+        self.voice(busy=False)
+        self.assertEqual((self.page.of("text")[-1]["text"], len(self.sessions[self.first].sent)), ("存好了：新店开业周会.docx，在work里。", 1))
+        self.assertEqual([a["name"] for a in self.page("state")["attachments"]], ["报价.xlsx"])
+        self.assertTrue((self.work / "新店开业周会.docx").exists())
+
     def test_said_while_it_works_waits_and_can_be_taken_back(self):
         m = self.say("第一句")
         for t in ("第二句", "第三句", "第四句"):

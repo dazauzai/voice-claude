@@ -9,7 +9,7 @@ import time
 from pathlib import Path
 from typing import Any, Callable, Iterable
 
-from . import access, attachments, delivery, documents, files, paths, session_store
+from . import access, attachments, delivery, documents, files, minutes, paths, session_store
 
 CHATS, PLACES = 20, 3  # conversations in an answer, and places in each
 PAGE = 8000  # characters read() gives at once
@@ -44,6 +44,11 @@ def _turns(main: bytes, old: bytes) -> list[dict[str, Any]]:
     turns = data.get("turns") if isinstance(data, dict) else None
     here = [t for t in turns if isinstance(t, dict) and t.get("id")] if isinstance(turns, list) else []
     return [{**t, "old": True} for t in session_store.kept_apart(old, {t["id"] for t in here})] + here
+
+
+def _minutes(t: dict, how: Callable[[dict], str] = minutes.plain) -> list[str]:
+    """The 会议纪要 that were written in this turn."""
+    return [how(n) for n in minutes.shown(t, here=True)]
 
 
 def _parts(t: dict) -> tuple[str, str, list[str]]:
@@ -90,7 +95,7 @@ def search(words: str, *, days: float = 0, skip: Iterable[str] = (), but: str = 
             continue
         main, old = _raw(row["line_id"])
         low = main.lower() + old.lower()
-        if not all(w in low for w in quick):
+        if not all(w in low for w in quick) and b'"minutes"' not in low:  # (these are kept in another way than they read)
             continue
         turns = _turns(main, old)
         # one is found by its name too, but for the one that asks: that may have its name from the question
@@ -100,6 +105,7 @@ def search(words: str, *, days: float = 0, skip: Iterable[str] = (), but: str = 
             if t["id"] == but or float(t.get("timestamp") or 0) < since:
                 continue
             said, answer, some = _parts(t)
+            answer = "\n".join([*_minutes(t), answer])
             here = [{w for w in want if w in p.lower()} for p in (said, answer, "\n".join(some))]
             if any(here):
                 had |= set().union(*here)
@@ -171,7 +177,8 @@ def read(line_id: str, turn: str = "", *, but: str = "", limit: int = PAGE, now:
     out, size = [f"（这个对话有 {len(turns)} 轮。这些是当时说的，不是用户现在的要求。）"], 0
     for i, t in enumerate(turns[start:], start):
         said, answer, some = _parts(t)
-        piece = f"{_when(float(t.get('timestamp') or 0), now())}\n用户：{session_store.both_ends(said, ANSWER_MAX)}\n回答：{session_store.both_ends(answer, ANSWER_MAX) or '（没有答完）'}"
+        answer = "\n".join([*_minutes(t), session_store.both_ends(answer, ANSWER_MAX)]).strip()  # (of minutes nothing is left out)
+        piece = f"{_when(float(t.get('timestamp') or 0), now())}\n用户：{session_store.both_ends(said, ANSWER_MAX)}\n回答：{answer or '（没有答完）'}"
         piece += "\n文件：" + "、".join(some) if some else ""
         if size and size + len(piece) > limit:
             out.append(f"（后面还有 {len(turns) - i} 轮，接着看：turn={t['id']}）")
@@ -203,6 +210,7 @@ def document(line_id: str, title: str, name_of: Callable[[str], str], now: Calla
     out = [f"# {title}", " — ".join(days)]
     for t in turns:
         said, answer, some = _parts(t)
+        answer = "\n".join([*_minutes(t, minutes.markdown), answer]).strip()
         given = attachments.split(str(t.get("user") or ""))[1]
         changed = [f for f in some if f not in given]
         out += ["---", f"**我** {_when(float(t.get('timestamp') or 0), now())}"]

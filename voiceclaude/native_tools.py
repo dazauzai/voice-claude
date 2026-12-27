@@ -194,6 +194,8 @@ class Toolbox:
         if known and not (Path(self.cwd) / p.parts[0]).exists() and (p.parts[0] in KNOWN or known.joinpath(*p.parts[1:]).exists()):
             p = known.joinpath(*p.parts[1:])
         p = p if p.is_absolute() else Path(self.cwd) / p
+        if os.name == "nt" and ":" in p.name:  # Windows would make an empty file called 会议 15, and hide in it what is written
+            raise ValueError(f"文件名里不能有冒号：{p.name}。换成别的字。")
         return Path(os.path.abspath(p.parent.resolve() / p.name)) if itself and p.name not in ("", "..") else p.resolve()
 
     # ---------- reading ----------
@@ -533,7 +535,7 @@ class Toolbox:
             after = documents.made(p, content) if doc else native_files.rewritten_bytes(old, content) if old else content.encode("utf-8")
         except native_files.NotText as e:
             return False, f"{p.name} 改不了：{e}。"
-        if after == before:
+        if after == before or doc and documents.same(before, after):
             return True, "内容和原来一样，没有动。"
         why = self._approve(job, p, f"要把 {p.name} 整个重写，可以吗？", self._diff(p, before, after)[1], "update")
         if why:

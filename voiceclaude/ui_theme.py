@@ -44,7 +44,7 @@ _TOOL_EXACT = {
 _TOOL_OWN = (
     (("board_", "open_board"), "正在用白板…"), (("record",), "正在记下来…"), (("web_",), "正在查网页…"),
     (("schedule_",), "正在看定时任务…"), (("run_in_background", "job_", "background"), "正在看后台任务…"), (("usage_",), "正在看用量…"),
-    (("transcribe",), "正在转文字…"), (("read_document",), "正在看文件…"), (("write_document", "edit_document", "edit_sheet"), "正在改文件…"), (("move_files",), "正在移动文件…"),
+    (("transcribe",), "正在转文字…"), (("minutes",), "正在写会议纪要…"), (("read_document",), "正在看文件…"), (("write_document", "edit_document", "edit_sheet"), "正在改文件…"), (("move_files",), "正在移动文件…"),
     (("delete_files",), "正在删除文件…"),
     (("delivery_note",), "正在看交付单…"), (("session_diffs", "rollback_"), "正在看改动…"), (("self_dev",), "正在改 voice-claude…"),
     (("check_update", "update"), "正在看更新…"), (("clipboard",), "正在看剪贴板…"),

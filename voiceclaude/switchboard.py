@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, awake, board, changed, chat_bin, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, own, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, transcripts, ui_theme, undo, usage, web_search, words, wipes
+from . import access as accessmod, allowed, attachments, awake, board, changed, chat_bin, delivery, depths, engine_native, files, gateway, managers, memory, minutes, money, moves, native_tools, own, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, transcripts, ui_theme, undo, usage, web_search, words, wipes
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -144,6 +144,7 @@ class Switchboard:
         self.tasks = task_runs.Runs(self, paths.TASKS_FILE, clock)  # 定时任务
         self.own = own.Own(self)  # the user's own skills and MCP servers
         self.sounds = transcripts.Transcripts(self)  # recordings and videos as text
+        self.minutes = minutes.Minutes(self)  # and what was settled in them
         self.stands_by = awake.StandsBy()
         self.awake = awake.Awake(self.at_work, lambda: self.cfg.keep_awake,  # looks once the service runs (daemon.serve)
                                  changed=lambda: self.emit("awake", {"on": self.cfg.keep_awake}))
@@ -628,17 +629,17 @@ class Switchboard:
         line = self.lines.get(line_id)
         if earlier:
             st = line.store if line is not None else session_store.SessionStore(line_id)
-            return {"ok": True, "line": line_id, "turns": st.earlier()}
+            return {"ok": True, "line": line_id, "turns": minutes.in_words(st.earlier())}
         if line is not None:  # reply: what the turn that is still running has said so far (the store gets it at the end)
             return {"ok": True, "line": line_id, "chat": self._chat_record(line),
-                    "turns": [line.in_reply(t) if t.get("status") == "running" else t for t in line.store.turns],
+                    "turns": minutes.in_words(line.in_reply(t) if t.get("status") == "running" else t for t in line.store.turns),
                     "earlier": line.store.earlier_count, "todos": line.store.steps(), "spent_cny": line.store.spent_cny, "remembered": memory.texts(),
                     "reply": line.reply if line.in_turn and not line.quiet else "", "thinking": line.thinking_now(),
                     "progress": far.shown() if (far := line.progress) else ""}
         if not session_store.session_file(line_id).exists():
             return {"ok": False, "message": "没有这个对话"}
         st = session_store.SessionStore(line_id)
-        return {"ok": True, "line": line_id, "chat": self._chat_record(None, st.meta()), "turns": list(st.turns),
+        return {"ok": True, "line": line_id, "chat": self._chat_record(None, st.meta()), "turns": minutes.in_words(st.turns),
                 "earlier": st.earlier_count, "todos": st.steps(), "spent_cny": st.spent_cny, "remembered": memory.texts()}
 
     def select_chat(self, line_id: str, alone: bool = False) -> dict:
@@ -1619,7 +1620,8 @@ class Switchboard:
             line.own_ends()
         if line is not None and line.rewinding:
             return {"ok": False, "message": "正在撤回，稍等。"}
-        wanted = self.sounds.wanted(line, text) if line is not None and line.state != CLOSED and not by_task and not self.stopping else None  # no engine is needed
+        ours = (self.sounds, self.minutes) if line is not None and line.state != CLOSED and not by_task and not self.stopping else ()
+        wanted = next(((who, what) for who in ours if (what := who.wanted(line, text)) is not None), None)  # no engine is needed
         if line is not None and line.state == DEAD and line.session is not None and not self.stopping and not wanted:
             why = self._reconnect(line)  # its process went away: the next words bring it back
             if why:
@@ -1640,7 +1642,7 @@ class Switchboard:
             line.store.heard_as(turn, heard)
         if wanted:
             try:
-                self.sounds.begin(line, text, turn, *wanted, said_at)
+                wanted[0].begin(line, text, turn, *wanted[1], said_at)
             except RuntimeError as e:
                 return {"ok": False, "message": str(e)}
             self._emit_line(line)
@@ -2866,8 +2868,8 @@ class Switchboard:
             return self._document_tool(line_id, path, data)
         if path == "delivery_note":
             return self.delivery_note(line_id)
-        if path == "transcribe":
-            return self.sounds.tool(line, data) if (line := self.lines.get(line_id)) else {"ok": False, "message": "找不到当前线路"}
+        if path in ("transcribe", "minutes"):
+            return (self.sounds if path == "transcribe" else self.minutes).tool(line, data) if (line := self.lines.get(line_id)) else {"ok": False, "message": "找不到当前线路"}
         if path == "session_diffs":
             line = self.lines.get(line_id)
             if line is None:
@@ -3359,7 +3361,7 @@ class Switchboard:
                 log.info("[%s] first init %.2f s after launch (first message accepted)", line_id, time.time() - started)
             self._save_lines()
             return
-        if kind in ("thought", "text", "tool", "tool_result", "diff", "progress"):
+        if kind in ("thought", "text", "tool", "tool_result", "diff", "progress", "minutes"):
             started = self.turn_started.get(line_id)
             if kind == "text" and started is not None:
                 log.info("[%s] first text %.2f s after say", line_id, time.time() - started)

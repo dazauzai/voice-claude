@@ -26,10 +26,11 @@ GONE, STOPPED = "程序退出了，这句没有发出去", "停了，这句没�
 class Own:
     """A turn of the user's that the service does itself, without an engine (录音转成文字)."""
 
-    def __init__(self, was: str):
+    def __init__(self, was: str, brief: bool = False):
         self.stop = threading.Event()  # the user does not want it any more
         self.over = threading.Event()
         self.was = was  # the line's state when it began
+        self.brief = brief  # over in a moment: what is said meanwhile waits for that
 
 
 class Unsent(RuntimeError):
@@ -221,7 +222,7 @@ class Line:
         told = time.monotonic() + 2.0  # by then its end has been passed on
         while self.stops == stops:
             now = time.monotonic()
-            if self.own is not None:  # (one that you have just stopped has been waited for: own_ends)
+            if self.own is not None and not self.own.brief:  # (one that you have just stopped has been waited for: own_ends)
                 raise RuntimeError("正在转文字：先停下，或者等它转完再说。")
             if self._held is not None or self.state == STARTING or self._ends or getattr(self.session, "turn_active", False):
                 told, wait = now + 2.0, now < until
@@ -264,15 +265,15 @@ class Line:
         finally:
             self._waiting.discard(me)
 
-    def do(self, text: str, turn: str, work: Callable[[Own], dict], said_at: int | None = None) -> None:
+    def do(self, text: str, turn: str, work: Callable[[Own], dict], said_at: int | None = None, brief: bool = False) -> None:
         """A turn that the service does itself: the engine hears nothing of it, and need not be there. work: in a thread of its own; it tells what it
-        does with `tell`, and returns what the turn's `done` says."""
+        does with `tell`, and returns what the turn's `done` says. brief: it is over in a moment."""
         me, stops = object(), self.stops if said_at is None else said_at
         self._waiting.add(me)
         try:
             with self._say_lock:
                 was, now = self._let_it_end(stops, alone=True), self.now()
-                own, entry = Own(was if self.session is not None else DEAD), {**self._entry(turn, text), "own": True}
+                own, entry = Own(was if self.session is not None else DEAD, brief), {**self._entry(turn, text), "own": True}
                 with self._life:
                     self.state = CLOSED if self.state == CLOSED else WORKING
                     self.sending = False

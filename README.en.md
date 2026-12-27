@@ -78,6 +78,7 @@ Everything else can be said any way you like; the model uses its tools for it: "
 More, with the details in the [manual](docs/guide.en.md):
 
 - [Word, Excel, PowerPoint, PDF](docs/guide.en.md#word-excel-powerpoint-pdf): reads them all, scans too; writes and edits the first three in place, without Office installed.
+- [Meeting minutes](docs/guide.en.md#meeting-minutes): drop in the recording and get what was settled, what is to be done and what is still open, each with its time in the recording; one click makes it a Word file.
 - [The web](docs/guide.en.md#the-web): searches with Bing China, then Baidu, then Parallel, without a key; when nothing is found it says why.
 - [The desktop](docs/guide.en.md#desktop-control): with [ok-use](https://github.com/ok-oldking/ok-use) installed it works windows and the browser in the background, leaving your mouse and keyboard alone.
 - [Background jobs](docs/guide.en.md#background-jobs): downloads, builds and other long work run on their own while you go on talking; until it is done, a computer that is plugged in does not go to sleep by itself.
@@ -127,7 +128,7 @@ Everything lives in `~/.voice-claude/config.toml`, created from `config.example.
 
 ## Privacy
 
-- Audio stays on your computer. Recordings are not stored or uploaded. Recordings and videos become text on your computer too; only when you ask about what is said in them does the text go to the company that answers you.
+- Audio stays on your computer. Recordings are not stored or uploaded. Recordings and videos become text on your computer too; only when you ask about what is said in them, or want minutes of a meeting, does the text go to the company that answers you.
 - The recognized text, the files and pages it reads and what it remembers about you go to the provider you chose.
 - Searches go to Bing China and Baidu, and to Parallel when those give nothing of use; after two such searches in a row, to Parallel first for half an hour. Parallel is a US company whose terms allow it to train its models on them; pick Bing 中国 or 百度 in settings → 搜索 to leave it out. With a Bocha key they go to Bocha first. Pages are opened directly from your computer.
 - When the model looks at the screen, the screenshot goes to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 (look at the screen) to deny if you don't want it.

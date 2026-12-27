@@ -5,7 +5,7 @@ workbench (workbench.py) are both this class with a face of their own.
 What it wants to show goes through `self.ui_q` as ("status" | "line" | "append" | "note" | "level" | "hearing" | "devices" |
 "lines" | "font" | "call", …); the window takes it from there on its own thread. A window also provides:
 _show_transparent, _open_board, _open_access, _insert_labelled, _step_aside, _record_tool_event, _record_tool_result,
-_insert_diff_notice, _insert_delivery, _mark_turn, _rewound_here, _settings_undo_update, _usage_changed, _focus_back, _unfold, _restart_audio,
+_insert_diff_notice, _insert_delivery, _insert_minutes, _mark_turn, _rewound_here, _settings_undo_update, _usage_changed, _focus_back, _unfold, _restart_audio,
 quit, and what voice_asks.py needs."""
 from __future__ import annotations
 
@@ -1386,6 +1386,9 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             elif kind == "diff":
                 item = dict(data)
                 self.ui_q.put(("call", lambda it=item: self._insert_diff_notice(it)))
+            elif kind == "minutes":  # (not read out: what the answer says of them is)
+                item = dict(data)
+                self.ui_q.put(("call", lambda it=item: self._insert_minutes(it)))
             elif kind == "done":
                 self.turn_open, self._turn_id, self._read_live = False, "", turn
                 status = data.get("status", "ok")

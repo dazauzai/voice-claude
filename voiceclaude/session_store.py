@@ -435,13 +435,15 @@ class SessionStore:
             self.save(soon=True)
             return rec
 
-    def note_down(self, turn_id: str, what: str, /, **rec: Any) -> None:
+    def note_down(self, turn_id: str, what: str, /, instead: str = "", **rec: Any) -> None:
         """Something that a turn did or met with, for its note (delivery.py). what: "read" (a file: path, first, last, of, unit, scan),
-        "asked" (a question you answered: q, yes, said, what), "failed" (a file of a list that stayed: path, why)."""
+        "asked" (a question you answered: q, yes, said, what), "failed" (a file of a list that stayed: path, why), "minutes" (minutes.py).
+        instead: it takes the place of an earlier one of this turn that has the same under this name."""
         with self.lock:
             turn = self.get_turn(turn_id)
             if turn is not None:
                 some = turn.setdefault(what, [])
+                some[:] = [n for n in some if not instead or n.get(instead) != rec.get(instead)]
                 some.append({"call": turn["tools"][-1]["id"] if turn.get("tools") else "", **{k: hide_keys(v) if isinstance(v, str) else v for k, v in rec.items()}})
                 del some[:-400]
                 self.save(soon=True)
@@ -847,6 +849,8 @@ class SessionStore:
                 a += f"\n（这一轮改了文件：{changed}" + (f"；后来改回去了：{undone}" if undone else "") + "）"
             if moved:
                 a += f"\n（这一轮{'；'.join(moved)}）"
+            for n in t.get("minutes") or []:
+                a += f"\n（这一轮{'写好了会议纪要《' + n['title'] + '》' if n['done'] else '写会议纪要，还没写完'}：用 minutes 能接着看、接着改，files 给 {'、'.join(n['files'])}）"
             total += len(u) + len(a)
             if total > max_chars and out:
                 break

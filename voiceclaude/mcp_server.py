@@ -675,6 +675,20 @@ def transcribe(files: list[str], again: bool = False) -> str:
 
 
 @tool
+def minutes(files: list[str] = [], decided: list[dict[str, Any]] = [], todo: list[dict[str, Any]] = [], undecided: list[dict[str, Any]] = [], unclear: list[dict[str, Any]] = [],
+            change: list[dict[str, Any]] = [], drop: list[int] = [], title: str = "", about: str = "", save_as: str = "", again: bool = False) -> str:
+    """写会议纪要：把录音转成的文字整理成定下来的、要做的、还没定的，每条带录音里的时间，显示给用户，能存成 Word。用户说“写会议纪要”“会上定了什么”“谁要做什么”时用，不用先读文件。
+    files：转好的 .txt 的完整路径，录音先用 transcribe 转；别的软件导出的文字也行；一场会录成几段就一起给。文字长就分成几部分，每调一次给你一部分：看完，把里面的几条交上来，同时就拿到下一部分；
+    都看完了再给 title（标题）和 about（两三句话的概要），纪要就写好了。每次返回的最后一句告诉你接下来给什么。
+    decided 定下来的、todo 要做的、undecided 还没定的、unclear 听不清的，都是一条一条的：[{"what": "开业定在下个月 18 号", "said": "开业时间就定在下个月18号", "at": "00:55"}]。
+    what 用一句话写清楚；said 从原文照抄连着的几个字，程序拿它核对、定时间，原文里没有的会退给你；at 是那一行的时间。todo 还能给 who（话里点了名的人，没点名就不写）和 when（照原话，比如“下周二上午”，不换算成日期）。
+    用户自己要加的、录音里没有的，said 写“用户补充”。change 改记下的：[{"n": 3, "who": "小林"}]，n 是它的号（都看完了会列给你），只写要改的几项。
+    drop 去掉哪几条：[2, 5]，和 change 放在同一次里给全：去掉一条，后面的号就变了。
+    save_as：存成 Word 的文件名，例如 周会纪要.docx，放在这个对话的文件夹里；用户要文件时才给。again=true：从头重写。"""
+    return call("minutes", files=files, decided=decided, todo=todo, undecided=undecided, unclear=unclear, change=change, drop=drop, title=title, about=about, save_as=save_as, again=again)
+
+
+@tool
 def delivery_note() -> str:
     """交付单：手上这件活（没有在做的、还没做出什么的，还有上一件）做了哪些文件，命令做出来的也算；哪些没做成；哪些要用户核对。是程序从真实做过的操作和硬盘上的样子算出来的。
     用户问做了什么、有没有漏、哪里要检查，照它回答。活做完了程序自己会把它显示给用户，不用再念一遍。"""

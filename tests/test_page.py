@@ -13,7 +13,7 @@ from unittest import mock
 
 from tests import test_conversations as tcv, test_switchboard as tsb
 from tests.test_plan import only_fixture
-from voiceclaude import engine_native as en, native_api as api, workbench
+from voiceclaude import engine_native as en, minutes, native_api as api, workbench
 from voiceclaude.switchboard import IDLE, MANAGER
 
 NODE = shutil.which("node")
@@ -583,6 +583,93 @@ class TranscribeTests(unittest.TestCase):
             out.shown = [files(), files(['周会.m4a', true]), files(['周会.m4a', true], ['图.png', false]), files(['周会.m4a', true], ['采访.mp4', true])];
             box.value = '还没写完'; await button()[0].click(); out.sent = asked.filter((a) => a[0] === 'send').map((a) => a[1].text); out.box = box.value;""")
         self.assertEqual(r, {"shown": [0, 1, 0, 1], "sent": ["转成文字"], "box": "还没写完"})
+
+
+@unittest.skipUnless(NODE, "no Node here")
+class MinutesTests(unittest.TestCase):
+    """会议纪要: a card below the step that wrote them, and the two buttons that stand for a sentence."""
+    HERE = """
+    const TOOL = 'mcp__voiceclaude__minutes', sent = () => asked.filter((a) => a[0] === 'send').map((a) => a[1].text);
+    const card = (title, more) => ({ title, text: `# ${title}\\n\\n## 定下来的\\n\\n1. 开业定在 18 号。（00:55）\\n`, plain: `${title}\\n1. 开业定在 18 号（00:55）`, key: 'D:\\\\周会.txt', call: 'c1', ...more });
+    const step = (id, turn = 't1') => { come('tool', { turn, id, name: TOOL, input: { files: ['D:\\\\周会.txt'] } }); come('tool_result', { turn, id, name: TOOL, input: { files: ['D:\\\\周会.txt'] }, output: 'x', ok: true, duration_ms: 1 }); };
+    const cards = () => feed.querySelectorAll('.minutes').map((c) => [c.querySelector('h1').textContent, c.querySelectorAll('button').filter((b) => !b.hidden).map((b) => b.textContent)]);
+    const kinds = (t = S.turns[S.turns.length - 1]) => t.body.children.map((e) => e.className.split(' ')[0]);
+    const press = (words, n = 0) => { const b = feed.querySelectorAll('button').filter((x) => x.textContent === words && !x.hidden)[n]; if (!b.disabled) return b.click(); };
+    const acts = (t = S.turns[S.turns.length - 1]) => t.acts.children.map((b) => b.textContent).filter(Boolean);
+    """
+
+    def test_below_its_step(self):
+        r = run(self.HERE + """
+            at(0); come('turn_start', { parts: ['写会议纪要'] }); step('c1'); come('minutes', card('周会')); come('text', { text: '定了一件事。', at: 0 }); come('done', { status: 'ok' });
+            out.live = [kinds(), cards(), acts()]; out.name = S.turns[0].steps.get('c1').name.textContent;
+            showHistory({ line: LINE, turns: [{ id: 't1', user: '写会议纪要', assistant: '定了一件事。', status: 'ok', tools: [{ id: 'c1', name: TOOL, input: {}, output: 'x', ok: true, at: 0 }], minutes: [card('周会')] }] });
+            out.stored = [kinds(), cards(), acts()];""")
+        self.assertEqual(r["live"], [["steps", "minutes", "md"], [["周会", ["复制", "存成 Word"]]], ["复制"]])
+        self.assertEqual((r["stored"], r["name"]), (r["live"], "写会议纪要"))
+
+    def test_how_far_it_has_read(self):
+        r = run(self.HERE + """
+            at(0); come('turn_start', { parts: ['写会议纪要'] });
+            const says = (id, output, name = TOOL) => { step(id); come('tool_result', { turn: 't1', id, name, input: {}, output, ok: true, duration_ms: 1 }); return S.turns[0].steps.get(id).state.textContent; };
+            out.says = [says('c1', '周会.txt（第 1 部分，共 4 部分，00:00–20:10）\\n[00:00] 开始。'), says('c2', '记下了，一共 3 条。\\n周会.txt（第 2 部分，共 4 部分，20:10–41:00）\\n[20:10] 接着。'),
+                        says('c3', '周会.txt（全部，00:00–04:46）\\n[00:00] 开始。'), says('c4', '纪要写好了'), says('c5', '周会.txt（第 1 部分，共 4 部分）', 'read_file')];""")
+        self.assertEqual(r["says"][:2], ["第 1 部分，共 4 部分", "第 2 部分，共 4 部分"])
+        self.assertFalse(any("部分" in x for x in r["says"][2:]))
+
+    def test_changed_in_the_same_turn_and_in_a_later_one(self):
+        r = run(self.HERE + """
+            at(0); come('turn_start', { parts: ['写会议纪要'] }); step('c1'); come('minutes', card('周会')); step('c2'); come('minutes', card('周会', { call: 'c2' })); out.same = [kinds(), cards()];
+            come('minutes', card('二楼的会', { key: 'D:\\\\二楼.txt' })); out.other = cards(); come('done', { status: 'ok' });
+            come('turn_start', { turn: 't2', parts: ['第一条改一下'] }); step('c3', 't2'); come('minutes', card('周会', { turn: 't2', call: 'c3' })); out.later = cards();""")
+        self.assertEqual(r["same"], [["steps", "steps", "minutes"], [["周会", ["复制", "存成 Word"]]]])
+        self.assertEqual(r["other"], [["周会", ["复制", "存成 Word"]], ["二楼的会", ["复制", "存成 Word"]]])
+        self.assertEqual(r["later"], [["周会", ["复制"]], ["二楼的会", ["复制", "存成 Word"]], ["周会", ["复制", "存成 Word"]]])
+
+    def test_a_history_that_is_older_than_they_are(self):
+        r = run(self.HERE + """
+            at(0); const turn = { id: 't1', user: '写会议纪要', status: 'running', assistant: '', tools: [{ id: 'c1', name: TOOL, input: {}, at: 0 }] };
+            showHistory({ line: LINE, seq: 4, turns: [turn] }); onEvent('minutes', { line: LINE, turn: 't1', seq: 6, ...card('周会') }); out.at_once = cards();
+            showHistory({ line: LINE, seq: 5, turns: [turn] }); out.later = cards();""")
+        self.assertEqual(r, {"at_once": [["周会", ["复制", "存成 Word"]]], "later": [["周会", ["复制", "存成 Word"]]]})
+
+    def test_what_the_buttons_say(self):
+        r = run(self.HERE + """
+            let copied = ''; Object.defineProperty(globalThis, 'navigator', { value: { clipboard: { writeText: async (t) => { copied = t; } } }, configurable: true });
+            at(0); come('turn_start', { parts: ['写会议纪要'] }); step('c1'); come('minutes', card('周会')); come('done', { status: 'ok' }); box.value = '还没写完';
+            await press('存成 Word'); for (let i = 0; i < 20; i++) await null; await press('存成 Word'); out.once = sent(); out.box = box.value; out.keeps = asked.find((a) => a[0] === 'send')[1].keep;
+            await press('复制'); out.copied = copied;""")
+        self.assertEqual(r, {"once": ["把《周会》存成 Word"], "box": "还没写完", "keeps": True, "copied": "周会\n1. 开业定在 18 号（00:55）"})
+
+    def test_words_that_would_be_marks(self):
+        its = ["门头做 3*5 米，灯箱做 2*3 米", "60cm*40cm*30cm", "~~6800~~ 和 [a](b)", "2. 谁接手", "- 先不涨价", "C:\\价目\\_新_", "见 https://example.com/a_b_c", "a|b", "# 1 楼", "> 5 万"]
+        talk = minutes.Talk([("D:\\上午_一楼_店长会.txt", "".join(f"第{n}句话说到这里。\n" for n in range(len(its))))])
+        some = [{"what": what, "said": f"第{n}句话说到这里"} for n, what in enumerate(its)]
+        text = minutes.markdown(minutes.go_on(talk, None, {"title": "上午_一楼_店长会", "about": "1. 开业的事", "decided": some, "todo": some})[0])
+        r = run("const d = el('div'); MD.draw(d, DATA); out.heads = d.querySelectorAll('h1').map((h) => h.textContent); out.its = d.querySelectorAll('li').map((l) => l.textContent); "
+                "out.rows = d.querySelectorAll('tr').slice(1).map((t) => t.children[1].textContent); out.words = d.textContent;", text)
+        self.assertEqual((r["heads"], r["its"], r["rows"]), (["上午_一楼_店长会"], [w + "。" for w in its], its))
+        self.assertIn("1. 开业的事", r["words"])
+
+    def test_beside_a_text(self):
+        """Where there can be minutes of it: it is there to its end, it is one, and there is an AI to write them."""
+        r = run(self.HERE + """
+            const turn = (id, names, more) => ({ id, user: '转成文字', assistant: '转好了。', status: 'ok', tools: [{ id: 's' + id, name: 'mcp__voiceclaude__transcribe', input: {}, output: 'x', ok: true, at: 0 }],
+              diffs: names.map((n, i) => ({ id: id + i, call: 's' + id, path: 'D:\\\\' + n, action: 'create', diff: '+x' })), ...more });
+            const shown = (...a) => { showHistory({ line: LINE, turns: [turn(...a)] }); return acts(); };
+            out.no_ai = shown('t1', ['周会.txt']); onEvent('providers', { default: 'deepseek', providers: [{ id: 'deepseek', name: 'DeepSeek', ok: true, models: [] }] }); out.with_ai = acts();
+            await press('写会议纪要'); out.sent = sent(); out.keeps = asked.find((a) => a[0] === 'send')[1].keep;
+            out.half = shown('t2', ['周会（没转完）.txt']); out.two = shown('t3', ['周会.txt', '采访.txt']); out.written = shown('t4', ['周会.txt'], { minutes: [card('周会')] }); out.taken_back = shown('t5', ['周会.txt'], { rolled_back: true });
+            const said = { tools: [{ id: 'st6', name: 'mcp__voiceclaude__transcribe', input: {}, output: '- 周会.m4a 以前转过：D:\\\\活\\\\周会.txt（要从头重转，again 给 true）', ok: true, at: 0 }] };
+            out.made_before = shown('t6', [], said); asked.length = 0; await press('写会议纪要'); out.of_that = sent(); out.and_another = shown('t6', ['采访.txt'], said);""")
+        self.assertEqual(r, {"no_ai": ["复制", "改回文件"], "with_ai": ["复制", "写会议纪要", "改回文件"], "sent": ["把 周会.txt 写成会议纪要"], "keeps": True, "half": ["复制", "改回文件"], "two": ["复制", "改回文件"],
+                             "written": ["复制", "改回文件"], "taken_back": ["复制", "文件已改回"],
+                             "made_before": ["复制", "写会议纪要"], "of_that": ["把 周会.txt 写成会议纪要"], "and_another": ["复制", "改回文件"]})
+
+    def test_a_turn_that_is_put_away(self):
+        r = run(self.HERE + """
+            answers.history = { ok: true, turns: [{ id: 't0', user: '写会议纪要', assistant: '好。', status: 'ok', tools: [], minutes: [card('周会')] }] };
+            showHistory({ line: LINE, turns: [], earlier: 1 }); await showEarlier(LINE, feed.querySelector('.earlier')); out.cards = cards();""")
+        self.assertEqual(r, {"cards": [["周会", ["复制"]]]})
 
 
 @unittest.skipUnless(NODE, "no Node here")

@@ -10,7 +10,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
@@ -171,6 +171,14 @@ class FileTests(Case):
         self.assertEqual(len(self.asked), 1)
         self.assertFalse((self.tmp.parent / "x.txt").exists())
 
+    @unittest.skipUnless(os.name == "nt", "a rule of Windows")
+    def test_a_colon_in_the_name(self):
+        """Windows would make 会议 15, empty, and hide in it what was written."""
+        for name in ("write_file", "read_file"):
+            self.turn("写", tools(call(name, path="会议 15:00.txt", **({"content": "x"} if name == "write_file" else {}))), says("换个名字"))
+            self.assertEqual((self.result()["ok"], "文件名里不能有冒号：会议 15:00.txt" in self.result()["output"]), (False, True), self.result()["output"])
+        self.assertEqual([p.name for p in self.tmp.iterdir() if "15" in p.name], [])
+
     def test_a_file_somebody_wrote_while_the_question_was_up_is_left_alone(self):
         f, there = self.tmp / "a.txt", self.tmp.parent / "x.txt"
         f.write_text("old", "utf-8")
@@ -245,6 +253,17 @@ class DocumentTests(Case):
             self.turn("做", tools(call(c, path=path, content="x", old_text="甲", new_text="乙", cells={"A1": "1"})), says("不行"))
             self.assertFalse(self.result()["ok"])
             self.assertIn(why, self.result()["output"])
+
+    def test_the_same_words_once_more(self):
+        """In a document the time stands at which it was made: that alone is nothing to ask about."""
+        words = "# 通知\n\n明天放假。"
+        with mock.patch("voiceclaude.office_make.datetime", mock.Mock(now=lambda tz: datetime(2026, 1, 1))):
+            f = self.made("通知.docx", words)
+        was = f.read_bytes()
+        self.turn("做", tools(call("write_file", path="通知.docx", content=words)), says("好了"))
+        self.assertEqual((self.asked, self.result()["output"], f.read_bytes()), ([], "内容和原来一样，没有动。", was))
+        self.turn("改", tools(call("write_file", path="通知.docx", content=words.replace("明", "后"))), says("好了"))
+        self.assertEqual((len(self.asked), documents.text(f)), (1, "# 通知\n后天放假。\n"))
 
     def test_a_pdf_page_by_page_and_the_words_in_a_picture(self):
         from tests.test_pdf import lines, made
@@ -496,6 +515,18 @@ class DeleteTests(MoveTests):
         self.answer = False
         self.turn("清", tools(call("delete_files", path=".", files="c.txt")), tools(call("delete_files", _id="c2", path=".", files="d.txt")), says("好"))
         self.assertEqual((len(self.asked), self.there()), (5, ["c.txt", "d.txt"]))
+
+    def test_numbers_that_another_call_beside_it_has_moved(self):
+        """Of the minutes of a meeting: 5 was the number before 2 was dropped."""
+        self.s._execute = mock.Mock(side_effect=lambda turn, name, args: (True, "纪要写好了", []))
+        its = lambda *many: tools(*(call(en.MINUTES_TOOL, _id=f"c{n}", **args) for n, args in enumerate(many)))
+        self.turn("去掉第二条和第五条", its({"drop": [2]}, {"drop": [5]}, {"change": [{"n": 6, "who": "小林"}]}, {"files": ["a.txt"]}), its({"drop": [4]}), says("好了"))
+        self.assertEqual([c.args[2] for c in self.s._execute.call_args_list], [{"drop": [2]}, {"files": ["a.txt"]}, {"drop": [4]}])
+        self.assertEqual([r["output"] for r in self.of("tool_result") if not r["ok"]], [en.NUMBERS_WAIT] * 2)
+        self.s._execute.reset_mock()
+        some = [{"change": [{"n": 2, "who": "小林"}]}, {"change": [{"n": 5, "who": "小王"}]}, {"change": [{"n": 1, "kind": "todo"}]}, {"drop": [3]}]  # who does it moves none
+        self.turn("改两条", its(*some), says("好了"))
+        self.assertEqual([c.args[2] for c in self.s._execute.call_args_list], some[:3])
 
     def test_what_it_cannot_do_it_says(self):
         self.made("a.jpg", "合同.pdf", "报告.docx")

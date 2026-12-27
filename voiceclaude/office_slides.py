@@ -9,7 +9,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any
 
-from .office_make import CORE_TYPE, HEAD, INLINE, TOP_RELS, XML_TYPES, Picture, core, esc, is_table, rels_part, table_at, types_part, width, zipped
+from .office_make import CORE_TYPE, HEAD, INLINE, TOP_RELS, XML_TYPES, Picture, bare, core, esc, is_table, rels_part, table_at, types_part, width, zipped
 
 NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
       'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
@@ -126,17 +126,13 @@ def _em(text: str) -> float:
     return sum(1.0 if ord(c) > 0x2E7F else 0.3 if c in "ijl.,:;|'!() " else 0.88 if c in "%@WMmw" else 0.7 if c.isupper() else 0.57 for c in text)
 
 
-def _bare(text: str) -> str:
-    return INLINE.sub(lambda m: next((g for g in (m[1], m[3], m[4], m[6], *m.groups()[7:]) if g), ""), text)
-
-
 def _height(texts: list[tuple[str, int, str]], size: float, across: float) -> float:
     """How tall these paragraphs are at that size, in inches; `across` is the width of their box."""
     total = 0.0
     for how, level, words in texts:
         own = size - 2 * min(level, 2)
         room = (across - 0.1 - (0.36 * (level + 1) if _listed(how) else 0)) * 72
-        rows = sum(max(1, math.ceil(_em(x) * own / room)) for x in _bare(words).split("\n"))
+        rows = sum(max(1, math.ceil(_em(x) * own / room)) for x in bare(words).split("\n"))
         total += (rows * own * 1.22 + size * 0.4) / 72
     return total + 0.1
 
@@ -207,13 +203,13 @@ def _split(slide: _Slide) -> list[_Slide]:
 
 def _columns(rows: list[list[str]], across: float) -> list[float]:
     """The widest words of a column decide; what is far longer than the rest is broken into lines."""
-    weight = [min(22, max(2, *(max(_em(_bare(x)) for x in r[i].split("<br>")) for r in rows))) + 1.6 for i in range(len(rows[0]))]
+    weight = [min(22, max(2, *(max(_em(bare(x)) for x in r[i].split("<br>")) for r in rows))) + 1.6 for i in range(len(rows[0]))]
     return [across * w / sum(weight) for w in weight]
 
 
 def _table_height(rows: list[list[str]], size: float, across: float) -> float:
     cols = _columns(rows, across)
-    return sum(max(sum(max(1, math.ceil(_em(_bare(x)) * size * 1.03 / (72 * (cols[i] - 0.2)))) for x in c.split("<br>")) for i, c in enumerate(r)) * size * 1.2 / 72 + 0.14 for r in rows)
+    return sum(max(sum(max(1, math.ceil(_em(bare(x)) * size * 1.03 / (72 * (cols[i] - 0.2)))) for x in c.split("<br>")) for i, c in enumerate(r)) * size * 1.2 / 72 + 0.14 for r in rows)
 
 
 # ---------- the shapes ----------
@@ -518,7 +514,7 @@ def _notes(words: list[str]) -> str:
     return (HEAD + f"<p:notes {NS}><p:cSld>" + _tree(
         '<p:sp><p:nvSpPr><p:cNvPr id="2" name="幻灯片"/><p:cNvSpPr><a:spLocks noGrp="1" noRot="1" noChangeAspect="1"/></p:cNvSpPr><p:nvPr><p:ph type="sldImg"/></p:nvPr></p:nvSpPr><p:spPr/></p:sp>'
         '<p:sp><p:nvSpPr><p:cNvPr id="3" name="备注"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>'
-        + "".join(f'<a:p><a:r><a:rPr lang="zh-CN"/><a:t>{esc(_bare(x))}</a:t></a:r></a:p>' for w in words for x in w.split("\n") if x.strip())
+        + "".join(f'<a:p><a:r><a:rPr lang="zh-CN"/><a:t>{esc(bare(x))}</a:t></a:r></a:p>' for w in words for x in w.split("\n") if x.strip())
         + "</p:txBody></p:sp>") + "</p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>")
 
 

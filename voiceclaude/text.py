@@ -633,6 +633,19 @@ def goes_on(said: str) -> bool:
     return bool(_ON_WITH_IT.fullmatch(_bare(said)))
 
 
+# 「存成 Word」, when the minutes of a meeting have been shown: the program does that by itself as well (minutes.py). Where to, under which name, what else: for the model.
+_THIS = r"能不能|可不可以|能|可以|把|将|请|再|先|就|现在|直接|帮忙?|麻烦|给?我们?|你|它|[这那](?:[个份]|一份)?|刚才|上面|内容|结果|的|[嗯呃啊额哦]"
+_MINUTES = r"(?:今天|这次|这场|刚才)?的?(?:会议|开会)?的?[纪记]要(?:的?内容)?"
+_WORD = r"(?:一?[个份])?(?:(?:word|docx?)的?(?:文档|文件|格式|版本?)?|(?<=[成为])文档|(?<=[成为][个份])文档|(?<=[成为]一[个份])文档)"  # (整理文档 is something else)
+_TO_WORD = re.compile(rf"(?:{_THIS})*(?P<minutes>{_MINUTES})?(?:{_THIS})*(?:(?:保存|另存|存|导出|导|输出|转换?|生成|做|弄|写|整理)(?:一[下份个])?[成为到出]?|要|来){_WORD}{_END}(?<!(?<!谢)了)")
+
+
+def wants_word(said: str) -> str:
+    """"minutes": the 会议纪要 are to be a Word file, and nothing else is asked for; "it": what is to be one is not named. Else ""."""
+    m = _TO_WORD.fullmatch(t) if len(t := _bare(said)) <= 40 else None
+    return "" if m is None else "minutes" if m["minutes"] else "it"
+
+
 # What one says to a reminder: 知道了, with the small words around it (哦，知道了，谢谢), or only those (好的，谢谢).
 _ACKNOWLEDGED = re.compile(rf"(?:(?P<got>(?:我|都|已经|早就?)*(?:知道|晓得|收到|看到|听到|明白|了解|记住|记得)[了啦咯]*)|"
                            rf"(?P<fine>好[的了嘞吧]*|行[了吧]*|ok(?:ay)?|没问题|(?:谢谢|多谢|感谢)(?:[你您啦了哈]|提醒)*)|[{_LEAD_FILLER}])+")

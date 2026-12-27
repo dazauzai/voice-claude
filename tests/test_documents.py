@@ -8,9 +8,11 @@ import re
 import tempfile
 import unittest
 import zipfile
+from datetime import datetime
 from pathlib import Path
+from unittest import mock
 
-from voiceclaude import documents, office, office_edit, office_slides, session_store
+from voiceclaude import documents, office, office_edit, office_make, office_slides, session_store
 
 W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
 A = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" '
@@ -190,6 +192,34 @@ class ReadTests(unittest.TestCase):
                          ["一", "十", "十一", "二十", "一百零五", "一百一十", "一千零一", "一千零一十"])
 
 
+class ColumnTests(unittest.TestCase):
+    """How wide the columns of a table in Word are: twips, of a character of 10.5 points 210, and 200 for the margins of a cell."""
+    NEEDS = staticmethod(lambda words: 210 * len(words) + 200)
+
+    def test_short_ones_beside_a_long_one(self):
+        head, *rows = [["序号", "做什么", "谁", "什么时候", "录音里"], ["10", "预约消防检查，约不上的话，周三之前说一声，再找人去问" * 3, "没说", "今天下午", "01:01:12"]]
+        got = office_make._columns([head, *rows], 8306)
+        self.assertTrue(abs(sum(got) - 8306) < 5, got)
+        for w, words in zip(got, ("序号", None, "没说", "什么时候", "录音里")):
+            self.assertGreaterEqual(w, self.NEEDS(words or "字" * 20), words)
+
+    def test_several_long_ones(self):
+        got = office_make._columns([["编号", "原来的写法", "现在的写法", "为什么"], ["3", "字" * 60, "字" * 200, "字" * 22]], 8306)
+        self.assertTrue(abs(sum(got) - 8306) < 5 and got[0] >= self.NEEDS("编号"), got)
+        self.assertTrue(min(got[1:]) > 8306 / 8 and got[2] >= got[1] >= got[3], got)
+
+    def test_room_for_all(self):
+        self.assertEqual(office_make._columns([["一", "二"], ["甲", "乙"]], 8306), [4153, 4153])
+        a, b = office_make._columns([["名称", "数量说明一下"], ["甲", "2"]], 8306)
+        self.assertTrue(a < b and abs(a + b - 8306) < 3)
+
+    def test_marks_do_not_count(self):
+        plain, marked = (office_make._columns([["名称", "说明"], [x, "字" * 60]], 8306) for x in ("说明书", "**[说明书](https://example.com/a/very/long/address)**"))
+        self.assertEqual(plain, marked)
+        self.assertEqual(office_make._columns([["字" * 60, "一行<br>两行"]], 8306), office_make._columns([["字" * 60, "一行"]], 8306))
+        self.assertEqual(office_make.bare("\\*星\\* 和 `代码`，![图](x.png)，~~旧~~ **粗 *斜* 完**"), "*星* 和 代码，图，旧 粗 斜 完")
+
+
 class MakeTests(unittest.TestCase):
     TEXT = """# 关于放假的通知
 
@@ -252,6 +282,15 @@ class MakeTests(unittest.TestCase):
         self.assertRegex(sheet, r'<c r="B2" s="\d+"><v>1200</v>')
         self.assertRegex(sheet, r'<c r="F2" s="\d+" t="inlineStr">')
         self.assertIn('state="frozen"', sheet)
+
+    def test_made_once_more(self):
+        """The time that is written in it makes no other document of it; a word does."""
+        for name, words, others in (("x.docx", "# 通知\n\n放假", "# 通知\n\n放假。"), ("x.xlsx", "名字,数\n甲,1", "名字,数\n甲,2"), ("x.pptx", "# 一\n- 二", "# 一\n- 三")):
+            with mock.patch.object(office_make, "datetime", mock.Mock(now=lambda tz: datetime(2026, 1, 1))):
+                before = documents.made(Path(name), words)
+            again = documents.made(Path(name), words)
+            self.assertEqual((before == again, documents.same(before, again), documents.same(before, documents.made(Path(name), others))), (False, True, False), name)
+        self.assertFalse(documents.same(b"", again) or documents.same(before[:90], again) or documents.same(before + b"x" * 90000, again[:-9]))
 
     def test_pictures_come_from_beside_the_file_and_never_from_key_files(self):
         with tempfile.TemporaryDirectory() as t:
