@@ -114,6 +114,15 @@ class TypeBoxTests(unittest.TestCase):
         self.assertTrue(text.get("1.0", "end").startswith("动了 1 格：\n- B2（房租，金额）：1200 → 1500\n\n--- a/费用.xlsx\n"))
         self.assertEqual(text.get(*text.tag_ranges("del")).strip(), "-| 2 | 1200 |")
         win.destroy()
+        for n, (yours, first) in enumerate((("perhaps", "分不清是谁改的，里面可能有你自己存的\n\n动了 1 格："), ("after", "动了 1 格：")), 2):  # you had it open too
+            a._on_daemon("diff", {"line": "p-1", "turn": "t-1", "turn_id": "t-1", "id": f"d-{n}", "path": rf"C:\x\{n}月.xlsx", "action": "edit", "name": "", "diff": "-| 2 | 1200 |", "yours": yours,
+                                  "told": {"says": "动了 1 格", "rows": [{"at": "B2", "of": "房租，金额", "was": "1200", "now": "1500"}], "more": 0}})
+            self.pump()
+            a._show_diff_viewer(f"diff_{n}")
+            win = next(w for w in a.root.winfo_children() if isinstance(w, tk.Toplevel) and f"{n}月.xlsx" in w.title())
+            text = next(w for w in win.winfo_children() if isinstance(w, tk.Text))
+            self.assertTrue(text.get("1.0", "end").startswith(first), text.get("1.0", "end"))
+            win.destroy()
 
     def test_files_that_were_moved(self):
         a = self.app
