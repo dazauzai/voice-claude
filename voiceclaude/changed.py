@@ -1315,10 +1315,25 @@ def _of_slides(raw_old: bytes, raw_new: bytes, veil: _Veil) -> tuple[dict[str, A
                 out.append((m[1] or "", [m[1]] if m[1] else [], bool(m[2])))
             elif line.startswith(office.FOOT):
                 foot = line[len(office.FOOT):]
-            elif out and (line := line.strip().strip("|").replace(" | ", "，").strip()) and re.search(r"[^|:\s-]", line):
-                out[-1][1].append(line)
+            elif out and re.search(r"[^|:\s-]", line):  # (not the line under the head of a table)
+                out[-1][1].append(line.strip().strip("|").replace(" | ", "，").strip())
         return out, foot
     (old, foot_old), (new, foot_new) = pages(raw_old), pages(raw_new)
+
+    def turned(was: list[str], now: list[str]) -> list[str]:
+        """The new lines, with the numbers of a chart written the way they were when it shows them the other way round now: rows for columns."""
+        ends = [[i for i, x in enumerate(lines) if x.startswith("图表：")] for lines in (was, now)]
+        for i, j in reversed([*zip(*ends)]) if len(ends[0]) == len(ends[1]) else ():
+            grids = []
+            for lines, end in ((was, i), (now, j)):
+                first = end
+                while first and 0 < lines[first - 1].count("，") == lines[end - 1].count("，"):
+                    first -= 1
+                grids.append([x.split("，") for x in lines[first:end]])
+            (over, before), (over_, before_) = (({*g[0][1:]}, {r[0] for r in g[1:]}) if g else (set(), set()) for g in grids)
+            if len(over & before_) + len(before & over_) > len(over & over_) + len(before & before_):
+                now = [*now[:j - len(grids[1])], *map("，".join, zip(*grids[1])), *now[j:]]
+        return now
     bags = [[_bag("\n".join(lines)) for _, lines, _ in some] for some in (old, new)]
     m = _matched([tuple(x[1]) for x in old], [tuple(x[1]) for x in new], lambda i, j: _share(bags[0][i], bags[1][j]))
     rows: list[tuple[int, dict[str, str], int]] = []
@@ -1326,10 +1341,14 @@ def _of_slides(raw_old: bytes, raw_new: bytes, veil: _Veil) -> tuple[dict[str, A
     off, on = ([j for i, j in sorted(m.pairs.items()) if (old[i][2], new[j][2]) == x] for x in ((False, True), (True, False)))
     rows += [(j, {"at": f"第 {j + 1} 页", "of": "", "says": what}, 0) for some, what in ((off, "隐藏了"), (on, "不再隐藏")) for j in some]
     for i, j in sorted(m.pairs.items(), key=lambda p: p[1]):
-        if old[i][1] != new[j][1]:
-            some, n, _ = _lines_changed([(x, old[i][0]) for x in old[i][1]], [(x, new[j][0]) for x in new[j][1]], lambda _, j=j: f"第 {j + 1} 页")
+        was, now = old[i][1], turned(old[i][1], new[j][1])
+        if was != now:
+            some, n, _ = _lines_changed([(x, old[i][0]) for x in was], [(x, new[j][0]) for x in now], lambda _, j=j: f"第 {j + 1} 页")
             changed, places = changed + 1, places + n["places"] + n["came"] + n["gone"] + n["moved"]
             rows += [(j, r, k) for r, k in some]
+        elif was != new[j][1]:
+            changed, places = changed + 1, places + 1
+            rows.append((j, {"at": f"第 {j + 1} 页", "of": "", "says": "图表的行和列对调了"}, 1))
     for some, js, what in ((new, m.came, "加的"), (old, m.gone, "删掉了")):
         rows += [(j, {"at": f"{'原来的' if some is old else ''}第 {j + 1} 页", "of": "", "says": f"{what}：{_short(' '.join(some[j][1]), 40) or '空白页'}"}, 0) for j in js]
     rows += [(m.pairs[i], {"at": f"第 {m.pairs[i] + 1} 页", "of": "", "says": f"从第 {i + 1} 页挪过来的"}, 0) for i in m.moved]
@@ -1353,14 +1372,17 @@ def _drawn(raw: bytes, in_book: bool) -> Hashable:
         n, text = office._name(e), (e.text or "").strip()
         if n.endswith("Chart"):
             kinds.append(n)
+        elif n in ("barDir", "grouping") and (how := office._get(e, "val")) in ("bar", "stacked", "percentStacked"):
+            kinds.append(how)
         elif text and (some := {"f": cells, "t": words, "v": values}.get(n)) is not None:
             some.append(text.replace("'", "") if n == "f" else text)
     return tuple(kinds), tuple(cells), tuple(words), () if in_book and cells else tuple(values)  # (in a table the numbers are told of anyway)
 
 
-def _things(raw: bytes) -> dict[str, collections.Counter]:
-    """What else is in the file, each by what it is made of."""
+def _things(raw: bytes) -> tuple[dict[str, collections.Counter], dict[Hashable, bytes]]:
+    """What else is in the file, each by what it is made of; and the charts themselves."""
     out: dict[str, collections.Counter] = {what: collections.Counter() for what in _THINGS}
+    charts: dict[Hashable, bytes] = {}
     with zipfile.ZipFile(io.BytesIO(raw)) as z:
         for part in z.infolist():
             for what, (_, name) in _THINGS.items():
@@ -1370,16 +1392,30 @@ def _things(raw: bytes) -> dict[str, collections.Counter]:
                             out[what].update(" ".join("".join(t.text or "" for t in e.iter() if office._name(t) == "t").split())
                                              for e in ET.fromstring(z.read(part)).iter() if office._name(e) in ("sp", "cxnSp"))
                             continue
-                        key = _drawn(z.read(part), part.filename.startswith("xl/")) if what == "图表" and part.file_size < 2_000_000 else 0 if what in _COUNTED else part.CRC
-                    except ET.ParseError:
+                        key = 0 if what in _COUNTED else part.CRC
+                        if what == "图表" and part.file_size < 2_000_000:
+                            data = z.read(part)
+                            key = _drawn(data, part.filename.startswith("xl/"))
+                            charts[key] = data
+                    except office.BROKEN:
                         key = part.CRC
                     out[what][key] += 1
-    return out
+    return out, charts
 
 
-def _beside(before: bytes, after: bytes, what: dict[str, Any]) -> dict[str, Any]:
+def _chart_changed(old: bytes, new: bytes, veil: _Veil) -> dict[str, str]:
+    """柱形图「各店」 → 折线图「各店」"""
+    try:
+        was, now = (office._chart(ET.fromstring(x)) for x in (old, new))
+    except office.BROKEN:
+        return {"says": "改了 1 个"}
+    names = [kind + (f"「{_short(veil.over(title), 40)}」" if title else "") for kind, title, *_ in (was, now)]
+    return {"was": names[0], "now": names[1]} if names[0] != names[1] else {"says": f"{names[1]}画的格子变了" if was[3] != now[3] else "改了 1 个"}
+
+
+def _beside(before: bytes, after: bytes, what: dict[str, Any], veil: _Veil) -> dict[str, Any]:
     """Told of the words and cells as well as of charts, pictures and macros."""
-    old, new, says, rows, less = _things(before), _things(after), [], [], []
+    (old, charts), (new, others), says, rows, less = _things(before), _things(after), [], [], []
     for name, (unit, _) in _THINGS.items():
         gone, came, n = (old[name] - new[name]).total(), (new[name] - old[name]).total(), new[name].total()
         if other := min(gone, came):
@@ -1387,7 +1423,9 @@ def _beside(before: bytes, after: bytes, what: dict[str, Any]) -> dict[str, Any]
         if gone != came:
             says.append(f"{'少' if gone > came else '加'}了 {abs(gone - came)} {unit}{name}" if unit else f"{name}没了" if gone else f"有了{name}")
             less += [says[-1]] if gone > came else []
-        if gone or came:
+        if name == "图表" and gone == came == 1 and (one := next(iter(old[name] - new[name]))) in charts and (two := next(iter(new[name] - old[name]))) in others and not one[3]:  # (in a deck its page says it)
+            rows.append({"at": name, **_chart_changed(charts[one], others[two], veil)})
+        elif gone or came:
             was = old[name].total()
             rows.append({"at": name, "says": (f"原来{f'有 {was} {unit}' if was else '没有'}，现在{f'有 {n} {unit}' if n else '没有了'}" if was != n else f"{'换' if name == '图片' else '改'}了 {other} {unit}") if unit else says[-1]})
     if not says:
@@ -1434,7 +1472,7 @@ def _told(ext: str, before: bytes, after: bytes) -> tuple[dict[str, Any], float]
     if a != b or a not in ("xlsx", "docx", "pptx"):
         return {}, 0.0
     what, share = _of_sheets(_sheets(before, veil), _sheets(after, veil), "格子里的内容没变") if a == "xlsx" else (_of_words if a == "docx" else _of_slides)(before, after, veil)
-    return veil.off(_beside(before, after, what)), share
+    return veil.off(_beside(before, after, what, veil)), share
 
 
 def line(row: dict[str, str]) -> str:

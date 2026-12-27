@@ -6,8 +6,9 @@ import csv
 import io
 import re
 import zipfile
+from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable
+from typing import Callable, NamedTuple
 from xml.sax.saxutils import escape as _escape
 
 from .office import column_name, column_number
@@ -23,11 +24,13 @@ def esc(s: str) -> str:
     return _escape(re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff\ud800-\udfff]", "", s), {'"': "&quot;"})
 
 
-def zipped(parts: dict[str, str | bytes]) -> bytes:
+def zipped(parts: dict[str, str | bytes], still: bool = False) -> bytes:
+    """still: without the time, so that the same parts make the same file."""
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
         for name, data in parts.items():
-            z.writestr(name, data if isinstance(data, bytes) else data.encode("utf-8"))
+            what = zipfile.ZipInfo(name) if still else name
+            z.writestr(what, data if isinstance(data, bytes) else data.encode("utf-8"), zipfile.ZIP_DEFLATED)
     return out.getvalue()
 
 
@@ -225,12 +228,32 @@ def is_table(lines: list[str], i: int) -> bool:
     return i + 1 < len(lines) and "|" in lines[i] and "-" in lines[i + 1] and bool(_RULE.match(lines[i + 1])) and len(split_row(lines[i])) == len(split_row(lines[i + 1]))
 
 
+_CHART = re.compile(r"(?:([*+•-]|\d{1,2}[.)、]) |> ?|#{1,6} )?(?:[\u2190-\u2bff\U0001f000-\U0001faff\ufe0f]+ ?)?(?:[\[【（(] ?)?(?:(?:此处|这里)?(?:插入|生成|添加|[加放配画])(?:一?[个张])?)?"
+                    r"(图表|图|chart)(?: ?(?:类型|种类))?(?: ?(\d{1,2}|[一二三四五六七八九十]{1,2}))?(?: ?[（(] ?([^（()）]{1,12}) ?[)）])? ?[:：] ?(.*)", re.I)
+
+
+class ChartWords(NamedTuple):
+    """A line 图表：…"""
+    point: str  # its mark, when it is a point of a list
+    own: bool  # 图表; not 图, or one with a number, which begin a caption as well
+    inside: str  # 图表（柱形图）：
+    rest: str
+
+
+def chart_words(line: str) -> ChartWords | None:
+    if "图" not in line and "chart" not in line.lower():
+        return None
+    s = " ".join(re.sub(r"\*\*|__|`", "", line).split())
+    m = _CHART.fullmatch(re.sub(r"^([*_])(\S.*?)\s?\1$", r"\2", s))  # *图表：柱形图*
+    return ChartWords(m[1] or "", m[2] != "图" and not m[3], m[4] or "", m[5]) if m else None
+
+
 def table_at(lines: list[str], i: int) -> tuple[list[list[str]], list[str], int]:
     """The table that begins at line i: its rows, how each column is aligned, and the line after it."""
     marks = split_row(lines[i + 1])
     aligned = ["center" if m.startswith(":") and m.endswith(":") else "right" if m.endswith(":") else "left" for m in marks]
-    rows, j = [split_row(lines[i])], i + 2
-    while j < len(lines) and lines[j].strip() and "|" in lines[j]:
+    rows, j, barred = [split_row(lines[i])], i + 2, lines[i].lstrip().startswith("|")  # (without the bars at its sides, 图表：各店 | 3 is a row like any other)
+    while j < len(lines) and "|" in lines[j] and not (barred and chart_words(lines[j])):
         r = split_row(lines[j])
         rows.append((r + [""] * len(marks))[:len(marks)])
         j += 1
@@ -330,16 +353,18 @@ def word(text: str, picture: Picture | None = None) -> bytes:
 # ---------- tables to Excel ----------
 
 S_NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
-PLAIN, HEADER, DATE, MOMENT, PERCENT, PERCENT2, WHOLE, MONEY = range(1, 9)  # 0 is the sheet's own: a border there is ignored
-SHEET_STYLES = (HEAD + f'<styleSheet {S_NS}><numFmts count="2"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/><numFmt numFmtId="165" formatCode="yyyy\\-mm\\-dd\\ hh:mm"/></numFmts>'
+PLAIN, HEADER, DATE, MOMENT, PERCENT, PERCENT2, WHOLE, MONEY, UP, UP_PERCENT, UP_PERCENT2 = range(1, 12)  # 0 is the sheet's own: a border there is ignored
+SHEET_STYLES = (HEAD + f'<styleSheet {S_NS}><numFmts count="5"><numFmt numFmtId="164" formatCode="yyyy\\-mm\\-dd"/><numFmt numFmtId="165" formatCode="yyyy\\-mm\\-dd\\ hh:mm"/>'
+                '<numFmt numFmtId="166" formatCode="\\+General;\\-General;General"/><numFmt numFmtId="167" formatCode="\\+0%;\\-0%;0%"/><numFmt numFmtId="168" formatCode="\\+0.00%;\\-0.00%;0.00%"/></numFmts>'
                 '<fonts count="2"><font><sz val="11"/><name val="等线"/></font><font><b/><sz val="11"/><name val="等线"/></font></fonts>'
                 '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>'
                 '<fill><patternFill patternType="solid"><fgColor rgb="FFEDEDED"/></patternFill></fill></fills>'
                 '<borders count="2"><border/><border>' + "".join(f'<{s} style="thin"><color rgb="FFBFBFBF"/></{s}>' for s in ("left", "right", "top", "bottom")) + "</border></borders>"
-                '<cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="9"><xf/>'
+                '<cellStyleXfs count="1"><xf/></cellStyleXfs><cellXfs count="12"><xf/>'
                 + "".join(f'<xf numFmtId="{fmt}" fontId="{font}" fillId="{fill}" borderId="1" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">'
                           f'<alignment vertical="center" wrapText="1"{place}/></xf>' for fmt, font, fill, place in (
-                              (0, 0, 0, ""), (0, 1, 2, ' horizontal="center"'), (164, 0, 0, ""), (165, 0, 0, ""), (9, 0, 0, ""), (10, 0, 0, ""), (3, 0, 0, ""), (4, 0, 0, "")))
+                              (0, 0, 0, ""), (0, 1, 2, ' horizontal="center"'), (164, 0, 0, ""), (165, 0, 0, ""), (9, 0, 0, ""), (10, 0, 0, ""), (3, 0, 0, ""), (4, 0, 0, ""),
+                              (166, 0, 0, ""), (167, 0, 0, ""), (168, 0, 0, "")))
                 + "</cellXfs></styleSheet>")
 
 
@@ -355,89 +380,217 @@ def _serial(s: str) -> tuple[float, int] | None:
     return d.days + d.seconds / 86400, MOMENT if m[4] else DATE
 
 
+def holds(text: str) -> tuple[str, str, int]:
+    """(what a cell with these words holds: number, percent, day, formula, words, or "" for nothing; its value as the file has it; its look). Long numbers (a phone,
+    an ID card) and ones that begin with 0 are words: Excel would round or shorten them."""
+    t = str(text).strip()
+    if t.startswith("=") and len(t) > 1 and "|" not in re.sub(r'"[^"]*"', "", t):
+        return "formula", t[1:], PLAIN
+    up = bool(re.match(r"[+＋]\d", t))  # +5.2%
+    s = t[1:] if up else re.sub(r"^[−–－](?=\d)", "-", t)
+    n = s[1:] if s[:1] in "¥￥" else s
+    if re.fullmatch(r"-?(0|[1-9]\d{0,9})(\.\d{1,10})?", n, re.A):
+        return "number", n, UP if up else PLAIN if n == s else MONEY
+    if re.fullmatch(r"-?[1-9]\d{0,2}(,\d{3})+(\.\d{1,10})?", n, re.A):
+        return "number", n.replace(",", ""), MONEY if "." in n else WHOLE
+    if (m := re.fullmatch(r"(-?\d{1,6}(?:\.(\d{1,8}))?)[%％]", s, re.A)):
+        return "percent", f"{float(m[1]) / 100:.12g}", (UP_PERCENT2 if up else PERCENT2) if m[2] else UP_PERCENT if up else PERCENT
+    if (day := _serial(t)):
+        return "day", f"{day[0]:.10g}", day[1]
+    return "words" if t else "", t, PLAIN
+
+
 def cell(ref: str, text: str, style: int | str = PLAIN, typed: bool = True) -> str:
-    """One cell: a number, a date, a percentage, a formula, or words. Long numbers (a phone, an ID card) and ones that begin
-    with 0 are words: Excel would round or shorten them."""
+    """One cell: a number, a date, a percentage, a formula, or words."""
     s = str(text)
-    t = s.strip()
-    own = lambda n: style if style != PLAIN else n
-    if typed and t:
-        if t.startswith("=") and len(t) > 1 and "|" not in re.sub(r'"[^"]*"', "", t):
-            return f'<c r="{ref}" s="{style}"><f>{esc(t[1:])}</f></c>'
-        bare = t[1:] if t[0] in "¥￥" else t
-        if re.fullmatch(r"-?(0|[1-9]\d{0,9})(\.\d{1,10})?", bare):
-            return f'<c r="{ref}" s="{own(MONEY if bare is not t else PLAIN)}"><v>{bare}</v></c>'
-        if re.fullmatch(r"-?[1-9]\d{0,2}(,\d{3})+(\.\d{1,10})?", bare):
-            return f'<c r="{ref}" s="{own(MONEY if "." in bare else WHOLE)}"><v>{bare.replace(",", "")}</v></c>'
-        if (m := re.fullmatch(r"(-?\d{1,6}(?:\.(\d{1,8}))?)%", t)):
-            return f'<c r="{ref}" s="{own(PERCENT2 if m[2] else PERCENT)}"><v>{float(m[1]) / 100:.12g}</v></c>'
-        if (day := _serial(t)):
-            return f'<c r="{ref}" s="{own(day[1])}"><v>{day[0]:.10g}</v></c>'
+    what, value, look = holds(s) if typed else ("words", s, PLAIN)
+    if what == "formula":
+        return f'<c r="{ref}" s="{style}"><f>{esc(value)}</f></c>'
+    if what in ("number", "percent", "day"):
+        return f'<c r="{ref}" s="{look if style == PLAIN else style}"><v>{value}</v></c>'
     return f'<c r="{ref}" s="{style}" t="inlineStr"><is><t xml:space="preserve">{esc(s)}</t></is></c>' if s else f'<c r="{ref}" s="{style}"/>'
 
 
-def sheets_of(text: str) -> list[tuple[str, list[list[str]]]]:
-    """[(name, rows)] from Markdown tables or CSV; a line "# 名字" begins the next sheet."""
-    out: list[tuple[str, list[str]]] = []
-    for line in text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff").split("\n"):
-        head = re.match(r"#{1,6}\s+(.+?)\s*$", line)
-        if head:
-            out.append((head[1], []))
-        elif line.strip() or out and out[-1][1]:
+@dataclass
+class Sheet:
+    name: str
+    rows: list[list[str]]
+    tables: list[tuple[int, int]]  # where in it a table begins, and how many rows it has
+    charts: list[tuple[str, int]]  # the lines 图表：…, and to which of the tables each belongs
+
+
+def whose(order: list[str | None]) -> list[int]:
+    """To which table each line 图表：… belongs, in the order they stand in (None: a table; "": words): to the one above it; to the one below when the very first stands above its table, or
+    when words part it from the one above and the one below has no such line of its own. -1: there is no table."""
+    out, above, tables = [], 0, order.count(None)
+    lines = [x for x in order if x != ""]
+    before = bool(tables and lines[0])
+    for i, x in enumerate(order):
+        above += x is None
+        if x:
+            next_ = order[i - 1] == "" and order[i + 1:i + 2] == [None] and not any(order[i + 2:i + 3])
+            out.append(min(above, tables - 1) if before or next_ else above - 1)
+    return out
+
+
+def sheets_of(text: str) -> list[Sheet]:
+    """From Markdown tables or CSV; a line "# 名字" begins the next sheet."""
+    from . import office_wish  # it needs this file
+    out: list[tuple[str, int, list[str]]] = []
+    every = text.replace("\r\n", "\n").replace("\r", "\n").lstrip("\ufeff").split("\n")
+    for i, line in enumerate(every):
+        head = re.match(r"(#{1,6})\s+(.+?)\s*$", line)
+        asked = bool(head) and office_wish.asks(line)  # (## 图表：柱形图)
+        under = _under(every, i + 1) if asked else []
+        if head and not (asked and not _has_rows(under)):
+            if out and len(head[1]) > out[-1][1] and not out[-1][2]:
+                out.pop()  # "# 经营数据" and at once "## 各店销售额": the title of them all, and no sheet
+            out.append((office_wish.heading(line) if asked else head[2], len(head[1]), [line] if asked and not any(map(office_wish.asks, under)) else []))
+        elif line.strip() or out and out[-1][2]:
             if not out:
-                out.append(("", []))
-            out[-1][1].append(line)
+                out.append(("", 0, []))
+            out[-1][2].append(line)
     sheets, used = [], set()
-    for n, (name, lines) in enumerate(out or [("", [])], 1):
+    for n, (name, _, lines) in enumerate(out or [("", 0, [])], 1):
         while lines and not lines[-1].strip():
             lines.pop()
         first = next((i for i in range(len(lines)) if is_table(lines, i)), -1)
+        tables: list[tuple[int, int]] = []
+        order: list[str | None] = []
         if first >= 0:
             rows, i = [], 0
             while i < len(lines):
                 if is_table(lines, i):
                     more, _, i = table_at(lines, i)
+                    tables.append((len(rows) + bool(rows), len(more)))
+                    order.append(None)
                     rows += ([[]] if rows else []) + [[re.sub(r"\*\*(.+?)\*\*|`([^`]+)`", lambda m: m[1] or m[2], re.sub(r"<br\s*/?>", "\n", c)) for c in r] for r in more]
                 else:
+                    line, after = office_wish.gathered(lines, i)
+                    if office_wish.asks(line):
+                        order.append(line)
+                        i = after
+                        continue
                     if lines[i].strip() and not lines[i].strip().startswith("```"):
                         rows.append([lines[i].strip()])
+                        order.append("")
                     i += 1
         else:
-            lines = [x for x in lines if not re.match(r"\s*```", x)]
-            sample = "\n".join(lines[:20])
-            rows = list(csv.reader(lines_with_ends(lines), delimiter="\t" if sample.count("\t") > sample.count(",") else ","))
-        base = re.sub(r"[\[\]:*?/\\]", " ", name).strip(" '")[:28] or f"Sheet{n}"
+            above, lines, below, sep = _asked_in_csv([x for x in lines if not re.match(r"\s*```", x)])
+            rows = list(csv.reader(lines_with_ends(lines), delimiter=sep))
+            if (above or below) and (top := next((i for i, r in enumerate(rows) if sum(bool(x.strip()) for x in r) > 1), -1)) >= 0:
+                tables.append((top, len(rows) - top))
+            order = [*above, *[None] * len(tables), *below]
+        base = " ".join(re.sub(r"[\[\]:*?/\\]", " ", name).split()).strip(" '")
+        while len(base.encode("utf-16-le")) > 56:  # Excel counts so, and takes 31 with the number that may follow
+            base = base[:-1]
+        base = base or f"Sheet{n}"
         name, k = base, 2
         while name.lower() in used:
             name, k = f"{base} {k}", k + 1
         used.add(name.lower())
-        sheets.append((name, rows))
+        sheets.append(Sheet(name, rows, tables, [*zip([x for x in order if x], whose(order))]))
     return sheets
+
+
+def _under(lines: list[str], i: int) -> list[str]:
+    """The lines from line i to the next heading."""
+    return lines[i:next((k for k in range(i, len(lines)) if re.match(r"#{1,6}\s+\S", lines[k])), len(lines))]
+
+
+def _has_rows(lines: list[str]) -> bool:
+    return any(is_table(lines, k) for k in range(len(lines))) or sum(bool(re.search(r"\S[,\t]\s*\S", x)) for x in lines) > 1
+
+
+def _asked_in_csv(lines: list[str]) -> tuple[list[str], list[str], list[str], str]:
+    """(the lines 图表：… above the rows; the rows; those below; what parts the cells). Between the rows such a line is a row: 图：饼图,3."""
+    from . import office_wish  # it needs this file
+    sample = "\n".join(lines[:20])
+    sep = "\t" if sample.count("\t") > sample.count(",") else ","
+    many = max(map(str.count, lines[:20], [sep] * 20), default=0)
+
+    def ask(i: int) -> tuple[str, int]:
+        line, after = office_wish.gathered(lines, i)
+        row = line.count(sep) == many > 0 and not re.search("[:：]", line.split(sep, 1)[1])
+        return (line, after) if not row and office_wish.asks(line, alone=not many) else ("", i)
+    above, below, top, end, i = [], [], 0, 0, 0
+    while i < len(lines):
+        line, after = ask(i)
+        if line and not end:
+            above.append(line)
+            top = after
+        elif line:
+            below.append(line)
+        elif lines[i].strip():
+            below, end = [], i + 1  # there are more rows: what was found so far belongs to them
+        i = max(after, i + 1)
+    while top < end and not lines[top].strip():
+        top += 1
+    return above, lines[top:end], below, sep
 
 
 def lines_with_ends(lines: list[str]) -> list[str]:
     return [x + "\n" for x in lines]
 
 
-def workbook(text: str) -> bytes:
-    sheets = sheets_of(text)
-    parts: dict[str, str | bytes] = {}
-    for n, (_, rows) in enumerate(sheets, 1):
-        columns = max((len(r) for r in rows), default=0)
-        size = [min(50, max([8] + [max(map(width, r[i].split("\n") or [""])) for r in rows if i < len(r) and not r[i].startswith("=")]) + 2) for i in range(columns)]
-        header = len(rows) > 1 and len(rows[0]) == columns and all(c.strip() and not re.fullmatch(r"[-=¥￥\d.,%/]+", c.strip()) for c in rows[0])
-        body = "".join(f'<row r="{i}">' + "".join(cell(f"{column_name(j)}{i}", c, HEADER if header and i == 1 else PLAIN, not (header and i == 1)) for j, c in enumerate(r)) + "</row>"
-                       for i, r in enumerate(rows, 1) if r)
-        view = '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' if header else ""
-        cols = "<cols>" + "".join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>' for i, w in enumerate(size, 1)) + "</cols>" if size else ""
-        parts[f"xl/worksheets/sheet{n}.xml"] = (HEAD + f'<worksheet {S_NS}><sheetViews><sheetView workbookViewId="0"{" tabSelected=" + chr(34) + "1" + chr(34) if n == 1 else ""}>{view}'
-                                                f'</sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/>{cols}<sheetData>{body}</sheetData></worksheet>')
+def _widths(rows: list[list[str]]) -> list[int]:
+    """How wide each column is, in letters."""
+    return [min(50, max([8] + [max(map(width, r[i].split("\n"))) for r in rows if i < len(r) and not r[i].startswith("=")]) + 2) for i in range(max((len(r) for r in rows), default=0))]
+
+
+def _sheet(rows: list[list[str]], header: bool, front: bool, drawing: str = "", typed: Callable[[int, int], bool] = lambda r, c: True) -> str:
+    """header: the first row is one, bold and always in sight; typed(row, column): may a number be made of these words?"""
+    body = "".join(f'<row r="{i}">' + "".join(cell(f"{column_name(j)}{i}", c, HEADER if header and i == 1 else PLAIN, not (header and i == 1) and typed(i - 1, j)) for j, c in enumerate(r)) + "</row>"
+                   for i, r in enumerate(rows, 1) if r)
+    view = '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' if header else ""
+    size = _widths(rows)
+    cols = "<cols>" + "".join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>' for i, w in enumerate(size, 1)) + "</cols>" if size else ""
+    return (HEAD + f'<worksheet {S_NS}><sheetViews><sheetView workbookViewId="0"{" tabSelected=" + chr(34) + "1" + chr(34) if front else ""}>{view}'
+            f'</sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/>{cols}<sheetData>{body}</sheetData>{drawing}</worksheet>')
+
+
+def _book(names: list[str], sheets: list[str], more: dict[str, tuple[str, str]] = {}, still: bool = False) -> bytes:
+    """The file of these sheets, and more: {part: (its type, or "" when it needs none; what is in it)}. still: without the time."""
     kind = "application/vnd.openxmlformats-officedocument.spreadsheetml."
+    parts = {f"xl/worksheets/sheet{n}.xml": x for n, x in enumerate(sheets, 1)}
+    core_type = {} if still else {"docProps/core.xml": CORE_TYPE}
     return zipped({
-        "[Content_Types].xml": types_part(XML_TYPES, {"xl/workbook.xml": kind + "sheet.main+xml", "xl/styles.xml": kind + "styles+xml", "docProps/core.xml": CORE_TYPE,
-                                                  **{p: kind + "worksheet+xml" for p in parts}}),
-        "_rels/.rels": rels_part([(i, t, target or "xl/workbook.xml") for i, t, target in TOP_RELS]),
+        "[Content_Types].xml": types_part(XML_TYPES, {"xl/workbook.xml": kind + "sheet.main+xml", "xl/styles.xml": kind + "styles+xml", **core_type,
+                                                  **{p: kind + "worksheet+xml" for p in parts}, **{p: t for p, (t, _) in more.items() if t}}),
+        "_rels/.rels": rels_part([(i, t, target or "xl/workbook.xml") for i, t, target in TOP_RELS[:1 if still else 2]]),
         "xl/workbook.xml": HEAD + f'<workbook {S_NS}><bookViews><workbookView/></bookViews><sheets>' + "".join(
-            f'<sheet name="{esc(name)}" sheetId="{i}" r:id="rId{i}"/>' for i, (name, _) in enumerate(sheets, 1)) + '</sheets><calcPr calcId="0" fullCalcOnLoad="1"/></workbook>',
-        "xl/_rels/workbook.xml.rels": rels_part([*((f"rId{i}", "worksheet", f"worksheets/sheet{i}.xml") for i in range(1, len(sheets) + 1)), (f"rId{len(sheets) + 1}", "styles", "styles.xml")]),
-        "xl/styles.xml": SHEET_STYLES, "docProps/core.xml": core(sheets[0][0]), **parts})
+            f'<sheet name="{esc(name)}" sheetId="{i}" r:id="rId{i}"/>' for i, name in enumerate(names, 1)) + '</sheets><calcPr calcId="0" fullCalcOnLoad="1"/></workbook>',
+        "xl/_rels/workbook.xml.rels": rels_part([*((f"rId{i}", "worksheet", f"worksheets/sheet{i}.xml") for i in range(1, len(names) + 1)), (f"rId{len(names) + 1}", "styles", "styles.xml")]),
+        "xl/styles.xml": SHEET_STYLES, **({} if still else {"docProps/core.xml": core(names[0])}), **parts, **{p: x for p, (_, x) in more.items()}}, still)
+
+
+def small_book(rows: list[list[str]], name: str) -> bytes:
+    """The numbers of a chart that stands in another file: the names in the first row and the first column are words. The same rows make the same file."""
+    return _book([name], [_sheet(rows, False, True, typed=lambda r, c: r > 0 and c > 0)], still=True)
+
+
+def workbook(text: str, told: list[str] | None = None) -> bytes:
+    """told: gets a line for every chart that was put in."""
+    from . import office_charts  # it needs this file
+    sheets, made = sheets_of(text), []
+    more: dict[str, tuple[str, str]] = {}
+    charts = 0
+    for n, s in enumerate(sheets, 1):
+        rows, drawing = s.rows, ""
+        header = len(rows) > 1 and len(rows[0]) == max(map(len, rows)) and all(c.strip() and not re.fullmatch(r"[-=¥￥\d.,%/]+", c.strip()) for c in rows[0])
+        if s.charts:
+            drawn, empty = office_charts.beside(s, header, sum(_widths(rows)))
+            rows = [["" if (i, j) in empty else x for j, x in enumerate(r)] for i, r in enumerate(rows)]
+            names = [f"chart{charts + i}.xml" for i in range(1, len(drawn) + 1)]
+            charts += len(drawn)
+            more |= {f"xl/charts/{name}": (office_charts.TYPE, office_charts.xml(d.chart, d.look, boxed=True)) for name, d in zip(names, drawn)}
+            more[f"xl/drawings/drawing{n}.xml"] = ("application/vnd.openxmlformats-officedocument.drawing+xml", office_charts.drawing(drawn))
+            more[f"xl/drawings/_rels/drawing{n}.xml.rels"] = ("", rels_part([(f"rId{i}", "chart", f"../charts/{name}") for i, name in enumerate(names, 1)]))
+            more[f"xl/worksheets/_rels/sheet{n}.xml.rels"] = ("", rels_part([("rId1", "drawing", f"../drawings/drawing{n}.xml")]))
+            drawing = '<drawing r:id="rId1"/>'
+            if told is not None:
+                told += [f"表「{s.name}」{d.where}：{d.chart.told()}" for d in drawn]
+        made.append(_sheet(rows, header, n == 1, drawing))
+    if told and (word := office_charts.crowd([(n, t) for n, s in enumerate(sheets) for t in range(len(s.tables))], [(n, t) for n, s in enumerate(sheets) for _, t in s.charts])):
+        told.append(word)
+    return _book([s.name for s in sheets], made, more)

@@ -265,6 +265,46 @@ class DocumentTests(Case):
         self.turn("改", tools(call("write_file", path="通知.docx", content=words.replace("明", "后"))), says("好了"))
         self.assertEqual((len(self.asked), documents.text(f)), (1, "# 通知\n后天放假。\n"))
 
+    SHOPS = "| 店 | 销售额（万元） | 占比 |\n|---|---|---|\n| 甲 | 30 | 60% |\n| 乙 | 20 | 40% |\n"
+
+    def test_a_chart_goes_with_its_table(self):
+        self.turn("画", tools(call("write_file", path="各店.xlsx", content=self.SHOPS + "\n图表：柱形图，标题：各店")),
+                  tools(call("write_file", path="各店.pptx", content=f"# 各店\n\n## 三月\n{self.SHOPS}\n图表：饼图")), says("好了"))
+        self.assertEqual(self.asked, [])
+        self.assertIn("（Excel 文件）。\n表「Sheet1」，表格右边，从 E2 起：柱形图「各店」，横轴是店：甲、乙；画的是销售额（万元）。没有画：占比（百分比，和别的不是一个刻度）", self.result(0)["output"])
+        self.assertIn("\n第 2 页：饼图「销售额（万元）」，一个店一块：甲、乙", self.result(1)["output"])
+        self.assertIn("图表：柱形图，标题：各店，数据：销售额（万元）", documents.text(self.tmp / "各店.xlsx"))
+        was = documents.text(self.tmp / "各店.pptx")
+        self.turn("改", tools(call("write_file", path="各店.pptx", content=f"# 各店\n\n## 三月\n{self.SHOPS.replace('30', '35')}\n图表：饼图")), says("好了"))
+        self.assertIn("-| 甲 | 30 |\n+| 甲 | 35 |", self.asked[-1][2])  # its numbers are in the question
+        self.assertIn("第 2 页：饼图", self.result()["output"])
+        self.assertEqual(documents.text(self.tmp / "各店.pptx"), was.replace("30", "35"))
+
+    def test_a_chart_that_cannot_be_drawn_writes_nothing(self):
+        f = self.made("各店.xlsx", self.SHOPS)
+        was = f.read_bytes()
+        for path, line, why in (("各店.xlsx", "图表：圆环图", "没有写：「图表：圆环图」：圆环图还画不了。能画的有柱形图、"), ("新.pptx", "图表：柱形图，数据：利润", "表里没有叫「利润」的列或行"),
+                                ("新.docx", "图表：柱形图", "没有写：Word 里还放不了图表（「图表：柱形图」）")):
+            self.turn("画", tools(call("write_file", path=path, content=f"## 各店\n\n{self.SHOPS}\n{line}\n")), says("画不了"))
+            self.assertFalse(self.result()["ok"])
+            self.assertIn(why, self.result()["output"])
+        self.assertEqual((self.asked, f.read_bytes(), sorted(p.name for p in self.tmp.iterdir()), self.store.turns[-1]["diffs"]), ([], was, ["各店.xlsx"], []))
+        self.turn("写", tools(call("write_file", path="说明.docx", content="# 说明\n\n- 图表：柱形图放在第 3 页\n\n图表：柱形图\n")), says("好了"))  # words, with no table by them
+        self.assertTrue(self.result()["ok"])
+
+    def test_a_kind_that_is_not_known_is_told(self):
+        self.turn("画", tools(call("write_file", path="各店.xlsx", content=self.SHOPS + "\n图表：好看一点的")), says("好了"))
+        self.assertIn("「图表：好看一点的」没看出要画哪种图，当成文字写进去了", self.result()["output"])
+
+    def test_the_kinds_are_the_same_for_all(self):
+        """What the tools say, for all three engines, and the skill."""
+        from voiceclaude import mcp_server, office_wish
+        skill = (Path(en.__file__).parent.parent / "skills/skills/office-files/SKILL.md").read_text("utf-8")
+        own = next(t["function"]["description"] for t in en.native_tools.schemas() if t["function"]["name"] == "write_file")
+        for text in (own, mcp_server.write_document.__doc__ or "", skill):
+            for words in (office_wish.KINDS, "图表：柱形图，标题：各店销售额", "，数据：一月、二月", "，横轴：城市", "，单位：万元", "，按行", "，按列", "，全画", "，带表格"):
+                self.assertIn(words, re.sub(r"\s*\n\s*", "", text))
+
     def test_a_pdf_page_by_page_and_the_words_in_a_picture(self):
         from tests.test_pdf import lines, made
         (self.tmp / "说明书.pdf").write_bytes(made(lines("Press the red button"), lines("Never open the lid")))

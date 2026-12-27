@@ -9,6 +9,7 @@ import io
 import posixpath
 import re
 import zipfile
+import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator
@@ -19,6 +20,7 @@ OLD_TYPES = {".doc": ".docx", ".wps": ".docx", ".xls": ".xlsx", ".et": ".xlsx", 
 MAIN = {"word": "docx", "xl": "xlsx", "ppt": "pptx"}
 MAX_PART = 80 * 1024 * 1024  # one part of the file, unpacked
 MAX_COLUMNS = 60
+BROKEN = (ET.ParseError, ValueError, KeyError, OverflowError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError)  # what a damaged part of a file leads to
 
 
 class Unreadable(ValueError):
@@ -59,7 +61,7 @@ def read(source: Path | str | bytes) -> str:
     try:
         with _file(source) as f, zipfile.ZipFile(f) as z:
             return {"docx": _docx, "xlsx": _xlsx, "pptx": _pptx}[what](_Pack(z))
-    except (zipfile.BadZipFile, ET.ParseError, KeyError, EOFError, RuntimeError, NotImplementedError) as e:
+    except (zipfile.BadZipFile, zlib.error, ET.ParseError, KeyError, EOFError, RuntimeError, NotImplementedError) as e:
         raise Unreadable(f"文件坏了，读不出来（{type(e).__name__}）") from e
 
 
@@ -408,6 +410,127 @@ def _squeeze(lines: list[str]) -> str:
     return re.sub(r"\n[ \t]*(?:\n[ \t]*)+\n", "\n\n", "\n".join(lines)).strip("\n") + "\n"
 
 
+# ---------- charts ----------
+
+_CHARTS = {"bar": "柱形图", "line": "折线图", "pie": "饼图", "ofPie": "复合饼图", "doughnut": "圆环图", "area": "面积图", "scatter": "散点图", "bubble": "气泡图", "radar": "雷达图", "stock": "股价图",
+           "surface": "曲面图", "waterfall": "瀑布图", "treemap": "树状图", "sunburst": "旭日图", "funnel": "漏斗图", "boxWhisker": "箱形图", "clusteredColumn": "直方图", "regionMap": "地图"}
+MAX_PLACES = 100  # so many rows are told of one chart
+
+
+def _points(e: ET.Element | None) -> tuple[list[str], str]:
+    """The names or numbers that a part of a chart had when it was last drawn, and the cells they come from."""
+    ref = next((x for x in e if _name(x) in ("strRef", "numRef", "multiLvlStrRef", "strLit", "numLit")), None) if e is not None else None
+    if ref is None:
+        return [], ""
+    kept = next((x for x in ref if _name(x).endswith("Cache")), ref)
+    code = "".join(x.text or "" for x in _kids(kept, "formatCode"))
+    found, *over = ({int(_get(p, "idx", "0")): " ".join("".join(v.text or "" for v in _kids(p, "v")).split()) for p in _kids(level, "pt")} for level in [*_kids(kept, "lvl")] or [kept])
+    texts = [found.get(i, "") for i in range(min(MAX_PLACES + 1, max([int(_get(_kid(kept, "ptCount"), "val", "0")), *(i + 1 for i in found)])))]
+    for names in over:  # 2025年 over 上半年 and 下半年: it holds until the next one
+        now = ""
+        for i, x in enumerate(texts):
+            now = names.get(i, now)
+            texts[i] = f"{now} {x}".strip()
+    out = []
+    for text in texts:
+        try:
+            v = float(text) if _name(ref).startswith("num") else None
+        except ValueError:
+            v = None
+        out.append(text if v is None else f"{v * 100:.10g}%" if code.endswith("%") else _day(v, False, "") if _is_date(code) else f"{v:.15g}")
+    return out, "".join(x.text or "" for x in _kids(ref, "f"))
+
+
+def _rows(refs: list[str]) -> bool:
+    """Is every series of a chart a row of its table? refs: the cells of each, '销售'!$B$2:$D$2."""
+    at = [re.findall(r"\$?([A-Z]{1,3})\$?(\d+)", re.sub(r"'(?:[^']|'')*'!|[^,(!]*!", "", x)) for x in refs]
+    if any(len(cells) > 1 for cells in at):
+        return all(len({row for _, row in cells}) == 1 for cells in at)
+    return len({col for cells in at for col, _ in cells}) == 1 < len(at)  # a cell each: one under the other
+
+
+def _chart(root: ET.Element | None) -> tuple[str, str, list[list[str]], list[str], bool]:
+    """What a chart shows: its kind; its title; a table of its numbers, every series a column; the cells they come from; are its series rows there?"""
+    kinds, names, rows, cells, refs = [], [], {}, [], []
+    for e in root.iter() if root is not None else ():
+        n = _name(e)
+        if _kid(e, "ser") is not None:  # barChart, lineChart …
+            kind_ = _CHARTS.get(n[:-5].removesuffix("3D"), "别的图")
+            kind_ = "条形图" if kind_ == "柱形图" and _get(_kid(e, "barDir"), "val") == "bar" else kind_
+            kinds.append({"stacked": "堆积", "percentStacked": "百分比堆积"}.get(_get(_kid(e, "grouping"), "val"), "") + kind_)
+            for s in _kids(e, "ser"):
+                said = _points(_kid(s, "tx"))[0]
+                names.append(" ".join(said) or "".join(x.text or "" for x in _kids(_kid(s, "tx"), "v")).strip())
+                own = next((x for x in s if _name(x) in ("cat", "xVal")), None)
+                places, at = _points(own)
+                values, of = _points(next((x for x in s if _name(x) in ("val", "yVal")), None))
+                cells += [x for x in (at, of) if x and x not in cells]
+                refs += [of] if of else []
+                apart = own is not None and _name(own) == "xVal" and [r[0] for _, r in sorted(rows.items())][:len(places)] != places  # points that have an x of their own
+                first = max(rows, default=-1) + 1 if apart else 0
+                for i in range(max(len(places), len(values))):
+                    row = rows.setdefault(first + i, [""])
+                    row[0] = row[0] or (places[i] if i < len(places) else "")
+                    row += [""] * (len(names) - len(row)) + [values[i] if i < len(values) else ""]
+        elif n == "series" and _get(e, "layoutId"):  # the kinds that came with Office 2016
+            kinds.append(_CHARTS.get(_get(e, "layoutId"), "别的图"))
+    title = _kid(root, "chart", "title")
+    words = "".join(t.text or "" if _name(t) in ("t", "v") else " " * (_name(t) in ("p", "pt", "br")) for t in title.iter()) if title is not None else ""
+    table = [["", *names], *(r + [""] * (len(names) + 1 - len(r)) for _, r in sorted(rows.items()))] if any(any(r[1:]) for r in rows.values()) else []
+    return "＋".join(dict.fromkeys(kinds)) or "别的图", " ".join(words.split()), table, cells, _rows(refs)
+
+
+NO_CHART = "[1 个图表，读不出来]"
+
+
+def _slide_chart(pack: _Pack, part: str) -> list[str]:
+    """As a table with the line under it that would make the chart again."""
+    from . import office_choice  # it needs this file
+    try:
+        kind_, title, table, _, _ = _chart(pack.xml(part))
+        line = office_choice.again(kind_, title, table)
+    except BROKEN:
+        return [NO_CHART]
+    more = [f"（{MAX_PLACES} 行以后的没有列出）"] * (len(table) > MAX_PLACES + 1) + ["（气泡的大小没有列出）"] * ("气泡" in kind_)
+    return [*_table(table[:MAX_PLACES + 1]), line, *more]
+
+
+def charts_on(pack: _Pack, part: str) -> Iterator[tuple[ET.Element | None, tuple | None]]:
+    """The charts of a sheet: (where it stands, what _chart says of it). Without the second when it cannot be read, without both when that is so for all that lies on the sheet."""
+    for drawing in [t for k, t in pack.rels(part).values() if k == "drawing"]:
+        try:
+            root, rels = pack.xml(drawing), pack.rels(drawing)
+        except BROKEN:
+            yield None, None
+            continue
+        for anchor in root if root is not None else ():
+            for e in anchor.iter():
+                if _name(e) == "chart" and _get(e, "id") in rels:
+                    try:
+                        found = _chart(pack.xml(rels[_get(e, "id")][1]))
+                    except BROKEN:
+                        found = None
+                    yield anchor, found
+
+
+def _sheet_charts(pack: _Pack, part: str, sheet: str) -> list[str]:
+    from . import office_choice  # it needs this file
+    out = []
+    for anchor, found in charts_on(pack, part):
+        if found is None:
+            out.append("[这张表上的图，读不出来]" if anchor is None else NO_CHART)
+            continue
+        what, title, table, cells, across = found
+        out.append(office_choice.again(what, title, table, named=True, across=across))
+        of = "、".join(re.sub(r"\$", "", x).replace("'" + sheet.replace("'", "''") + "'!", "").replace(f"{sheet}!", "") for x in cells)
+        at = _kid(anchor, "from")
+        where = "".join(x.text or "" for x in _kids(at, "col")), "".join(x.text or "" for x in _kids(at, "row"))
+        place = f"在 {column_name(int(where[0]))}{int(where[1]) + 1}" if all(x.isdecimal() for x in where) else ""
+        if place or of:
+            out.append("（这张图" + "，".join(x for x in (place, f"用的是 {of}" if of else "") if x) + "）")
+    return out
+
+
 # ---------- Excel ----------
 
 DATE_FORMATS = {*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)}  # the built-in ones, with the Chinese ones
@@ -472,7 +595,7 @@ class _Book:
             code = own.get(fid, "")
             span = _span_of(code) if code else "h" if fid == "46" else ""
             self.formats.append("span " + span if span else "date" if (int(fid) in DATE_FORMATS if not code else _is_date(code)) else
-                                "percent" if fid in ("9", "10") or re.sub(r'"[^"]*"', "", code).rstrip().endswith("%") else "")
+                                "up " * bool(re.match(r"\\?\+", code)) + "percent" * (fid in ("9", "10") or re.sub(r'"[^"]*"', "", code).rstrip().endswith("%")))
         rels = pack.rels(pack.main)
         self.sheets = [(_get(s, "name"), rels.get(_get(s, "id"), ("", ""))[1], _get(s, "state")) for s in _kids(_kid(self.root, "sheets"), "sheet")]
 
@@ -497,9 +620,10 @@ class _Book:
             return _span(n, how[5:])
         if how == "date":
             return _day(n, self.since_1904, "")
-        if how == "percent":
-            return f"{n * 100:.10g}%"
-        return str(int(n)) if n == int(n) and abs(n) < 1e15 else f"{n:.15g}"
+        up = "+" * (how.startswith("up ") and n > 0)  # it is shown with its sign: +5.2%
+        if how.endswith("percent"):
+            return up + f"{n * 100:.10g}%"
+        return up + (str(int(n)) if n == int(n) and abs(n) < 1e15 else f"{n:.15g}")
 
     def rows(self, part: str) -> Iterator[tuple[int, list[tuple[int, str, str]]]]:
         """(row number, [(column, value, formula)]), without the empty cells."""
@@ -536,9 +660,10 @@ def _xlsx(pack: _Pack) -> str:
     book, out = _Book(pack), []
     for name, part, state in book.sheets:
         rows = list(book.rows(part)) if "/worksheets/" in "/" + part else []
-        out.append(f"## 表「{name}」" + ("（隐藏的）" if "idden" in state else "") + ("" if rows else "：空的"))
+        charts = _sheet_charts(pack, part, name)
+        out.append(f"## 表「{name}」" + ("（隐藏的）" if "idden" in state else "") + ("" if rows or charts else "：空的"))
         if not rows:
-            out.append("")
+            out += [*charts, ""]
             continue
         width = min(MAX_COLUMNS, 1 + max(c for _, cells in rows for c, _, _ in cells))
         lines = [["行"] + [column_name(i) for i in range(width)]]
@@ -556,7 +681,7 @@ def _xlsx(pack: _Pack) -> str:
             out.append("公式：" + "；".join(formulas[:40]) + (f"；还有 {len(formulas) - 40} 个" if len(formulas) > 40 else ""))
         if 1 + max(c for _, cells in rows for c, _, _ in cells) > width:
             out.append(f"（{column_name(width - 1)} 列以后的没有列出）")
-        out.append("")
+        out += [*charts, ""]
     return _squeeze(out)
 
 
@@ -566,13 +691,14 @@ FOOT = "每页下面的字："  # the last line, when there is something
 
 def _pptx(pack: _Pack) -> str:
     root, rels, out, foot = pack.xml(pack.main), pack.rels(pack.main), [], {}
+    drawn: dict[str, list[str]] = {}  # several may show the same chart
     slides = [rels.get(_get(s, "id") if len(s.attrib) < 2 else next((v for k, v in s.attrib.items() if k.endswith("}id")), ""), ("", ""))[1]
               for s in _kids(_kid(root, "sldIdLst"), "sldId")]
     for i, part in enumerate(slides, 1):
         slide = pack.xml(part)
         if slide is None:
             continue
-        title, body, pictures = "", [], 0
+        title, body, pictures, its = "", [], 0, pack.rels(part)
         for shape in slide.iter():
             n = _name(shape)
             if n == "pic":
@@ -588,6 +714,10 @@ def _pptx(pack: _Pack) -> str:
                     body += words
             elif n == "tbl":
                 body += _table([[" ".join(_slide_words(_kid(tc, "txBody"))) for tc in _kids(tr, "tc")] for tr in _kids(shape, "tr")])
+            elif n == "chart" and _get(shape, "id") in its:
+                chart = its[_get(shape, "id")][1]
+                drawn[chart] = drawn[chart] if chart in drawn else _slide_chart(pack, chart)
+                body += drawn[chart]
         out.append(f"## 第 {i} 页" + (f"：{title}" if title else "") + ("（隐藏的）" if _get(slide, "show") == "0" else ""))
         body += [w for art in pack.related(part, "diagramData") for w in _art_words(art)]
         out += body + ([f"[{pictures} 张图]"] if pictures else [])

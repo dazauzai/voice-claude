@@ -1,6 +1,6 @@
 """Word, Excel, PowerPoint and PDF for every engine: what is in one, a new one, changes to one. (office.py and pdf.py read
-them, office_make.py and office_slides.py make them, office_edit.py changes them; nothing here needs Office or WPS on the
-computer.)"""
+them, office_make.py and office_slides.py make them, with charts from office_charts.py (office_wish.py reads the line that asks for
+one, office_choice.py says what of the table it shows), office_edit.py changes them; nothing here needs Office or WPS on the computer.)"""
 from __future__ import annotations
 
 import functools
@@ -54,11 +54,12 @@ def as_text(raw: bytes) -> str | None:
         return None
 
 
-def made(path: Path, content: str) -> bytes:
-    """A new file of the kind its name says (MAKES), from Markdown or tables. Pictures in it are looked for beside it."""
+def made(path: Path, content: str, told: list[str] | None = None) -> bytes:
+    """A new file of the kind its name says (MAKES), from Markdown or tables. Pictures in it are looked for beside it. told: gets a line for every chart that was put in.
+    office_wish.Cannot: one that was asked for cannot be drawn."""
     picture = functools.partial(_picture, path.parent)
     ext = path.suffix.lower()
-    return office_make.workbook(content) if ext == ".xlsx" else (office_slides.make if ext == ".pptx" else office_make.word)(content, picture)
+    return office_make.workbook(content, told) if ext == ".xlsx" else office_slides.make(content, picture, told) if ext == ".pptx" else office_make.word(content, picture)
 
 
 def same(a: bytes, b: bytes) -> bool:
@@ -105,7 +106,7 @@ def edited(path: Path, raw: bytes, args: dict[str, Any]) -> bytes:
     if pdf.is_pdf(raw):
         raise ValueError("PDF 改不了。请用户给原来的 Word 文件，或者读出来重新做一份 Word。")
     if office.kind(raw) == "xlsx":
-        raise ValueError("Excel 的格子用 edit_sheet 改。")
+        raise ValueError("Excel 的格子用 edit_sheet 改。" + "图表改不了：刚用 write_file 新做的文件，改好「图表：」那一行后整份重写；别的请用户在 Excel 里改。" * ("图" in str(args.get("old_text") or "")))
     return _as_named(path, office_edit.edit_words(raw, str(args.get("old_text") or ""), str(args.get("new_text") or ""),
                                                   every=bool(args.get("replace_all")), track=bool(args.get("track"))))
 

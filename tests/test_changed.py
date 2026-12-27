@@ -570,6 +570,41 @@ class OtherTests(unittest.TestCase):
         for now in (chart("费用!B2:B5", "支出", 1200), chart("费用!B2:B6", "全部支出", 1200)):
             self.assertEqual(text(old, book(FEES, now)), "改了 1 个图表：\n- 图表：改了 1 个")
 
+    def test_charts_that_we_make(self):
+        shops = "| 店 | 上半年 | 下半年 |\n|---|---|---|\n| 甲 | 3 | 4 |\n| 乙 | 5 | 6 |\n"
+        sheet, deck = lambda t, k: documents.made(Path("a.xlsx"), f"{t}\n图表：{k}\n"), lambda t, k: documents.made(Path("a.pptx"), f"## 各店\n{t}\n图表：{k}\n")
+        for kind in ("条形图", "堆积柱形图", "折线图"):
+            self.assertEqual(changed.told("a.xlsx", sheet(shops, "柱形图"), sheet(shops, kind))["says"], "改了 1 个图表", kind)
+        what = changed.told("a.pptx", deck(shops, "柱形图"), deck(shops.replace("5", "8"), "柱形图"))
+        self.assertEqual((what["says"], [(r["at"], r["was"], r["now"]) for r in what["rows"] if r.get("was")]), ("改了 1 页，改了 1 个图表", [("第 1 页", "5", "8")]))
+        what = changed.told("a.pptx", deck(shops, "柱形图"), deck(shops, "柱形图，数据：下半年"))
+        self.assertFalse([r for r in what["rows"] if "---" in str(r)])
+        for to, want in (("折线图，标题：各店", "柱形图「各店」 → 折线图「各店」"), ("柱形图，标题：两个半年", "柱形图「各店」 → 柱形图「两个半年」"), ("柱形图，标题：各店，数据：下半年", "柱形图「各店」画的格子变了")):
+            self.assertEqual(text(sheet(shops, "柱形图，标题：各店"), sheet(shops, to)), f"改了 1 个图表：\n- 图表：{want}")
+        self.assertEqual(text(sheet(shops, "柱形图"), sheet(shops, "条形图\n图表：饼图")), "改了 1 个图表，加了 1 个图表：\n- 图表：原来有 1 个，现在有 2 个")
+        with zipfile.ZipFile(io.BytesIO(sheet(shops, "柱形图，标题：各店"))) as z:
+            parts = {n: z.read(n) for n in z.namelist()}
+        for broken in (b"<x", parts["xl/charts/chart1.xml"].replace(b'idx="1"', b'idx="x"')):
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, "w") as z:
+                for n, x in {**parts, "xl/charts/chart1.xml": broken}.items():
+                    z.writestr(n, x)
+            self.assertIn("图表：改了 1 个", text(sheet(shops, "柱形图"), out.getvalue()))
+        key = "sk-0123456789abcdef0123456789"
+        self.assertNotIn(key, text(sheet(shops, "柱形图"), sheet(shops, f"柱形图，标题：{key}")))
+
+    def test_a_chart_turned_round(self):
+        """Lines go along the months and columns stand by the shops: the numbers are the same, and only the kind is told."""
+        shops = "| 店 | 1月 | 2月 | 3月 |\n|---|---|---|---|\n| 甲 | 3 | 4 | 6 |\n| 乙 | 5 | 6 | 7 |\n"
+        deck = lambda t, k: documents.made(Path("a.pptx"), f"## 各店\n{t}\n图表：{k}\n")
+        said = lambda a, b: [x for x in text(a, b, "a.pptx").splitlines()[1:] if "图表：" not in x]
+        old = deck(shops, "柱形图，按列")
+        self.assertEqual(said(old, deck(shops, "折线图")), ["- 第 1 页（各店）：柱形图，按列 → 折线图"])
+        self.assertEqual(said(old, deck(shops.replace("| 7 |", "| 8 |"), "折线图")), ["- 第 1 页（各店）：7 → 8", "- 第 1 页（各店）：柱形图，按列 → 折线图"])
+        self.assertEqual(said(old, deck(shops + "| 丙 | 1 | 2 | 3 |\n", "折线图")), ["- 第 1 页（各店）：加的：丙，1，2，3"])
+        a, b = (documents.made(Path("a.pptx"), f"## 各店\n{shops}\n图表：{k}\n图表：饼图\n") for k in ("柱形图，按列", "折线图"))
+        self.assertEqual(said(a, b), ["- 第 1 页（各店）：柱形图，按列 → 折线图"])
+
     def test_text_boxes_in_a_table(self):
         def boxes(*words: str) -> dict:
             return {"xl/drawings/drawing1.xml": '<x:wsDr xmlns:x="x" xmlns:a="a">' + "".join(f"<x:sp><x:txBody><a:p><a:r><a:t>{w}</a:t></a:r></a:p></x:txBody></x:sp>" for w in words) + "</x:wsDr>"}

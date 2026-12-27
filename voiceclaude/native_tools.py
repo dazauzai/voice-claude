@@ -17,7 +17,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import access, changed, deletes, documents, files, moves, native_files, paths, pdf, risk, session_store, todos, transcripts, watch, web_search, wipes
+from . import access, changed, deletes, documents, files, moves, native_files, office_wish, paths, pdf, risk, session_store, todos, transcripts, watch, web_search, wipes
 
 log = logging.getLogger(__name__)
 
@@ -66,7 +66,10 @@ def schemas() -> list[dict[str, Any]]:
         _tool("write_file", "新建一个文件，或把整个文件重写。重写已有文件会先自动问用户。只改一部分用 edit_file。path 以 .docx 结尾就做成真的 Word 文件，"
               "content 写 Markdown（标题、列表、表格、加粗、图片都行，版式会排好）；以 .xlsx 结尾做成 Excel，content 写 Markdown 表格或 CSV，"
               "一行“# 名字”开一张新表，= 开头的是公式；以 .pptx 结尾做成 PPT：# 是封面（后面再出现的是章节页），每个 ## 一页，下面写要点、表格、图片，"
-              "写不下会接着排到下一页；一页里有两三个 ### 就左右并排；“备注：”开头的一行是讲稿；最前面写一行“主题：红”选颜色（蓝、红、绿、紫、橙、灰）。",
+              "写不下会接着排到下一页；一页里有两三个 ### 就左右并排；“备注：”开头的一行是讲稿；最前面写一行“主题：红”选颜色（蓝、红、绿、紫、橙、灰）。"
+              "用户要图表时，Excel、PPT 里都是在表格下面写一行“图表：柱形图，标题：各店销售额”，做出来是 Office 自己的图，数能接着改。能画柱形图、堆积柱形图、条形图、堆积条形图、折线图、饼图；"
+              "默认一列数画成一组，合计不画；表头是月份、季度时，折线图一行一组。后面还能写：“，数据：一月、二月”只画这几列或这几行，“，按行”“，按列”换个方向，“，横轴：城市”，“，单位：万元”，“，全画”合计也画。"
+              "PPT 里图会代替那张表，加“，带表格”就都留；图在右边，字在左边。格子里只写数，单位写在表头里。",
               ("path", "content"),
               path=path, content=("string", "文件的完整内容")),
         {"type": "function", "function": {"name": "move_files", "description":
@@ -516,6 +519,11 @@ class Toolbox:
             return False, "PDF 不能直接做。先做成 Word（.docx），再转成 PDF：办法在技能 office-files 里。"
         elif ext in documents.SUFFIXES:
             return False, f"做不了 {ext}。能做的有 {' 和 '.join(sorted(documents.MAKES))}。"
+        charts: list[str] = []
+        try:
+            made = self._document(p, content, charts) if doc else b""
+        except office_wish.Cannot as e:
+            return False, f"没有写：{e}"
         existed, before = session_store.snapshot(p)
         if not existed:
             if native_files.outside(p, self.cwd):
@@ -524,15 +532,15 @@ class Toolbox:
                     return False, why
                 if p.exists():
                     return False, f"问用户的这段时间里 {p} 已经有了，没有写。先读一遍再决定。"
-            after = documents.made(p, content) if doc else native_files.new_file_bytes(p, content)
+            after = made if doc else native_files.new_file_bytes(p, content)
             self._changed(job, p, None, after, p.exists())
-            return True, f"新建了 {p}（{doc or f'{len(content)} 字'}）。"
+            return True, "\n".join([f"新建了 {p}（{doc or f'{len(content)} 字'}）。", *charts])
         try:
             old = None if doc else native_files.read_text(p)
         except native_files.NotText:
             old = None
         try:
-            after = documents.made(p, content) if doc else native_files.rewritten_bytes(old, content) if old else content.encode("utf-8")
+            after = made if doc else native_files.rewritten_bytes(old, content) if old else content.encode("utf-8")
         except native_files.NotText as e:
             return False, f"{p.name} 改不了：{e}。"
         if after == before or doc and documents.same(before, after):
@@ -543,7 +551,16 @@ class Toolbox:
         if session_store.snapshot(p) != (True, before):  # they said yes to the difference from what it was
             return False, f"问用户的这段时间里 {p.name} 变了，没有写。重新读一遍再改。"
         diff = self._changed(job, p, before, after, True)
-        return True, f"重写了 {p}（{doc or f'{len(content)} 字'}）。\n{diff[:4000]}"
+        return True, "\n".join([f"重写了 {p}（{doc or f'{len(content)} 字'}）。", *charts, diff[:4000]])
+
+    @staticmethod
+    def _document(p: Path, content: str, told: list[str]) -> bytes:
+        """The Word, Excel or PowerPoint file; told gets what has become of the charts in it. office_wish.Cannot: why one cannot be drawn."""
+        if p.suffix.lower() == ".docx" and (line := office_wish.at_table(content)):
+            raise office_wish.Cannot(f"Word 里还放不了图表（「{line}」）。能放图表的是 Excel 和 PPT：换成其中一种，或者去掉这一行只放表格，并告诉用户。")
+        data = documents.made(p, content, told)
+        told += office_wish.missed(content) if p.suffix.lower() != ".docx" else []
+        return data
 
     # ---------- commands, the web ----------
 

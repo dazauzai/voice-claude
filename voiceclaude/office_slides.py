@@ -1,15 +1,18 @@
 """Markdown to PowerPoint, with nothing but the standard library: "# " is the cover (later ones begin a part), "## " a slide,
-with its points, tables, pictures and code laid out so that they fit; "备注：" is what the speaker says, "主题：红" before the
-cover picks the colours. Titles and points are real placeholders of real layouts, so the user can go on in PowerPoint or WPS
+with its points, tables, pictures and code laid out so that they fit; "图表：柱形图" at a table makes a chart of it, "备注：" is
+what the speaker says, "主题：红" before the cover picks the colours. Titles and points are real placeholders of real layouts, so the user can go on in PowerPoint or WPS
 and change the design there."""
 from __future__ import annotations
 
+import contextlib
+import dataclasses
 import math
 import re
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Iterator
 
-from .office_make import CORE_TYPE, HEAD, INLINE, TOP_RELS, XML_TYPES, Picture, bare, core, esc, is_table, rels_part, table_at, types_part, width, zipped
+from . import office_charts, office_wish
+from .office_make import CORE_TYPE, HEAD, INLINE, TOP_RELS, XML_TYPES, Picture, bare, chart_words, core, esc, is_table, rels_part, table_at, types_part, whose, width, zipped
 
 NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
       'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
@@ -20,13 +23,16 @@ SIZES = (28, 26, 24, 22, 20, 18, 16, 14)
 # the name -> dark (covers, titles), main (points, table heads), the short bars, the light rows
 THEMES = {"蓝": ("1E3A5F", "2F6DB5", "E07B39", "F3F6FA"), "红": ("8C1C13", "B3261E", "D9A441", "FBF4F1"), "绿": ("1F4D3A", "2E7D5B", "E0A030", "F1F7F3"),
           "紫": ("3C2A63", "6B4FA0", "E08A3C", "F6F3FB"), "橙": ("6B3410", "C8641B", "2F6DB5", "FCF6F0"), "灰": ("2B3036", "4A5560", "E07B39", "F4F5F6")}
+# further colours of each, for the third to the sixth series of a chart: next to each other they stay apart for colour-blind eyes too
+MORE = {"蓝": ("2C9FC9", "B0418B", "3F9C78", "B3261E"), "红": ("2C9FC9", "6B4FA0", "7A9A1F", "C2407A"), "绿": ("2C9FC9", "5B5FC7", "8A7A12", "A0529A"),
+        "紫": ("2C9FC9", "B3261E", "4A7FC1", "5B8C2A"), "橙": ("D3A429", "3F9C78", "B3261E", "3A9BD1"), "灰": ("3A9BD1", "B3261E", "6B4FA0", "3F9C78")}
 
 
 @dataclass
 class _Slide:
     kind: str  # cover, part, page
     title: str
-    blocks: list[tuple[str, Any]] = field(default_factory=list)  # ("text", [(how, level, words)]) with how = head, plain, quote, point or count3, ("table", (rows, aligned)), ("code", text), ("picture", (src, alt))
+    blocks: list[tuple[str, Any]] = field(default_factory=list)  # ("text", [(how, level, words)]) with how = head, plain, quote, point or count3, ("table", (rows, aligned)), ("code", text), ("picture", (src, alt)), ("chart", (Chart, its workbook))
     notes: list[str] = field(default_factory=list)
 
     @property
@@ -50,7 +56,8 @@ def _slides(text: str) -> list[_Slide]:
     levels = [len(m[1]) for m in (re.match(r"(#{1,6})\s+\S", x) for x in _outside_code(lines)) if m]
     page = 2 if 2 in levels else min(levels, default=1)
     out: list[_Slide] = []
-    i, fresh, noting = 0, False, False
+    i, fresh, noting, first = 0, False, False, 0
+    has: dict[int, bool] = {}  # is there a table on the slide that begins at this line?
     while i < len(lines):
         line, s = lines[i], lines[i].strip()
         i += 1
@@ -58,11 +65,12 @@ def _slides(text: str) -> list[_Slide]:
         fence = re.match(r"(`{3,}|~{3,})", s)
         if head and len(head[1]) <= page:
             kind = "page" if len(head[1]) == page and (page == 2 or out) else "cover" if not out else "part"
-            out.append(_Slide(kind, head[2]))
-            fresh = noting = False
+            asked = _asks_itself(lines, i, page) if kind == "page" else None
+            out.append(_Slide(kind, head[2] if asked is None else office_wish.heading(s), [("asked", s)] if asked else []))
+            fresh, noting, first = False, False, i
             continue
         if re.fullmatch(r"(-\s*){3,}|(\*\s*){3,}|(_\s*){3,}", s):
-            fresh, noting = True, False  # a new slide, unless a heading begins it anyway
+            fresh, noting, first = True, False, i  # a new slide, unless a heading begins it anyway
             continue
         if not s:
             noting = False
@@ -71,6 +79,11 @@ def _slides(text: str) -> list[_Slide]:
             out.append(_Slide("page", ""))
             fresh = False
         now = out[-1]
+        chart, after = office_wish.gathered(lines, i - 1) if chart_words(line) else ("", i)
+        if chart and first not in has:
+            has[first] = _has_table(lines, first, page)
+        if chart and not office_wish.asks(chart, alone=not has[first]):
+            chart = ""
         if (said := _NOTE.fullmatch(s)) and "备注" in s[:12] or said and re.match(r"(?:>\s*)?(?:\*\*)?(?:speaker )?notes?\b", s, re.I):
             now.notes += [said[1]] if said[1] else []
             noting = True
@@ -79,7 +92,7 @@ def _slides(text: str) -> list[_Slide]:
                 s += "\n" + lines[i].strip()
                 i += 1
             now.notes.append(s.removeprefix("<!--").split("-->")[0].strip())
-        elif noting:
+        elif noting and not chart:
             now.notes.append(s.lstrip("> "))
         elif fence:
             code = []
@@ -93,6 +106,9 @@ def _slides(text: str) -> list[_Slide]:
             now.blocks.append(("table", (rows, aligned)))
         elif (pic := re.fullmatch(r"!\[([^\]]*)\]\(\s*<?([^)>]+?)>?\s*\)", s)):
             now.blocks.append(("picture", (pic[2], pic[1])))
+        elif chart:
+            now.blocks.append(("asked", chart.strip()))
+            i = after
         elif head:
             now.say("head", 0, head[2])
         elif (item := re.match(r"(\s*)([-*+•]|\d{1,3}[.)、])\s+(.*)", line)):
@@ -102,7 +118,99 @@ def _slides(text: str) -> list[_Slide]:
             now.say("quote" if s.startswith(">") else "plain", 0, s.lstrip("> ") if s.startswith(">") else s)
     if page == 1 and out and any(k != "text" or any(_listed(how) for how, _, _ in b) or len(b) > 3 for k, b in out[0].blocks):
         out[0].kind = "page"  # every slide has a "# ", the first one too: no cover
-    return out or [_Slide("page", "")]
+    return [x for s in out for x in _drawn(s)] or [_Slide("page", "")]
+
+
+def _has_table(lines: list[str], i: int, page: int) -> bool:
+    """Is there a table on the slide that begins at line i?"""
+    while i < len(lines) and not re.match(rf"\s*#{{1,{page}}}\s+\S|\s*(-\s*){{3,}}$", lines[i]):
+        if is_table(lines, i):
+            return True
+        i += 1
+    return False
+
+
+def _asks_itself(lines: list[str], i: int, page: int) -> bool | None:
+    """Is the heading of a slide, just before line i, the line for the chart of its table? "## 图表：柱形图，标题：各店销售额"; False when another line under it is, None for any other heading."""
+    if not office_wish.asks(lines[i - 1]) or not _has_table(lines, i, page):
+        return None
+    end = next((k for k in range(i, len(lines)) if re.match(rf"\s*#{{1,{page}}}\s+\S|\s*(-\s*){{3,}}$", lines[k])), len(lines))
+    return not any(map(office_wish.asks, lines[i:end]))
+
+
+@contextlib.contextmanager
+def _of(slide: _Slide, line: str) -> Iterator[None]:
+    """When a chart cannot be drawn: which line on which slide it was."""
+    try:
+        yield
+    except office_wish.Cannot as e:
+        raise office_wish.Cannot(f"{f'「{slide.title}」这一页的' if slide.title else ''}「{line}」：{e}") from None
+
+
+def _drawn(slide: _Slide) -> list[_Slide]:
+    """The slide with its charts in the place of their tables. A cover holds nothing but words: what else stands there gets a slide of its own."""
+    asked = {i: b for i, (k, b) in enumerate(slide.blocks) if k == "asked"}
+    if not slide.blocks and slide.kind == "page" and office_wish.asks("# " + slide.title, alone=True):  # "## 图表：柱形图", and the table on the slide before
+        raise office_wish.Cannot(f"「{slide.title}」是一页的标题，这一页没有表格，没有数可以画。把数写成表格，这一行去掉前面的 #，放在表格下面。")
+    if asked:
+        under, over, head = [], [], ""  # the "### " that each table stands under, and each line
+        for k, b in slide.blocks:
+            head = next((bare(x) for how, _, x in reversed(b) if how == "head"), head) if k == "text" else head
+            under += [head] if k == "table" else []
+            over += [head] if k == "asked" else []
+        its: dict[int, list[tuple[str, office_wish.Wish]]] = {}
+        apart = set()
+        for i, line, own, t in zip(asked, asked.values(), over, whose([None if k == "table" else b if k == "asked" else "" for k, b in slide.blocks])):
+            with _of(slide, line):
+                w = office_wish.wish(line)
+                if t < 0:
+                    raise office_wish.Cannot("这一页没有表格，没有数可以画。把数写成表格，这一行放在表格下面。")
+                its.setdefault(t, []).append((line, w))
+                if own != under[t] and own:  # "### 数据" with the table, "### 图表" with the chart: both are to be seen
+                    w.table, w.title = True, _titled(own, w.title)
+                    apart.add(i)
+        parted = len({under[t] for t in its}) > 1  # each of them under its own
+        crowd = office_charts.crowd([*range(len(under))], [t for t, some in its.items() for _ in some])
+        blocks: list[tuple[str, Any]] = []
+        n = -1
+        for i, (k, b) in enumerate(slide.blocks):
+            n += k == "table"
+            if k == "text" and b[-1][0] == "head" and i + 1 in apart:  # it has become the title of the chart
+                blocks += [(k, b[:-1])] if len(b) > 1 else []
+                continue
+            if k != "table" or n not in its:
+                blocks += [(k, b)] if k != "asked" else []
+                continue
+            kept = any(w.table for _, w in its[n])
+            unit = office_wish.unit_line(bare(blocks[-1][1][-1][2])) if blocks and blocks[-1][0] == "text" else ""
+            if unit and not kept:  # 单位：万元 over the table: it goes with the numbers
+                blocks[-1:] = [("text", blocks[-1][1][:-1])] if len(blocks[-1][1]) > 1 else []
+            if right := not kept and bool(blocks) and blocks[-1][0] == "text" and blocks[-1][1][-1][0] == "head":  # a heading over the chart and nothing else is its title
+                blocks[-1:] = [("text", blocks[-1][1][:-1])] if len(blocks[-1][1]) > 1 else []
+            for line, w in its[n]:
+                w.unit = w.unit or unit
+                if right:
+                    w.title = _titled(under[n], w.title)
+                elif parted and not kept:
+                    w.title = w.title if w.title and not office_wish.alike(w.title, under[n]) else under[n]
+                with _of(slide, line):
+                    blocks.append(("chart", office_charts.alone(b[0], w)))
+                blocks[-1][1][0].notes += [crowd] if crowd else []
+                crowd = ""
+            blocks += [(k, b)] if kept else []
+        slide.blocks = blocks
+    more = [b for b in slide.blocks if b[0] != "text"]
+    if slide.kind == "page" or not more:
+        return [slide]
+    slide.blocks = [b for b in slide.blocks if b[0] == "text"]
+    return [slide, _Slide("page", slide.title, more)]
+
+
+def _titled(head: str, title: str) -> str:
+    """The title of a chart that stands under this heading: both, when each says something."""
+    if re.fullmatch(r"(?:.{0,2}图表?(?:分析|展示|对比)?|.{1,3}形图|折线图|可视化|chart)", head, re.I) and title:
+        return title
+    return head if not title or office_wish.alike(title, head) else title if office_wish.alike(head, title) else f"{head}：{title}"
 
 
 def _listed(how: str) -> bool:
@@ -142,11 +250,18 @@ def _fit(texts: list[list[tuple[str, int, str]]], across: float, down: float) ->
     return next((s for s in SIZES if sum(_height(t, s, across) for t in texts) <= (down * 0.62 if s > 24 else down)), SIZES[-1])
 
 
+def _shares(blocks: list[tuple[str, Any]]) -> tuple[float, float]:
+    """How much of the width the words and tables have, and how much the pictures or charts beside them."""
+    kinds = {k for k, _ in blocks}
+    if "chart" in kinds:
+        return (0.47, 0.51) if "table" in kinds else (0.4, 0.57)
+    return (0.56, 0.41) if "picture" in kinds else (1, 0)
+
+
 def _split(slide: _Slide) -> list[_Slide]:
     """The slide, or several when it holds more than fits: a long list goes on, a long table with its header again."""
     out, now = [], _Slide(slide.kind, slide.title, notes=slide.notes)
-    pictures = [b for b in slide.blocks if b[0] == "picture"]
-    across = ACROSS * (0.56 if pictures else 1)
+    across = ACROSS * _shares(slide.blocks)[0]
     room = slide.room[1]
 
     def turn() -> None:
@@ -219,8 +334,8 @@ def _emu(inches: float) -> int:
 
 
 class _Page:
-    def __init__(self, slide: _Slide, number: int, picture: Picture | None, media: dict[str, bytes]):
-        self.slide, self.number, self.picture, self.media = slide, number, picture, media
+    def __init__(self, slide: _Slide, number: int, picture: Picture | None, media: dict[str, bytes], charts: list[tuple[str, bytes]]):
+        self.slide, self.number, self.picture, self.media, self.charts = slide, number, picture, media, charts
         self.shapes: list[str] = []
         self.rels: list[tuple[str, str, str]] = []
 
@@ -300,11 +415,8 @@ class _Page:
             out.append(f"<a:p>{ppr}{self.runs(words, own, *look)}</a:p>")
         return "".join(out)
 
-    def image(self, src: str, alt: str, at: tuple[float, float, float, float], top: bool = False) -> bool:
-        found = self.picture(src) if self.picture else None
-        if not found:
-            return False
-        data, ext, w, h = found
+    def image(self, picture: tuple[bytes, str, int, int], alt: str, at: tuple[float, float, float, float], top: bool) -> None:
+        data, ext, w, h = picture
         name = next((n for n, d in self.media.items() if d == data), "") or f"ppt/media/image{len(self.media) + 1}.{ext}"
         self.media[name] = data
         x, y, cx, cy = at
@@ -315,7 +427,18 @@ class _Page:
         self.shapes.append(f'<p:pic><p:nvPicPr><p:cNvPr id="{n}" name="图片 {n}" descr="{esc(alt)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr>'
                            f'<p:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x="{_emu(x + (cx - cw) / 2)}" y="{_emu(y + (cy - ch) / 2)}"/>'
                            f'<a:ext cx="{_emu(cw)}" cy="{_emu(ch)}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>')
-        return True
+
+    def chart(self, chart: office_charts.Chart, book: bytes, at: tuple[float, float, float, float], alone: bool) -> None:
+        """alone: the title of the slide is that of the chart too."""
+        look = office_charts.slide_look(at[2], at[3])
+        chart.notes.extend(office_charts.crowded(chart, look))
+        if alone and office_wish.alike(chart.title, self.slide.title):
+            chart = dataclasses.replace(chart, title="")
+        self.charts.append((office_charts.xml(chart, look, book="rId1"), book))
+        n, rid = len(self.shapes) + 2, self.rel("chart", f"../charts/chart{len(self.charts)}.xml")
+        self.shapes.append(f'<p:graphicFrame><p:nvGraphicFramePr><p:cNvPr id="{n}" name="图表 {n}" descr="{esc(office_charts.said(chart))}"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/>'
+                           f'</p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr><p:xfrm><a:off x="{_emu(at[0])}" y="{_emu(at[1])}"/><a:ext cx="{_emu(at[2])}" cy="{_emu(at[3])}"/></p:xfrm>'
+                           f"{office_charts.frame(rid)}</p:graphicFrame>")
 
     def table(self, rows: list[list[str]], aligned: list[str], x: float, y: float, across: float, size: float) -> float:
         cols, n = _columns(rows, across), len(self.shapes) + 2
@@ -348,20 +471,25 @@ class _Page:
             return self.done()
         if s.title:
             self.title(size=22 if width(s.title) > 72 else 0)
-        pictures = [b for k, b in s.blocks if k == "picture"]
-        others = [(k, b) for k, b in s.blocks if k != "picture"]
+        found = {b[0]: self.picture(b[0]) if self.picture else None for k, b in s.blocks if k == "picture"}
+        blocks = [(k, b) for k, b in s.blocks if k != "picture" or found[b[0]]]
+        aside, others = ([(k, b) for k, b in blocks if (k in ("picture", "chart")) == x] for x in (True, False))
+        if len(blocks) < len(s.blocks):  # pictures that are not there: what they would have shown stands there in words
+            others.append(("text", [("plain", 0, f"[{b[1] or b[0]}]") for k, b in s.blocks if k == "picture" and not found[b[0]]]))
         (y, deep), across = s.room, ACROSS
-        if pictures:
-            x, w = (LEFT + ACROSS * 0.59, ACROSS * 0.41) if others else (LEFT, ACROSS)
-            side = 1 if others or len(pictures) < 2 else 2 if len(pictures) < 5 else 3
-            down = math.ceil(len(pictures) / side)
-            cw, ch, missing = (w - 0.2 * (side - 1)) / side, (deep - 0.2 * (down - 1)) / down, []
-            for i, (src, alt) in enumerate(pictures):
-                if not self.image(src, alt, (x + (i % side) * (cw + 0.2), y + (i // side) * (ch + 0.2), cw, ch), top=bool(others) and len(pictures) == 1):
-                    missing.append(("plain", 0, f"[{alt or src}]"))
-            if missing:
-                others.append(("text", missing))
-            across = ACROSS * 0.56 if len(missing) < len(pictures) else ACROSS
+        if aside:
+            words, share = _shares(blocks)
+            x, w = (LEFT + ACROSS * (1 - share), ACROSS * share) if others else (LEFT, ACROSS)
+            side = 1 if others or len(aside) < 2 else 2 if len(aside) < 5 else 3
+            down = math.ceil(len(aside) / side)
+            cw, ch = (w - 0.2 * (side - 1)) / side, (deep - 0.2 * (down - 1)) / down
+            for i, (k, b) in enumerate(aside):
+                at = (x + (i % side) * (cw + 0.2), y + (i // side) * (ch + 0.2), cw, ch)
+                if k == "chart":
+                    self.chart(*b, at, alone=sum(k == "chart" for k, _ in aside) == 1)
+                else:
+                    self.image(found[b[0]], b[1], at, top=bool(others) and len(aside) == 1)
+            across = ACROSS * words
         parts = _beside(others)
         if parts:
             each = (across - 0.4 * (len(parts) - 1)) / len(parts)
@@ -434,8 +562,8 @@ def _tree(shapes: str) -> str:
 
 def _theme(name: str, colour: str = "蓝") -> str:
     dark, main, bar, pale = THEMES[colour]
-    colours = (("dk1", "1F2933"), ("lt1", "FFFFFF"), ("dk2", dark), ("lt2", pale), ("accent1", main), ("accent2", bar), ("accent3", "3F9C78"),
-               ("accent4", "8064A8"), ("accent5", "D3A429"), ("accent6", "5A8FBF"), ("hlink", main), ("folHlink", "8064A8"))
+    colours = (("dk1", "1F2933"), ("lt1", "FFFFFF"), ("dk2", dark), ("lt2", pale), ("accent1", main), ("accent2", bar), *((f"accent{i}", c) for i, c in enumerate(MORE[colour], 3)),
+               ("hlink", main), ("folHlink", "8064A8"))
     fonts = '<a:latin typeface="Arial"/><a:ea typeface="微软雅黑"/><a:cs typeface="Arial"/>'
     fill = '<a:solidFill><a:schemeClr val="phClr"/></a:solidFill>'
     return (HEAD + f'<a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" name="{name}"><a:themeElements><a:clrScheme name="{name}">'
@@ -518,16 +646,18 @@ def _notes(words: list[str]) -> str:
         + "</p:txBody></p:sp>") + "</p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>")
 
 
-def make(text: str, picture: Picture | None) -> bytes:
+def make(text: str, picture: Picture | None, told: list[str] | None = None) -> bytes:
+    """told: gets a line for every chart."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     before = text[:m.start()] if (m := re.search(r"^#{1,6}\s", text, re.M)) else ""
-    told = re.search(r"^\s*(?:主题|theme)(?:颜色)?\s*[:：]\s*(\S+)", before, re.M | re.I)
-    colour = next((c for c in THEMES if told and c in told[1]), "蓝")
-    if told or re.match(r"\s*---\n", before):  # (what other makers of slides put there)
+    theme = re.search(r"^\s*(?:主题|theme)(?:颜色)?\s*[:：]\s*(\S+)", before, re.M | re.I)
+    colour = next((c for c in THEMES if theme and c in theme[1]), "蓝")
+    if theme or re.match(r"\s*---\n", before):  # (what other makers of slides put there)
         text = text[len(before):]
     slides = [x for s in _slides(text) for x in (_split(s) if s.kind == "page" else [s])]
     kind = "application/vnd.openxmlformats-officedocument.presentationml."
     media: dict[str, bytes] = {}
+    charts: list[tuple[str, bytes]] = []
     parts: dict[str, str | bytes] = {}
     types = {"ppt/presentation.xml": kind + "presentation.main+xml", "ppt/slideMasters/slideMaster1.xml": kind + "slideMaster+xml",
              "ppt/theme/theme1.xml": "application/vnd.openxmlformats-officedocument.theme+xml", "docProps/core.xml": CORE_TYPE}
@@ -538,8 +668,10 @@ def make(text: str, picture: Picture | None) -> bytes:
         types[f"ppt/slideLayouts/slideLayout{i}.xml"] = kind + "slideLayout+xml"
     noted = [i for i, s in enumerate(slides, 1) if s.notes]
     for i, s in enumerate(slides, 1):
-        page = _Page(s, i, picture, media)
+        page = _Page(s, i, picture, media, charts)
         parts[f"ppt/slides/slide{i}.xml"] = page.build()
+        if told is not None:
+            told += [f"第 {i} 页：{b[0].told()}" for k, b in s.blocks if k == "chart"]
         types[f"ppt/slides/slide{i}.xml"] = kind + "slide+xml"
         holds = any('<p:ph idx="1"/>' in x for x in page.shapes)
         layout = s.kind if s.kind != "page" else "untitled" if not s.title else "page" if holds else "bare"
@@ -550,6 +682,10 @@ def make(text: str, picture: Picture | None) -> bytes:
             parts[f"ppt/notesSlides/_rels/notesSlide{i}.xml.rels"] = rels_part([("rId1", "notesMaster", "../notesMasters/notesMaster1.xml"), ("rId2", "slide", f"../slides/slide{i}.xml")])
             types[f"ppt/notesSlides/notesSlide{i}.xml"] = kind + "notesSlide+xml"
         parts[f"ppt/slides/_rels/slide{i}.xml.rels"] = rels_part(own)
+    for i, (xml, book) in enumerate(charts, 1):
+        parts |= {f"ppt/charts/chart{i}.xml": xml, f"ppt/embeddings/Microsoft_Excel_Worksheet{i}.xlsx": book,
+                  f"ppt/charts/_rels/chart{i}.xml.rels": rels_part([("rId1", "package", f"../embeddings/Microsoft_Excel_Worksheet{i}.xlsx")])}
+        types[f"ppt/charts/chart{i}.xml"] = office_charts.TYPE
     rels = [("rId1", "slideMaster", "slideMasters/slideMaster1.xml"), ("rId2", "theme", "theme/theme1.xml"), *((f"rId{i + 10}", "slide", f"slides/slide{i}.xml") for i in range(1, len(slides) + 1))]
     if noted:
         rels.append(("rId3", "notesMaster", "notesMasters/notesMaster1.xml"))
@@ -557,7 +693,7 @@ def make(text: str, picture: Picture | None) -> bytes:
                   "ppt/notesMasters/_rels/notesMaster1.xml.rels": rels_part([("rId1", "theme", "../theme/theme2.xml")])}
         types |= {"ppt/notesMasters/notesMaster1.xml": kind + "notesMaster+xml", "ppt/theme/theme2.xml": types["ppt/theme/theme1.xml"]}
     return zipped({
-        "[Content_Types].xml": types_part({**XML_TYPES, "png": "image/png", "jpeg": "image/jpeg", "gif": "image/gif"}, types),
+        "[Content_Types].xml": types_part({**XML_TYPES, "png": "image/png", "jpeg": "image/jpeg", "gif": "image/gif", **({"xlsx": office_charts.BOOK_TYPE} if charts else {})}, types),
         "_rels/.rels": rels_part([(i, t, target or "ppt/presentation.xml") for i, t, target in TOP_RELS]),
         "ppt/presentation.xml": HEAD + f'<p:presentation {NS} saveSubsetFonts="1"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst>'
                                 + ('<p:notesMasterIdLst><p:notesMasterId r:id="rId3"/></p:notesMasterIdLst>' if noted else "") + "<p:sldIdLst>"
