@@ -1,16 +1,22 @@
 """Recordings and videos as text with times (recordings.py, media.py). The clips in data/recordings are two short sentences of our own reading voice, one
 at 0.2 and one at 2.3 seconds: Windows really reads them, the speech model is imitated. No sound is played, no microphone opened."""
+import argparse
 import contextlib
 import ctypes
 import errno
 import io
+import itertools
 import os
 import re
+import runpy
 import shutil
+import signal
 import sys
 import tempfile
 import threading
+import time
 import unittest
+import warnings
 import wave
 from ctypes import wintypes
 from pathlib import Path
@@ -18,7 +24,7 @@ from unittest import mock
 
 import numpy as np
 
-from voiceclaude import asr, audio, config, files, media, recordings, words
+from voiceclaude import asr, audio, awake, config, files, heard, media, paths, recordings, words
 from voiceclaude.audio import BLOCK, SAMPLE_RATE
 
 CLIPS = Path(__file__).parent / "data" / "recordings"
@@ -102,13 +108,24 @@ def loudness(x, rate):
     return np.array([np.sqrt(np.mean(x[i:i + n] ** 2)) for i in range(0, len(x) - n, n)])
 
 
+class Case(unittest.TestCase):
+    """With a folder for the texts, and a data folder of its own."""
+
+    def setUp(self):
+        self.folder, self.home = Path(tempfile.mkdtemp()), Path(tempfile.mkdtemp())
+        for f in (self.folder, self.home):
+            self.addCleanup(shutil.rmtree, "\\\\?\\" + str(f), True)  # (names of 200 characters)
+        p = mock.patch.object(paths, "HOME_DIR", self.home)
+        p.start()
+        self.addCleanup(p.stop)
+
+
 @unittest.skipUnless(windows_reads(), "a Windows without media functions")
-class FormatTests(unittest.TestCase):
+class FormatTests(Case):
     """What people have: from recording apps, phones, cameras, meetings, the browser."""
 
     def setUp(self):
-        self.folder = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.folder, True)
+        super().setUp()
         with wave.open(str(CLIPS / "talk.wav")) as f:
             self.original = np.frombuffer(f.readframes(f.getnframes()), "<i2").astype(np.float32) / 32768
 
@@ -154,7 +171,6 @@ class FormatTests(unittest.TestCase):
     def test_a_very_long_path(self):
         deep = self.folder / ("很长的文件夹名字" * 9) / ("第二层" * 25) / ("第三层" * 25)
         os.makedirs("\\\\?\\" + str(deep))
-        self.addCleanup(shutil.rmtree, "\\\\?\\" + str(self.folder), True)
         shutil.copyfile(CLIPS / "talk.m4a", "\\\\?\\" + str(deep / "录音.m4a"))
         self.assertGreater(len(str(deep)), 260)
         s, x = read(deep / "录音.m4a")
@@ -164,6 +180,7 @@ class FormatTests(unittest.TestCase):
         self.assertTrue(os.path.exists("\\\\?\\" + str(made)))
 
     def test_the_recording_is_only_read(self):
+        read(CLIPS / "talk.m4a")
         path = self.folder / "周会.m4a"
         shutil.copyfile(CLIPS / "talk.m4a", path)
         os.utime(path, (1_700_000_000, 1_700_000_000))
@@ -187,11 +204,13 @@ class FormatTests(unittest.TestCase):
         self.assertEqual((made.name, path.read_bytes()), ("周会 (2).txt", (CLIPS / "talk.mp3").read_bytes()))
 
     def test_two_sounds_in_one_video(self):
+        read(CLIPS / "talk.mp4")
         made, notes = recordings.to_text(CLIPS / "talk_two.mp4", self.folder, Detector(), lambda x: "话")
         self.assertEqual(notes, ["文件里有 2 条声音，转的是第 1 条。"])
         self.assertEqual(made.read_text("utf-8"), f"talk_two.mp4（00:03）\n{notes[0]}\n\n[00:00] 话\n[00:02] 话\n")
 
     def test_a_sound_that_begins_two_seconds_after_the_picture(self):
+        read(CLIPS / "talk.mp4")
         made, notes = recordings.to_text(CLIPS / "talk_late.mp4", self.folder, Detector(), lambda x: "话")
         self.assertEqual((made.read_text("utf-8"), notes), ("talk_late.mp4（00:05）\n\n[00:02] 话\n[00:04] 话\n", []))
 
@@ -203,6 +222,7 @@ class FormatTests(unittest.TestCase):
         self.check(path)
 
     def test_only_the_sound_is_read(self):
+        read(CLIPS / "talk.mp4")
         on = wintypes.BOOL()
         with media.Sound(CLIPS / "talk_two.mp4") as s:
             n = 0
@@ -239,12 +259,8 @@ class FormatTests(unittest.TestCase):
 
 
 @unittest.skipUnless(windows_reads(), "a Windows without media functions")
-class BrokenTests(unittest.TestCase):
+class BrokenTests(Case):
     """Every kind of file that gives no text says why in its own words, or what is missing in it."""
-
-    def setUp(self):
-        self.folder = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.folder, True)
 
     def file(self, name, data):
         (self.folder / name).write_bytes(data)
@@ -357,6 +373,7 @@ class BrokenTests(unittest.TestCase):
                 self.assertEqual(media._index(self.file("x.mp4", data)) is not None, has)
 
     def test_when_an_mp4_begins(self):
+        read(CLIPS / "talk.mp4")
         box = lambda kind, data: (len(data) + 8).to_bytes(4, "big") + kind + data
 
         def track(kind, late, n):
@@ -390,6 +407,7 @@ class BrokenTests(unittest.TestCase):
             self.assertEqual(self.refused(CLIPS / "talk.m4a"), "Windows 打不开这个文件，可能已经损坏（0xC00D3E8C）。能播放的话，先转成 mp3 或 mp4 再试。")
 
     def test_another_program_has_it(self):
+        read(CLIPS / "talk.m4a")
         path = self.file("开着.m4a", self.talk("m4a"))
         k = ctypes.WinDLL("kernel32")
         k.CreateFileW.restype = ctypes.c_void_p
@@ -569,14 +587,19 @@ class Full:
     def __exit__(self, *_):
         self.close()
 
-    def write(self, text):
+    def read(self):
+        return self.f.read()
+
+    def truncate(self, size):
+        self.f.truncate(size)
+
+    def write(self, b):
         raise OSError(errno.ENOSPC, "No space left on device")
 
 
-class TextTests(unittest.TestCase):
+class TextTests(Case):
     def setUp(self):
-        self.folder = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, "\\\\?\\" + str(self.folder), True)  # (names of 200 characters)
+        super().setUp()
         self.sound = type("S", (FakeSound,), {"talk": blocks(tone(1), quiet(2), tone(1), quiet(1), at=3599.0)})
         p = mock.patch.object(media, "Sound", self.sound)
         p.start()
@@ -612,7 +635,7 @@ class TextTests(unittest.TestCase):
             return "话"
         with mock.patch.object(files, "WAITS", ()):
             made, notes = self.make(read)
-        self.assertEqual((made.name, notes), ("周会.txt", ["周会（没转完）.txt 正被别的程序打开，没有删掉，里面的 周会.txt 都有。"]))
+        self.assertEqual((made.name, notes), ("周会.txt", [f"{self.folder / '周会（没转完）.txt'} 没能删掉，可能正被别的程序打开。"]))
 
     def test_what_is_done_is_on_the_disk_at_once(self):
         seen = []
@@ -648,10 +671,10 @@ class TextTests(unittest.TestCase):
         self.assertEqual(self.names(), ["周会（没转完）.txt"])
 
     def test_the_disk_is_full(self):
-        real = recordings._new
+        real, read = recordings._new, mock.Mock(return_value="话")
         with mock.patch.object(recordings, "_new", lambda *a: Full(real(*a))), self.assertRaisesRegex(recordings.Halfway, "^文字存不进去：磁盘满了$"):
-            self.make()
-        self.assertEqual(self.names(), [])
+            self.make(read)
+        self.assertEqual((self.names(), read.call_count), ([], 1))  # nobody goes on listening then
         with mock.patch.object(recordings, "_new", lambda folder, name: real(folder, name) if "没转完" in name else Full(real(folder, name))), self.assertRaises(recordings.Halfway) as e:
             self.make()
         self.assertEqual(e.exception.path.read_text("utf-8"), "[59:59] 话\n[1:00:01] 话\n")  # all of it is there
@@ -684,36 +707,43 @@ class TextTests(unittest.TestCase):
 
     def test_how_far_it_is(self):
         told = []
-        self.make(tell=lambda at, whole: told.append((round(at), round(whole))))
+        self.make(tell=lambda at, whole, before: told.append((round(at), round(whole))))
         self.assertEqual((told[0], told[-1]), ((3599, 7200), (7200, 7200)))
         self.sound.seconds = 0.0
         told.clear()
-        self.make(tell=lambda at, whole: told.append((round(at), round(whole))))
+        self.make(tell=lambda at, whole, before: told.append((round(at), round(whole))))
         self.assertEqual(told[0], (3599, 3599))
 
 
-class CommandTests(unittest.TestCase):
+class CommandTests(Case):
     def setUp(self):
-        self.folder = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, self.folder, True)
-        there = self.folder / "model"
+        super().setUp()
+        there = self.home / "model"
         there.write_text("x")
         self.sound = type("S", (FakeSound,), {"talk": blocks(tone(1), quiet(1)), "seconds": 2.0, "end": 2.0})
         self.ears = mock.Mock(transcribe=lambda x: "裴听兰来了")
         for p in (mock.patch.object(media, "Sound", self.sound), mock.patch.object(asr, "ASR_DIR", there), mock.patch.object(audio, "VAD_MODEL", there), mock.patch.object(audio, "detector", lambda *_: Detector()),
-                  mock.patch.object(asr, "Recognizer", lambda: self.ears), mock.patch.object(config, "load", lambda: mock.Mock(replacements={"裴听兰": "裴听澜"})), mock.patch.object(words, "load", list)):
+                  mock.patch.object(asr, "Recognizer", lambda: self.ears), mock.patch.object(config, "load", lambda: mock.Mock(replacements={"裴听兰": "裴听澜"}, keep_awake=False)), mock.patch.object(words, "load", list)):
             p.start()
             self.addCleanup(p.stop)
 
-    def run_it(self, *argv, console=False):
+    def run_it(self, *argv, console=False, folder=None):
+        return self.say(*argv, "--out", str(folder or self.folder), console=console)
+
+    def say(self, *argv, console=False, main=recordings.main):
         out, err = io.StringIO(), io.StringIO()
         out.isatty = lambda: console
         with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            code = recordings.main([*argv, "--out", str(self.folder)])
+            code = main([*argv])
         return code, out.getvalue(), err.getvalue()
 
     def test_a_recording(self):
+        old = self.home / "recordings" / f"{'0a' * 12}.jsonl"
+        old.parent.mkdir()
+        old.write_text("{}")
+        os.utime(old, (1_700_000_000, 1_700_000_000))
         code, out, err = self.run_it("周会.m4a")
+        self.assertFalse(old.exists())
         self.assertEqual((code, out, err), (0, f"周会.m4a\n转好了：{self.folder / '周会.txt'}\n", ""))
         self.assertEqual((self.folder / "周会.txt").read_text("utf-8"), "周会.m4a（00:02）\n\n[00:00] 裴听澜来了\n")
 
@@ -728,15 +758,25 @@ class CommandTests(unittest.TestCase):
             code, out, err = self.run_it("坏.mp3", "周会.m4a")
         self.assertEqual((code, err), (1, "没有转成：这个文件是空的。\n"))
         self.assertTrue((self.folder / "周会.txt").exists())
+        self.assertEqual(out, f"1/2 坏.mp3\n2/2 周会.m4a\n转好了：{self.folder / '周会.txt'}\n\n转好了 1 个：周会.m4a\n没有转成：坏.mp3。这个文件是空的。\n")
 
     def test_all_of_a_kind(self):
         for name in ("b.m4a", "a.m4a", "c.mp3"):
             (self.folder / name).write_bytes(b"x")
         code, out, err = self.run_it(str(self.folder / "*.m4a"), str(self.folder / "?.wav"))
-        self.assertEqual([line for line in out.split("\n") if "." in line[:6]], ["a.m4a", "b.m4a", "?.wav"])  # (the last one: there is none, and media.Sound says so)
+        self.assertEqual(re.findall(r"^\d/3 (.*)$", out, re.M), ["a.m4a", "b.m4a", "?.wav"])  # (the last one: there is none, and media.Sound says so)
+        self.assertEqual([p.name for p in recordings._meant(self.folder / "?.m4a")], ["a.m4a", "b.m4a"])
         for name in ("会议[1]a.m4a", "会议1b.m4a"):
             (self.folder / name).write_bytes(b"x")
         self.assertEqual([p.name for p in recordings._meant(self.folder / "会议[1]*")], ["会议[1]a.m4a"])
+
+    def test_in_a_console(self):
+        """The line that says how far it is has ended before anything else is said."""
+        with mock.patch.object(recordings, "time", mock.Mock(monotonic=itertools.count(0.0, 10.0).__next__)):
+            code, out, err = self.run_it("周会.m4a", console=True)
+        name, progress, made, end = out.split("\n")
+        self.assertRegex(progress, "^\r正在转文字 00:0")
+        self.assertEqual((name, made, end), ("周会.m4a", f"转好了：{self.folder / '周会.txt'}", ""))
 
     def test_stopped_by_hand(self):
         said = iter(["第一句"])
@@ -748,8 +788,8 @@ class CommandTests(unittest.TestCase):
             return s
         self.ears.transcribe = transcribe
         code, out, err = self.run_it("周会.m4a", "后面的.m4a")
-        self.assertEqual((code, err), (1, f"停下了，转到 01:05。已经转好的在：{self.folder / '周会（没转完）.txt'}\n没有开始转的：后面的.m4a\n"))
-        self.assertNotIn("后面的", out)
+        self.assertEqual((code, err), (1, f"没转完：停下了，转到 01:05。\n已经转好的在：{self.folder / '周会（没转完）.txt'}\n"))  # (there is no such file here: nothing to go on from)
+        self.assertEqual(out, "1/2 周会.m4a\n\n没转完：周会.m4a。停下了，转到 01:05。\n没开始 1 个：后面的.m4a\n")
 
     def test_one_at_which_something_goes_wrong_does_not_keep_the_others_waiting(self):
         said = iter([RuntimeError("bad allocation"), "来了"])
@@ -760,7 +800,7 @@ class CommandTests(unittest.TestCase):
             return s
         self.ears.transcribe = transcribe
         code, out, err = self.run_it("一.m4a", "二.m4a")
-        self.assertEqual((code, err), (1, "出错了（bad allocation），转到 00:02。\n"))
+        self.assertEqual((code, err), (1, "没转完：出错了（bad allocation），转到 00:00。\n"))
         self.assertTrue((self.folder / "二.txt").exists())
 
     def test_nobody_reads_what_it_says(self):
@@ -799,14 +839,206 @@ class CommandTests(unittest.TestCase):
         self.assertEqual((code, out), (1, ""))
         self.assertIn("缺少语音模型：sense-voice。", err)
 
-    def progress(self, *times, console):
+    def test_a_damaged_model(self):
+        """Half a download: said once, and not of every file."""
+        why = f"语音模型坏了（Protobuf parsing failed.）。删掉 {self.home / 'model'}，再双击 install.bat 修复安装，下载模型。"
+        for model in (mock.patch.object(audio, "detector", side_effect=RuntimeError("Protobuf parsing failed.")), mock.patch.object(self.ears, "get", side_effect=RuntimeError("Protobuf parsing failed."))):
+            with self.subTest(model), model:
+                code, out, err = self.run_it("一.m4a", "二.m4a")
+                self.assertEqual((code, err, out), (1, f"没有转成：{why}\n", f"1/2 一.m4a\n\n没有转成：一.m4a。{why}\n没开始 1 个：二.m4a\n"))
+        self.assertEqual(list(self.folder.iterdir()), [])
+
+    def test_the_numbers_of_the_detector(self):
+        got = []
+        with mock.patch.object(audio, "detector", side_effect=lambda *a: got.append(a) or Detector()):
+            self.run_it("周会.m4a")
+        self.assertEqual(got, [(recordings.QUIET, recordings.NO_PAUSE)])
+
+    def test_on_the_eighth_day(self):
+        """What is asked for again is used, and what else is as old goes; no less with a clock that is wrong by a month."""
+        one, two = self.recordings("一.m4a", "二.m4a")
+        self.sound.talk = blocks(*(part for k in range(5) for part in (tone(1, (k + 1) / 20), quiet(1))))
+        n = [0]
+
+        def transcribe(x):
+            if n[0] in (3, 7):
+                n[0] += 1
+                raise KeyboardInterrupt
+            n[0] += 1
+            return "来了"
+        self.ears.transcribe = transcribe
+        self.assertEqual((self.run_it(two)[0], self.run_it(one)[0], n[0]), (1, 1, 8))
+        now, kept = time.time(), self.home / "recordings"
+        self.assertEqual(len(list(kept.iterdir())), 2)
+        with mock.patch.object(heard.time, "time", lambda: now + 8 * 86400):
+            self.assertIn("接着转。", self.run_it(one)[1])
+        self.assertEqual((n[0], [p.suffix for p in kept.iterdir()]), (8 + 2, [".json"]))
+
+    def test_what_is_written_after_the_command(self):
+        one, two = self.recordings("一.m4a", "二.m4a")
+        self.assertEqual(self.say(one, "--out", str(self.folder), two)[0], 0)  # one more, at the end of the line
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["一.txt", "二.txt"])
+        self.assertEqual(self.say("--out", str(self.folder)), (2, "", "没有写要转哪个文件。例如：python -m voiceclaude.recordings 周会.m4a\n"))
+        for argv in ((one, "--out", '.\\文字 稿"'), ("--out", '.\\文字 稿" ' + one, two)):  # '.\文字 稿\' as Windows hands it on
+            self.assertEqual(self.say(*argv), (2, "", "引号没有配上：文件夹名最后的 \\ 去掉再试。\n"))
+
+    def test_ctrl_c_while_it_starts(self):
+        """Without fifty lines about the import it was in; and between two files, where nobody else looks for it."""
+        then, err = [], io.StringIO()
+        with (mock.patch.object(signal, "signal", lambda *to: then.append(to)), mock.patch.object(argparse.ArgumentParser, "parse_intermixed_args", side_effect=KeyboardInterrupt),
+              mock.patch("logging.Logger.addHandler"), warnings.catch_warnings(), contextlib.redirect_stderr(err), self.assertRaises(SystemExit) as e):
+            warnings.simplefilter("ignore", RuntimeWarning)  # (it is imported already)
+            runpy.run_module("voiceclaude.recordings", run_name="__main__")
+        self.assertEqual((e.exception.code, err.getvalue()), (1, "停下了。\n"))
+        self.assertEqual(then, [(signal.SIGINT, signal.SIG_DFL), (signal.SIGINT, signal.default_int_handler)])
+
+    def recordings(self, *names):
+        """Real files, for what is remembered of them."""
+        there = self.home / "录音"
+        there.mkdir(exist_ok=True)
+        for name in names:
+            (there / name).write_bytes(name.encode())
+        return [str(there / name) for name in names]
+
+    def test_a_queue_that_was_stopped(self):
+        """The same command once more does what is left of it, and only that."""
+        four, broken = self.recordings("一.m4a", "二.m4a", "坏.mp3", "四.m4a"), self.sound
+        self.sound.talk = blocks(tone(1, 0.1), quiet(1), tone(1, 0.2), quiet(1), tone(1, 0.3), quiet(1))
+        n, stop = [0], 5
+
+        def transcribe(x):
+            if n[0] == stop:
+                raise KeyboardInterrupt
+            n[0] += 1
+            return f"第{round(float(np.abs(x).max()) * 10)}句"
+
+        def sound(path):
+            if path.name == "坏.mp3":
+                raise media.Unreadable("这个文件是空的。")
+            return broken(path)
+        self.ears.transcribe = transcribe
+        with mock.patch.object(media, "Sound", sound):
+            code, out, err = self.run_it(*four)
+            self.assertEqual((code, err), (1, f"没转完：停下了，转到 00:02。再运行一次，从这里接着转。\n已经转好的在：{self.folder / '二（没转完）.txt'}\n"))
+            self.assertEqual(out.split("\n\n")[1], "转好了 1 个：一.m4a\n没转完：二.m4a。停下了，转到 00:02。再运行一次，从这里接着转。\n没开始 2 个：坏.mp3、四.m4a\n")
+            one, stop = (self.folder / "一.txt").stat().st_mtime_ns, None
+            code, out, err = self.run_it(*four)
+        self.assertEqual((code, err, n[0]), (1, "没有转成：这个文件是空的。\n", 9))  # three times three pieces, each of them once
+        self.assertIn(f"1/4 一.m4a\n以前转过：{self.folder / '一.txt'}\n2/4 二.m4a\n上次转到 00:02，接着转。\n转好了：", out)
+        self.assertEqual(out.split("\n\n")[1], "转好了 2 个：二.m4a、四.m4a\n以前转过 1 个：一.m4a\n没有转成：坏.mp3。这个文件是空的。\n")
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["一.txt", "二.txt", "四.txt"])
+        self.assertEqual((self.folder / "一.txt").stat().st_mtime_ns, one)
+        self.assertEqual({(self.folder / f"{x}.txt").read_text("utf-8").split("\n\n")[1] for x in "一二四"}, {"[00:00] 第1句\n[00:01] 第2句\n[00:03] 第3句\n"})
+
+    def test_all_of_them_were_done_before(self):
+        two = self.recordings("一.m4a", "二.m4a")
+        self.assertEqual(self.run_it(*two)[0], 0)
+        self.ears.transcribe = None
+        code, out, err = self.run_it(*two)
+        self.assertEqual((code, err, out.split("\n\n")[1]), (0, "", "以前转过 2 个：一.m4a、二.m4a\n"))
+        self.ears.transcribe = lambda x: "又一遍"
+        self.assertEqual(self.run_it(two[0], "--again")[:2], (0, f"一.m4a\n转好了：{self.folder / '一 (2).txt'}\n"))
+        self.assertIn("又一遍", (self.folder / "一 (2).txt").read_text("utf-8"))
+
+    def test_once_more_and_stopped(self):
+        """--again is said once: what is done by then is not done a third time, and what had not begun is not taken for done."""
+        four = self.recordings("一.m4a", "二.m4a", "三.m4a", "四.m4a")
+        self.sound.talk = blocks(tone(1, 0.1), quiet(1), tone(1, 0.2), quiet(1))
+        self.assertEqual(self.run_it(*four)[0], 0)
+        n = [0]
+
+        def transcribe(x):
+            n[0] += 1
+            if n[0] == 6:
+                raise KeyboardInterrupt
+            return f"第{round(float(np.abs(x).max()) * 10)}句"
+        self.ears.transcribe = transcribe
+        code, out, err = self.run_it(*four, "--again")
+        self.assertEqual((code, err.split("\n")[0]), (1, "没转完：停下了，转到 00:02。去掉 --again 再运行一次，从这里接着转。"))
+        code, out, err = self.run_it(*four)
+        self.assertEqual((code, err, out.split("\n\n")[1]), (0, "", "转好了 2 个：三.m4a、四.m4a\n以前转过 2 个：一.m4a、二.m4a\n"))
+        self.assertEqual(n[0], 6 + 3)
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), sorted(f"{x}{again}.txt" for x in "一二三四" for again in ("", " (2)")))
+
+    def test_what_is_missing_of_one_is_in_the_list_too(self):
+        """Half a download among sixty: what was said of it then has long gone from the screen."""
+        real = self.sound
+
+        def sound(path):
+            s = real(path)
+            if path.name == "二.m4a":
+                s.short, s.seconds, s.tracks = True, 60.0, 2
+            return s
+        with mock.patch.object(media, "Sound", sound):
+            code, out, err = self.run_it("一.m4a", "二.m4a")
+        notes = ["文件里有 2 条声音，转的是第 1 条。", "只读到 00:02，文件标着 01:00：可能没有下载完，或者坏了。"]
+        self.assertEqual((code, err, out.split("\n\n")[1]), (0, "", "转好了 2 个：一.m4a、二.m4a\n" + "".join(f"注意：二.m4a。{note}\n" for note in notes)))
+
+    def test_two_of_the_same_name(self):
+        """As recorders have them: a folder for each day."""
+        one, two = self.recordings("001.wav", "x.wav")
+        there = self.home / "录音" / "周二"
+        there.mkdir()
+        two = Path(two).rename(there / "001.wav")
+        code, out, err = self.run_it(one, str(two))
+        self.assertEqual((code, err, out.split("\n\n")[1]), (0, "", f"转好了 2 个：{one}、{two}\n"))
+        self.assertEqual(sorted(p.name for p in self.folder.iterdir()), ["001 (2).txt", "001.txt"])
+
+    def test_one_that_was_given_twice(self):
+        one, two = self.recordings("一.m4a", "二.m4a")
+        code, out, err = self.run_it(one, two, one.upper(), str(Path(one).parent / "*.m4a"))
+        self.assertEqual((code, err, out.split("\n\n")[1]), (0, "", "转好了 2 个：一.m4a、二.m4a\n"))
+
+    def test_a_folder_that_takes_no_text(self):
+        """It would take none of the others either."""
+        code, out, err = self.run_it("一.m4a", "二.m4a", folder=self.folder / "没有")
+        self.assertEqual((code, err), (1, f"没有转成：文字存不进 {self.folder / '没有'}：没有这个文件夹。用 --out 换一个文件夹。\n"))
+        self.assertEqual(out.split("\n\n")[1], f"没有转成：一.m4a。文字存不进 {self.folder / '没有'}：没有这个文件夹。用 --out 换一个文件夹。\n没开始 1 个：二.m4a\n")
+
+    def test_stopped_before_it_had_begun(self):
+        with mock.patch.object(heard, "Heard", side_effect=KeyboardInterrupt):
+            self.assertEqual(self.run_it("周会.m4a"), (1, "周会.m4a\n", "没转完：停下了。\n"))
+            self.assertEqual(self.run_it("周会.m4a", "二.m4a"), (1, "1/2 周会.m4a\n\n没转完：周会.m4a。停下了。\n没开始 1 个：二.m4a\n", "没转完：停下了。\n"))
+
+    def test_the_computer_stays_awake(self):
+        asked = []
+
+        class Request:
+            def on(self):
+                asked.append("on")
+                return True
+
+            def off(self):
+                asked.append("off")
+
+            def touched(self):
+                return 0
+        waited = threading.Event()
+
+        def transcribe(x):
+            waited.wait(0.5)
+            return "话"
+        self.ears.transcribe = transcribe
+        real = awake.Awake
+        for wanted, want in ((True, ["on", "off"]), (False, [])):
+            with (mock.patch.object(config, "load", lambda: mock.Mock(replacements={}, keep_awake=wanted)), mock.patch.object(awake, "LOOK", 0.02),
+                  mock.patch.object(awake, "Awake", lambda work, on: real(work, on, Request()))):
+                self.assertEqual(self.run_it("周会.m4a")[0], 0)
+                for _ in range(100):
+                    if asked[-1:] == want[-1:]:
+                        break
+                    waited.wait(0.05)
+            self.assertEqual(asked, want)
+            asked.clear()
+
+    def progress(self, *times, console, before=0.0):
         """(seconds of the clock, seconds that are done) of an hour."""
         out, now = io.StringIO(), [0.0]
         out.isatty = lambda: console
         with mock.patch.object(recordings.time, "monotonic", lambda: now[0]), contextlib.redirect_stdout(out):
             p = recordings._Progress()
             for now[0], at in times:
-                p(at, 3600.0)
+                p(at, 3600.0, before)
             p.over()
         return out.getvalue()
 
@@ -815,6 +1047,19 @@ class CommandTests(unittest.TestCase):
         self.assertEqual([t.strip() for t in got.split("\r")], ["", "正在转文字 01:00 / 1:00:00", "正在转文字 10:00 / 1:00:00，还要约 50 秒", "正在转文字 55:00 / 1:00:00，还要约 10 秒"])
         self.assertTrue(got.endswith("\n"))
         self.assertIn("还要约 5 分钟", self.progress((60.0, 600.0), console=True))
+        wide = lambda t: sum(1 + (c > "\u2e80") for c in t)
+        _, one, two, three = self.progress((60.0, 600.0), (120.0, 3500.0), (121.0, 3599.0), console=True).rstrip("\n").split("\r")
+        self.assertEqual((wide(one), wide(two), wide(three)), (len("1234567890 10:00 / 1:00:00") + 2 + 6 + 3 + 4, wide(one), wide(two.rstrip())))  # as far as the last one, so that nothing of it stays; and no further
+
+    def test_how_far_it_is_when_it_goes_on(self):
+        """What was done the last time says nothing about how long the rest takes."""
+        got = self.progress((1.0, 900.0), (2.0, 1799.0), (3.0, 1800.0), (13.0, 2700.0), console=True, before=1800.0)
+        self.assertEqual([t.strip() for t in got.split("\r")], ["上次转到 30:00，接着转。", "正在接上 15:00 / 30:00", "正在接上 29:59 / 30:00", "正在转文字 30:00 / 1:00:00", "正在转文字 45:00 / 1:00:00，还要约 10 秒"])
+
+    def test_the_time_that_is_left_when_it_goes_on(self):
+        """Only what is new counts, and the time since then."""
+        got = self.progress((1.0, 900.0), (40.0, 1799.0), (40.5, 1800.0), (50.5, 1900.0), console=True, before=1800.0)
+        self.assertEqual(got.rstrip().split("\r")[-1], "正在转文字 31:40 / 1:00:00，还要约 3 分钟")
 
     def test_how_far_it_is_elsewhere(self):
         got = self.progress(*((t / 10, t * 6.0) for t in range(1, 600)), console=False)  # a minute of work

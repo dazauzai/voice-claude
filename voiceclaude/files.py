@@ -9,12 +9,13 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import msvcrt
 import os
 import shutil
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable, TypeVar
+from typing import Any, BinaryIO, Callable, TypeVar
 
 log = logging.getLogger(__name__)
 
@@ -43,9 +44,32 @@ def remove(path: Path) -> None:
     _patiently(lambda: Path(path).unlink(missing_ok=True))
 
 
+def remove_if(path: Path, ours: Callable[[bytes], bool]) -> bool:
+    """A file of ours that the user may have open, and write in just now: what is in it is looked at anew before every try. False: it stays, it is theirs."""
+    def do() -> bool:
+        if not ours(Path(path).read_bytes()):
+            return False
+        Path(path).unlink()
+        return True
+    return _patiently(do)
+
+
 def remove_folder(folder: Path) -> None:
     """A folder of ours, with all that is in it."""
     _patiently(lambda: shutil.rmtree(folder))
+
+
+def lock(f: BinaryIO) -> bool:
+    """For whoever works on this file alone, until it is closed or the process ends. False: somebody else does."""
+    f.seek(0x7FFF0000)  # (far behind all that is in it: that byte nobody else can read or write)
+    try:
+        _patiently(lambda: msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1))  # (the lock of a process that was killed may last a moment longer)
+    except PermissionError:
+        return False
+    except OSError:  # a drive that knows no locks
+        pass
+    f.seek(0)
+    return True
 
 
 def move(folder: Path, to: Path) -> None:

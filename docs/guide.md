@@ -673,7 +673,7 @@ API key 不在这个文件里，在 `~/.voice-claude/auth.json`（只有你能�
 - 用自己加的 MCP 工具时，交给它的内容到它那里：装的时候写着会连到哪。
 - 连不上服务商时，会试着连一下百度和必应，看网通不通：只建立连接，不发任何内容。
 - 总机为了听懂"去哪个项目"，提示词里带着项目索引：`~/.claude/projects` 里每个项目的路径、最近使用时间、别名和 `MEMORY.md` 的前几行。
-- 留在本机、可以随时删的（`~/.voice-claude/` 里）：`sessions/` 对话、工具的输出、看过的图、它改过的文件的旧内容，里面的 `deleted/` 是最近删除的对话，留 30 天；`memory.json` 记忆；`shortcuts.json` 常用语；`words.json` 认错的词；`tasks.json` 定时任务；`skills/`、`skills.json`、`mcp.json` 自己加的技能和 MCP 工具；`records/` 记录；`boards/` 白板；`clips/` 粘贴的截图；`daemon.log`、`alarm.log`、`manager/log/`、`jobs/`、`gateway.log`、`lines/`；程序文件夹里的 `voice-claude.log`、`desktop.log`。
+- 留在本机、可以随时删的（`~/.voice-claude/` 里）：`sessions/` 对话、工具的输出、看过的图、它改过的文件的旧内容，里面的 `deleted/` 是最近删除的对话，留 30 天；`memory.json` 记忆；`shortcuts.json` 常用语；`words.json` 认错的词；`tasks.json` 定时任务；`skills/`、`skills.json`、`mcp.json` 自己加的技能和 MCP 工具；`records/` 记录；`recordings/` 录音转文字没转完时已经听出来的内容，留 7 天；`boards/` 白板；`clips/` 粘贴的截图；`daemon.log`、`alarm.log`、`manager/log/`、`jobs/`、`gateway.log`、`lines/`；程序文件夹里的 `voice-claude.log`、`desktop.log`。
 - key 不进日志和窗口；对话里出现的像 key 的内容，存下来时会抹掉。
 
 ## 自带技能

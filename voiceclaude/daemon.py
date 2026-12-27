@@ -21,7 +21,7 @@ import uuid
 from pathlib import Path
 from typing import Callable, Mapping
 
-from . import alarm, chat_bin, config, files, memory, past, paths, schedule, standby, testing, webwindow, words
+from . import alarm, chat_bin, config, files, heard, memory, past, paths, schedule, standby, testing, webwindow, words
 from .control import ControlServer
 from .jobs import Jobs, born, pid_running
 from .switchboard import Switchboard
@@ -766,7 +766,7 @@ def ticker(sb, stopped, wait: float = 5.0) -> None:
         believed = clock.believed()
         ticks, wait = [sb.tasks.tick] if believed else [], 30.0
         if time.monotonic() - last >= IDLE_EVERY:
-            ticks += [sb.tick, chat_bin.forget_old] if believed else [sb.tick]
+            ticks += [sb.tick, chat_bin.forget_old, heard.clear] if believed else [sb.tick]
             last = time.monotonic()
         for tick in ticks:
             try:
