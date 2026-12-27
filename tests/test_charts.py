@@ -719,9 +719,32 @@ class ReadAgain(Case):
         for its, want in ((bars(("数", cat("甲", "乙") + val(3, 4)), ("量", val(5, 6))), "|  | 数 | 量 |\n| --- | --- | --- |\n| 甲 | 3 | 5 |\n| 乙 | 4 | 6 |\n图表：柱形图"),
                           (bars(("数", cat("甲", "乙") + val(3, 4)), ("量", cat("丙", "丁") + val(5, 6))), "| 甲 | 3 | 5 |\n| 乙 | 4 | 6 |\n图表：柱形图"),
                           (bars(("数", cat("甲", "乙") + val(3)), ("量", cat("甲", "乙") + val(5, 6))), "| 甲 | 3 | 5 |\n| 乙 |  | 6 |\n图表：柱形图"),
+                          (bars(("数", cat("甲", "乙") + val(3, 4)), ("", val("", "")), ("量", val("", ""))), "|  | 数 | 量 |\n| --- | --- | --- |\n| 甲 | 3 |  |\n| 乙 | 4 |  |\n图表：柱形图"),
                           (bars(("", cat("甲", "") + val(3, 4))), "|  |  |\n| --- | --- |\n| 甲 | 3 |\n|  | 4 |\n图表：柱形图")):
             self.assertIn(want, office.read(self.other(its, "<c:title><c:tx><c:rich><a:p><a:r><a:t></a:t></a:r></a:p></c:rich></c:tx></c:title>")).replace("，按列", ""))
         self.assertIn("图表：瀑布图，标题：三月", office.read(self.other('<c:series layoutId="waterfall"/>', "<c:title><c:tx><c:rich><a:p><a:r><a:t>三月</a:t></a:r></a:p></c:rich></c:tx></c:title>")))
+
+    def test_a_newer_kind_and_its_picture_for_older_programs(self):
+        """PowerPoint keeps both of a waterfall or a funnel: they are one thing on the slide."""
+        parts = parts_of(office_slides.make(f"## 页\n{SALES}图表：柱形图\n\n## 另一页\n说几句\n", None))
+        slide, chart = parts["ppt/slides/slide1.xml"].decode("utf-8"), "ppt/charts/chart1.xml"
+        frame = re.search(r"<p:graphicFrame>.*?</p:graphicFrame>", slide)[0]
+        both = f'<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice Requires="cx1">{frame}</mc:Choice><mc:Fallback><p:pic/></mc:Fallback></mc:AlternateContent>'
+        funnel = b'<cx:chartSpace xmlns:cx="http://schemas.microsoft.com/office/drawing/2014/chartex"><cx:chart><cx:plotArea><cx:plotAreaRegion><cx:series layoutId="funnel"/></cx:plotAreaRegion></cx:plotArea></cx:chart></cx:chartSpace>'
+        text = office.read(packed({**parts, "ppt/slides/slide1.xml": slide.replace(frame, both).encode("utf-8"), chart: funnel}))
+        self.assertIn("图表：漏斗图", text)
+        self.assertNotIn("张图]", text)
+        self.assertIn("[1 张图]", office.read(packed({**parts, "ppt/slides/slide1.xml": slide.replace(frame, both.replace(frame, "<p:other/>")).encode("utf-8")})))
+
+    def test_what_somebody_has_filtered_out_is_not_drawn(self):
+        """Excel keeps a series that is hidden by the filter of the chart (Office 2013) beside those that it draws."""
+        parts = parts_of(office_make.workbook(f"{SALES}图表：柱形图，标题：各店\n"))
+        name = "xl/charts/chart1.xml"
+        xml = parts[name].decode("utf-8")
+        *_, last = re.findall(r"<c:ser>.*?</c:ser>", xml)
+        aside = f'<c:extLst><c:ext uri="{{02D57815-91ED-43cb-92C2-25804820EDAC}}" xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"><c15:filteredBarSeries>{last.replace("c:ser>", "c15:ser>")}</c15:filteredBarSeries></c:ext></c:extLst>'
+        xml = xml.replace(last, "").replace("</c:barChart>", aside + "</c:barChart>")
+        self.assertIn("\n图表：柱形图，标题：各店，数据：销售额\n", office.read(packed({**parts, name: xml.encode("utf-8")})))
 
     def test_which_way_round_it_is_made(self):
         """The line that is read makes the same chart of the same sheet again."""
@@ -782,6 +805,19 @@ class ChangedLater(Case):
         self.assertIn("整份重写一遍就有了；别的请用户在 Excel 里右键点图，选「选择数据」", notes[0])
         plain = {name: x.replace(b"'\xe5\x90\x84\xe5\xba\x97'!", b"\xe5\x90\x84\xe5\xba\x97!") for name, x in parts_of(book).items()}  # as Excel writes a name that needs no marks
         self.assertIn("第 4 行", "".join(office_edit.edit_cells(packed(plain), {"A4": "丙"})[1]))
+
+    def test_a_chart_that_has_a_sheet_to_itself(self):
+        """F11 in Excel. It is read like any other, and what is filled in below its numbers is told too."""
+        r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        parts = {name: x.decode("utf-8") for name, x in parts_of(office_make.workbook(f"# 各店\n{SALES}图表：柱形图，标题：各店销售额\n")).items()}
+        parts["xl/chartsheets/sheet1.xml"] = f'<chartsheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="{r}"><sheetViews><sheetView workbookViewId="0"/></sheetViews><drawing r:id="rId1"/></chartsheet>'
+        parts["xl/chartsheets/_rels/sheet1.xml.rels"] = parts.pop("xl/worksheets/_rels/sheet1.xml.rels")
+        parts["xl/worksheets/sheet1.xml"] = parts["xl/worksheets/sheet1.xml"].replace('<drawing r:id="rId1"/>', "")
+        parts["xl/workbook.xml"] = parts["xl/workbook.xml"].replace("</sheets>", '<sheet name="图" sheetId="9" r:id="rId9"/></sheets>')
+        parts["xl/_rels/workbook.xml.rels"] = parts["xl/_rels/workbook.xml.rels"].replace("</Relationships>", f'<Relationship Id="rId9" Type="{r}/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>')
+        book = packed({name: x.encode("utf-8") for name, x in parts.items()})
+        self.assertIn("## 表「图」\n图表：柱形图，标题：各店销售额，数据：销售额、成本\n（这张图在 E2，用的是 '各店'!A2:A3、'各店'!B2:B3、'各店'!C2:C3）", office.read(book))
+        self.assertIn("新加的第 4 行不在图表「各店销售额」里", "".join(office_edit.edit_cells(book, {"各店!A4": "丙"})[1]))
 
     def test_a_chart_that_cannot_be_read_is_in_nobodys_way(self):
         parts = parts_of(office_make.workbook(f"{SALES}图表：柱形图\n"))

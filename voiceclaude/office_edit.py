@@ -739,7 +739,7 @@ def _outside_charts(book: office._Book, todo: dict[str, dict[tuple[int, int], st
     out: dict[str, dict[str, None]] = {}
     was: dict[str, set[tuple[int, int]]] = {}
     for _, part, _ in book.sheets:
-        for _, found in office.charts_on(book.pack, part) if "/worksheets/" in "/" + part else ():
+        for _, found in office.charts_on(book.pack, part):
             areas: dict[str, list[tuple[int, int]]] = {}
             for ref in found[3] if found else ():
                 for quoted, plain, *cells in re.findall(r"(?:'((?:[^']|'')*)'|([^,(!']+))!\$?([A-Z]{1,3})\$?(\d+)(?::\$?([A-Z]{1,3})\$?(\d+))?", ref):

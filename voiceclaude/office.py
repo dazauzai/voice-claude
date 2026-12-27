@@ -454,7 +454,7 @@ def _chart(root: ET.Element | None) -> tuple[str, str, list[list[str]], list[str
     kinds, names, rows, cells, refs = [], [], {}, [], []
     for e in root.iter() if root is not None else ():
         n = _name(e)
-        if _kid(e, "ser") is not None:  # barChart, lineChart …
+        if n.endswith("Chart") and _kid(e, "ser") is not None:  # barChart, lineChart …; filteredBarSeries holds those that are not drawn
             kind_ = _CHARTS.get(n[:-5].removesuffix("3D"), "别的图")
             kind_ = "条形图" if kind_ == "柱形图" and _get(_kid(e, "barDir"), "val") == "bar" else kind_
             kinds.append({"stacked": "堆积", "percentStacked": "百分比堆积"}.get(_get(_kid(e, "grouping"), "val"), "") + kind_)
@@ -477,6 +477,8 @@ def _chart(root: ET.Element | None) -> tuple[str, str, list[list[str]], list[str
     title = _kid(root, "chart", "title")
     words = "".join(t.text or "" if _name(t) in ("t", "v") else " " * (_name(t) in ("p", "pt", "br")) for t in title.iter()) if title is not None else ""
     table = [["", *names], *(r + [""] * (len(names) + 1 - len(r)) for _, r in sorted(rows.items()))] if any(any(r[1:]) for r in rows.values()) else []
+    empty = {i for i, its in enumerate(zip(*table)) if i and not any(its)}  # a series that somebody has left without a name and numbers
+    table = [[x for i, x in enumerate(r) if i not in empty] for r in table]
     return "＋".join(dict.fromkeys(kinds)) or "别的图", " ".join(words.split()), table, cells, _rows(refs)
 
 
@@ -699,9 +701,12 @@ def _pptx(pack: _Pack) -> str:
         if slide is None:
             continue
         title, body, pictures, its = "", [], 0, pack.rels(part)
+        twice = {x for e in slide.iter() if _name(e) == "AlternateContent" and any(_name(c) == "chart" for c in e.iter()) for old in _kids(e, "Fallback") for x in old.iter()}
         for shape in slide.iter():
             n = _name(shape)
-            if n == "pic":
+            if shape in twice:  # a picture of the chart, for programs that do not know its kind
+                continue
+            elif n == "pic":
                 pictures += 1
             elif n == "sp":
                 words = _slide_words(_kid(shape, "txBody"))
