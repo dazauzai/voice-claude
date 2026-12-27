@@ -32,7 +32,7 @@ def folder() -> Path:
     return paths.HOME_DIR / "recordings"
 
 
-def _key(path: Path) -> str:
+def key(path: Path) -> str:
     """The same for the same recording, wherever it lies and whatever it is called. Another one as soon as it has changed."""
     with open(long(path), "rb") as f:
         s = os.fstat(f.fileno())
@@ -57,7 +57,7 @@ class Heard:
         self._f = self._file = None
         try:
             folder().mkdir(parents=True, exist_ok=True)
-            self._file = folder() / f"{_key(recording)}.jsonl"
+            self._file = folder() / f"{key(recording)}.jsonl"
             self._f = open(self._file, "a+b")
         except OSError:
             return
@@ -147,10 +147,27 @@ class Heard:
                     files.remove(self._file)
 
 
+def begun(key: str) -> list[Path]:
+    """The files that were begun for the text of this recording, the latest last. They may be gone."""
+    some = []
+    with contextlib.suppress(OSError):
+        for row in (folder() / f"{key}.jsonl").read_bytes().split(b"\n") if key else []:
+            with contextlib.suppress(ValueError, TypeError, KeyError):
+                some.append(Path(json.loads(row)["text"]))
+    return some
+
+
 def forget(recording: Path, where: Path) -> None:
     """Its text is to be made once more."""
     with contextlib.suppress(OSError):
-        files.remove(_note(_key(recording), recording, where))
+        files.remove(_note(key(recording), recording, where))
+
+
+def drop(key: str) -> None:
+    """The conversation it was wanted in is deleted."""
+    if _OURS.fullmatch(name := f"{key}.jsonl"):
+        with contextlib.suppress(OSError):  # (it is still being written: it goes when nobody has come back to it)
+            files.remove(folder() / name)
 
 
 def _note(key: str, recording: Path, where: Path) -> Path:

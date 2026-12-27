@@ -276,7 +276,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^search_chats$/, '找以前的对话', 'look'], [/^read_chat$/, '看以前的对话', 'look'], [/^deleted_chats$/, '最近删除的对话', 'look'], [/^export_chat$/, '导出对话', 'save'],
   [/^save_shortcut$/, '存常用语', 'quick'], [/^shortcuts$/, '看常用语', 'quick'], [/^fix_word$/, '记一个词', 'keep'],
   [/^own_tools$/, '看工具怎么用', 'file'], [/^use_own_tool$/, '用工具', 'tool'], [/^add_own$/, '装技能或工具', 'save'], [/^change_own$/, '改技能或工具', 'tool'],
-  [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'],
+  [/^web_search$/, '上网搜索', 'globe'], [/^web_fetch$/, '读网页', 'globe'], [/^transcribe$/, '转文字', 'file'],
   [/^read_document$/, '读文件', 'file'], [/^write_document$/, '写文件', 'pen'], [/^edit_(document|sheet)$/, '改文件', 'pen'], [/^move_files$/, '整理文件', 'folder'],
   [/^delete_files$/, '删除文件', 'trash'], [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
   [/^schedule_/, '定时任务', 'clock'], [/^delivery_note$/, '看交付单', 'list'], [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
@@ -358,7 +358,8 @@ class Step {
     this.body = el('div.step-body');
     this.head = el('button.step-head', { onclick: () => this.toggle(), 'aria-expanded': 'false' }, this.icon, this.name, this.arg, this.state);
     this.undo = el('button.act', { hidden: true, onclick: async () => { await act('settings', { name: 'forget', value: this.kept }); this.draw(); } }, '去掉');
-    this.el = el('div.step', {}, el('div.step-row', {}, this.head, this.undo), this.body);
+    this.halt = el('button.act', { hidden: true, onclick: () => act('stop') }, '停止');
+    this.el = el('div.step', {}, el('div.step-row', {}, this.head, this.undo, this.halt), this.body);
     this.draw();
   }
   toggle() {
@@ -379,6 +380,7 @@ class Step {
   get over() { return 'ok' in this.rec || !!this.stopped; }
   get plan() { return /__present_plan$/.test(this.rec.name) && this.rec.input.plan; }
   get moved() { return this.rec.action === 'move' && !!this.rec.diff; }
+  get sound() { return /__transcribe$/.test(this.rec.name || ''); } // recordings that are made into text (transcripts.py)
   get held() { return this.rec.ok === false && /^(?:先出方案|不做)：/.test(this.rec.output || ''); } // not let through (plan.py, wipes.py)
   get todos() { const i = this.rec.input; return i && i.now && Array.isArray(i.todos) ? i.todos : null; }
   end() { if (!this.over) { this.stopped = true; this.draw(); } }
@@ -394,11 +396,12 @@ class Step {
     this.arg.classList.toggle('words', !!did);
     this.kept = did === '记住了' ? about : '';
     this.undo.hidden = !S.remembered.includes(this.kept);
+    this.halt.hidden = !this.sound || this.over;
     const s = this.state;
     s.className = 'step-state' + (r.ok === false && !did && !this.held ? ' bad-word' : !this.over ? ' run' : '');
     const n = r.diff && !this.moved ? r.diff.split('\n').filter((l) => /^[+-](?!\+\+ |-- )/.test(l)) : [];
     const plus = n.filter((l) => l[0] === '+').length;
-    s.textContent = did ? (this.kept && this.undo.hidden ? '去掉了' : '') : this.moved && r.undone ? '放回去了' : r.ok === false ? (this.held ? '没有做' : this.moved ? '有的没动' : '没做成') : this.todos || this.moved ? '' : r.told ? r.told.says : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? '进行中' : /__(ask_user|present_plan)$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
+    s.textContent = did ? (this.kept && this.undo.hidden ? '去掉了' : '') : this.moved && r.undone ? '放回去了' : r.ok === false ? (this.held ? '没有做' : this.moved ? '有的没动' : '没做成') : this.todos || this.moved ? '' : r.told ? r.told.says : r.diff ? `+${plus} −${n.length - plus}` : !this.over ? r.progress || '进行中' : /__(ask_user|present_plan)$/.test(r.name) && r.ok ? answerOf(r.output) : took(r.duration_ms || 0);
     s.title = r.told ? s.textContent : '';
     if (this.el.classList.contains('open')) this.fill();
   }
@@ -531,6 +534,7 @@ class Turn {
     }
     if (at < text.length) t.write(at, text.slice(at).join(''));
     changes(() => true);  // kept before calls were noted with them
+    if (t.running) t.progress(rec.progress);
     if (!t.running) t.finished(rec.status, rec.why, rec.message);
     t.delivered(rec.note);
     t.since = performance.now() - (now.secs || 0) * 1000;
@@ -637,8 +641,14 @@ class Turn {
     if (n === 1) p.steps.forEach((s) => { s.el.hidden = false; });
     p.more.textContent = `收起了 ${n} 条`;
   }
+  /** How far a recording is that is made into text. */
+  progress(text) {
+    const s = [...this.steps.values()].reverse().find((x) => x.sound && !x.over);
+    if (s && text) s.update({ progress: text });
+  }
   diff(d) {
     if (d.id && [...this.steps.values()].some((s) => s.rec.diff_id === d.id)) return;
+    if (d.call && this.steps.has(d.call) && this.steps.get(d.call).sound) { this.made = true; this.drawTail(); return; } // its text: the 交付单 has it
     const moved = d.action === 'move';
     const same = (s) => { const i = s.rec.input || {}, name = (s.rec.name || '').replace(/^mcp__.+?__/, ''); return !s.rec.diff && (moved ? LISTS.includes(name) && (s.rec.id === d.call || !s.over)
       : FILE_TOOLS.test(name) && baseName(i.path || i.file_path || i.notebook_path || '') === baseName(d.path) && s.rec.ok !== false); };
@@ -660,8 +670,8 @@ class Turn {
     this.steps.forEach((s) => s.end());
     this.flush();
   }
-  get hasDiffs() { return [...this.steps.values()].some((s) => s.rec.diff); }
-  get onlyMoved() { return [...this.steps.values()].every((s) => !s.rec.diff || s.moved); }
+  get hasDiffs() { return !!this.made || [...this.steps.values()].some((s) => s.rec.diff); }
+  get onlyMoved() { return !this.made && [...this.steps.values()].every((s) => !s.rec.diff || s.moved); }
   drawTail() {
     const kids = [];
     if (this.running) {
@@ -921,6 +931,7 @@ const ON = {
   text(d) { const t = turnFor(d); if (t) { t.writing = ''; if (!t.write(d.at, d.text || '')) reloadHistory(d.line); } },
   tool(d) { if (d.action !== undefined) return; const t = turnFor(d); if (t) { t.writing = ''; t.step({ id: d.id, name: d.name, input: d.input }); t.drawTail(); } },
   tool_result(d) { const t = turnFor(d); if (t) { t.step({ id: d.id, name: d.name, input: d.input, output: d.output, ok: d.ok !== false, duration_ms: d.duration_ms }); t.drawTail(); } },
+  progress(d) { const t = turnFor(d); if (t) t.progress(d.text); },
   todos(d) { drawTodos(d); },
   diff(d) { const t = turnFor(d); if (t) t.diff(d); },
   writing(d) {
@@ -1185,7 +1196,8 @@ $('send').onclick = () => { $('send').classList.contains('stop') ? act('stop') :
 function drawFiles() {
   const f = $('files');
   f.hidden = !S.attachments.length;
-  f.replaceChildren(...S.attachments.map((a) => el('span.file', { title: a.path }, el('span', {}, a.name), iconBtn('x', '去掉', () => act('attach/remove', { path: a.path })))));
+  f.replaceChildren(...S.attachments.map((a) => el('span.file', { title: a.path }, el('span', {}, a.name), iconBtn('x', '去掉', () => act('attach/remove', { path: a.path })))),
+    ...(S.attachments.length && S.attachments.every((a) => a.sound) ? [el('button.btn.as-text', { onclick: () => send('转成文字') }, '转成文字')] : []));
   drawSend();
 }
 let dragging = 0;
@@ -1287,6 +1299,7 @@ const button = (id, icon, word, cls, title, pressed) => {
   if (pressed !== undefined) b.setAttribute('aria-pressed', String(pressed));
   b.replaceChildren(svg(icon), el('span.word', {}, word));
 };
+let queueShown = '[]';
 function drawVoice() {
   const v = S.voice, off = v.loading ? '正在加载语音模型' : v.ready ? '' : `语音没有加载${v.problem ? '：' + v.problem : ''}`;
   const rec = v.key === 'recording';
@@ -1302,10 +1315,13 @@ function drawVoice() {
   s.className = 'status' + (/^(disconnected|failed|estopped)$/.test(v.key) || v.gone ? ' bad-word' : '');
   const lit = v.ready && ['recording', 'listening', 'you_talking', 'you_stopped'].includes(v.key);
   $('level').hidden = !lit;
-  const q = $('queue');
-  q.hidden = !(v.queue || []).length;
-  q.replaceChildren(...(v.queue || []).map((t) => el('div.queued', {}, el('em', {}, '排队'), el('span', { title: t }, t), iconBtn('pen', '拿回来改', async () => { const r = await act('queue/drop', { text: t, back: true }); if (r.ok) setBox(r.text, true); }),
-    iconBtn('x', '不发了', () => act('queue/drop', { text: t })))));
+  const q = $('queue'), waiting = JSON.stringify(v.queue || []);
+  q.hidden = waiting === '[]';
+  if (waiting !== queueShown) {  // else its buttons stay, and one that is just being pressed is pressed
+    queueShown = waiting;
+    q.replaceChildren(...(v.queue || []).map((t) => el('div.queued', {}, el('em', {}, '排队'), el('span', { title: t }, t), iconBtn('pen', '拿回来改', async () => { const r = await act('queue/drop', { text: t, back: true }); if (r.ok) setBox(r.text, true); }),
+      iconBtn('x', '不发了', () => act('queue/drop', { text: t })))));
+  }
   gone(v.gone ? `后台服务断开了：${v.gone}` : '');
   drawSend();
   drawAsks();
@@ -1882,7 +1898,7 @@ const tight = () => document.documentElement.classList.contains('tight'); // the
 const showList = (on) => $('app').classList.toggle(tight() ? 'peek' : 'folded', on === undefined ? undefined : tight() ? on : !on);
 
 // ---------- events ----------
-const OF_TURNS = new Set(['turn_start', 'turn_failed', 'thought', 'text', 'writing', 'tool', 'tool_result', 'todos', 'diff', 'done', 'delivery', 'usage', 'spent']);
+const OF_TURNS = new Set(['turn_start', 'turn_failed', 'thought', 'text', 'writing', 'tool', 'tool_result', 'progress', 'todos', 'diff', 'done', 'delivery', 'usage', 'spent']);
 let recent = []; // the latest of these: a history that is just on its way may be older than they are
 function onEvent(name, d) {
   if (!S.loaded) { early.push([name, d]); return; }

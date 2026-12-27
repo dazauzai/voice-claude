@@ -17,7 +17,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import access, changed, deletes, documents, files, moves, native_files, paths, pdf, risk, session_store, todos, watch, web_search, wipes
+from . import access, changed, deletes, documents, files, moves, native_files, paths, pdf, risk, session_store, todos, transcripts, watch, web_search, wipes
 
 log = logging.getLogger(__name__)
 
@@ -217,6 +217,8 @@ class Toolbox:
             if words:
                 self.store.note_down(job.id, "read", path=str(p), first=1, last=1, of=1, unit="张", scan=True)
             return (True, f"图片 {p}。{READ_OFF}\n{words}") if words else (False, f"没有打开 {p.name}：{NO_EYES}")
+        if transcripts.is_recording(p):
+            return False, f"{p.name} 是录音或视频：用 transcribe 转成文字，再读转出来的 .txt。"
         doc = documents.kind(p)
         try:
             if doc == "pdf":

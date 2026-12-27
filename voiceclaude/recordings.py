@@ -4,7 +4,9 @@
 
 One after the other; one that cannot be read does not keep the others waiting. The text comes into the folder where you are, or the one of --out. The
 recording is only read. What is said is cut in the pauses, and each piece becomes a line with its time. Until it is whole the file is called
-周会（没转完）.txt: however it ends, what is in it by then stays, and the same command once more goes on from there (heard.py)."""
+周会（没转完）.txt: however it ends, what is in it by then stays, and the same command once more goes on from there (heard.py).
+
+With --worker the service gives it the work, one recording at a time, and hears how far it is (transcripts.py)."""
 from __future__ import annotations
 
 import signal
@@ -15,16 +17,20 @@ import argparse
 import collections
 import contextlib
 import ctypes
+import dataclasses
 import errno
 import glob
 import itertools
+import json
 import logging
 import os
 import re
 import sys
 import threading
 import time
+import traceback
 import unicodedata
+from ctypes import wintypes
 from pathlib import Path
 from typing import Any, BinaryIO, Callable, Iterable, Iterator
 
@@ -34,6 +40,7 @@ from . import config, files, heard, media, paths, testing, words
 from .audio import BLOCK, SAMPLE_RATE
 from .live_text import a_noise
 from .moves import long
+from .transcripts import DONE, FAILED, HALF, MADE_BEFORE, NOT_BEGUN, STOPPED, Became, clock
 
 LONGEST = 12.0  # seconds in a line, about: with 10 to 20 as many characters are wrong, and it takes as long
 NO_PAUSE = 20.0  # as long as this without a pause: cut where it is quietest
@@ -58,8 +65,15 @@ class Halfway(Exception):
         self.at, self.path, self.again, self.over = at, path, again, over
 
 
+ANOTHER = "用 --out 换一个文件夹。"
+
+
 class Hopeless(media.Unreadable):
-    """The folder takes no text, or the speech model is damaged: another file would fare no better."""
+    """The folder takes no text, or the speech model is damaged: another file would fare no better. so: what is to be done about it, at the command."""
+
+    def __init__(self, why: str, so: str = ""):
+        super().__init__(why)
+        self.so = so
 
 
 class Cutter:
@@ -164,11 +178,6 @@ def lines(sound: Iterable[tuple[float, np.ndarray]], detector, read: Callable[[n
             yield at, said
 
 
-def clock(seconds: float) -> str:
-    s = int(seconds)
-    return f"{s // 3600}:{s % 3600 // 60:02}:{s % 60:02}" if s >= 3600 else f"{s // 60:02}:{s % 60:02}"
-
-
 def to_text(path: Path, folder: Path, detector, read: Callable[[np.ndarray], str], right: Callable[[str], str] = str,
             tell: Callable[[float, float, float], None] = lambda at, whole, before: None) -> tuple[Path, list[str] | None]:
     """The text file, and what is to be said about it; None: it was made before, and nothing was done now. tell: (seconds that are read, seconds in all, 0:
@@ -182,7 +191,7 @@ def to_text(path: Path, folder: Path, detector, read: Callable[[np.ndarray], str
                 for at, x in sound:
                     tell(at, max(sound.seconds, at), before.at)
                     yield at, x
-                if sound.short and not _ends_there(path, sound.end):  # (what was being said just then is not taken for a whole sentence)
+                if sound.short and not _ends_there(path, sound.end, lambda: tell(sound.end, max(sound.seconds, sound.end), before.at)):  # (what was being said just then is not taken for a whole sentence)
                     raise halfway("读不到这个文件了", over=False)
 
             def halfway(why: str, over: bool = True) -> Halfway:
@@ -212,11 +221,11 @@ def to_text(path: Path, folder: Path, detector, read: Callable[[np.ndarray], str
                 paper.close()
 
 
-def _ends_there(path: Path, end: float) -> bool:
+def _ends_there(path: Path, end: float, still: Callable[[], None]) -> bool:
     """It broke off. Half a recording does that at the same place every time; one on a stick that was pulled out, or on a network that was away for a moment,
-    is gone now or goes on."""
+    is gone now or goes on. still: called all the while (it may be stopped)."""
     with contextlib.suppress(media.Unreadable), media.Sound(path) as again:
-        return not any(again.end > end + 1 for _ in again) and again.end > end - 1
+        return not any(still() or again.end > end + 1 for _ in again) and again.end > end - 1
     return False
 
 
@@ -250,7 +259,7 @@ class _Paper:
         try:
             self.f = self._old() or self._new()  # (at once: a folder that takes none is told before the work)
         except OSError as e:
-            raise Hopeless(f"文字存不进 {folder.absolute()}：{_cannot(e) if os.path.isdir(long(folder)) else '没有这个文件夹'}。用 --out 换一个文件夹。") from None
+            raise Hopeless(f"文字存不进 {folder.absolute()}：{_cannot(e) if os.path.isdir(long(folder)) else '没有这个文件夹'}。", ANOTHER) from None
 
     def _old(self) -> BinaryIO | None:
         with contextlib.suppress(OSError):  # it is open in Word
@@ -375,6 +384,115 @@ def _new(folder: Path, name: str) -> BinaryIO:
                 return open(path, "x+b", opener=_at_its_end)
 
 
+# ---------- one after the other ----------
+
+class Work:
+    """The speech model stays from one recording to the next."""
+
+    def __init__(self) -> None:
+        self.ears = None
+
+    def missing(self) -> str:
+        """The models that are not there, and what to do about it."""
+        from . import asr, audio
+        some = [p.name for p in (asr.ASR_DIR, audio.VAD_MODEL) if not p.exists()]
+        return f"缺少语音模型：{'、'.join(some)}。{paths.repair_hint()}，下载模型。" if some else ""
+
+    def do(self, path: Path, folder: Path, replacements: dict[str, str], tell: Callable[[float, float, float], None], look: Callable[[], None] = lambda: None) -> Became:
+        """look: called before a piece is heard. It and tell may raise KeyboardInterrupt: then this one is stopped."""
+        from . import asr, audio
+        self.ears = self.ears or asr.Recognizer()
+
+        def read(x: np.ndarray) -> str:
+            look()
+            _model(asr.ASR_DIR, self.ears.get)
+            return self.ears.transcribe(x)
+        try:
+            detector = _model(audio.VAD_MODEL, lambda: audio.detector(QUIET, NO_PAUSE))
+            text, notes = to_text(path, folder, detector, read, lambda said: words.right(said, replacements), tell)
+            return Became(MADE_BEFORE, str(text)) if notes is None else Became(DONE, str(text.absolute()), notes=notes)
+        except Hopeless as e:
+            return Became(FAILED, why=str(e), so=e.so, over=True)
+        except media.Unreadable as e:
+            return Became(FAILED, why=str(e))
+        except Halfway as e:
+            return Became(HALF, str(e.path.absolute()) if e.path else "", str(e), at=e.at, again=e.again, over=e.over)
+        except KeyboardInterrupt:  # before it had begun
+            return Became(HALF, why=STOPPED, over=True)
+
+
+# ---------- for the service ----------
+
+class _Orders:
+    """What the service says, a line each. (Nobody waits for it in a thread of its own: while one reads from the pipe, some of the libraries that are loaded here
+    would wait for that to end.)"""
+
+    def __init__(self, fd: int) -> None:
+        import msvcrt
+        self.fd, self.rest, self.pipe = fd, b"", msvcrt.get_osfhandle(fd)
+        self.peek = ctypes.WinDLL("kernel32", use_last_error=True).PeekNamedPipe
+        self.peek.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+
+    def next(self) -> dict[str, Any] | None:
+        """Waits for it. None: the service is gone."""
+        while b"\n" not in self.rest:
+            if not (more := os.read(self.fd, 1 << 16)):
+                return None
+            self.rest += more
+        line, _, self.rest = self.rest.partition(b"\n")
+        return json.loads(line)
+
+    def look(self) -> None:
+        """Raises KeyboardInterrupt when it says something in the middle of a recording, or is gone: this one is to be stopped."""
+        there = wintypes.DWORD()
+        if self.rest or not self.peek(self.pipe, None, 0, None, ctypes.byref(there), None) or there.value:
+            self.next()
+            raise KeyboardInterrupt
+
+
+def work() -> int:
+    """Orders come in as {"path", "out", "again"}, one at a time, and {} for: stop. To each it says {"key"}, how far it is, and {"became"}."""
+    out = os.fdopen(os.dup(1), "wb", buffering=0)
+    os.dup2(2, 1)  # whatever else is said in here is no answer
+    say = lambda **what: out.write(json.dumps(what, ensure_ascii=False).encode("utf-8", "replace") + b"\n")
+    orders, its = _Orders(0), Work()
+    _aside()
+    while (order := orders.next()) is not None:
+        if not order:  # it was done before that came
+            continue
+        path, folder, far = Path(order["path"]), Path(order["out"]), _Far(orders.look, say)
+        try:
+            with contextlib.suppress(OSError):  # (media.Sound says what is the matter)
+                say(key=heard.key(path))
+            if why := its.missing():
+                raise Hopeless(why)
+            replacements = _settings().replacements
+            if order.get("again"):
+                heard.forget(path, folder)
+            became = its.do(path, folder, replacements, far, orders.look)
+        except Hopeless as e:
+            became = Became(FAILED, why=str(e), over=True)
+        except Exception as e:
+            say(trace=traceback.format_exc()[-3000:])
+            became = Became(FAILED, why=f"出错了（{e}）。")
+        say(became={k: v for k, v in dataclasses.asdict(became).items() if k not in ("path", "key")} | {"whole": far.whole})
+    return 0
+
+
+class _Far:
+    """How far it is, twice a second."""
+
+    def __init__(self, look: Callable[[], None], say: Callable[..., Any]) -> None:
+        self.look, self.say, self.told, self.whole = look, say, 0.0, 0.0
+
+    def __call__(self, at: float, whole: float, before: float) -> None:
+        self.look()
+        self.whole = whole
+        if time.monotonic() - self.told >= 0.5:
+            self.told = time.monotonic()
+            self.say(at=at, whole=whole, before=before)
+
+
 # ---------- the command ----------
 
 def _say(text: str, error: bool = False, end: str = "\n") -> None:
@@ -453,6 +571,13 @@ def _model(there: Path, load: Callable[[], Any]) -> Any:
         raise Hopeless(f"语音模型坏了（{e}）。删掉 {there}，{paths.repair_hint()}，下载模型。") from e
 
 
+def _settings() -> config.Config:
+    try:
+        return config.load()
+    except Exception as e:  # edited by hand
+        raise Hopeless(f"配置文件有错误：{e}\n文件：{config.user_config_path()}") from e
+
+
 def main(argv: list[str] | None = None) -> int:
     for stream in (sys.stdout, sys.stderr):
         if hasattr(stream, "reconfigure"):
@@ -468,46 +593,39 @@ def main(argv: list[str] | None = None) -> int:
     if not args.files:
         _say("没有写要转哪个文件。例如：python -m voiceclaude.recordings 周会.m4a", error=True)
         return 2
-    from . import asr, audio
-    if missing := [p.name for p in (asr.ASR_DIR, audio.VAD_MODEL) if not p.exists()]:
-        _say(f"缺少语音模型：{'、'.join(missing)}。{paths.repair_hint()}，下载模型。", error=True)
+    its = Work()
+    if missing := its.missing():
+        _say(missing, error=True)
         return 1
     try:
-        settings = config.load()
-    except Exception as e:  # edited by hand
-        _say(f"配置文件有错误：{e}\n文件：{config.user_config_path()}", error=True)
+        settings = _settings()
+    except Hopeless as e:
+        _say(str(e), error=True)
         return 1
     _aside()
-    ears, real = asr.Recognizer(), paths.Real()
+    real = paths.Real()
     each: dict[str, Path] = {}
     for path in (p for given in args.files for p in _meant(given)):
         each.setdefault(real.at(path), path)
     queue, called = list(each.values()), collections.Counter(p.name for p in each.values())
     name = lambda p: p.name if called[p.name] == 1 else str(p)  # two folders, and 001.wav in both
-    became = {kind: [] for kind in ("转好了", "以前转过", "没转完", "没有转成", "没开始")}  # which, and what was said of it
+    became = {kind: [] for kind in (DONE, MADE_BEFORE, HALF, FAILED, NOT_BEGUN)}  # which, and what was said of it
     if args.again:  # (from here on it is a job like any other: stopped, it goes on without --again)
         for path in queue:
             heard.forget(path, args.out)
-
-    def read(x: np.ndarray) -> str:
-        _model(asr.ASR_DIR, ears.get)
-        return ears.transcribe(x)
 
     def one(path: Path) -> tuple[str, str, bool]:
         """What became of it, what there is to say, and whether the next one may come."""
         progress = _Progress()
         try:
-            detector = _model(audio.VAD_MODEL, lambda: audio.detector(QUIET, NO_PAUSE))
-            text, notes = to_text(path, args.out, detector, read, lambda said: words.right(said, settings.replacements), progress)
-            return ("以前转过", str(text), True) if notes is None else ("转好了", "\n".join([str(text.absolute()), *notes]), True)
-        except media.Unreadable as e:
-            return "没有转成", str(e), not isinstance(e, Hopeless)
-        except Halfway as e:
-            return "没转完", f"{e}，转到 {clock(e.at)}。" + ("去掉 --again " * args.again + "再运行一次，从这里接着转。" if e.again else "") + (f"\n已经转好的在：{e.path.absolute()}" if e.path else ""), not e.over
-        except KeyboardInterrupt:  # before it had begun
-            return "没转完", "停下了。", False
+            its_ = its.do(path, args.out, settings.replacements, progress)
         finally:
             progress.over()
+        said = "\n".join([its_.text, *its_.notes]) if its_.kind in (DONE, MADE_BEFORE) else its_.why + its_.so
+        if its_.kind == HALF:
+            said += (f"，转到 {clock(its_.at)}" if its_.at is not None else "") + "。" + ("去掉 --again " * args.again + "再运行一次，从这里接着转。" if its_.again else "")
+            said += f"\n已经转好的在：{its_.text}" if its_.text else ""
+        return its_.kind, said, not its_.over
     with _staying_awake(settings.keep_awake):
         for n, path in enumerate(queue, 1):
             _say(path.name if len(queue) == 1 else f"{n}/{len(queue)} {name(path)}")
@@ -515,13 +633,13 @@ def main(argv: list[str] | None = None) -> int:
             became[kind].append((name(path), said))
             _say(f"{kind}：{said}", error=kind.startswith("没"))
             if not on:
-                became["没开始"] = [(name(p), "") for p in queue[n:]]
+                became[NOT_BEGUN] = [(name(p), "") for p in queue[n:]]
                 break
     heard.clear()  # (now, and not before: who comes back on the eighth day finds it all the same)
     if len(queue) > 1:
         _say("")
         for kind, ones in became.items():
-            if kind in ("没转完", "没有转成"):
+            if kind in (HALF, FAILED):
                 for which, said in ones:
                     _say(f"{kind}：{which}。{said.splitlines()[0]}")
             elif ones:
@@ -536,7 +654,7 @@ if __name__ == "__main__":
     signal.signal(signal.SIGINT, signal.default_int_handler)
     logging.getLogger("voiceclaude").addHandler(logging.NullHandler())  # on the screen there is only what is meant for the user
     try:
-        code = main()
+        code = work() if sys.argv[1:] == ["--worker"] else main()
     except KeyboardInterrupt:  # between two of them
         _say("停下了。", error=True)
         code = 1

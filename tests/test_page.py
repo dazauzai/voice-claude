@@ -538,6 +538,54 @@ class DeliveryTests(unittest.TestCase):
 
 
 @unittest.skipUnless(NODE, "no Node here")
+class TranscribeTests(unittest.TestCase):
+    """录音转成文字: how far it is stands in its row, with 停止 beside it."""
+    HERE = """
+    const TOOL = 'mcp__voiceclaude__transcribe', input = { files: ['D:\\\\录\\\\周会.m4a', 'D:\\\\录\\\\采访.mp4'] };
+    const row = (t = S.turns[S.turns.length - 1]) => { const s = [...t.steps.values()].find((x) => x.sound); return [s.name.textContent, s.arg.textContent, s.state.textContent, !s.halt.hidden]; };
+    const acts = (t = S.turns[S.turns.length - 1]) => t.acts.children.map((b) => b.textContent).filter(Boolean);
+    """
+
+    def test_how_far_it_is(self):
+        r = run(self.HERE + """
+            at(0); come('turn_start', { parts: ['转成文字'], files: ['周会.m4a', '采访.mp4'] }); come('tool', { id: 's1', name: TOOL, input }); out.begins = [row(), look()];
+            come('progress', { text: '1/2 周会.m4a 23:10 / 58:12' }); out.far = row(); come('progress', { text: '' }); out.stays = row();
+            await S.turns[0].steps.get('s1').halt.click(); out.asked = asked.map((a) => a[0]).filter((a) => a === 'stop');
+            come('diff', { id: 'd1', call: 's1', path: 'D:\\\\w\\\\周会.txt', action: 'create', diff: '+x' }); out.steps = S.turns[0].steps.size;
+            come('tool_result', { id: 's1', name: TOOL, input, output: '周会.m4a 转好了', ok: true, duration_ms: 72000 }); out.done = row();
+            come('text', { text: '转好了。', at: 0 }); come('done', { status: 'ok' }); out.acts = acts();""")
+        self.assertEqual(r, {"begins": [["转文字", "周会.m4a、采访.mp4", "进行中", True], "[转文字]"], "far": ["转文字", "周会.m4a、采访.mp4", "1/2 周会.m4a 23:10 / 58:12", True],
+                             "stays": ["转文字", "周会.m4a、采访.mp4", "1/2 周会.m4a 23:10 / 58:12", True], "asked": ["stop"], "steps": 1,
+                             "done": ["转文字", "周会.m4a、采访.mp4", "1 分 12 秒", False], "acts": ["复制", "改回文件"]})
+
+    def test_a_window_that_comes_in_the_middle(self):
+        r = run(self.HERE + """
+            const turn = (more) => ({ id: 't1', user: '转成文字', assistant: '', tools: [{ id: 's1', name: TOOL, input, running: true }], ...more });
+            showHistory({ line: LINE, turns: [turn({ status: 'running', progress: '23:10 / 58:12' })] }); out.running = row();
+            showHistory({ line: LINE, turns: [turn({ status: 'interrupted' })] }); out.stopped = row();
+            showHistory({ line: LINE, turns: [turn({ status: 'ok', assistant: '转好了。', tools: [{ id: 's1', name: TOOL, input, output: 'x', ok: true }], diffs: [{ id: 'd1', call: 's1', path: 'D:\\\\周会.txt', action: 'create', diff: '+x' }] })] });
+            out.over = [row(), acts(), S.turns[0].steps.size];""")
+        self.assertEqual((r["running"], r["stopped"][3]), (["转文字", "周会.m4a、采访.mp4", "23:10 / 58:12", True], False))
+        self.assertEqual(r["over"], [["转文字", "周会.m4a、采访.mp4", "", False], ["复制", "改回文件"], 1])
+
+    def test_the_buttons_of_what_waits(self):
+        """Every bit of progress comes with the state of the voice: a button that is just being pressed is not made anew under the finger."""
+        r = run("""
+            const buttons = () => $('queue').querySelectorAll('button');
+            const come2 = (queue) => { S.voice = { ...S.voice, queue }; drawVoice(); return buttons(); };
+            const first = come2(['写周报']); out.stay = come2(['写周报'])[0] === first[0];
+            const two = come2(['写周报', '画图']); out.anew = [first.length, two.length, two[0] === first[0]]; out.none = [come2([]).length, $('queue').hidden]; out.back = come2(['写周报']).length;""")
+        self.assertEqual(r, {"stay": True, "anew": [2, 4, False], "none": [0, True], "back": 2})
+
+    def test_one_click_at_the_files(self):
+        r = run("""
+            const button = () => $('files').querySelectorAll('button').filter((b) => b.textContent === '转成文字'), files = (...some) => { S.attachments = some.map(([name, sound]) => ({ path: 'D:\\\\' + name, name, sound })); drawFiles(); return button().length; };
+            out.shown = [files(), files(['周会.m4a', true]), files(['周会.m4a', true], ['图.png', false]), files(['周会.m4a', true], ['采访.mp4', true])];
+            box.value = '还没写完'; await button()[0].click(); out.sent = asked.filter((a) => a[0] === 'send').map((a) => a[1].text); out.box = box.value;""")
+        self.assertEqual(r, {"shown": [0, 1, 0, 1], "sent": ["转成文字"], "box": "还没写完"})
+
+
+@unittest.skipUnless(NODE, "no Node here")
 class WordTests(unittest.TestCase):
     """认错的词: 改错字 under what you have said, the notes about words, and their page in the settings."""
     PRESS = """Date.now = () => clock.ms;

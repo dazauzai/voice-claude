@@ -8,7 +8,7 @@ import numpy as np
 
 from tests import word_lists
 from tests.test_voice_asks import SAMPLES, Case, Window
-from voiceclaude import config, shortcuts, voice_loop, words
+from voiceclaude import attachments, config, shortcuts, ui_theme, voice_loop, words
 from voiceclaude.app_attachments import AttachmentsMixin
 from voiceclaude.app_quit import BUSY, IDLE, LISTENING
 from voiceclaude.text import SentenceSplitter
@@ -249,6 +249,45 @@ class WaitingTests(WordsCase):
         w._on_daemon("done", {"line": "a", "turn": "t1", "status": "ok", "goes_on": True})
         self.assertTrue(until(lambda: w.client.say.call_count == 1))
         self.assertEqual(w.client.say.call_args.args[:2], ("a", "标题用红色"))
+
+    def test_a_recording_and_other_words_that_wait(self):
+        """The program does the one, the model the others: each goes out by itself, and in order."""
+        w, a, b = self.w, "D:\\录\\甲方.m4a", "D:\\录\\乙方.m4a"
+        self.at_work()
+        for said, files in (("还有封面", []), ("标题用红色", []), ("转成文字", [a]), ("把乙方转成文字", [b]), ("写周报", [])):
+            w.attachments = files
+            self.assertIsNone(self.says(said))
+        out = [("还有封面\n标题用红色", []), ("转成文字\n把乙方转成文字", [a, b]), ("写周报", [])]
+        for n, want in enumerate(out, 1):
+            w._on_daemon("done", {"line": "a", "turn": w._turn_id, "status": "ok"})
+            self.assertTrue(until(lambda: w.client.say.call_count == n))
+            self.assertEqual(attachments.split(w.client.say.call_args.args[1]), want)
+            self.assertEqual(len(w.queued), [3, 1, 0][n - 1])
+
+    def test_the_first_of_them_does_not_go_out(self):
+        w = self.w
+        w.client.say.side_effect = [{"ok": False, "message": "没有余额"}, {"ok": True}]
+        self.at_work()
+        for said, files in (("写周报", []), ("转成文字", ["D:\\录\\甲方.m4a"])):
+            w.attachments = files
+            self.says(said)
+        w._on_daemon("done", {"line": "a", "turn": "t1", "status": "ok"})
+        self.assertTrue(until(lambda: w.client.say.call_count == 2))
+        self.assertEqual((attachments.split(w.client.say.call_args.args[1]), w.queued), (("转成文字", ["D:\\录\\甲方.m4a"]), []))
+
+    def test_a_recording_that_is_made_into_text(self):
+        notes, states = [], []
+        self.w._note, self.w._status = notes.append, states.append
+        self.at_work()
+        self.w._on_daemon("progress", {"line": "a", "turn": "t1", "text": ""})
+        self.w._on_daemon("progress", {"line": "a", "turn": "t1", "text": "23:10 / 58:12"})
+        self.assertEqual((states, {ui_theme.classify_status(s) for s in states}), (["正在转文字…", "正在转文字 23:10 / 58:12"], {"tool"}))
+        self.says("停")
+        said = "转到 23 分 10 秒。\n说「继续」接着转。"
+        self.w._on_daemon("done", {"line": "a", "turn": "t1", "status": "interrupted", "said": said})  # its turn is closed here already
+        self.assertEqual(notes[-1], said)
+        self.w._on_daemon("done", {"line": "a", "turn": "t0", "status": "interrupted"})  # of a model
+        self.assertEqual(notes[-1], said)
 
     def test_the_services_own_work_has_no_line_of_costs(self):
         notes = []

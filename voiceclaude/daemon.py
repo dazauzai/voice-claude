@@ -589,9 +589,9 @@ class DaemonServer:
         if name == "list_chats":
             return sb.list_chats()
         if name == "create_chat":
-            return sb.create_chat(str(cmd.get("title", "") or ""), str(cmd.get("cwd", "") or ""), str(cmd.get("provider", "") or ""))
+            return sb.create_chat(str(cmd.get("title", "") or ""), str(cmd.get("cwd", "") or ""), str(cmd.get("provider", "") or ""), bool(cmd.get("alone")))
         if name == "select_chat":
-            return sb.select_chat(str(cmd.get("line", "") or ""))
+            return sb.select_chat(str(cmd.get("line", "") or ""), bool(cmd.get("alone")))
         if name == "rename_chat":
             return sb.rename_chat(str(cmd.get("line", "") or ""), str(cmd.get("title", "") or ""))
         if name == "delete_chat":

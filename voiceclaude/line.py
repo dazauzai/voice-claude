@@ -23,6 +23,15 @@ _SENTENCE_END = re.compile(r"[。！？!?；;\n]")
 GONE, STOPPED = "程序退出了，这句没有发出去", "停了，这句没有发出去"
 
 
+class Own:
+    """A turn of the user's that the service does itself, without an engine (录音转成文字)."""
+
+    def __init__(self, was: str):
+        self.stop = threading.Event()  # the user does not want it any more
+        self.over = threading.Event()
+        self.was = was  # the line's state when it began
+
+
 class Unsent(RuntimeError):
     """A session's send: the process that the words were for went away, or another took its place, before it had them. reader: the thread
     that reads what it says, and sees to what follows from its end."""
@@ -103,6 +112,9 @@ class Line:
         self.provider = "claude"  # who answers on this line; the switchboard sets it before start()
         self.engine = "claude"  # "claude" (Claude Code), "codex" (ChatGPT plan), or "native" (DeepSeek/Kimi/OpenAI Key)
         self.tool_job: Any = None  # the turn voice-claude's own file tools work for, on another engine (native_tools.Job)
+        self.own: Own | None = None  # the service itself is at the turn
+        self._held: list[tuple[Any, str, Any]] | None = None  # (session, kind, data): what the engine says by itself during that turn. It comes after it
+        self.progress: Any = None  # how far that, or a tool of the model's, is with a recording (transcripts.Far)
         self.store = session_store.SessionStore(id)  # unified cross-model history, tool logs, and file diff snapshots
         self.store.on_moved = self._files_moved
         self.store_turn = ""
@@ -201,23 +213,25 @@ class Line:
     END_WAIT = 30.0
     LAST_LINES = 5.0  # after its process has gone, that is told within so many seconds. Not when a program it had started holds on to its output
 
-    def _let_it_end(self, stops: int) -> str:
+    def _let_it_end(self, stops: int, alone: bool = False) -> str:
         """A turn that is still running (just stopped, or the service's own) ends first, its `done` passed on: what still
         comes of it is its own, not the next sentence's. A line whose engine is just being started, too. From here on the line
-        is at work; returns what it was before. Raises when the user stops the line meanwhile."""
+        is at work; returns what it was before. Raises when the user stops the line meanwhile. alone: it does without an engine."""
         until = time.monotonic() + self.END_WAIT
         told = time.monotonic() + 2.0  # by then its end has been passed on
         while self.stops == stops:
             now = time.monotonic()
-            if self.state == STARTING or self._ends or getattr(self.session, "turn_active", False):
+            if self.own is not None:  # (one that you have just stopped has been waited for: own_ends)
+                raise RuntimeError("正在转文字：先停下，或者等它转完再说。")
+            if self._held is not None or self.state == STARTING or self._ends or getattr(self.session, "turn_active", False):
                 told, wait = now + 2.0, now < until
             else:
                 wait = now < told and self._running is not None and hasattr(self.session, "turn_active")
             if not wait:
-                if self.session is None:
+                if self.session is None and not alone:
                     raise RuntimeError(self.start_error or "那条线不在了")
                 with self._life:
-                    if self.state in (DEAD, CLOSED):
+                    if self.state == CLOSED or self.state == DEAD and not alone:
                         raise RuntimeError(GONE if self.state == DEAD else "那条线不在了")
                     if self.state != STARTING:
                         was, self.state = self.state, WORKING
@@ -250,6 +264,70 @@ class Line:
         finally:
             self._waiting.discard(me)
 
+    def do(self, text: str, turn: str, work: Callable[[Own], dict], said_at: int | None = None) -> None:
+        """A turn that the service does itself: the engine hears nothing of it, and need not be there. work: in a thread of its own; it tells what it
+        does with `tell`, and returns what the turn's `done` says."""
+        me, stops = object(), self.stops if said_at is None else said_at
+        self._waiting.add(me)
+        try:
+            with self._say_lock:
+                was, now = self._let_it_end(stops, alone=True), self.now()
+                own, entry = Own(was if self.session is not None else DEAD), {**self._entry(turn, text), "own": True}
+                with self._life:
+                    self.state = CLOSED if self.state == CLOSED else WORKING
+                    self.sending = False
+                    if self.state == CLOSED:
+                        raise RuntimeError("那条线不在了")
+                    self.own, self._held, self._running, self.quiet = own, [], entry, False
+                self.store_turn = self.store.begin_turn(text, turn_id=turn, own=True)["id"]
+                self.turn_log.append(entry)
+                self.reply, self.api_error, self.goes_on, self.thinking, self._put_in = "", "", False, None, []
+                self.busy_since = self.last_used = now
+        finally:
+            self._waiting.discard(me)
+        self._called(text)
+        threading.Thread(target=self._do, args=(own, work), daemon=True, name="own-turn").start()
+
+    def _do(self, own: Own, work: Callable[[Own], dict]) -> None:
+        try:
+            done = work(own)
+        except Exception as e:
+            log.exception("[%s] a turn of the service's own", self.id)
+            done = {"status": "error", "message": f"出错了：{e}"}
+        try:
+            self.tell(own, "done", done)
+        finally:
+            own.over.set()
+
+    def tell(self, own: Own, kind: str, data: Any) -> None:
+        """An event of such a turn; not when the line was closed meanwhile."""
+        if self.own is not own:
+            return
+        self.heard = self.now()
+        self._on_session(kind, data)
+        if kind == "done":
+            self._running = None
+            self._let_go()
+
+    def _let_go(self) -> None:
+        """The service's own turn is over: now comes what the engine has said by itself meanwhile."""
+        while True:
+            with self._life:
+                if not self._held:
+                    self._held = None
+                    return
+                session, kind, data = self._held.pop(0)
+            if session is self.session and not (kind == "exit" and getattr(session, "alive", False) is True):  # (else another has taken its place since)
+                try:
+                    self._pass_on(kind, data)
+                except Exception:
+                    log.exception("[%s] %s, said during a turn of the service's own", self.id, kind)
+
+    def own_ends(self) -> None:
+        """Returns when a turn of the service's own that the user has stopped is over."""
+        if (own := self.own) is not None and own.stop.is_set():
+            own.over.wait(self.END_WAIT)
+
     def not_stopped(self) -> None:
         """Raises when the user has stopped the line since the sentence on its way was said."""
         if self.stops != self.said_at:
@@ -277,9 +355,17 @@ class Line:
             if self._ending is threading.current_thread():
                 self._ending = None
 
+    @staticmethod
+    def _entry(turn: str, text: str) -> dict:
+        return {"turn": turn, "text": text, "prompt": None, "last": None,
+                "codex_turn": None, "native_turn": None, "files": set(), "created": set(), "hashes": {}}
+
+    def _called(self, text: str) -> None:
+        if self.name == session_store.UNTITLED:  # called what the list calls it
+            self.name = session_store.title_from(text) or self.name
+
     def _say(self, text: str, turn: str, about: str, was: str) -> bool:
-        entry = {"turn": turn, "text": text, "prompt": None, "last": None,
-                 "codex_turn": None, "native_turn": None, "files": set(), "created": set(), "hashes": {}}
+        entry = self._entry(turn, text)
         about_plan = self._about_plan()
         if self.engine != "native":
             try:
@@ -333,8 +419,7 @@ class Line:
             if isinstance(e, RuntimeError):
                 raise
             raise RuntimeError(f"这句没有发出去：{e}") from e
-        if self.name == session_store.UNTITLED:  # called what the list calls it
-            self.name = session_store.title_from(text) or self.name
+        self._called(text)
         self.last_used = self.now()
         self.turns += 1
         self.turns_since_record += 1
@@ -348,12 +433,14 @@ class Line:
         """先出方案, as the model hears of it: with every message while it holds, and once when it does not any more."""
         if self.store.plan == "on":
             return plan.NOTE
-        last = next((t for t in reversed(self.store.turns) if t.get("status") != "error"), {})  # (one that failed may not have got there)
+        last = next((t for t in reversed(self.store.turns) if t.get("status") != "error" and not t.get("own")), {})  # (one that failed may not have got there)
         return plan.OVER if last.get("plan") and not self.store.plan else ""
 
     def unheard(self) -> None:
         """Its process went away before it began with the sentence: what else it was told waits for the user's next words again."""
         self.pending_note, self.last_notes = "\n".join(x for x in (self.last_notes, self.pending_note) if x), ""
+        if (e := self._its_last()) and (t := self.store.get_turn(e["turn"])):
+            t["unheard"] = True
 
     def words_wait(self, turn: str) -> None:
         """You have said more while it works on `turn` ("" = nothing waits any more). The native engine ends the turn after
@@ -364,7 +451,7 @@ class Line:
 
     def again(self) -> None:
         """End the turn at work, and go on with the same thing in a new one."""
-        if self.in_turn and not self.quiet:
+        if self.in_turn and not self.quiet and self.own is None:
             self.goes_on = True
             self.session.interrupt()
 
@@ -387,6 +474,9 @@ class Line:
     def interrupt(self) -> None:
         self.hold_back()
         self.goes_on = False
+        if self.own is not None:
+            self.own.stop.set()
+            return
         self.store.halt.set()
         if self.tool_job is not None:
             self.tool_job.stop.set()
@@ -395,7 +485,7 @@ class Line:
 
     def kill_and_resume(self) -> None:
         """The emergency brake: kill the process tree, reconnect to the same conversation."""
-        if self.session is None:
+        if self.session is None or self.own is not None:  # (the service's own work ends by itself in a moment)
             return
         self._on_thought("", True)
         self.session.kill()
@@ -410,13 +500,18 @@ class Line:
             self.state = DEAD
 
     def close(self) -> None:
+        if (own := self.own) is not None:
+            own.stop.set()
+            own.over.wait(self.LAST_LINES)
+        if self.tool_job is not None:  # (it may be at a long recording)
+            self.tool_job.stop.set()
         self._on_thought("", True)
         if self.session is not None:
             self.session.close()
         self._end_store_turn(self.reply, "interrupted")
         self.store.flush()
         with self._life:
-            self.state, self.quiet, self._running = CLOSED, False, None
+            self.state, self.quiet, self._running, self.own, self._held = CLOSED, False, None, None, None
         if getattr(self.session, "alive", False):
             self.session.close()  # it was being started anew
 
@@ -455,9 +550,14 @@ class Line:
 
     @property
     def in_turn(self) -> bool:
-        """The model is at it, also while a request waits for the user's answer; or it has the next sentence in a moment."""
-        return self.state not in (DEAD, CLOSED) and (self.state == WORKING or bool(self._waiting)
-                                                     or bool(getattr(self.session, "turn_active", False)))
+        """The model is at it, also while a request waits for the user's answer; or it has the next sentence in a moment. Or the service itself is."""
+        return self.own is not None or self.state not in (DEAD, CLOSED) and (self.state == WORKING or bool(self._waiting)
+                                                                             or bool(getattr(self.session, "turn_active", False)))
+
+    @property
+    def _records(self) -> bool:
+        """The native engine writes down its turns itself."""
+        return self.engine != "native" or self.own is not None
 
     @property
     def at_it(self) -> bool:
@@ -469,7 +569,7 @@ class Line:
         turn = turn or self.store_turn
         if turn == self.store_turn:
             self.store_turn = ""
-        if turn and self.engine != "native":
+        if turn and self._records:
             try:
                 self.store.finish_turn(turn, reply, status=status, why=why, goes_on=goes_on)
             except Exception:
@@ -548,7 +648,7 @@ class Line:
     def thinking_now(self) -> dict:
         """For a window that opens the conversation in the middle: what it is thinking, and how long it has been its turn."""
         t, now = self.thinking, self.now()
-        if not self.in_turn or self.quiet:
+        if not self.in_turn or self.quiet or self.own is not None:
             return {}
         return {"secs": round(now - self._word_since, 1), **({k: t[k] for k in ("id", "text", "at", "after")} if t else {})}
 
@@ -567,6 +667,14 @@ class Line:
         elif self.engine == "claude" and (kind == "tool" and (data.get("input") or {}).get("run_in_background") is True
                                           or kind in ("beat", "text", "thought", "tool", "tool_result") and not self.in_turn):
             self.stirred = self.heard  # an agent it has sent to the background, or the turn it begins by itself when that is done
+        if self._held is not None and kind not in ("ready", "mark", "usage", "limits", "rewind_failed"):  # what Claude Code does by itself has no place in the service's own turn
+            with self._life:
+                if self._held is not None:
+                    self._held.append((self.session, kind, data))
+                    return
+        self._pass_on(kind, data)
+
+    def _pass_on(self, kind: str, data: Any) -> None:
         if kind == "exit":
             self._gone(data)
             return
@@ -599,6 +707,10 @@ class Line:
         finally:
             self.seen_to()
 
+    def _its_last(self) -> dict | None:
+        """The last turn that the engine has had."""
+        return next((e for e in reversed(self.turn_log) if not e.get("own")), None)
+
     def _on_session(self, kind: str, data: Any) -> None:
         if self.quiet and kind in ("thought", "text", "tool", "tool_result", "diff", "writing", "api_error"):
             return  # the service's own turn: not the user's conversation
@@ -612,9 +724,9 @@ class Line:
         if self.quiet and kind == "mark":
             # its end moves the last turn's end, so a rewind of the next sentence drops that sentence alone; a rewind
             # of the last turn drops the quiet turn with it (two turns: the switchboard's rewind knows)
-            if self.turn_log and data.get("last"):
-                self.turn_log[-1]["last"] = data["last"]
-                self.turn_log[-1]["quiet_after"] = True
+            if (e := self._its_last()) and data.get("last"):
+                e["last"] = data["last"]
+                e["quiet_after"] = True
             return
         if self.quiet and kind == "done":
             self.quiet = False
@@ -655,8 +767,7 @@ class Line:
             self.on_event(self.id, "text", {"text": text, "at": at})
         elif kind == "mark":
             # the engine's ids for the current turn (Claude Code prompt / last entry uuid, Codex turn id, Native turn id)
-            if self.turn_log:
-                e = self.turn_log[-1]
+            if e := self._its_last():
                 for k in ("prompt", "codex_turn", "native_turn"):
                     if data.get(k) and not e.get(k):
                         e[k] = data[k]
@@ -677,8 +788,10 @@ class Line:
                     e.setdefault("at", {}).setdefault(f, full)
             detail = inp.get("command") or inp.get("file_path") or inp.get("path") or inp.get("query") or inp.get("pattern") \
                 or inp.get("description") or inp.get("name") or inp.get("target") or inp.get("text") or inp.get("now") or ""
+            if not detail and isinstance(inp.get("files"), list):
+                detail = "、".join(re.split(r"[\\/]", str(f))[-1] for f in inp["files"])
             tool_id = str(data.get("id") or "")
-            if self.engine != "native" and self.store_turn:
+            if self._records and self.store_turn:
                 try:
                     self.store.record_tool_call(self.store_turn, tool_id=tool_id, name=str(data.get("name", "")),
                                                 arguments=inp, at=len(self.reply), running=bool(tool_id), new=new)
@@ -689,7 +802,7 @@ class Line:
                 ev["id"] = tool_id
             self.on_event(self.id, "tool", ev)
         elif kind == "tool_result":
-            if self.engine != "native" and self.store_turn and data.get("id"):
+            if self._records and self.store_turn and data.get("id"):
                 try:
                     self.store.record_tool_call(self.store_turn, tool_id=str(data["id"]), name=str(data.get("name") or ""),
                                                 arguments=data.get("input") or {}, output=str(data.get("output") or ""),
@@ -705,10 +818,17 @@ class Line:
             status = "error" if self.api_error else data.get("status", "ok")
             message = str(data.get("message") or "")
             why = (self.api_error or why_failed(message, self.reply)) if status == "error" else ""
-            last = why or last_sentence(message or self.reply)
-            what = None if data.get("goes_on") else classify_done(status, message or self.reply)
+            own, self.progress = self.own, None
+            last = why or own is not None and data.get("last") or last_sentence(message or self.reply)
+            what = None if data.get("goes_on") else classify_done(status, message or self.reply if own is None else "")
             self._end_store_turn(self.reply or ("" if why else message), status, why, bool(data.get("goes_on")))
-            self._over(WAITING if what == "needs_you" else IDLE)  # (one that ends after its process went away: the line stays dead, and reconnects)
+            if own is not None:
+                with self._life:
+                    self.own = None
+                    if self.state != CLOSED:
+                        self.state = own.was if own.was in (WAITING, DEAD) else IDLE
+            else:
+                self._over(WAITING if what == "needs_you" else IDLE)  # (one that ends after its process went away: the line stays dead, and reconnects)
             self.busy_since = None
             if self.turn_log:  # how the files this turn wrote look now: later edits by anyone else can be told apart
                 e = self.turn_log[-1]
@@ -720,6 +840,8 @@ class Line:
                 more["api_status"] = int(data["api_status"])
             if data.get("goes_on"):  # not the end of the work: it stops for what you have said meanwhile
                 more["goes_on"] = True
+            if own is not None:
+                more.update({k: data[k] for k in ("news", "stopped") if data.get(k)}, own=True)
             self.on_event(self.id, "done", {"status": status, "last": last, "kind": what, **more})
         elif kind == "usage":
             # a turn of the service's own counts, but is no part of your last answer

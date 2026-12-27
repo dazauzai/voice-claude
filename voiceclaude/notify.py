@@ -295,7 +295,7 @@ class NotifyMixin:
             if data.get("status") == "error":
                 return "出错了", str(data.get("why") or data.get("last") or "")
             if long and data.get("status") != "interrupted":
-                return "问你" if data.get("kind") == "needs_you" else "做完了", str(data.get("last") or "")
+                return "问你" if data.get("kind") == "needs_you" else str(data.get("news") or "做完了"), str(data.get("last") or "")
         elif kind == "job" and state in ("done", "failed"):
             return "后台任务做完了" if state == "done" else "后台任务失败了", str(data.get("note") or "")
         elif kind == "relay_reply" and str(data.get("text") or "").strip():

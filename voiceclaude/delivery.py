@@ -23,7 +23,7 @@ from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, NamedTuple
 
-from . import attachments, changed, documents, moves, native_files, paths, pdf, plan, risk, session_store, testing, text as textmod, todos, undo, wipes
+from . import attachments, changed, documents, moves, native_files, paths, pdf, plan, risk, session_store, testing, text as textmod, todos, transcripts, undo, wipes
 
 log = logging.getLogger(__name__)
 
@@ -384,6 +384,13 @@ class _Work:
         self.finished = at_it or turns[-1].get("status") == "ok" and (not textmod.asks(last) or _offers(last) and (bool(self.files) or bool(re.search(r"[好完成]了|已经?", last))))
         self._look_into()
         self._compare()
+        self.sounds = list({moves.key(r["path"]): r for t in turns for r in t.get("sound") or []}.values())  # recordings, and what became of them at last
+        for r in self.sounds:
+            self.inside.pop(r["text"], None)  # what was said there is no blank that was left, and no address that it has made up
+        its = {moves.key(r["path"]) for r in self.files}
+        self.files += [{"path": r["text"], "name": os.path.basename(r["text"]), "what": "there", "by": "", "state": "" if moves.there(r["text"]) else "gone", "code": False, "list": False,
+                        "call": r["call"], "was": "", "from": "", "edited": False, "told": {}, "now": "", "yours": ""}
+                       for r in self.sounds if r["kind"] == transcripts.MADE_BEFORE and moves.key(r["text"]) not in its]
 
     def _you_said(self, path: str) -> bool:
         return bool(re.search(re.escape(os.path.basename(path)) + r"(?![A-Za-z0-9])", self.said))
@@ -395,9 +402,9 @@ class _Work:
         return self.calls[self.at[call["id"]] + 1:]
 
     def note(self) -> dict[str, Any]:
-        undone = [*self._refused(), *self._not_taken_in(), *self._not_changed(), *self._not_run()]
+        undone = [*self._refused(), *self._not_taken_in(), *self._not_heard(), *self._not_changed(), *self._not_run()]
         undone += self._left("\n".join(x["text"] for x in undone))
-        check = [*self._decided_itself(), *self._whose(), *self._not_filled_in(), *self._left_behind(), *self._recognised(), *self._read_in_part(), *self._not_looked_up(), *self._not_there()]
+        check = [*self._decided_itself(), *self._whose(), *self._not_filled_in(), *self._left_behind(), *self._recognised(), *self._read_in_part(), *self._gaps(), *self._not_looked_up(), *self._not_there()]
         if not (self.files or undone or check):
             return {}
         files = [{"path": r["path"], "name": r["name"], "says": _says(r), "there": r["what"] != "deleted" and r["state"] != "gone", "code": r["code"], "list": r["list"],
@@ -654,6 +661,23 @@ class _Work:
         """Everything that went into tools and came out of them in this conversation."""
         return "\n".join(f"{_flat(c.get('input'))}\n{c.get('output') or ''}" for t in self.every for c in t.get("tools") or [])
 
+    def _not_heard(self) -> Iterator[dict[str, str]]:
+        """Recordings that are no text yet."""
+        for r in self.sounds:
+            name = os.path.basename(r["path"])
+            if r["kind"] == transcripts.FAILED:
+                yield {"text": f"没有转成文字：{name}（{r['why'].rstrip('。')}）", "call": r["call"]}
+            elif r["kind"] == transcripts.HALF:
+                yield {"text": f"没转完：{name}（" + (f"转到 {transcripts.how_long(r['at'])}" if r["at"] else "还没转出字来") + "）", "call": r["call"]}
+            elif r["kind"] == transcripts.NOT_BEGUN:
+                yield {"text": f"还没转：{name}", "call": r["call"]}
+
+    def _gaps(self) -> Iterator[dict[str, str]]:
+        """Where something is missing in the text of a recording."""
+        for r in self.sounds:
+            if r["kind"] == transcripts.DONE:
+                yield from ({"text": f"{os.path.basename(r['text'])}：{note.rstrip('。')}", "call": r["call"]} for note in r["notes"])
+
     def _not_changed(self) -> list[dict[str, str]]:
         """Files that could not be written, and those of a list that stayed where they were."""
         out: dict[str, tuple[str, str, str, str]] = {}
@@ -877,7 +901,7 @@ def _says(r: dict[str, Any]) -> str:
     if r["list"]:
         return ""
     cells = (r.get("told") or {}).get("says", "")
-    did = "删掉了" if r["what"] == "deleted" else ("命令做的" if r["what"] == "new" else "命令改的") if r["by"] else "新建" if r["what"] == "new" else "改过"
+    did = "以前转过" if r["what"] == "there" else "删掉了" if r["what"] == "deleted" else ("命令做的" if r["what"] == "new" else "命令改的") if r["by"] else "新建" if r["what"] == "new" else "改过"
     if r["what"] == "moved":
         was, now = Path(r["from"]), Path(r["path"])
         did = "，".join(x for x in (cells or "改过" if r["edited"] else "", "" if moves.key(was.parent) == moves.key(now.parent) else f"移到了 {now.parent.name or now.parent}",

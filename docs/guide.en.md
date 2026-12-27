@@ -142,6 +142,19 @@ A click on a line of the last two goes to its step, where it has one. Say 交付
 - "导出这个对话" (export this conversation) writes a Word file into its folder; the button in the list lets you choose the place, or .md and .txt. It has what you said, the answers, the files attached and changed, not the steps between.
 - A deleted conversation stays for 30 days: 撤销 (undo) right after deleting it, 最近删除 (recently deleted) at the end of the list later on, or "把删掉的对话找回来" (bring the deleted conversation back) for the latest. What was said, the steps and the old contents of changed files are all there, and it goes on where it was. Until it is restored, the search does not find it and the model sees only its name. After the 30 days, or with 彻底删除 (delete for good) or 清空 (empty), it is gone. One in which nothing was said is not kept.
 
+## Recordings and videos as text
+
+Drop a recording or a video on the window and say "转成文字" (make it into text), or click 转成文字 beside its name. Several at once are fine.
+
+- It is done on your computer: neither the recording nor the text is uploaded, and it needs no network and no AI. An hour takes a minute or two as a rule, longer on a slow computer.
+- The row says which minute it is at. 停止, or "停一下", stops it; what is done stays, and "继续" (go on) goes on from there, also after the program was closed. What was heard of an unfinished one is kept for 7 days.
+- The result is a .txt in the conversation's folder, named like the recording, a line for each sentence with its time. A file of that name is never written over: the new one gets (2).
+- Several are done one after the other. One that cannot be read says why, and the others go on.
+- One that was done in this folder before gives you the text of the last time at once; "重新转" does it anew.
+- Then ask on: "里面说了什么" (what does it say), "写个总结" (sum it up), or all in one: "转成文字，再写个总结". Then the text goes to the company that answers you.
+
+It reads what Windows can play: mp3, m4a, wav, wma, aac, flac, mp4, mov, mkv, avi, wmv and the like, but not opus, ogg and flv. It does not tell who is speaking, and mishears people who are far away, speak with a strong accent or all at once: listen again, by the time in the line, where a name or a number matters.
+
 ## Shortcuts
 
 What you ask for again and again is kept once (常用语), and from then on its name is enough.
@@ -364,7 +377,7 @@ Settings → 更新和文件 → 检查更新, or "检查更新" / "更新一下
 
 ## Privacy
 
-- Recognition and the local voice run on your computer; recordings are not stored or uploaded. With an online voice, the text to be read goes to that company.
+- Recognition and the local voice run on your computer; recordings are not stored or uploaded. With an online voice, the text to be read goes to that company. Recordings and videos become text on your computer as well, and neither is uploaded; when you ask about what is said in them, the text goes to the company that answers you.
 - What you say, the files and pages it reads, the output of commands, what it remembers about you and what it finds in earlier conversations for you go to the provider that answers.
 - Screenshots the model takes go to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 to deny if you don't want it.
 - Searches go to Bing China and Baidu, and to Parallel when those give nothing of use; after two such searches in a row, to Parallel first for half an hour. With a Bocha key they go to Bocha first. Parallel is a US company whose [terms](https://parallel.ai/customer-terms) allow it to train its models on them. Pick Bing 中国 or 百度 in settings → 搜索 to leave it out.

@@ -681,8 +681,9 @@ class TextTests(Case):
         self.assertEqual((e.exception.over, self.names()), (True, ["周会（没转完）.txt"]))  # and no half of the whole one
 
     def test_the_folder_does_not_take_it(self):
-        with self.assertRaisesRegex(media.Unreadable, "文字存不进 .*没有：没有这个文件夹。用 --out 换一个文件夹。"):
+        with self.assertRaisesRegex(media.Unreadable, "文字存不进 .*没有：没有这个文件夹。$") as e:
             recordings.to_text(Path("周会.m4a"), self.folder / "没有", Detector(), lambda x: "话")
+        self.assertEqual(e.exception.so, "用 --out 换一个文件夹。")  # (at the command)
         with mock.patch("builtins.open", side_effect=PermissionError(13, "x")), self.assertRaisesRegex(media.Unreadable, "没有权限"):
             self.make()
 

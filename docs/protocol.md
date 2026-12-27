@@ -35,9 +35,9 @@ client.reply(request, result)            # 回应一个 'request' 事件（第 4
 
 # 对话
 client.list_chats()                      # {"active", "chats": [一项一个对话，最近用过的在前], "deleted": 「最近删除」里有几个}；不含总机
-client.create_chat(title="", cwd="", provider="")   # 新建并切过去；cwd 空 = 默认文件夹；返回 {"line", "chat", "turns"}
-client.select_chat(line)                 # 切过去（没开着就打开）；返回 {"line", "chat", "turns"}
-client.chat_history(line, earlier=False) # 只看，不切换也不打开；最近 120 轮在 "turns"，更早的有 "earlier" 轮（earlier=True 只取它们）；正在答的那一轮已经说出的话在 "reply"，正在想的在 "thinking"（secs = 轮到它有几秒了，在想时还有 id、text、at、after，见 thoughts），没做完的步骤在 "todos"，现在记着用户的哪些事在 "remembered"
+client.create_chat(title="", cwd="", provider="", alone=False)   # 新建并切过去；cwd 空 = 默认文件夹；alone = 没有 AI 也开，只做程序自己会做的（录音转成文字）；返回 {"line", "chat", "turns"}
+client.select_chat(line, alone=False)    # 切过去（没开着就打开）；返回 {"line", "chat", "turns"}
+client.chat_history(line, earlier=False) # 只看，不切换也不打开；最近 120 轮在 "turns"，更早的有 "earlier" 轮（earlier=True 只取它们）；正在答的那一轮已经说出的话在 "reply"，正在想的在 "thinking"（secs = 轮到它有几秒了，在想时还有 id、text、at、after，见 thoughts），没做完的步骤在 "todos"，录音正转到哪在 "progress"，现在记着用户的哪些事在 "remembered"；程序自己做的、没有模型参与的一轮有 "own"
 client.search_chats(words)               # 在所有对话里找，新的在前：{"chats": [{"line", "title", "cwd", "updated_at", "hits": [{"turn", "at", "who": "you"/"answer"/"file", "text", …}], "more": 还有几处}], "cut": 更早的没有列出}；几个词都要有
 client.export_chat(line, path="")        # 存成 .docx / .md / .txt，返回 "path"；path 空 = 在那个对话的文件夹里起个新名字
 client.save_shortcut(name, text, was="") # 存一条常用语；was = 它原来的名字，空 = 新的一条（重名就不存）
@@ -109,7 +109,8 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `diff` | `{"line", "turn", "id", "path", "action", "diff"}` | 自己的引擎改了一个文件（紧跟在改它的那次 `tool` 后面）；`action` = 新建、修改还是删除。`action` 是 `move` 时是一次移动或改名（`move_files`）：`path` 是整理的文件夹，`name` 是一句"移动 37 个文件"，`diff` 是整张清单。删除（`delete_files`）也是 `move`，移进回收站，另有 `"deleted": true`。命令改的文件，命令跑着时用户也在 Excel、WPS 里开着它，另有 `yours`：`"perhaps"` = 分不清是谁改的，`"after"` = 用户在它后面又存过。表格、Word、PPT 另有 `told`（`changed.py`）：`{"says": "动了 3 格", "rows": [{"at": "B2", "of": "房租，金额", "was": "1200", "now": "1500"} 或 {"at", "of", "says"}], "more": 没列出的处数, "check": {要核对的}}`；`was` 为空 = 原来是空的，`now` 为空 = 清空了，`of`、`check` 可能没有 |
 | `thought` | `{"line", "turn", "id", "text", "from", "secs", "done"}` | 它在想的一小段（最多每 0.15 秒一次）。`id` 在一轮里从 0 数起，`from` = `text` 从这一段想法的第几个字开始，`secs` = 从轮到它起过了几秒，`done` = 想完了。给屏幕看的，不念。小窗口不显示，只数秒 |
 | `writing` | `{"line", "turn", "tool", "chars", "seconds", "done"}` | 一个很长的工具参数还在写（比如写一个大文件），免得人以为卡住了 |
-| `done` | `{"line", "turn", "status": "ok"/"error"/"interrupted", "last": 最后一句, "kind": "needs_you"（它在问你）/"error"/""}` | 这一轮结束：念完剩余，把排队的话 `say` 出去。每一轮一定有一个，而且在下一轮开始之前到。是定时任务自己做的那一轮时带 `"task": 编号`，它的结果由 `task_over` 说。带 `"goes_on": true` 时活还没做完，是为排队的话停下的：队里没有话了，就 `say` 一句"（接着做）" |
+| `progress` | `{"line", "turn", "text"}` | 录音转到哪了：「2/3 周会.m4a 23:10 / 58:12」；空 = 刚开始 |
+| `done` | `{"line", "turn", "status": "ok"/"error"/"interrupted", "last": 最后一句, "kind": "needs_you"（它在问你）/"error"/""}` | 这一轮结束：念完剩余，把排队的话 `say` 出去。每一轮一定有一个，而且在下一轮开始之前到。是定时任务自己做的那一轮时带 `"task": 编号`，它的结果由 `task_over` 说。带 `"goes_on": true` 时活还没做完，是为排队的话停下的：队里没有话了，就 `say` 一句"（接着做）"。程序自己转录音的那一轮带 `"news"`：转好了 / 有的没有转成 / 没转完 / 没有转成（通知的标题）；叫停过的还带 `"said"`：转得怎样、怎么接着转（窗口叫停以后不再理会那一轮的 `text`） |
 | `delivery` | `{"line", "turn", "note": {"files": [{"path", "name", "says": "新建", "there", "code", "list", "call", "number", "told", "of"}], "undone": [{"text", "call"}], "check": [{"text", "call"}], "more"}}` | 交付单（`delivery.py`）：这件活做了哪些文件、哪些没做成、哪些要核对。在 `done` 之后到，`turn` 是这件活的最后一轮；改回文件、后台任务结束以后会再来一次，`note` 为空 = 没有单子了。`there` = 能打开，`list` = 移动或删除的一批，`call` = 说的是哪一次工具调用（空 = 没有哪一次），`number` = 文件在硬盘上的号，改了名、换了地方也不变，`told` = 和这件活开始之前比动了哪几处（同 `diff` 事件，最多 20 条；没有就是空的或者不带），`of` = 新做的文件是和哪个比的（"改之前的 费用.xlsx" = 和它在这件活之前的样子比），`unkept` = 改之前的样子没有留下，`more` = 还有几个没列出。打开第几个用 `client.delivered`，不用 `path` |
 | `ask` | `{"request", "line", "line_name", "action", "question", "detail", "kind": "approve"/"choose"/"question", "always", "options": […], "many": bool, "seconds", "background": bool}` | 出一张卡片并念 `question`，听答复，`client.answer(request, …)`。`always` 不空 = 多一个按钮，写这几个字（「都允许」）。`choose`：从 `options` 里选（`many` = 能选几个），也可以自己说一句；`question`：把用户整句话作为 `text` 送回；其中 `action` 是 `plan` 的是一份方案，`detail` 是 Markdown，按钮送回的也是话（「就这么做」「算了」）。`approve` 里 `action` 是 `move_files`、`delete_files` 的是一张整理或删除文件的清单：可以、不行以外的话也是答复（"PDF 不要动"），`yes` 为假，整句话作为 `text` 送回；什么算同意见 `text.list_answer`（"删吧"只对删除算）。`seconds` = 后台等多久，0 = 一直等。同时可以有好几个。刚连上时，还没答的重新发一遍，带 `"again": true` |
 | `ask_closed` | `{"request"}` | 那个申请不用答了（过了时间、那条线停了或关了）：收起卡片 |
@@ -150,11 +151,11 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 
 窗口 15 秒不回（`check_update` 40 秒，`update` 240 秒），后台替它回"语音端没有响应"；没有窗口连着时回"语音端没有连接，这件事做不了"。
 
-其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`move_files`、`delete_files`、`search_chats` / `read_chat` / `open_chat` / `deleted_chats` / `export_chat`、`save_shortcut` / `shortcuts`、`fix_word`、`delivery_note`、`own_tools` / `use_own_tool` / `add_own` / `change_own`、`schedule_create` / `schedule_list` / `schedule_change`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
+其余控制请求（`ask`、`ask_user`、`present_plan`、`forget_allowed`、`desktop_check`、`switch_model`、`set_permission`、`run_in_background`、`new_chat`、`web_search`、`read_document` / `write_document` / `edit_document` / `edit_sheet`、`move_files`、`delete_files`、`search_chats` / `read_chat` / `open_chat` / `deleted_chats` / `export_chat`、`save_shortcut` / `shortcuts`、`fix_word`、`delivery_note`、`transcribe`（`files`、`again`：录音转成文字，全部转完才回；`message` 只说文字在哪，不说内容）、`own_tools` / `use_own_tool` / `add_own` / `change_own`、`schedule_create` / `schedule_list` / `schedule_change`、`rollback_diffs`、`self_dev_*`、总机的几个工具等，见 `switchboard.control_request`）都在后台服务里处理。要口头确认的，后台会发 `ask` 事件。
 
 ## 5. 固定说法（窗口听，后台做）
 
-窗口用 `text.fixed_phrase(文字)` 在本地判定，命中就**不发给线路**。说法全在 `text._FIXED`。下面这些由后台做：窗口调 `client.phrase(key)`，然后念返回的 `spoken`。
+窗口用 `text.fixed_phrase(文字)` 在本地判定，命中就**不发给线路**。说法全在 `text._FIXED`。（"转成文字"、"继续"、"重新转"不在里面：窗口照常 `say`，后台看附了什么、上一轮做了什么，再决定自己转还是交给模型。）下面这些由后台做：窗口调 `client.phrase(key)`，然后念返回的 `spoken`。
 
 | key | 用户说的 | 后台做的 |
 |---|---|---|
@@ -311,6 +312,6 @@ provider（谁答话）是每条线路的属性，默认值在 `[providers] defa
 - 页面在 `/?token=口令` 打开；之后每个请求带 `X-VC-Token` 头。没有口令一律 403。
 - `GET /api/state`、`/api/history?line=…`（`&earlier=1` = 更早的那些轮）、`/api/settings`、`/api/devices`、`/api/usage`、`/api/tasks`、`/api/own`：取现状。
 - `POST /api/send`、`/api/stop`、`/api/answer`、`/api/rewind`、`/api/rollback`、`/api/chats/…`、`/api/providers/…`、`/api/voice/…`、`/api/attach/…`、`/api/settings`、`/api/tasks`、`/api/own/…`（`look` 也收 `{pick: "folder" / "zip"}`，由窗口开选择框）、`/api/action` 等：做一件事，收发都是 JSON，应答 `{"ok", "message", …}`。全部列在 `WorkbenchController.routes()`。
-- `GET /api/events?token=…`：一条 server-sent events 流。第 3 节里属于对话的事件（`text`、`thought`、`tool`、`tool_result`、`diff`、`writing`、`done`）原样转过来，其余的变成网页自己的事件（`chats`、`ask`、`ask_heard`、`ask_over`、`voice`、`note`、`tasks`、`reminders`、`own`、`own_add`（`{look}`：打开要填的那一页）、`reload` 等；`state` 里的 `asks` 是还没答的卡片）。每个事件有递增的 `seq`；网页落后太多就收到 `reload`，重新取一遍现状。
+- `GET /api/events?token=…`：一条 server-sent events 流。第 3 节里属于对话的事件（`text`、`thought`、`tool`、`tool_result`、`diff`、`writing`、`progress`、`done`）原样转过来，其余的变成网页自己的事件（`chats`、`ask`、`ask_heard`、`ask_over`、`voice`、`note`、`tasks`、`reminders`、`own`、`own_add`（`{look}`：打开要填的那一页）、`reload` 等；`state` 里的 `asks` 是还没答的卡片）。每个事件有递增的 `seq`；网页落后太多就收到 `reload`，重新取一遍现状。
 - 发出去的话先放在 `WorkbenchController.outbox`，后台收下了才拿掉；没发出去的留在里面，算进那个对话的 `history`，网页重新加载也还在。网页收到 `turn_failed` 后给两个选择：改了再发（`POST /api/unsent/take`，话和附件放回输入框）、去掉。
 - 白板的页面在后台服务那边（`control_port`，口令是 `board_token`），见 `board.py`。

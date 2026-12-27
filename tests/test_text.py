@@ -159,7 +159,7 @@ class ExitPhraseTests(unittest.TestCase):
         table = guide[guide.index("## 固定说法"):].split("\n## ")[0]
         said = [p for row in table.splitlines() if row.startswith('| "') for p in re.findall(r'"([^"]+)"', row.split("|")[1])]
         self.assertGreater(len(said), 40)
-        self.assertEqual([p for p in said if not fixed_phrase(p)], [])
+        self.assertEqual([p for p in said if not (fixed_phrase(p) or text.wants_text(p, alone=True) or text.goes_on(p))], [])  # (the last two: with a recording, transcripts.py)
 
     def test_fixed_phrases(self):
         cases = {"回到总机。": "back_to_manager", "好，回到 manager": "back_to_manager", "接杂项": "scratch",

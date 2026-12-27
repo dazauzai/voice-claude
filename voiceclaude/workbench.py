@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from . import __version__, access, attachments, audio, board_window, config, money, notify, opening, past, paths, personas, shortcuts, standby, testing, \
-    text as textmod, tts, update, usage_view, voices, web_search, webwindow
+    text as textmod, transcripts, tts, update, usage_view, voices, web_search, webwindow
 from .app_attachments import AttachmentsMixin
 from .app_quit import APPROVING, BUSY, CLOSED_TOO, LISTENING, RECORDING, STANDBY_QUIT_WORDS, QuitMixin, closed_question
 from .app_requests import RequestsMixin
@@ -31,7 +31,7 @@ from .workbench_server import EventBus, make_http_server
 log = logging.getLogger("voiceclaude.workbench")
 
 MANAGER = "manager"  # its line id
-LINE_EVENTS = {"thought", "text", "writing", "tool", "tool_result", "todos", "diff", "done", "delivery"}  # shown in the conversation they belong to
+LINE_EVENTS = {"thought", "text", "writing", "tool", "tool_result", "progress", "todos", "diff", "done", "delivery"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
 SETTINGS_PAGES = {"access": "AI 服务商", "look": "外观和通知", "listen": "麦克风和断句", "aloud": "朗读", "wake": "唤醒和值守", "persona": "人设",
                   "tasks": "定时任务", "own": "技能和工具", "memory": "记忆", "words": "认错的词", "permissions": "权限", "search": "搜索", "usage": "用量", "deleted": "最近删除", "about": "更新和文件"}  # as in app.js
@@ -58,6 +58,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self.window: Any = None  # the pywebview window
         self.problem = ""  # why the service could not be reached
         self.parked: dict[str, list[str]] = {}  # queued in a conversation you left: sent there when its turn ends
+        self._parked_out: set[str] = set()  # conversations where some of it is just going out
         self.outbox: dict[str, list[dict]] = {}  # per conversation: messages on their way, and those that did not go out
         self.dialogs: dict[str, dict] = {}
         self._taken = ""  # the line whose turn was joined midway (_take_up)
@@ -360,7 +361,10 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def _files(self) -> list[dict]:
         with self.lock:
             files = list(self.attachments)
-        return [{"path": f, "name": Path(f).name} for f in files]
+        return [{"path": f, "name": Path(f).name, "sound": transcripts.is_recording(f)} for f in files]
+
+    def _stopped_at(self, said: str) -> None:
+        pass  # it stands in its turn
 
     @staticmethod
     def _waits_as(part: str) -> str:
@@ -573,7 +577,15 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     def _send_parked(self, line: str) -> None:
         with self.lock:
-            parts = self.parked.pop(line, [])
+            if line in self._parked_out:
+                return
+            waiting = self.parked.pop(line, [])
+            n = transcripts.together(waiting)
+            parts, rest = waiting[:n], waiting[n:]  # (rest: after the end of that turn)
+            if rest:
+                self.parked[line] = rest
+            if parts:
+                self._parked_out.add(line)
             out = outgoing(line, parts)
             out = out._replace(heard=self._as_heard(out.parts))
         if parts:
@@ -601,12 +613,14 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     def _went_out(self, out: Sending, turn: str) -> None:
         self._take_out(out.line, out.turn)
+        self._parked_out.discard(out.line)
         if turn != out.turn:  # the service gave it another id
             self.bus.publish("reload", {"line": out.line})
 
     def _say_failed(self, out: Sending, why: str, spoken: str) -> None:
         """It stays in its conversation, to be changed and sent again."""
         with self.lock:
+            self._parked_out.discard(out.line)
             for m in self.outbox.get(out.line, []):
                 if m["id"] == out.turn:
                     m.update(status="failed", message=why)
@@ -617,6 +631,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 self.turn_open, self._turn_id = False, ""
                 self._after_turn()
         self.bus.publish("turn_failed", {"line": out.line, "turn": out.turn, "text": out.text, "message": why})
+        self._send_queued() if out.line == self.client.active else self._send_parked(out.line)
 
     def _take_out(self, line: str, turn: str) -> dict | None:
         with self.lock:
@@ -654,7 +669,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         if self.daemon_gone:
             return {"ok": False, "message": f"后台服务断开了：{self.daemon_gone}"}
         if not line or line != self.client.active:
-            r = self._bring_front(line) if line else self.create_chat({})
+            alone = self._takes_no_ai(text)
+            r = self._bring_front(line, alone) if line else self.create_chat({"alone": alone})
             if not r.get("ok"):
                 return r
         text = text or "看附件。"
@@ -674,6 +690,16 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         if out:
             threading.Thread(target=self._say, args=(out,), daemon=True).start()
         return {"ok": True}
+
+    def _takes_no_ai(self, said: str) -> bool:
+        """The recordings that wait above the text box are to be text."""
+        with self.lock:
+            return bool(transcripts.wants(attachments.with_attachments(said, self.attachments)))
+
+    def _make_room(self, said: str) -> None:
+        """Before there is an AI there is no conversation: what it does not take one for gets its own, where its progress and its text can be seen."""
+        if self._takes_no_ai(textmod.closing("\n".join([*self.held, said]))[0]) and not self._front(self.client.list_chats()):
+            self.create_chat({"alone": True})
 
     def drop_queued(self, d: dict) -> dict:
         """不发了; back: 拿回来改, its files go back above the text box."""
@@ -776,8 +802,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     # ---------- conversations ----------
 
-    def _bring_front(self, line: str) -> dict:
-        r = self.client.select_chat(line)
+    def _bring_front(self, line: str, alone: bool = False) -> dict:
+        r = self.client.select_chat(line, **({"alone": True} if alone else {}))
         if r.get("ok"):
             self._caught_up()
         return r
@@ -808,7 +834,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             said, files = attachments.split(str(t.get("user") or ""))
             t = {**t, "user": said, "files": [Path(f).name for f in files], "heard": bool(t.get("heard"))}
             if t.get("status") == "running":
-                t["assistant"], t["thinking"] = str(r.get("reply") or ""), r.get("thinking") or {}
+                t["assistant"], t["thinking"], t["progress"] = str(r.get("reply") or ""), r.get("thinking") or {}, str(r.get("progress") or "")
             t["used"] = usage_view.turn_line(t["used"]) if isinstance(t.get("used"), dict) else ""
             turns.append(t)
         for m in [] if earlier else out:
@@ -853,7 +879,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             if now and not now.get("turn_count") and now.get("state") != "working" and provider in ("", now.get("provider")) \
                     and not self.outbox.get(line):
                 return {"ok": True, "line": line, "history": self.history(line)}
-        r = self.client.create_chat(title=NEW_CHAT, cwd=cwd, provider=provider)
+        r = self.client.create_chat(title=NEW_CHAT, cwd=cwd, provider=provider, **({"alone": True} if d.get("alone") else {}))
         return self._chat_opened(r)
 
     def _new_chat(self) -> None:

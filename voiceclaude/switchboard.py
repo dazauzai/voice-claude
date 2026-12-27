@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, awake, board, changed, chat_bin, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, own, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words, wipes
+from . import access as accessmod, allowed, attachments, awake, board, changed, chat_bin, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, own, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, transcripts, ui_theme, undo, usage, web_search, words, wipes
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -143,6 +143,7 @@ class Switchboard:
         self.balances = money.Balances(cfg, self.usage, self._balance_came)
         self.tasks = task_runs.Runs(self, paths.TASKS_FILE, clock)  # 定时任务
         self.own = own.Own(self)  # the user's own skills and MCP servers
+        self.sounds = transcripts.Transcripts(self)  # recordings and videos as text
         self.stands_by = awake.StandsBy()
         self.awake = awake.Awake(self.at_work, lambda: self.cfg.keep_awake,  # looks once the service runs (daemon.serve)
                                  changed=lambda: self.emit("awake", {"on": self.cfg.keep_awake}))
@@ -597,8 +598,8 @@ class Switchboard:
         chats = sorted(by_id.values(), key=lambda c: -c.get("updated_at", 0))
         return {"ok": True, "active": self.active_id, "chats": chats, "deleted": len(chat_bin.listing())}
 
-    def create_chat(self, title: str = "", cwd: str = "", provider: str = "") -> dict:
-        """Create and immediately activate a brand-new conversation (no manager detour)."""
+    def create_chat(self, title: str = "", cwd: str = "", provider: str = "", alone: bool = False) -> dict:
+        """Create and immediately activate a brand-new conversation (no manager detour). alone: also when no AI can be had for it just now."""
         clean_title = " ".join((title or "").split())[:40] or session_store.UNTITLED
         target_cwd = os.path.abspath(os.path.expanduser(cwd.strip() or self.cfg.working_directory or "~"))
         prov = normalize_provider(provider) or (provider.strip().lower() if provider.strip() else self.provider)
@@ -607,7 +608,7 @@ class Switchboard:
         lid = "chat-" + uuid.uuid4().hex[:8]
         with self.lock:
             self._make_room()
-        line = self.open_line(lid, clean_title, target_cwd, "project", provider=prov)
+        line = self.open_line(lid, clean_title, target_cwd, "project", provider=prov, alone=alone)
         line.store.set_meta(title=clean_title, cwd=target_cwd, provider=prov)
         if line.state == DEAD:
             why = self._start_failure(line)
@@ -632,15 +633,16 @@ class Switchboard:
             return {"ok": True, "line": line_id, "chat": self._chat_record(line),
                     "turns": [line.in_reply(t) if t.get("status") == "running" else t for t in line.store.turns],
                     "earlier": line.store.earlier_count, "todos": line.store.steps(), "spent_cny": line.store.spent_cny, "remembered": memory.texts(),
-                    "reply": line.reply if line.in_turn and not line.quiet else "", "thinking": line.thinking_now()}
+                    "reply": line.reply if line.in_turn and not line.quiet else "", "thinking": line.thinking_now(),
+                    "progress": far.shown() if (far := line.progress) else ""}
         if not session_store.session_file(line_id).exists():
             return {"ok": False, "message": "没有这个对话"}
         st = session_store.SessionStore(line_id)
         return {"ok": True, "line": line_id, "chat": self._chat_record(None, st.meta()), "turns": list(st.turns),
                 "earlier": st.earlier_count, "todos": st.steps(), "spent_cny": st.spent_cny, "remembered": memory.texts()}
 
-    def select_chat(self, line_id: str) -> dict:
-        """Open (if needed), activate, and return the full unified history of a conversation."""
+    def select_chat(self, line_id: str, alone: bool = False) -> dict:
+        """Open (if needed), activate, and return the full unified history of a conversation. alone: also when no AI can be had for it just now."""
         lid = (line_id or "").strip()
         if not lid:
             return {"ok": False, "message": "缺少对话 ID"}
@@ -649,7 +651,7 @@ class Switchboard:
         if (line is None or line.state in (DEAD, CLOSED)) and lid == MANAGER:
             return {"ok": False, "message": "总机没有在运行"}
         if (line is None or line.state in (DEAD, CLOSED)) and project is not None:
-            line = self.line_for_project(project)  # with its saved conversation
+            line = self.line_for_project(project, alone)  # with its saved conversation
         elif line is None or line.state in (DEAD, CLOSED):
             if line is None and lid != SCRATCH and not session_store.session_file(lid).exists():
                 return {"ok": False, "message": "这个对话不在了"}  # deleted, not one to make up again
@@ -665,9 +667,8 @@ class Switchboard:
             line = self.open_line(lid, meta.get("title") or ("杂项" if lid == SCRATCH else session_store.UNTITLED), target_cwd,
                                   SCRATCH if lid == SCRATCH else "project",
                                   resume=str(saved.get("id") or ""), resume_engine=str(saved.get("engine") or ""),
-                                  resume_fork=saved.get("fork_at"), provider=prov)
-            if saved.get("note") and line.engine == saved.get("engine"):
-                line.pending_note = str(saved["note"])
+                                  resume_fork=saved.get("fork_at"), provider=prov, alone=alone or any(t.get("own") for t in st.turns))
+            self._still_waits(line, saved.get("note") if saved.get("engine") == (line.session.engine if line.engine == managers.NOBODY else line.engine) else "")
             line.store.set_meta(title=meta.get("title") or line.name, cwd=target_cwd, provider=prov)
         if line.state == DEAD:
             return {"ok": False, "message": self._start_failure(line)}
@@ -714,6 +715,7 @@ class Switchboard:
             with self.lock:
                 self.lines.pop(lid, None)
         key = self._session_into(store, lid, line)
+        self.sounds.drop(store.turns)
         kept = chat_bin.put(store)
         if key and kept is not None:
             self._forget_project(key)
@@ -864,7 +866,8 @@ class Switchboard:
         return "claude"
 
     def open_line(self, line_id: str, name: str, cwd: str, kind: str, resume: str = "", resume_engine: str = "",
-                  resume_fork: list | None = None, provider: str = "") -> Line:
+                  resume_fork: list | None = None, provider: str = "", alone: bool = False) -> Line:
+        """alone: when no engine comes up it is there all the same, for what the program does itself (managers.NobodySession)."""
         provider = provider or self.provider  # new lines answer through the default provider
         if resume and resume_engine and resume_engine != self._engine_for(provider):
             # a Codex thread cannot be continued by Claude Code, nor the other way round: a new conversation
@@ -889,9 +892,14 @@ class Switchboard:
                 # kept from an engine whose conversation this one cannot continue: told in words (native reads the store)
                 line.pending_note = line.store.export_handoff_context()
         except Exception as e:
-            log.exception("[%s] could not start", line_id)
-            line.state, line.start_error = DEAD, str(e)
-            self.emit("notice", {"text": f"{name}这条线起不来：{e}"})
+            if alone:
+                log.info("[%s] nobody answers in it: %s", line_id, e)
+                line.session = managers.NobodySession(str(e), resume, resume and (resume_engine or self._engine_for(provider)))
+                line.engine, line.state = managers.NOBODY, IDLE
+            else:
+                log.exception("[%s] could not start", line_id)
+                line.state, line.start_error = DEAD, str(e)
+                self.emit("notice", {"text": f"{name}这条线起不来：{e}"})
         self._apply_pending(line)  # what was picked while it was starting
         self._emit_line(line)
         return line
@@ -908,7 +916,7 @@ class Switchboard:
     def _project_line_id(key: str) -> str:
         return "p-" + hashlib.sha1(key.encode("utf-8")).hexdigest()[:8]
 
-    def line_for_project(self, p: Project) -> Line:
+    def line_for_project(self, p: Project, alone: bool = False) -> Line:
         line_id = self._project_line_id(p.key)
         with self.lock:
             existing = self.lines.get(line_id)
@@ -924,10 +932,16 @@ class Switchboard:
         elif isinstance(rec, dict) or rec is None and p.session_id and self._forgotten(p.key):
             p.session_id, p.session_engine, p.session_fork = "", "", None
         line = self.open_line(line_id, p.display_name, p.cwd, "project", resume=p.session_id,
-                              resume_engine=getattr(p, "session_engine", ""), resume_fork=getattr(p, "session_fork", None))
-        if isinstance(rec, dict) and rec.get("note") and rec.get("session_id") == p.session_id:
-            line.pending_note = str(rec["note"])  # the model still has to hear about files put back
+                              resume_engine=getattr(p, "session_engine", ""), resume_fork=getattr(p, "session_fork", None), alone=alone)
+        self._still_waits(line, rec.get("note") if isinstance(rec, dict) and rec.get("session_id") == p.session_id else "")
         return line
+
+    def _still_waits(self, line: Line, note: Any) -> None:
+        """What the model still had to hear when the conversation was closed (files put back, say), and what the program has done there since it was last at work."""
+        if note:
+            line.pending_note = str(note)
+        if session_store.HANDOFF not in line.pending_note:
+            self.sounds.tell_model(line)
 
     def _make_room(self, keep: str = "") -> None:
         """Close the least recently used closable project line when the limit is reached (lock held); never the line keep."""
@@ -1226,14 +1240,15 @@ class Switchboard:
         return {"ok": True, "message": "", "text": text}
 
     @staticmethod
-    def _still_to_tell(line: Line, gone: Iterable[str] = ()) -> str:
+    def _still_to_tell(line: Line, gone: Iterable[str] = (), heard: bool = True) -> str:
         """The note that waits for the user's next words, without what was put right in sentences that are gone, or in ones that were put
-        right again. gone: turns that are being taken back: whatever else was to be said of single turns goes with them."""
+        right again. gone: turns that are being taken back: whatever else was to be said of single turns goes with them. Not when the model has
+        had none of them (heard), and what waits is about others."""
         there = [set(str(t.get("user") or "").split("\n")) for t in line.store.turns if t["id"] not in gone]
         left = []
         for note in re.split(r"\n(?=（)", line.pending_note):
             m = _PUT_RIGHT.fullmatch(note)
-            if any(set(m[1].split("\n")) <= lines for lines in there) if m else not gone or note.startswith((MEMORY_CHANGED, own.CHANGED)):
+            if any(set(m[1].split("\n")) <= lines for lines in there) if m else not (gone and heard) or note.startswith((MEMORY_CHANGED, own.CHANGED)):
                 left.append(note)
         return "\n".join(left)
 
@@ -1600,13 +1615,20 @@ class Switchboard:
             return {"ok": False, "message": task_runs.BEGINS}
         line = self.lines.get(line_id)
         said_at = line.stops if line is not None else 0  # a stop from now on keeps it back
+        if line is not None:
+            line.own_ends()
         if line is not None and line.rewinding:
             return {"ok": False, "message": "正在撤回，稍等。"}
-        if line is not None and line.state == DEAD and line.session is not None and not self.stopping:
+        wanted = self.sounds.wanted(line, text) if line is not None and line.state != CLOSED and not by_task and not self.stopping else None  # no engine is needed
+        if line is not None and line.state == DEAD and line.session is not None and not self.stopping and not wanted:
             why = self._reconnect(line)  # its process went away: the next words bring it back
             if why:
                 return {"ok": False, "message": why}
-        if line is None or line.state in (DEAD, CLOSED):
+        if line is not None and line.engine == managers.NOBODY and line.state != CLOSED and not wanted:
+            why = self._somebody(line)
+            if why:
+                return {"ok": False, "message": why}
+        if line is None or line.state == CLOSED or line.state == DEAD and not wanted:
             if not self.access.ok:
                 return {"ok": False, "message": self._not_connected()}
             return {"ok": False, "message": "那条线不在了"}
@@ -1616,6 +1638,13 @@ class Switchboard:
             turn = "t" + uuid.uuid4().hex[:10]  # this user message on this line, for rewinding to it
         if heard:
             line.store.heard_as(turn, heard)
+        if wanted:
+            try:
+                self.sounds.begin(line, text, turn, *wanted, said_at)
+            except RuntimeError as e:
+                return {"ok": False, "message": str(e)}
+            self._emit_line(line)
+            return {"ok": True, "message": "", "turn": turn}
         named = "、".join(f"「{n}」" for n in shortcuts.named_in(text))
         note = f"（{named}是用户存的常用语，说的要是那件事，先用 shortcuts 看全文再做。）" if named else ""
         if note not in line.pending_note:
@@ -1639,6 +1668,13 @@ class Switchboard:
         self.turn_started[line_id] = time.time()
         self._emit_line(line)
         return {"ok": True, "message": "", "turn": turn}
+
+    def _somebody(self, line: Line) -> str:
+        """An AI for a conversation that was begun without one. "": there is one now, else why not."""
+        if not self.access.ok and not self.provider_status(line.provider).ok:
+            return self._not_connected()
+        line.pending_provider = line.provider if self.provider_status(line.provider).ok else self.provider
+        return self._apply_pending(line, tell=False)
 
     # ---------- rewind: back to just before one of the user's sentences ----------
 
@@ -1682,18 +1718,19 @@ class Switchboard:
         if k is None:
             return self._rewind_no("没有可以撤回的话。")
         dropped = list(log_[k:])
-        first = dropped[0]
+        first, its = dropped[0], [e for e in dropped if not e.get("own")]  # its: those that the engine has had
+        last = next((e for e in reversed(log_[:k]) if not e.get("own")), None)
         codex = line.engine == "codex"
         # ---- where the conversation goes back to, checked before anything is asked or changed ----
-        if k > 0:
-            keep = log_[k - 1]
+        if last or not its:
+            keep = last
         elif line.log_from_start:
             keep = None  # the first sentence of the conversation: a new conversation
         elif line.base_point and line.base_point.get("codex_turn" if codex else "last"):
             keep = line.base_point  # a resumed conversation: back to where it stood when this process took it up
         else:
             return self._rewind_no("这条线是接着以前的对话开的，撤回不到这次接上后的第一句之前。")
-        if keep is not None and not (keep.get("codex_turn") if codex else keep.get("last") and first.get("prompt")):
+        if its and keep is not None and not (keep.get("codex_turn") if codex else keep.get("last") and its[0].get("prompt")):
             return self._rewind_no("找不到撤回的位置（这几轮的记录不全），没有撤回。")
         # ---- files ----
         restored, note, said = 0, "", ""
@@ -1713,8 +1750,8 @@ class Switchboard:
         if codex or not hasattr(line.session, "rewind_files"):
             if ours:
                 note = f"改过的 {len(ours)} 个文件没有改回去（这条线只能撤回对话）。"
-        elif first.get("prompt"):
-            dry = line.session.rewind_files(first["prompt"], dry_run=True)
+        elif its and its[0].get("prompt"):
+            dry = line.session.rewind_files(its[0]["prompt"], dry_run=True)
             shown = {self._norm_path(line, f): os.path.join(line.cwd, f) for e in dropped for f in e["files"]}
             shown.update({self._norm_path(line, f): f for f in dry["files"] or []})  # as Claude Code spells them
             changed = sorted(({self._norm_path(line, f) for f in dry["files"]} if dry["files"] is not None else ours) - again)
@@ -1737,9 +1774,9 @@ class Switchboard:
                     return self._rewind_no("正在回答，先打断再撤回。")
                 if answer:
                     def act() -> tuple[dict, dict]:
-                        res = line.session.rewind_files(first["prompt"])
+                        res = line.session.rewind_files(its[0]["prompt"])
                         # what still differs afterwards was not put back (a link skipped, a missing backup, a locked file)
-                        return res, line.session.rewind_files(first["prompt"], dry_run=True) if res["ok"] else {}
+                        return res, line.session.rewind_files(its[0]["prompt"], dry_run=True) if res["ok"] else {}
                     try:
                         res, check = undo.by_place(at, act)
                     except OSError as e:
@@ -1782,14 +1819,16 @@ class Switchboard:
         note += STILL_IN_THE_BIN if line.store.in_the_bin(ids) else ""
         # ---- the conversation ----
         try:
-            if keep is None:
+            if not its:
+                pass  # it knows nothing of them
+            elif keep is None:
                 line.session.restart(fresh=True)  # nothing before it to keep: a new conversation
                 self._forget_session(line)
                 line.session_id, line.started_resume, line.base_point, line.log_from_start = "", "", None, True
             else:
                 # one sentence, unless the service's own quiet turn (a record nudge) came after it: then two turns go
-                line.session.rewind_to(keep, first, single=len(dropped) == 1 and not dropped[0].get("quiet_after"))
-            line.pending_note = self._still_to_tell(line, gone=ids)  # whatever a half-done rewind left for the model is about turns now gone
+                line.session.rewind_to(keep, its[0], single=len(its) == 1 and not its[0].get("quiet_after"))
+            line.pending_note = self._still_to_tell(line, ids, bool(its))  # whatever a half-done rewind left for the model is about turns now gone
         except Exception as e:
             # the line is back on its conversation as it was; the turn record stays as it is
             log.warning("[%s] rewind failed: %s", line.id, e)
@@ -1799,12 +1838,14 @@ class Switchboard:
             return self._rewind_no(f"撤回没成功：{e}。对话保持原样。")
         plan_was, heard = self._plan_before(line, first["turn"]), str((line.store.get_turn(first["turn"]) or {}).get("heard") or "")
         line.store.truncate_before(first["turn"])  # what the window shows and a later engine is told
-        if keep is None:
+        if its and keep is None:
             line.pending_note = "\n".join(x for x in (line.store.export_handoff_context(), line.pending_note) if x)  # what is still to be read there, from before the engine began with it
         if plan_was is not None:
             line.store.set_plan(plan_was)
+        self.sounds.tell_model(line)
         self._unnamed(line)
-        self.rewound_backup[line.id] = (dropped, restored)  # put back if the engine refuses the truncated conversation
+        if its:
+            self.rewound_backup[line.id] = (dropped, restored)  # put back if the engine refuses the truncated conversation
         line.turn_log[:] = [e for e in line.turn_log if not any(e is d for d in dropped)]  # only these: not words said since
         if not line.in_turn:
             line.state, line.reply = IDLE, ""
@@ -1860,7 +1901,8 @@ class Switchboard:
             return self._rewind_no(f"撤回没成功：{e}。对话保持原样。", restored)
         self._unnamed(line)
         line.turn_log[:] = [e for e in line.turn_log if e["turn"] not in ids]
-        line.state, line.reply, line.pending_note = IDLE, "", self._still_to_tell(line, gone=ids)
+        line.state, line.reply, line.pending_note = IDLE, "", self._still_to_tell(line, ids, not all(t.get("own") for t in dropped))
+        self.sounds.tell_model(line)
         if plan_was is not None:
             line.store.set_plan(plan_was)
         text = str(first.get("user") or "")
@@ -2004,7 +2046,7 @@ class Switchboard:
             time.sleep(0.05)
         killed = []
         for l in busy:
-            if l.in_turn:
+            if l.in_turn and l.own is None:  # (what the service does itself ends in a moment, and nothing of it is lost)
                 l.kill_and_resume()
                 killed.append(l.name)
             self._emit_line(l)
@@ -2175,6 +2217,8 @@ class Switchboard:
         steps = todos.aloud(plan) if plan else ""
         if line.state == WAITING:
             return steps + "在等你回答。"
+        if far := line.progress:
+            return steps + far.aloud()
         tool = next((c for c in reversed(turn.get("tools") or []) if c.get("running")), None)
         now = ui_theme.tool_word(str(tool.get("name"))).strip("…") if tool else "正在想"
         took = f"这一轮已经做了 {for_how_long(line.now() - line.busy_since)}。" if line.busy_since is not None else ""
@@ -2822,6 +2866,8 @@ class Switchboard:
             return self._document_tool(line_id, path, data)
         if path == "delivery_note":
             return self.delivery_note(line_id)
+        if path == "transcribe":
+            return self.sounds.tool(line, data) if (line := self.lines.get(line_id)) else {"ok": False, "message": "找不到当前线路"}
         if path == "session_diffs":
             line = self.lines.get(line_id)
             if line is None:
@@ -3313,7 +3359,7 @@ class Switchboard:
                 log.info("[%s] first init %.2f s after launch (first message accepted)", line_id, time.time() - started)
             self._save_lines()
             return
-        if kind in ("thought", "text", "tool", "tool_result", "diff"):
+        if kind in ("thought", "text", "tool", "tool_result", "diff", "progress"):
             started = self.turn_started.get(line_id)
             if kind == "text" and started is not None:
                 log.info("[%s] first text %.2f s after say", line_id, time.time() - started)
@@ -3332,15 +3378,17 @@ class Switchboard:
             task = self.tasks.running_in(line_id)
             self.emit("done", {"line": line_id, "turn": self._turn_now(line), "status": data.get("status"),
                                "last": data.get("last", ""), "kind": data.get("kind") or "", **({"task": task} if task else {}),
-                               **({"why": data["why"]} if data.get("why") else {}), **({"goes_on": True} if data.get("goes_on") else {})})
+                               **({"why": data["why"]} if data.get("why") else {}), **({"goes_on": True} if data.get("goes_on") else {}),
+                               **({"news": data["news"]} if data.get("news") else {}), **({"said": line.reply} if data.get("stopped") else {})})
             if not data.get("goes_on"):
                 self._note_soon(line, self._turn_now(line))
             if line_id == self.active_id:
                 line.mark_read()  # the user was listening
             elif data.get("kind") in ("needs_you", "error") and not task:  # (task_over says it)
                 self.emit("notice", {"text": f"{line.name}{'出错了' if data.get('kind') == 'error' else '问你'}：{data.get('last', '')}"})
-            first = getattr(line, "first_turn_after_switch", False)
-            line.first_turn_after_switch = False
+            first = getattr(line, "first_turn_after_switch", False) and not data.get("own")
+            if not data.get("own"):
+                line.first_turn_after_switch = False
             # a refusal that is not about the conversation (no balance, a bad key, a rate limit, a busy server) is no
             # sign the old conversation does not resume on the new side: it is kept
             vendor_side = data.get("api_status") in accessmod.LASTING_API_STATUSES or int(data.get("api_status") or 0) == 429 \
@@ -3443,7 +3491,7 @@ class Switchboard:
         model, provider, restart = line.pending_model, line.pending_provider, line.pending_restart
         line.pending_model, line.pending_provider, line.pending_restart, line.pending_nudged = None, None, False, False
         self._fresh_prompt(line)
-        old, engine, note = line.session, line.engine, line.pending_note
+        old, engine, note, its = line.session, line.engine, line.pending_note, ""
         was = {"provider": line.provider, "model": getattr(old, "model", None)}
         resume, fork = "" if engine == "native" else line.session_id, getattr(old, "fork_at", None)
         touched = False  # from here on the old process is gone
@@ -3464,17 +3512,20 @@ class Switchboard:
                     handoff = line.store.export_handoff_context()
                     line.session.close()
                     line.provider = provider
-                    if handoff and to != "native":
+                    if engine == managers.NOBODY and old.engine == to:  # it could not be reached when this was opened: its conversation goes on
+                        its = old.resume
+                    elif handoff and to != "native":
                         line.pending_note = handoff  # (before a sentence can go out)
-                    line.start("")
+                    self._start_line(line, its)
                     line.session.effort = self._effort(line)  # another one may have been picked meanwhile
                 else:
                     line.session.effort = self._effort(line, provider, model or "")
                     line.session.restart(model, provider=provider)
                     line.provider = provider
                 line.store.set_meta(provider=provider, model=model or "")
-                line.first_turn_after_switch = True
-                self.emit("notice", {"text": f"{line.name}已换到{accessmod.provider_for(provider, self.cfg).name}"})
+                line.first_turn_after_switch = not its
+                if engine != managers.NOBODY:
+                    self.emit("notice", {"text": f"{line.name}已换到{accessmod.provider_for(provider, self.cfg).name}"})
                 return ""
             touched = True
             self._cancel_pending(line.id, but_service=True)
@@ -3492,7 +3543,9 @@ class Switchboard:
         if touched:
             try:
                 line.provider, line.pending_note = was["provider"], note
-                if line.session is not old or line.engine != engine:
+                if engine == managers.NOBODY:
+                    line.session, line.engine = old, engine
+                elif line.session is not old or line.engine != engine:
                     line.resume_fork = list(fork) if fork else None
                     self._start_line(line, resume)
                 else:
@@ -3741,6 +3794,7 @@ class Switchboard:
             time.sleep(0.2)
         self.stopping = True
         self._cancel_pending(None)
+        self.sounds.close(list(self.lines.values()))
         try:
             self.gateway.stop()
         except Exception:

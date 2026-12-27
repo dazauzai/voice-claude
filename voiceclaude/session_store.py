@@ -35,6 +35,7 @@ SAVE_EVERY = 2.0  # seconds: tool calls in quick succession are written together
 PAID_IN_YUAN = ("deepseek", "kimi")  # whose answers have a price (money.py)
 UNTITLED = "新对话"
 UNSENT = "（没有发出去）"  # the answer on record to a sentence that no engine was given
+BY_THE_PROGRAM = "（这是程序做的，你没有参与）"  # a turn of its own, among what the model has said
 HANDOFF = "（下面是这个对话之前说过的，你这里没有记录。接着往下做，做完的不要重做：）"  # and a line for each: export_handoff_context
 
 
@@ -45,7 +46,8 @@ def title_from(said: str) -> str:
     kept = shortcuts.name_of(words) if words.strip() else ""
     if kept:
         return kept
-    first = " ".join((words.strip().splitlines() or [""])[0].split()) or "、".join(Path(f).name for f in given)
+    first = "" if given and textmod.wants_text(words) else " ".join((words.strip().splitlines() or [""])[0].split())  # (转成文字 says nothing about it)
+    first = first or "、".join(Path(f).name for f in given)
     return first[:28] + ("…" if len(first) > 28 else "")
 
 
@@ -380,7 +382,8 @@ class SessionStore:
             turn["user"] = text
             self.save()
 
-    def begin_turn(self, user_text: str, *, provider: str = "", model: str = "", turn_id: str = "") -> dict[str, Any]:
+    def begin_turn(self, user_text: str, *, provider: str = "", model: str = "", turn_id: str = "", own: bool = False) -> dict[str, Any]:
+        """own: the service does it itself, no engine hears of it."""
         with self.lock:
             if self.data.get("title") in ("", None, UNTITLED):
                 self.data["title"] = title_from(user_text) or self.data.get("title")
@@ -392,7 +395,7 @@ class SessionStore:
             heard = self._heard.pop(turn_id, "") or (before or {}).get("heard", "")
             entry = {"id": turn_id or "t" + uuid.uuid4().hex[:10], "timestamp": time.time(), "provider": provider, "model": model,
                      "user": user_text, "assistant": "", "status": "running", "tools": [], "diffs": [], **({"plan": self.plan} if self.plan else {}),
-                     **({"heard": heard} if heard else {}),
+                     **({"heard": heard} if heard else {}), **({"own": True} if own else {}),
                      **({"since": self.since} if self.since else {})}
             self.turns.append(entry)
             self.save()
@@ -838,6 +841,8 @@ class SessionStore:
                 a = (a + "\n" if a else "") + "（做到这里用户说了下一句，剩下的还没做）"
             elif t.get("status") in ("interrupted", "error") or not a:
                 a = (a + "\n" if a else "") + ("（这一句没有答完：被打断了）" if t.get("status") != "error" else "（这一句没有答成）")
+            if t.get("own"):
+                a = BY_THE_PROGRAM + a
             if changed:
                 a += f"\n（这一轮改了文件：{changed}" + (f"；后来改回去了：{undone}" if undone else "") + "）"
             if moved:

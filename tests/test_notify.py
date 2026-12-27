@@ -73,6 +73,10 @@ class NotifyTests(unittest.TestCase):
         self.turn(10)
         self.assertEqual((len(self.shown), self.shown[-1][0]), (3, "做完了 · 周报"))
 
+    def test_recordings_that_were_made_into_text(self):
+        self.turn(60, news="有的没有转成", last="转好了 1 个：周会.txt。没有转成：坏.mp3。这个文件是空的。")
+        self.assertEqual(self.shown, [("有的没有转成 · 周报", "转好了 1 个：周会.txt。没有转成：坏.mp3。这个文件是空的。", True)])
+
     def test_what_you_stopped_is_no_news_and_what_failed_always_is(self):
         self.turn(60, status="interrupted")
         self.assertEqual(self.shown, [])

@@ -439,7 +439,9 @@ _FIXED = [
                   "在干嘛呢", "在干", "在做什么", "在做什么呢", "卡住了吗")),  # only while it works
     # both handled by the front end, while there is something to stop: the work, and only the voice
     ("stop", ("停", "停停", "停停停", "停下", "停下来", "停一下", "停一停", "停了吧", "停手", "停止", "暂停", "暂停一下", "打住", "别做了", "别弄了",
-              "别跑了", "别干了", "不做了", "不弄了", "不要做了", "不要再做了", "别再做了", "不用做了", "不用再做了", "不用弄了", "stop")),
+              "别跑了", "别干了", "不做了", "不弄了", "不要做了", "不要再做了", "别再做了", "不用做了", "不用再做了", "不用弄了", "stop",
+              *(f"{no}{do}" for no in ("别", "先别", "不", "先不", "不要", "不用", "别再", "不要再", "不用再") for do in ("转了", "转文字了", "转写了", "转录了")),
+              *(f"{no}{do}" for no in ("停止", "取消", "停掉") for do in ("转文字", "转写", "转录")))),
     ("hush", ("别说了", "不要说了", "别念了", "不要念了", "不用念了", "不念了", "别读了", "不要读了", "不用读了", "闭嘴", "安静", "安静点", "安静一点")),
     ("background_mode", ("进入后台模式", "后台模式", "切到后台", "放到后台")),
     ("shutdown_daemon", ("关掉后台服务", "关闭后台服务", "停掉后台服务")),
@@ -588,6 +590,47 @@ def fixed_phrase(text: str) -> str | None:
         if t in phrases or core in phrases or (key in _STOPPING and after_stop in phrases):
             return None if key.startswith(("keep_awake", "live_text")) and text.rstrip().endswith(("?", "？")) else key  # asked, not told
     return "got_it" if acknowledges(text) == "知道了" else None  # (the window's: only for what a 定时任务 has said, voice_tasks.py)
+
+
+# 「转成文字」, said with a recording: the program does it, no model is needed (transcripts.py). What asks for anything more than that is for the model, which has a
+# tool for it. The first list: words that say nothing else beside it (路音, 专程: 录音, 转成, as they are misheard). No row of characters can be read as these words in
+# two ways: with 这里 beside 这 and 里, a long sentence of them would take for ever.
+_BESIDE = (r"能|可以|把|将|从|给|请|再|先|都|也|还有|和|跟|全|整|所有|完整|一起|统统|直接|就是?|现在|帮忙?|麻烦|[我他它]们?|你|[这那]些?|里面?|刚才?|上面|下面|拖进来|附上|发|录|其?中|几|每|"
+           r"[一二两三四五六七八九十\d个段条份部场节次]|[录路陆][音应因]|大[陆路]音|视频|音频|语音|录像|影片|附件|文件|东西|声音|的|[嗯呃啊额哦]")
+_TALK = r"会议|开会|[周例晨早]会|访谈|采访|讲座|培训|上课|课堂|课程?|通话|电话|微信|手机|[今昨前]天|[上下]午|早上|晚上|内容|对话|谈话|说|讲|话"  # nor these, when the recording is there
+_TEXT = "(?:文字儿?|文本|文稿|逐字稿|字|txt)(?:版|稿|文件|文档)?"
+_ONCE = "(?:一[遍次下]|下)?"
+_MADE = rf"(?:转换?|转化|识别|提取|转写|转录){_ONCE}[成为出]?(?:来)?{_ONCE}{_TEXT}|专程{_TEXT}"
+_HEARD = "转写|转录|听写"
+_END = r"(?P<once>一[遍次])?(?:一下|下|出来|下来)?(?:发?给我)?(?:吧|啊|呀|哈|嗯|就行|就好|就可以|可以|好的?|行|辛苦|[吗嘛么])*(?:谢谢|多谢)?[你您啦了]*"
+_OF_SOUND = re.compile(rf"(?:{_BESIDE}|{_TALK})*(?P<again>重新?)?(?:{_MADE}|(?:变|翻|弄|写|导|听写?|读|做|生){_ONCE}[成为出]{_ONCE}[个份]?{_TEXT}|出[个份]?(?:文字稿|逐字稿)|转(?:一[遍次下]|下)?(?:(?=吧)|$)|"
+                       rf"(?:{_HEARD}|识别|转(?=一下)){_ONCE}(?:{_BESIDE}|{_TALK})*){_END}")
+_OF_IT = re.compile(rf"(?:{_BESIDE})*(?P<again>重新?)?(?:{_MADE}|{_HEARD}){_END}")
+_ONCE_MORE = re.compile(r"(?:重新?再?(?:转换?|识别|转写|转录|听写)|再(?:转换?|识别|转写|转录|听写)(?=一[遍次]))(?:一[遍次下])?(?:[成出]?文字)?(?:一[遍次下])?(?:吧|啊|呀)*")
+_ON_WITH_IT = re.compile(r"(?:继续|接着|往下|接下去)+(?:再?(?:转写|转录|识别|听写|[转传]换?|做|弄|来|干|听)(?:[成出]?文字)?(?:下去|完)?)?(?:吧|啊|呀|了)*")
+
+
+def _bare(said: str) -> str:
+    return _without_lead_ins(_CLAUSE.sub("", said).lower())
+
+
+def wants_text(said: str, alone: bool = False) -> str:
+    """"new": a recording is to be made into text, and nothing else is asked for; "again": although that was done before. Else "". alone: no recording
+    comes with these words: 写成文稿 is not about one then. (Said twice, or on two lines, it is the same wish.)"""
+    def one(part: str) -> str:
+        if not (t := _bare(part)) or len(t) > 60:
+            return ""
+        if _ONCE_MORE.fullmatch(t):
+            return "again"
+        m = (_OF_IT if alone else _OF_SOUND).fullmatch(t)
+        return "" if m is None else "again" if m["again"] or m["once"] else "new"
+    each = {one(line) or "+".join({one(c) for c in _CLAUSE.split(line) if _bare(c)}) for line in said.split("\n") if line.strip()}
+    return found if len(each) == 1 and (found := each.pop()) in ("new", "again") else ""
+
+
+def goes_on(said: str) -> bool:
+    """继续 / 接着转, and nothing else."""
+    return bool(_ON_WITH_IT.fullmatch(_bare(said)))
 
 
 # What one says to a reminder: 知道了, with the small words around it (哦，知道了，谢谢), or only those (好的，谢谢).

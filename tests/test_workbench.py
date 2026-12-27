@@ -18,8 +18,9 @@ from unittest import mock
 
 from tests import test_deletes, word_lists
 from tests.test_task_runs import Clock
+from tests.test_transcripts import FakeDesk
 from tests.test_voice_asks import SAMPLES, Mouth
-from voiceclaude import access, alarm, config, daemon, native_api, notify, paths, session_store, testing, tts, voice_loop, web_search, webwindow, words, workbench, workbench_server
+from voiceclaude import access, alarm, config, daemon, native_api, notify, paths, session_store, testing, transcripts, tts, voice_loop, web_search, webwindow, words, workbench, workbench_server
 from voiceclaude.app_quit import IDLE, RECORDING
 from voiceclaude.switchboard import MANAGER
 
@@ -552,7 +553,7 @@ class TalkTests(Case):
         f.write_bytes(b"\x89PNG")
         self.assertTrue(self.ctrl.attach_paths([str(f)])["ok"])
         self.assertTrue(until(lambda: self.page.of("attachments")))
-        self.assertEqual(self.page("state")["attachments"], [{"path": str(f), "name": "图.png"}])
+        self.assertEqual(self.page("state")["attachments"], [{"path": str(f), "name": "图.png", "sound": False}])
         self.assertFalse(self.ctrl.attach_paths([str(self.work)])["ok"])  # a folder
         m = self.say("看这个")
         self.assertIn(str(f), m.sent[0])
@@ -561,6 +562,102 @@ class TalkTests(Case):
         t = self.page("state")["history"]["turns"][-1]
         self.assertEqual((t["user"], t["files"]), ("看这个", ["图.png"]))
         self.assertTrue(until(lambda: self.page("state")["attachments"] == []))
+
+    def test_a_recording_as_text(self):
+        """From the file above the box to the text, stopped once: the model hears nothing of it."""
+        self.sb.sounds.desk = desk = FakeDesk()
+        f = self.work / "周会.m4a"
+        f.write_bytes(b"sound")
+        self.assertTrue(self.ctrl.attach_paths([str(f)])["ok"])
+        self.assertTrue(self.page("state")["attachments"][0]["sound"])
+        desk.go.clear()
+        self.assertTrue(self.page("send", {"text": "转成文字", "line": self.first})["ok"])
+        self.assertEqual((self.page.got("progress")["text"], self.page.got("tool")["name"]), ("23:10 / 58:12", transcripts.TOOL))
+        self.assertEqual(self.page("history?line=" + self.first)["turns"][-1]["progress"], "23:10 / 58:12")
+        self.voice(busy=True)
+        self.page("stop", {})
+        d = self.page.got("done")
+        self.assertEqual(d["status"], "interrupted")
+        self.assertTrue(until(lambda: not self.sb.lines[self.first].in_turn))
+        t = self.page("history?line=" + self.first)["turns"][-1]
+        self.assertEqual((t["status"], t["assistant"].split("\n")[-1], self.page.of("note")), ("interrupted", "说「继续」接着转。", []))
+        desk.go.set()
+        self.assertTrue(self.page("send", {"text": "继续", "line": self.first})["ok"])
+        self.assertEqual(self.page.got("done", 2)["status"], "ok")
+        self.assertEqual(self.page.got("delivery", 2)["note"]["files"][0]["name"], "周会.txt")
+        self.assertEqual((self.model().sent, [a[0] for a in desk.asked]), ([], [["周会.m4a"]] * 2))
+
+    def rec(self, name):
+        (f := self.work / name).write_bytes(b"sound")
+        self.assertTrue(self.ctrl.attach_paths([str(f)])["ok"])
+
+    def test_recordings_that_wait(self):
+        """Two sentences and one piece of work; what is for the model comes after it, and it hears of it. In this conversation, and when you are in another one."""
+        self.sb.sounds.desk = desk = FakeDesk()
+        for n, elsewhere in enumerate((False, True), 1):
+            with self.subTest(elsewhere=elsewhere):
+                m = self.say("第一句")
+                line, sent = self.ctrl.client.active, len(m.sent)
+                for name, said in ((f"甲方{n}.m4a", "转成文字"), (f"乙方{n}.m4a", f"把乙方{n}转成文字"), ("", "再写周报")):
+                    if name:
+                        self.rec(name)
+                    self.assertTrue(self.page("send", {"text": said, "line": line})["ok"])
+                self.assertEqual(len(self.ctrl.queued), 3)
+                if elsewhere:
+                    self.page("chats/new", {})
+                    self.assertTrue(until(lambda: self.ctrl.parked))
+                m.done()
+                self.assertTrue(until(lambda: len(m.sent) > sent))
+                self.assertEqual((desk.asked[-1][0], len(desk.asked)), ([f"甲方{n}.m4a", f"乙方{n}.m4a"], n))
+                self.assertEqual((m.sent[-1].split("\n")[-1], f"甲方{n}.txt" in m.sent[-1], len(m.sent)), ("再写周报", True, sent + 1))
+                self.assertEqual((self.ctrl.queued, self.ctrl.parked), ([], {}))
+                self.assertEqual([t["user"].split("\n")[0] for t in self.sb.lines[line].store.turns[-3:]], ["第一句", "转成文字", "再写周报"])
+                m.done()
+                self.assertTrue(until(lambda: not self.sb.lines[line].in_turn))
+
+    def test_the_first_that_waited_elsewhere_does_not_go_out(self):
+        self.sb.sounds.desk = desk = FakeDesk()
+        m = self.say("第一句")
+        self.page("send", {"text": "写周报", "line": self.first})
+        self.rec("甲方.m4a")
+        self.page("send", {"text": "转成文字", "line": self.first})
+        self.page("chats/new", {})
+        self.assertTrue(until(lambda: self.ctrl.parked))
+        real, first = self.ctrl.client.say, iter([{"ok": False, "message": "没有余额"}])
+        with mock.patch.object(self.ctrl.client, "say", lambda *a, **k: next(first, None) or real(*a, **k)):
+            m.done()
+            self.assertTrue(until(lambda: desk.asked))
+        self.assertEqual((desk.asked[0][0], len(m.sent), self.ctrl.parked), (["甲方.m4a"], 1, {}))
+
+    def test_words_right_after_the_stop(self):
+        """马上发, while a recording is made into text."""
+        self.sb.sounds.desk = desk = FakeDesk()
+        desk.go.clear()
+        self.rec("周会.m4a")
+        self.page("send", {"text": "转成文字", "line": self.first})
+        self.page.got("progress")
+        self.page("send", {"text": "先看昨天的邮件", "line": self.first})
+        self.assertEqual(self.ctrl.voice()["queue"], ["先看昨天的邮件"])
+        self.page("stop", {})
+        self.page("send", {"text": "先看昨天的邮件", "line": self.first})
+        self.assertTrue(until(lambda: self.model().sent))
+        self.assertTrue(self.model().sent[0].endswith("先看昨天的邮件"))
+        self.assertEqual(self.page.of("turn_failed"), [])
+
+    def test_a_recording_as_text_without_an_ai(self):
+        self.sb.sounds.desk = FakeDesk()
+        self.say("你好").done()  # (an empty conversation would be used again)
+        self.page.got("done")
+        with mock.patch.object(self.sb, "session_factory", mock.Mock(side_effect=RuntimeError("还没有 API key"))):
+            self.assertFalse(self.page("send", {"text": "你好", "line": ""})["ok"])
+            f = self.work / "周会.m4a"
+            f.write_bytes(b"sound")
+            self.ctrl.attach_paths([str(f)])
+            r = self.page("send", {"text": "把周会.m4a转成文字", "line": ""})
+            self.assertTrue(r["ok"], r)
+            d = self.page.got("done", 2)
+            self.assertEqual((d["status"], d["line"] != self.first), ("ok", True))
+        self.assertTrue((self.work / "周会.txt").exists())
 
     def test_a_message_that_did_not_go_out(self):
         with mock.patch.object(self.ctrl.client, "say", return_value={"ok": False, "message": "没有余额"}):
@@ -619,6 +716,34 @@ class TalkTests(Case):
         self.assertEqual(self.page.of("draft")[0]["text"], "第一句")
         self.assertTrue(until(lambda: self.first in [d.get("line") for d in self.page.of("reload")]))
         self.assertFalse(self.page("rewind", {"line": self.first})["ok"])  # not known yet
+
+
+class NobodyTests(Case):
+    """No AI is connected, and there has never been one: no conversation either."""
+
+    def make_session(self, line, resume):
+        if line.id != "manager":
+            raise RuntimeError("还没有 API key")
+        return super().make_session(line, resume)
+
+    def test_a_recording_becomes_text_when_you_say_so(self):
+        self.sb.sounds.desk = FakeDesk()
+        self.assertEqual((self.first, self.page("state")["chats"]), ("", []))
+        for said, mode, n in (("转成文字。", "pause", 1), ("重新转，说完了。", "phrase", 2)):
+            with self.subTest(said):
+                self.ctrl.cfg.end_by = mode
+                f = self.work / f"周会{n}.m4a"
+                f.write_bytes(b"sound")
+                self.ctrl.attach_paths([str(f)])
+                self.ctrl.recognizer = mock.Mock(**{"transcribe.return_value": said})
+                with self.ctrl.lock:
+                    self.ctrl.state = workbench.VoiceLoop.__init__.__globals__["BUSY"]
+                    self.ctrl._start_utterance(SAMPLES)
+                d, st = self.page.got("done", n), self.page("state")
+                self.assertEqual((d["status"], d["line"], [c["line"] for c in st["chats"]]), ("ok", st["active"], [st["active"]]))
+                self.assertEqual((st["history"]["turns"][-1]["user"], st["history"]["turns"][-1]["heard"]), (said.split("，")[0], True))
+                self.assertTrue((self.work / f"周会{n}.txt").exists())
+                self.voice(busy=False)
 
 
 class WordTests(Case):

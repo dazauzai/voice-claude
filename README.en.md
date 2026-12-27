@@ -65,6 +65,7 @@ Some things are a single sentence, handled by the program itself without the mod
 | "改了哪几格", "改了哪几段" | Reads out what it just changed in a table or a Word file: B2, from 1200 to 1500 |
 | "打开白板", "白板过来" | This folder's whiteboard: it draws, you draw, 让它看 lets it look |
 | "看我剪贴板", "把刚复制的发给它" | Files or a screenshot in the clipboard go with your next sentence; files can also be dropped on the window or pasted with Ctrl+V |
+| "转成文字" | Recordings and videos that you dropped in become [text with times](docs/guide.en.md#recordings-and-videos-as-text), on your computer and without an AI |
 | "关掉朗读" / "打开朗读" | Answers are only shown, or read out |
 | "思考调深一点" / "关掉深度思考" | It thinks longer before it answers from now on; or not at all, and answers at once |
 | "打开通透模式" / "关闭通透模式" | Fewer questions (see below) |
@@ -126,7 +127,7 @@ Everything lives in `~/.voice-claude/config.toml`, created from `config.example.
 
 ## Privacy
 
-- Audio stays on your computer. Recordings are not stored or uploaded.
+- Audio stays on your computer. Recordings are not stored or uploaded. Recordings and videos become text on your computer too; only when you ask about what is said in them does the text go to the company that answers you.
 - The recognized text, the files and pages it reads and what it remembers about you go to the provider you chose.
 - Searches go to Bing China and Baidu, and to Parallel when those give nothing of use; after two such searches in a row, to Parallel first for half an hour. Parallel is a US company whose terms allow it to train its models on them; pick Bing 中国 or 百度 in settings → 搜索 to leave it out. With a Bocha key they go to Bocha first. Pages are opened directly from your computer.
 - When the model looks at the screen, the screenshot goes to that provider. With ok-use, looking at windows is not asked about; set 看屏幕 (look at the screen) to deny if you don't want it.

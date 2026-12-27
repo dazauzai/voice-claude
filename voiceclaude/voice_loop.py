@@ -19,7 +19,7 @@ from typing import NamedTuple
 
 import numpy as np
 
-from . import __version__, attachments, audio, live_text, money, paths, self_dev, shortcuts, testing, text as textmod, todos, tts, usage_view, wake, words
+from . import __version__, attachments, audio, live_text, money, paths, self_dev, shortcuts, testing, text as textmod, todos, transcripts, tts, usage_view, wake, words
 from .app_quit import APPROVING, BUSY, IDLE, LISTENING, RECORDING
 from .asr import Recognizer
 from .client import DaemonClient
@@ -442,6 +442,8 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             if self._gone():
                 self._words_back(parts)
                 return
+            self.queued[:0] = parts
+            parts = self._next_out()
             self._line("你", "\n".join(attachments.split(p)[0] for p in parts))
             out = self._begin_turn(parts)
         self._say(out._replace(parts=[out.text]))  # one line in the transcript
@@ -745,6 +747,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             raw, deaf = "", self._deaf(e)
         text = self._put_right(raw)
         log.info("you: %s", text)
+        self._safe(self._make_room, text)
         with self.lock:
             wanted = self._known(samples)
             if deaf and self.conversation:  # it would not understand the next sentence either
@@ -775,6 +778,9 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             out = self._route(text)
         if out:
             self._say(out)
+
+    def _make_room(self, said: str) -> None:
+        """What you say goes to the line in front. (In the workbench there may be no conversation yet.)"""
 
     def _deaf(self, e: Exception) -> bool:
         """The recognizer has raised this. True: its model could not be loaded, and you are told; the next sentence tries again."""
@@ -1020,10 +1026,9 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             if not self.turn_open:
                 self._after_turn()
             return None
-        parts = self.queued + [self._with_files(text)]  # anything still waiting from a rewind goes first, in the same turn
-        self.queued.clear()
+        self.queued.append(self._with_files(text))  # anything still waiting from a rewind goes first, in the same turn
         self._line("你", text)
-        return self._begin_turn(parts)
+        return self._begin_turn(self._next_out())
 
     def _after_turn(self):
         """Lock held: nothing in flight, go back to listening / idle. (While a question has the voice, _let_go does.)"""
@@ -1091,6 +1096,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             self.speaker.say(spoken)
             self.turn_open, self._turn_id = False, ""
             self._after_turn()
+        self._send_queued()
 
     def _files_back(self, files: list[str]) -> None:
         """Lock held: the files of a sentence that does not go out wait above the text box again."""
@@ -1142,13 +1148,19 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         """A conversation you have left ended its turn for your words, and they were dropped when you left."""
         threading.Thread(target=self._say, args=(outgoing(line, [GO_ON]),), daemon=True).start()
 
+    def _next_out(self) -> list[str]:
+        """Lock held: what goes out now of the sentences that wait, as one turn: all of them, but what the program does itself (转成文字) apart from what
+        is for the model. The others go when that is done."""
+        n = transcripts.together(self.queued)
+        out, self.queued[:n] = self.queued[:n], []
+        return out
+
     def _send_queued(self) -> None:
         """What you said or typed while a rewind ran goes out now, as one turn."""
         with self.lock:
             if not self.queued or self.turn_open or self._rewinding or self._gone() or self.state in (RECORDING, APPROVING):
                 return
-            out = self._begin_turn(list(self.queued), drop_reading=False)  # the rewind's or the card's spoken result comes first
-            self.queued.clear()
+            out = self._begin_turn(self._next_out(), drop_reading=False)  # the rewind's or the card's spoken result comes first
         threading.Thread(target=self._say, args=(out,), daemon=True).start()
 
     def _phrase(self, key: str):
@@ -1339,6 +1351,8 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         out, turn = None, str(data.get("turn") or "")
         with self.lock:
             if not self.turn_open or (turn and self._turn_id and turn != self._turn_id):
+                if kind == "done" and data.get("said"):
+                    self._stopped_at(str(data["said"]))
                 return  # a turn we stopped (its end may come after the next one was opened), or one we did not start
             if kind == "text":
                 delta = data.get("text", "")
@@ -1362,6 +1376,8 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                 item = dict(data)
                 self.ui_q.put(("call", lambda it=item: self._record_tool_event(it)))
                 self._note(f"· {'' if data.get('name') in todos.TOOLS else str(data.get('name')) + ' '}{str(data.get('detail', ''))[:80]}")
+            elif kind == "progress":  # of a recording that is made into text
+                self._status(f"正在转文字 {data.get('text') or ''}".rstrip() + ("" if data.get("text") else "…"))
             elif kind == "tool_result":
                 item = dict(data)
                 self.ui_q.put(("call", lambda it=item: self._record_tool_result(it)))
@@ -1392,12 +1408,15 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                     self.speaker.say("这一轮出错了，看一下屏幕。")
                 self.splitter = None
                 if queued_go:
-                    out = self._begin_turn(list(self.queued), drop_reading=False, line=str(data.get("line") or ""))
-                    self.queued.clear()
+                    out = self._begin_turn(self._next_out(), drop_reading=False, line=str(data.get("line") or ""))
         if out:
             threading.Thread(target=self._say, args=(out,), daemon=True).start()
         else:
             self._check_turn_finished()
+
+    def _stopped_at(self, said: str) -> None:
+        """转到 23:10。说「继续」接着转: what the program was at when you stopped it. (Its turn is closed here since.)"""
+        self._note(said)
 
     def _show_todos(self, data: dict) -> None:
         """The step of its list it is at now (todos.py)."""

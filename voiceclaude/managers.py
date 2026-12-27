@@ -78,6 +78,29 @@ class RuleManager:
         return r["message"]
 
 
+NOBODY = "none"  # the engine of a line with the next one
+
+
+class NobodySession:
+    """Stands in for an engine in a conversation that was begun before there was one, or while its own cannot be reached: what the program does itself
+    works there (录音转成文字). The switchboard looks for a real one as soon as the user wants an answer. resume, engine: the conversation that this one
+    has with an engine already, and which goes on then."""
+
+    model = session_id = ""
+    turn_active, alive = False, True
+
+    def __init__(self, why: str, resume: str = "", engine: str = ""):
+        self.why, self.resume, self.engine = why, resume, engine
+
+    def send(self, text: str, **_: Any) -> None:
+        raise RuntimeError(self.why)
+
+    def restart(self, model: Any = None, provider: Any = None, fresh: bool = False) -> None:
+        pass
+
+    start = interrupt = close = kill = lambda self: None
+
+
 class RulesSession:
     """A stand-in for ClaudeSession on the manager line: no process, answers through RuleManager on its own
     thread (actions may ask the user out loud, which blocks until they answer)."""

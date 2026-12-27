@@ -178,11 +178,11 @@ class DaemonClient:
     def list_chats(self) -> dict:
         return self._call("list_chats")
 
-    def create_chat(self, title: str = "", cwd: str = "", provider: str = "") -> dict:
-        return self._call("create_chat", timeout=60.0, title=title, cwd=cwd, provider=provider)
+    def create_chat(self, title: str = "", cwd: str = "", provider: str = "", alone: bool = False) -> dict:
+        return self._call("create_chat", timeout=60.0, title=title, cwd=cwd, provider=provider, **({"alone": True} if alone else {}))
 
-    def select_chat(self, line: str) -> dict:
-        return self._call("select_chat", timeout=60.0, line=line)
+    def select_chat(self, line: str, alone: bool = False) -> dict:
+        return self._call("select_chat", timeout=60.0, line=line, **({"alone": True} if alone else {}))
 
     def rename_chat(self, line: str, title: str) -> dict:
         return self._call("rename_chat", line=line, title=title)
