@@ -207,6 +207,21 @@ class Talk:
         no_farther = len(self.reach) == len(was["reach"]) and all(a <= b + (0 if self.timed else 60) for a, b in zip(self.reach, was["reach"]))  # seconds, or characters
         return no_farther and there * 2 > len(its)
 
+    def again(self, it: dict[str, Any]) -> int | None:
+        """The line of an item now that some words of the text were put right: the one with its time, when about the same is said there, and else where its words are."""
+        want = textmod.bare(it["said"])
+        its = [i for i, s in enumerate(self.said) if s.file == it["file"]] if it["at"] is not None else []
+        alike = {i: self._like(i, want, self.words[self.starts[i]:self.starts[i + 1]])[0] for i in its if self.said[i].at == it["at"]}
+        if max(alike.values(), default=0) >= 0.5:
+            return max(alike, key=lambda i: alike[i])
+        i = self.find(it["said"], it["at"], (its[0], its[-1] + 1) if its else (0, 0))
+        return i if i is None or self.said[i].file == it["file"] else None
+
+    def beside(self, it: dict[str, Any]) -> int:
+        """Where an item stands whose words are gone: by its time."""
+        before = [i for i, s in enumerate(self.said) if s.file == it["file"] and None not in (s.at, it["at"]) and s.at <= it["at"]]
+        return before[-1] if before else it["line"]
+
     def _line(self, at: int) -> int:
         return min(bisect.bisect_right(self.starts, at) - 1, len(self.said) - 1)
 
@@ -217,9 +232,9 @@ class Talk:
         """The words of this line and of the next one."""
         return self.words[self.starts[i]:self.starts[min(i + 2, len(self.said))]]
 
-    def _like(self, i: int, want: str) -> tuple[float, int]:
+    def _like(self, i: int, want: str, there: str | None = None) -> tuple[float, int]:
         """(how much of these words stands there, from this line on: 0 … 1, the line in which most of it begins)"""
-        there = self._two(i)
+        there = self._two(i) if there is None else there
         most = SequenceMatcher(None, there, want, autojunk=False).find_longest_match()
         a = max(0, most.a - most.b - 5)
         blocks = SequenceMatcher(None, there[a:a + len(want) + 10], want, autojunk=False).get_matching_blocks()
@@ -357,8 +372,9 @@ def _begun(talk: Talk, was: dict[str, Any] | None, data: dict[str, Any], same_tu
             if again:
                 state |= {"print": talk.print, "reach": talk.reach, "seen": list(range(len(talk.parts))), "out": []}
                 for it in state["items"]:
-                    if not it["mine"] and (i := talk.find(it["said"], it["at"])) is not None:
-                        it |= {"line": i, "at": talk.said[i].at, "file": talk.said[i].file}
+                    if not it["mine"]:
+                        i = talk.again(it)
+                        it |= {"line": talk.beside(it)} if i is None else {"line": i, "at": talk.said[i].at, "file": talk.said[i].file}
             return talk, state, "", its
         if was["done"] and (not talk.said or some("change", "drop", "save_as") and not some(*KINDS)):
             return Talk([]), state, "写好以后，那份文字变了，或者不在了：这次只动了纪要，没有看文字。要照现在的文字重写，again 给 true。", its

@@ -578,6 +578,37 @@ class GoOnTests(unittest.TestCase):
         self.assertIn("去掉了「灯具先付三成」", self.told)
         self.assertEqual([(n, it["what"]) for n, it in minutes.ordered(state)], [(1, "柜台下周再看"), (2, "招牌用第二版")])
 
+    def test_put_right_where_the_same_is_said_twice(self):
+        """A word was put right, and the words of the item are now those of another line: it stays where it was."""
+        words = "[00:10] 灯具{}看吧。\n[00:40] 招牌用第二版。\n[01:20] 灯具下周再看吧。\n[02:00] 完了。\n"
+        its = [{"what": "灯具下周看", "said": "灯具下周再看吧", "at": "00:10"}, {"what": "招牌用第二版", "said": "招牌用第二版", "at": "00:40"}]
+        t = talk(words.format("下周再"))
+        state = self.go(t, self.go(t), decided=its, **HEAD)
+        for now, want in ((words.format("下个周再"), [10, 40]), (words.format("下周"), [10, 40]), ("[00:10] 补一句说明。\n" + words.format("下周在"), [10, 40]),
+                          ("[00:10] 先等人。\n[00:20] 灯具下周再看吧。\n[00:50] 招牌用第二版。\n", [20, 50])):  # (all times have moved on)
+            self.assertEqual([it["at"] for _, it in minutes.ordered(self.go(talk(now), state, title="周会"))], want, now)
+        self.assertEqual(self.go(talk("[00:10] 补一句说明。\n" + words.format("下周在")), state, title="周会")["items"][0]["line"], 1)
+
+    def test_words_that_are_gone(self):
+        """The user has written one line anew and put others in on top: the item keeps its time and its place among the others."""
+        its = [{"what": w, "said": w} for w in ("灯具先付三成", "柜台下周再看", "招牌用第二版")]
+        t = talk("[00:10] 灯具先付三成。\n[00:30] 柜台下周再看。\n[00:50] 招牌用第二版。\n")
+        state = self.go(t, self.go(t), decided=its, **HEAD)
+        for more, at in (("[00:00] 人到齐了。\n[00:02] 开始。\n[00:04] 好。\n[00:06] 说吧。\n", "[00:30] 已经送到店里。\n"), ("", "")):
+            state = self.go(talk(f"{more}[00:10] 灯具先付三成。\n{at}[00:50] 招牌用第二版。\n"), state, title="周会")
+            self.assertEqual([(n, it["what"], it["at"]) for n, it in minutes.ordered(state)], [(1, "灯具先付三成", 10), (2, "柜台下周再看", 30), (3, "招牌用第二版", 50)])
+
+    def test_put_right_in_one_of_two_files(self):
+        both = lambda word="下周再", ends="[00:20] 今天先说到这里。", first="[00:10] ": Talk([("上.txt", f"[00:10] 灯具下周再看吧。\n{ends}\n"), ("下.txt", f"{first}灯具{word}看吧。\n[00:20] 招牌用第二版。\n")])
+        t = both()
+        state = self.go(t, self.go(t), decided=[{"what": "先说到这里", "said": "今天先说到这里", "at": "00:20"}])
+        state = self.go(t, state, decided=[{"what": "再看灯具", "said": "灯具下周再看吧", "at": "00:10"}, {"what": "用第二版", "said": "招牌用第二版", "at": "00:20"}])
+        state = self.go(t, state, **HEAD)
+        want = [("先说到这里", 0, 20), ("再看灯具", 1, 10), ("用第二版", 1, 20)]
+        self.assertEqual([(it["what"], it["file"], it["at"]) for it in state["items"]], want)
+        for now in (both("下个周再"), both("已经换了，不用再"), both("都换好了，不用", "[00:15] 散会。", "[00:05] 说回来，")):  # (at last the words of two are gone)
+            self.assertEqual([(it["what"], it["file"], it["at"]) for _, it in minutes.ordered(self.go(now, state, title="周会"))], want, self.told)
+
     def test_several_parts_asked_for_at_once(self):
         """Stopped before it has handed in anything of them: they come once more. (Another model may be at it now.)"""
         t = talk(meeting(58))
