@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ctypes
 import os
+import stat
 import sys
 import tempfile
 import threading
@@ -354,6 +355,17 @@ class WatchTests(unittest.TestCase):
             excel.close()
             self.later(w)
             self.assertEqual(w.whose(self.f), (watch.YOURS, OLD, WATER, WATER))
+
+    def test_locked(self):
+        self.f.write_bytes(OLD)
+        self.assertFalse(watch._locked(self.f))
+        excel = Excel(self.f, "")
+        self.assertTrue(watch._locked(self.f))
+        excel.close()
+        self.f.chmod(stat.S_IREAD)
+        self.addCleanup(self.f.chmod, stat.S_IWRITE)
+        self.assertFalse(watch._locked(self.f))  # read-only: nobody has it, so nobody is looked for
+        self.assertFalse(watch._locked(self.f.with_name("nothing.xlsx")))
 
     def test_the_small_file_comes_first(self):
         """And the file is taken a moment later."""

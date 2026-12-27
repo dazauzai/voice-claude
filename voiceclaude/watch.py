@@ -151,13 +151,12 @@ def _in_use(p: Path) -> bool:
 
 
 def _locked(p: Path) -> bool:
+    """Does somebody keep the others from writing to it? One that is read-only is not locked."""
     try:
-        with open(p, "r+b"):
-            return False
-    except PermissionError:
-        return True
-    except OSError:
-        return False
+        _windows().CloseHandle(_open(p, 0x40000000, 0))  # GENERIC_WRITE; nothing is written
+    except (OSError, AttributeError) as e:
+        return getattr(e, "winerror", 0) == 32  # ERROR_SHARING_VIOLATION
+    return False
 
 
 def _office(p: Path) -> bool:
