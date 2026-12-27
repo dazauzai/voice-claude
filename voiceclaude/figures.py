@@ -113,6 +113,8 @@ def _better(written: str, words: str, before: str = "", after: str = "") -> str:
     """What to write instead; the same when there is nothing to put right. before, after: the characters on both sides of it."""
     if (lead := re.match("[百千万亿]+", written)) and words.startswith(lead[0]):  # 量亿1000万, for 两亿一千万
         return lead[0] + _better(written[lead.end():], words[lead.end():], "", after)
+    if written[-1:] == words[-1:] == "千" and after and after in "克瓦米卡" and value(words) is None:  # 三百千克
+        return _better(written[:-1], words[:-1], before) + "千"
     loose = _LOOSE.fullmatch(words)
     head = loose[1] if loose and value(loose[1]) else ""
     if before == "块" and re.fullmatch("[一二三四五六七八九]一", words) and after in _COUNTED:  # 三块五一斤
