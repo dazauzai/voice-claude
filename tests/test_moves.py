@@ -899,6 +899,9 @@ class CarryTests(Case):
         m = self.plan({"files": "a.txt", "to": "."}, recursive=True)
         self.assertEqual([i.dst for i in m.items], [str(self.top / "a.txt")])
         self.both(m)
+        smiles = self.top / ("\U0001f600" * 110)  # each of them is two characters to Windows
+        os.mkdir(moves.long(smiles))
+        self.assertTrue(moves.there(smiles))
 
 
     def test_when_it_cannot_be_written_down(self):

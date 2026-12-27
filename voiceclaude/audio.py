@@ -166,6 +166,19 @@ class Said(NamedTuple):
     left: float = float("inf")  # seconds until it counts as finished if nothing more is said
 
 
+def detector(quiet: float, longest: float) -> sherpa_onnx.VoiceActivityDetector:
+    """Tells of every BLOCK whether somebody is speaking. quiet: so many seconds without a voice end it. After `longest` seconds it is pickier."""
+    cfg = sherpa_onnx.VadModelConfig()
+    cfg.silero_vad.model = str(VAD_MODEL)
+    cfg.silero_vad.threshold = 0.5
+    cfg.silero_vad.min_silence_duration = quiet
+    cfg.silero_vad.min_speech_duration = 0.1
+    cfg.silero_vad.max_speech_duration = longest
+    cfg.silero_vad.window_size = BLOCK
+    cfg.sample_rate = SAMPLE_RATE
+    return sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=120)
+
+
 class Endpointer:
     """Collects one utterance: starts at the first speech, ends after `silence_seconds` without speech. An utterance
     starts only on sound clearly above the room's noise floor (`level_ratio` times it, and at least `min_level`):
@@ -174,15 +187,7 @@ class Endpointer:
 
     def __init__(self, silence_seconds: float, pre_roll: float = 1.0, min_speech: float = 0.3,
                  min_level: float = 0.003, level_ratio: float = 2.0):
-        cfg = sherpa_onnx.VadModelConfig()
-        cfg.silero_vad.model = str(VAD_MODEL)
-        cfg.silero_vad.threshold = 0.5
-        cfg.silero_vad.min_silence_duration = 0.2
-        cfg.silero_vad.min_speech_duration = 0.1
-        cfg.silero_vad.max_speech_duration = 60
-        cfg.silero_vad.window_size = BLOCK
-        cfg.sample_rate = SAMPLE_RATE
-        self.vad = sherpa_onnx.VoiceActivityDetector(cfg, buffer_size_in_seconds=120)
+        self.vad = detector(0.2, 60)
         self.silence_blocks = int(silence_seconds * SAMPLE_RATE / BLOCK)
         self.pre_roll_blocks = int(pre_roll * SAMPLE_RATE / BLOCK)
         self.min_speech_blocks = int(min_speech * SAMPLE_RATE / BLOCK)

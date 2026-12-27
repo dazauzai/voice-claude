@@ -84,7 +84,7 @@ def long(p: str | Path, always: bool = False) -> str:
     """For Windows' own calls, which take a path of 260 characters and more only like this. always: for a folder that is
     walked, as what is in it may be longer."""
     s = os.path.abspath(p)
-    if os.name != "nt" or s.startswith("\\\\?\\") or len(s) < 240 and not always:
+    if os.name != "nt" or s.startswith("\\\\?\\") or len(s.encode("utf-16-le", "surrogatepass")) < 480 and not always:  # (to it an emoji is two characters)
         return s
     return "\\\\?\\UNC\\" + s[2:] if s.startswith("\\\\") else "\\\\?\\" + s
 

@@ -1,2 +1,4 @@
 # Windows batch files need CRLF line endings, whatever the clone's settings
 *.bat text eol=crlf
+# sounds and videos: never touched
+tests/data/recordings/* binary
