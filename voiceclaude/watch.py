@@ -1,6 +1,7 @@
 """Whose change is it? While a command runs you may save a table, a Word file or slides in Excel or WPS yourself. As long as they have a file open
 nobody else can write to it, and a small file beside it says that they have it. Windows tells what is done to files in the order in which it is
-done: a change before that small file goes is what you saved as you closed it, one that comes later is the command's."""
+done: a change before that small file goes is what you saved as you closed it, one that comes later is the command's. Programs that do only one
+of the two are looked after as well: then it is asked who has the file open."""
 from __future__ import annotations
 
 import ctypes
@@ -130,7 +131,8 @@ class _File:
 
     def begin(self, since: float) -> None:
         self.small = native_files.open_in_office(self.path)
-        self.taken_first = self.taken = self.small or self.plain and _locked(self.path) and _office(self.path)
+        self.taken_first = self.taken = self.small or _locked(self.path) and _office(self.path)
+        self.plain = self.plain or self.taken and not self.small  # (so there are others without a small file)
         self.small = self.small or _small(self.path)  # (it may be opened just now)
         self.came = self.asked = time.monotonic()
         try:
@@ -141,6 +143,11 @@ class _File:
 
 def _small(p: Path) -> bool:
     return any(moves.there(p.with_name(n)) for n in native_files.beside(p.name))
+
+
+def _in_use(p: Path) -> bool:
+    """Others can write to it, but Excel or WPS has it open all the same, or the small file beside it. (Nobody: that was left behind, or is another file's.)"""
+    return any(_office(q) for q in (p, *(p.with_name(n) for n in native_files.beside(p.name))) if moves.there(q))
 
 
 def _locked(p: Path) -> bool:
@@ -167,7 +174,6 @@ class Watch:
         for f in self.files.values():
             for name in native_files.beside(os.path.basename(f.real)):
                 self.beside.setdefault(os.path.normcase(os.path.join(os.path.dirname(f.real), name)), []).append(f)
-        self.plain, self.asked, self.next = [f for f in self.files.values() if f.plain], time.monotonic(), 0
         self.drives: list[_Drive] = []
         self.read: list[_File] = []
         for root in dict.fromkeys(os.path.splitdrive(f.real)[0] + "\\" for f in self.files.values()):
@@ -177,6 +183,7 @@ class Watch:
                 log.info("not watched: %s", e)
         for f in self.files.values():  # (only now: whatever happens from here on is seen)
             f.begin(since)
+        self.plain, self.asked, self.next = [f for f in self.files.values() if f.plain], time.monotonic(), 0
 
     def __enter__(self) -> Watch:
         return self
@@ -247,7 +254,7 @@ class Watch:
         now = time.monotonic()
         if f.small:
             f.taken = f.taken or native_files.open_in_office(f.path)
-            return YOURS if f.taken else ITS if _small(f.path) else PERHAPS  # (left behind, or that of another file)
+            return YOURS if f.taken else ITS if _small(f.path) and not _in_use(f.path) else PERHAPS
         if f.plain and (f.taken or now - f.asked > 0.3):
             was, f.taken, f.asked = f.taken, _office(f.path), now
             if f.taken or was:
@@ -287,7 +294,7 @@ class Watch:
                 steps.append([who, raw])
         by = [who for who, _ in steps]
         if f.lost or not by:
-            taken = native_files.open_in_office(p) or f.plain and _office(p)
+            taken = native_files.open_in_office(p) or f.plain and _office(p) or _small(p) and _in_use(p)
             return YOURS if f.taken_first and taken else PERHAPS if f.taken_first or taken or {YOURS, PERHAPS} & {*by} else ITS, f.raw, now, now
         if by in ([YOURS], [ITS]):
             return by[0], f.raw, now, now

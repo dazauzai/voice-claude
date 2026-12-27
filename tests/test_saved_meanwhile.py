@@ -330,6 +330,31 @@ class WatchTests(unittest.TestCase):
         excel.close()
         self.assertEqual(w.whose(self.f), (watch.YOURS, OLD, WATER, WATER))
 
+    def test_a_program_that_lets_others_write(self):
+        """It has the table open, or only the small file, and does not keep the command from writing: it may be either of them."""
+        for name in ("费用.xlsx", ".~费用.xlsx"):
+            with self.subTest(name), mock.patch.object(watch, "used_by", lambda p: {"et.exe"} if p.name == name else {"python.exe"}):
+                self.f.with_name(".~费用.xlsx").write_bytes(b"me")
+                w = self.watch()
+                self.f.write_bytes(RENT)
+                self.assertEqual(w.whose(self.f), (watch.PERHAPS, OLD, RENT, RENT))
+                with mock.patch.object(watch, "_Drive", side_effect=OSError("not here")):
+                    w = self.watch()
+                self.f.write_bytes(RENT)
+                self.assertEqual(w.whose(self.f), (watch.PERHAPS, OLD, RENT, RENT))
+
+    def test_a_program_that_puts_no_small_file(self):
+        self.f.write_bytes(OLD)
+        excel = Excel(self.f, "")
+        with mock.patch.object(watch, "OFFICE", {"python.exe"}):  # (that is who has it open here)
+            with mock.patch.object(Path, "write_bytes"):
+                w = self.watch()
+            excel.save(WATER)
+            self.later(w)
+            excel.close()
+            self.later(w)
+            self.assertEqual(w.whose(self.f), (watch.YOURS, OLD, WATER, WATER))
+
     def test_the_small_file_comes_first(self):
         """And the file is taken a moment later."""
         w = self.watch()
