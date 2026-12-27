@@ -77,7 +77,7 @@ Everything else can be said any way you like; the model uses its tools for it: "
 
 More, with the details in the [manual](docs/guide.en.md):
 
-- [Word, Excel, PowerPoint, PDF](docs/guide.en.md#word-excel-powerpoint-pdf): reads them all, scans too; writes and edits the first three in place, without Office installed.
+- [Word, Excel, PowerPoint, PDF](docs/guide.en.md#word-excel-powerpoint-pdf): reads them all, scans too; writes and edits the first three in place, puts charts into new Excel and PowerPoint files, without Office installed.
 - [Meeting minutes](docs/guide.en.md#meeting-minutes): drop in the recording and get what was settled, what is to be done and what is still open, each with its time in the recording; one click makes it a Word file.
 - [The web](docs/guide.en.md#the-web): searches with Bing China, then Baidu, then Parallel, without a key; when nothing is found it says why.
 - [The desktop](docs/guide.en.md#desktop-control): with [ok-use](https://github.com/ok-oldking/ok-use) installed it works windows and the browser in the background, leaving your mouse and keyboard alone.

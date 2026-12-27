@@ -111,7 +111,7 @@ It stands in the question before the change, in the row of the step (open it for
 
 - What a script or a command has changed is told as well: what was kept before is held against what is there now, whatever the script says of itself. A new file is held against the one it was made of. What you save in Excel or WPS while a command runs (also when you close it at once), or what another conversation changes, does not count as the command's, and is left alone when files are put back; when both you and the command have changed a file, only the command's cells are told. Where the two are too close together to tell, it says so: 分不清是谁改的. What is saved by programs that do not hold on to a file, such as Notepad, cannot be told apart and counts as the command's.
 - Rows that were put in, taken out or sorted are told as that, not as a change of every cell below. New results of formulas have a line of their own, and so have the formulas that should have moved along and did not, on other sheets too.
-- Also told: comments at cells, sheets and slides that were hidden or put in another order, paragraphs and tables that went elsewhere, the words below every slide, charts, pictures and text boxes that came or went.
+- Also told: comments at cells, sheets and slides that were hidden or put in another order, paragraphs and tables that went elsewhere, the words below every slide, charts, pictures and text boxes that came or went, and the kind, title or numbers of a chart that changed.
 - Neighbours, and places that were changed in the same way, are one line. Up to 40 lines are listed of one change, up to 20 of a file in the delivery note.
 - 第 7 段 is the seventh paragraph: headings count, empty lines do not, tables are told by row and column.
 
