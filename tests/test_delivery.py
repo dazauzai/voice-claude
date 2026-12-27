@@ -355,6 +355,13 @@ class CellTests(Case):
         note = self.noted("算了，还是 1200", self.call("edit_sheet", path="费用.xlsx", cells={"B2": "1200"}), "改回来了。")
         self.assertEqual(self.told(note), "动了 1 格：\n- B2（房租，金额）：1500 → 1200")
 
+    def test_a_chart_put_in(self):
+        self.there("费用.xlsx", documents.made(Path("费用.xlsx"), "| 项目 | 金额 |\n|---|---|\n| 房租 | 1200 |\n| 水电 | 80 |\n"))
+        note = self.noted("加个柱状图", self.call("edit_sheet", path="费用.xlsx", charts="图表：柱形图，标题：各项费用"), "加好了。")
+        self.assertEqual((self.files(note), note["check"]), ([("费用.xlsx", "改过：加了 1 个图表")], []))
+        self.assertEqual(self.told(note), "加了 1 个图表：\n- 图表：在表「Sheet1」里加了柱形图「各项费用」")
+        self.assertEqual(delivery.spoken(note), "1 个文件：费用.xlsx 加了 1 个图表。")
+
     def test_the_words_of_the_only_change_are_not_worked_out_again(self):
         self.there("费用.xlsx", cells.book(cells.FEES))
         seen, real = [], changed.compared

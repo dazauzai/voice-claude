@@ -6,6 +6,7 @@ from __future__ import annotations
 import functools
 import io
 import os
+import json
 import re
 import zipfile
 from pathlib import Path
@@ -106,16 +107,27 @@ def edited(path: Path, raw: bytes, args: dict[str, Any]) -> bytes:
     if pdf.is_pdf(raw):
         raise ValueError("PDF 改不了。请用户给原来的 Word 文件，或者读出来重新做一份 Word。")
     if office.kind(raw) == "xlsx":
-        raise ValueError("Excel 的格子用 edit_sheet 改。" + "图表改不了：刚用 write_file 新做的文件，改好「图表：」那一行后整份重写；别的请用户在 Excel 里改。" * ("图" in str(args.get("old_text") or "")))
+        raise ValueError("Excel 的格子用 edit_sheet 改。" + "加图表也用它，写 charts。已有的图表改不了：刚用 write_file 新做的文件，改好「图表：」那一行后整份重写；别的请用户在 Excel 里改。" * ("图" in str(args.get("old_text") or "")))
     return _as_named(path, office_edit.edit_words(raw, str(args.get("old_text") or ""), str(args.get("new_text") or ""),
                                                   every=bool(args.get("replace_all")), track=bool(args.get("track"))))
 
 
-def with_cells(path: Path, raw: bytes, cells: Any) -> tuple[bytes, list[str]]:
-    """An Excel file with these cells set, and what the user should know. ValueError: why not."""
+def with_cells(path: Path, raw: bytes, cells: Any = None, charts: Any = None) -> tuple[bytes, list[str]]:
+    """An Excel file with these cells set and these charts put in, and what the user should know. ValueError: why not."""
+    from . import office_add
+    said = office_add.lines_of(charts) if charts else []
     if isinstance(cells, str):  # "B3=1200", one in a line
-        cells = dict(x.split("=", 1) for x in cells.splitlines() if "=" in x)
-    if not isinstance(cells, dict) or not cells:
-        raise ValueError('要给 cells，例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)"}。')
-    after, notes = office_edit.edit_cells(raw, {str(k): "" if v is None else v if isinstance(v, str) else f"{v}" for k, v in cells.items()})
+        its = [re.fullmatch(r"((?:.+!)?\$?[A-Za-z]{1,3}\$?\d+)\s*[=:：]\s*(.*)", x.strip()) for x in cells.splitlines() if x.strip()]
+        try:
+            cells = {m[1]: m[2] for m in its} if all(its) else json.loads(cells) or {}
+        except ValueError:
+            cells = {} if cells.strip().lower() in ("none", "无") else [cells]
+    if path.suffix.lower() in (".csv", ".tsv") and said:
+        raise ValueError("CSV 只存文字，放不了图表。照它的内容新做一份 .xlsx，表格下面写「图表：…」，并告诉用户。")
+    if not (isinstance(cells, dict) and cells) and (cells or not said):
+        raise ValueError('要给 cells，例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)"}；加图表给 charts，例如 "图表：柱形图，标题：各店销售额"。')
+    after, notes = office_edit.edit_cells(raw, {str(k): "" if v is None else v if isinstance(v, str) else f"{v}" for k, v in cells.items()}) if cells else (raw, [])
+    if said:
+        after, more = office_add.charts_into(after, said, raw if cells else None)
+        notes = [*notes, *more]
     return _as_named(path, after), notes

@@ -619,7 +619,7 @@ def read_document(path: str, start_line: int = 0, end_line: int = 0, pages: str 
 
 @tool
 def write_document(path: str, content: str) -> str:
-    """新建 Word、Excel 或 PPT 文件（path 以 .docx、.xlsx 或 .pptx 结尾），或把已有的整个重写。Word 的 content 写 Markdown：标题、列表、
+    """新建 Word、Excel 或 PPT 文件（path 以 .docx、.xlsx 或 .pptx 结尾），或把已有的整个重写；给已有的 Excel 改格子、加图表用 edit_sheet。Word 的 content 写 Markdown：标题、列表、
     表格、加粗、图片都行，版式会排好。Excel 写 Markdown 表格或 CSV，一行“# 名字”开一张新表，= 开头的是公式。PPT 也写 Markdown：# 是封面
     （后面再出现的是章节页），每个 ## 一页，下面写要点、表格、图片，写不下会接着排到下一页；一页里有两三个 ### 就左右并排；“备注：”开头的
     一行是讲稿；最前面写一行“主题：红”选颜色（蓝、红、绿、紫、橙、灰）。用户要图表时，Excel、PPT 里都是在表格下面写一行“图表：柱形图，标题：
@@ -639,10 +639,12 @@ def edit_document(path: str, old_text: str, new_text: str, replace_all: bool = F
 
 
 @tool
-def edit_sheet(path: str, cells: dict[str, str]) -> str:
-    """改 Excel 文件里的格子，别的格子、公式和样式不动。cells 例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)", "D1": ""}：不写表名是第一张表，
-    空的是清空，数字、日期、百分比照平常写，要当文字的数字前面加 '。会自动向用户口头申请，不用先问。"""
-    return call("edit_sheet", path=path, cells=cells)
+def edit_sheet(path: str, cells: dict[str, Any] | list | str | None = None, charts: str | list | dict | None = None) -> str:
+    """改 Excel 文件里的格子，也能给它加图表；别的格子、公式、样式和原有的图都不动。cells 例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)", "D1": ""}：不写表名是第一张表，
+    空的是清空，数字、日期、百分比照平常写，要当文字的数字前面加 '。charts 一行一张图，例如“图表：柱形图，标题：各店销售额”，能画的种类和能写的话同 write_document；
+    表它自己找，图放在表格右边，格子改了图跟着变。文件里有好几块数据的，写明画哪块：“，表：一月”“，区域：A3:D8”；还能写“，数据：C列”“，横轴：A列”“，位置：H2”（别的表：汇总!H2）。
+    两样一起给时先改格子再画。会自动向用户口头申请，不用先问。"""
+    return call("edit_sheet", path=path, cells=cells, charts=charts)
 
 
 @tool

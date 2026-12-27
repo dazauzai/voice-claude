@@ -9,8 +9,8 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .office import column_name
-from .office_choice import NOTHING, choose, is_time, listed
+from .office import _span_of, column_name
+from .office_choice import NOTHING, choose, is_nothing, is_time, listed
 from .office_make import HEAD, MOMENT, PLAIN, REL, Sheet, bare, esc, holds, small_book, width
 from .office_wish import Cannot, Wish, alike, unit_line, unit_of, wish
 
@@ -47,6 +47,7 @@ class Chart:
     title_at: str = ""  # the cell it comes from, when it is the name of the only series
     share: bool = False  # shares that formulas work out
     may_fall: bool = False  # a number may go below 0, now or when somebody changes it
+    days: list[float] = field(default_factory=list)  # the numbers or dates along the axis, when they are no words
 
     def told(self) -> str:
         """For the model: what has become of it."""
@@ -57,12 +58,12 @@ class Chart:
         return "。".join([what, *self.notes])
 
 
-def _cells(sheet: str, cells: list[tuple[int, int]]) -> str:
-    """'销售'!$B$2:$B$5, and several areas in brackets: (row, column) counted from 0, all in one row or in one column."""
+def _cells(sheet: str, cells: list[tuple[int, int]], unseen: set[int] = frozenset()) -> str:
+    """'销售'!$B$2:$B$5, and several areas in brackets: (row, column) counted from 0, all in one row or in one column. unseen: rows, or columns, that do not part an area."""
     down = len({r for r, _ in cells}) > 1
     areas: list[list[tuple[int, int]]] = []
     for r, c in cells:
-        if areas and areas[-1][-1] == ((r - 1, c) if down else (r, c - 1)):
+        if areas and (last := areas[-1][-1])[down] == (c if down else r) and (a := last[not down]) < (b := r if down else c) and all(i in unseen for i in range(a + 1, b)):
             areas[-1].append((r, c))
         else:
             areas.append([(r, c)])
@@ -81,7 +82,7 @@ def _look(texts: list[str], values: list[float], percent: bool) -> str:
             after = few
             break
     sign = '"¥"' if texts and all(x[0] in "¥￥" for x in texts) else ""
-    if not percent and not after and all(abs(v) < 1000 for v in values):
+    if not percent and not after and all(abs(v) < 1000 and v == int(v) for v in values):
         return sign + "General"  # 120, and 120.4 when somebody makes it that
     return sign + ("#,##0" if not percent and any(abs(v) >= 1000 for v in values) else "0") + ("." + "0" * after if after else "") + ("%" if percent else "")
 
@@ -95,14 +96,22 @@ def _says(title: str, unit: str) -> bool:
     return bool(re.search(rf"[（：:]\s*{re.escape(unit)}|{re.escape(unit)}$", _brackets(title), re.I))
 
 
-def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], cells: Callable[[list[tuple[int, int]]], str]) -> tuple[Chart, dict[tuple[int, int], None]]:
-    """The chart of a table, and those cells of numbers in it that hold a word for nothing (-, 无): Excel would draw them as 0. Rows are counted with the header."""
-    ch = choose(rows, w)
+def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], cells: Callable[[list[tuple[int, int]]], str], there: Any = None) -> tuple[Chart, dict[tuple[int, int], None]]:
+    """The chart of a table, and those cells of numbers in it that hold a word for nothing (-, 无): Excel would draw them as 0. Rows are counted with the header.
+    there: the same table as it stands in a file (office_tables.Table)."""
+    ch = choose(rows, w, there)
     text = lambda rc: " ".join(rows[rc[0]][rc[1]].split()) if rc else ""
+
+    def held(rc: tuple[int, int]) -> tuple[str, Any, Any]:
+        """What that cell is, its number, and how that is written."""
+        if there is None:
+            return holds(text(rc))
+        x = there.cells[rc[0]][rc[1]]
+        return ("", None, "") if x is None else ("words", None, "") if is_nothing(x) else (x.what, x.value, x.code)
 
     def named(r: int) -> tuple[int, int]:
         """The cell with the name of a row: 合计 may stand in a column before those of the others."""
-        before = [] if text((r + 1, ch.names)) else [c for c in range(ch.names) if text((r + 1, c)) and holds(text((r + 1, c)))[0] == "words"]
+        before = [] if text((r + 1, ch.names)) else [c for c in range(ch.names) if text((r + 1, c)) and held((r + 1, c))[0] == "words"]
         return r + 1, before[0] if before else ch.names
     at = (lambda s, p: (s + 1, p)) if ch.across else (lambda s, p: (p + 1, s))
     head_at = (lambda s: named(s) if ch.names is not None else None) if ch.across else (lambda s: (0, s))
@@ -112,14 +121,14 @@ def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], ce
     for s in ch.series:
         values: list[float | None] = []
         for p in ch.places:
-            what, value, _ = holds(text(at(s, p)))
-            values.append(float(value) if what in ("number", "percent") else None)
-            formula = formula or what == "formula"
+            what, value, _ = held(at(s, p))
+            values.append(float(value) if what in ("number", "percent") and value is not None else None)
+            formula = formula or what == "formula" or what in ("number", "percent") and value is None
             if values[-1] is not None:
                 said.append(text(at(s, p)))
                 found.append(values[-1])
             elif what == "words":
-                if not NOTHING.fullmatch(text(at(s, p))):
+                if not (NOTHING.fullmatch(text(at(s, p))) if there is None else is_nothing(there.cells[at(s, p)[0]][at(s, p)[1]])):
                     raise Cannot(f"「{text(at(s, p))[:20]}」不算数，画不了。格子里只写数，单位写在表头里。")
                 nothing[at(s, p)] = None
         series.append(Series(text(head_at(s)), values, cells([head_at(s)]) if head_at(s) else "", cells([at(s, p) for p in ch.places])))
@@ -130,10 +139,12 @@ def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], ce
         raise Cannot(f"这几个百分比加起来是 {whole:.4g}%，不是一个整体的几份，画成饼图会变成别的百分比。换成条形图；少了一份就补一行「其他」。")
     if not formula and not any(found) and (w.kind == "饼图" or not found):
         raise Cannot("要画的数都是 0，或者都空着，画不成图。")
-    held = [holds(text(place_at(p))) if typed(*place_at(p)) else ("words", "", PLAIN) for p in ch.places]
-    kinds, looks = {what for what, _, _ in held}, {how for _, _, how in held}
+    along = [held(place_at(p)) if typed(*place_at(p)) else ("words", "", PLAIN) for p in ch.places]
+    kinds, looks = {what for what, _, _ in along}, {how for _, _, how in along}
     look = "General" if kinds == {"number"} else "yyyy\\-mm\\-dd" + "\\ hh:mm" * (MOMENT in looks) if kinds == {"day"} else ""
-    title, legend = w.title or (series[0].name if len(series) == 1 else ""), len(series) > 1
+    if there is not None and look and len(looks) == 1:
+        look = next(iter(looks)) or look  # as the cells have them: 3月1日
+    title, legend = w.title or (series[0].name if len(series) == 1 else there.title if there is not None else ""), len(series) > 1
     name, _, unit = _brackets(series[0].name).removesuffix("）").partition("（")
     if w.title and w.kind == "饼图":
         title += f"（{name}）" if ch.one_of and name and not alike(name, title) else ""
@@ -142,7 +153,7 @@ def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], ce
         title += f"（{unit}）" if unit and not legend and not _says(title, unit) else ""
     if w.unit and w.kind != "饼图" and not _says(title, w.unit) and not any(unit_of(s.name) for s in series):
         title = f"{title}（{w.unit}）" if title else f"单位：{w.unit}"
-    notes = ch.notes + [f"「{x}」没有用上：能写的有 标题、数据、横轴、单位、按行、按列、全画、带表格" for x in w.lost]
+    notes = ch.notes + ([f"{'、'.join(f'「{x}」' for x in w.lost)}没有用上：能写的有 标题、数据、横轴、单位、按行、按列、全画、带表格"] if w.lost else [])
     if w.kind == "饼图" and len(ch.places) > 8:
         notes.append(f"有 {len(ch.places)} 块，太碎，换成条形图更清楚")
     elif len(series) > 6:
@@ -152,11 +163,15 @@ def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], ce
         notes.append(f"「{series[tops.index(min(tops))].name}」比「{series[tops.index(max(tops))].name}」小太多，图里几乎看不见，分成两张图更清楚")
     axis = "" if ch.across or ch.names is None else text((0, ch.names))
     chart = Chart(w.kind, title, axis, [text(place_at(p)) for p in ch.places], cells([place_at(p) for p in ch.places]), look, series, "" if formula else _look(said, found, percent), legend, notes)
+    spans = {x.code for s in ch.series for p in ch.places if there is not None and (x := there.cells[at(s, p)[0]][at(s, p)[1]]) is not None and x.what in ("number", "formula")}
+    if spans and all(map(_span_of, spans)):  # 41:30, and not 1.7 days
+        chart.look = min(spans)
     if w.kind == "饼图" and ch.share == "%" and chart.look == "General":
         chart.look = 'General"%"'  # (its names say %, its cells do not)
+    chart.days = [float(value) if value is not None else None for _, value, _ in along] if look else []
     chart.title_at = series[0].name_at if not legend and title == series[0].name else ""
     chart.share = ch.share == "percent" and not found
-    written = [text(at(s, p)) for s in ch.series for p in ch.places] if formula else []
+    written = [text(at(s, p)) if there is None else (x := there.cells[at(s, p)[0]][at(s, p)[1]]) and x.formula or "" for s in ch.series for p in ch.places] if formula or there is not None else []
     chart.may_fall = bool(_FALLS.search(" ".join([title, *(s.name for s in series), *chart.places[:50]]))) or any(x[:1] == "=" and "-" in x for x in written)
     chart.own = [[axis, *(s.name for s in series)], *([x, *("" if at(s, p) in nothing else text(at(s, p)) for s in ch.series)] for x, p in zip(chart.places, ch.places))]
     return chart, nothing
@@ -217,14 +232,20 @@ def beside(s: Sheet, header: bool, wide: int) -> tuple[list[Placed], set[tuple[i
     return out, empty
 
 
+SPACES = f'xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="{A}"'
+
+
+def anchor(p: Placed, n: int, rid: str, own: bool = False) -> str:
+    """Where one of them stands. n: its number in the drawing; own: the names of its elements are not known there."""
+    emu = lambda inches: round(inches * 914400)
+    return (f'<xdr:oneCellAnchor{f" {SPACES}" if own else ""}><xdr:from><xdr:col>{p.column}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{p.row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>'
+            f'<xdr:ext cx="{emu(p.look.across)}" cy="{emu(p.look.down)}"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="{n}" name="图表 {n - 1}" descr="{esc(said(p.chart))}"/>'
+            f'<xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>{frame(rid)}</xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>')
+
+
 def drawing(some: list[Placed]) -> str:
     """The part of a workbook that says where the charts of a sheet stand."""
-    emu = lambda inches: round(inches * 914400)
-    return (HEAD + f'<xdr:wsDr xmlns:xdr="http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing" xmlns:a="{A}">' + "".join(
-        f'<xdr:oneCellAnchor><xdr:from><xdr:col>{p.column}</xdr:col><xdr:colOff>0</xdr:colOff><xdr:row>{p.row}</xdr:row><xdr:rowOff>0</xdr:rowOff></xdr:from>'
-        f'<xdr:ext cx="{emu(p.look.across)}" cy="{emu(p.look.down)}"/><xdr:graphicFrame macro=""><xdr:nvGraphicFramePr><xdr:cNvPr id="{i + 1}" name="图表 {i}" descr="{esc(said(p.chart))}"/>'
-        f'<xdr:cNvGraphicFramePr/></xdr:nvGraphicFramePr><xdr:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/></xdr:xfrm>{frame(f"rId{i}")}</xdr:graphicFrame><xdr:clientData/></xdr:oneCellAnchor>'
-        for i, p in enumerate(some, 1)) + "</xdr:wsDr>")
+    return f"{HEAD}<xdr:wsDr {SPACES}>{''.join(anchor(p, i + 1, f'rId{i}') for i, p in enumerate(some, 1))}</xdr:wsDr>"
 
 
 _WITH_UNIT = re.compile(r"([-+＋−]?\d[\d,]*(?:\.\d+)?)\s*([^\d\s%％.,，。、/:：年月日号季周点时分期~～-][^\d\s]{0,4})")  # 120万元, 30 人
@@ -284,8 +305,8 @@ def _fill(colour: str) -> str:
     return f"<a:solidFill>{colour}</a:solidFill>"
 
 
-def sheet_look(c: Chart) -> Look:
-    """In a sheet, as large as it needs: a line of bars or a point of a line has its own room."""
+def sheet_look(c: Chart, themed: bool = False) -> Look:
+    """In a sheet, as large as it needs: a line of bars or a point of a line has its own room. themed: in the colours and letters of the workbook."""
     n, m = len(c.places), 1 if "堆积" in c.kind else len(c.series)
     across, down = 6.2, 3.3
     if c.kind == "饼图":
@@ -294,6 +315,9 @@ def sheet_look(c: Chart) -> Look:
         down = min(24.0, max(down, 0.9 + n * (0.19 * m + 0.13)))
     else:
         across = min(14.0, max(across, 0.8 + n * (0.4 if c.kind == "折线图" else 0.17 * m + 0.25)))
+    if themed:
+        of_ink = lambda much: f'<a:schemeClr val="tx1"><a:lumMod val="{much}000"/><a:lumOff val="{100 - much}000"/></a:schemeClr>'
+        return Look(tuple(_of_theme(f"accent{i}") for i in range(1, 7)), of_ink(65), of_ink(15), _of_theme("bg1"), "", 9, across, down)
     return Look(tuple(map(_hex, ("2F6DB5", "E07B39", "2C9FC9", "B0418B", "3F9C78", "B3261E"))), _hex("595959"), _hex("D9D9D9"), _hex("FFFFFF"), '<a:latin typeface="等线"/><a:ea typeface="等线"/>',
                 9, across, down)
 
@@ -308,10 +332,10 @@ def _fits(c: Chart, look: Look, gap: float) -> bool:
     """Is there room for the number at every mark?"""
     n, m = len(c.places), len(c.series)
     after = len(c.look.partition(".")[2].rstrip("%"))
-    said = [f"{v * 100:.{after}f}%" if c.look.endswith("%") else f"{v:,.{after}f}" for s in c.series for v in s.values if v is not None]
+    said = ["00:00" if _span_of(c.look) else f"{v * 100:.{after}f}%" if c.look.endswith("%") else f"{v:,.{after}f}" for s in c.series for v in s.values if v is not None]
     if "条形" in c.kind:
         return (look.down - 0.9) / n / (m + gap * (m > 1)) >= look.size * 1.15 / 72
-    return (look.across - 0.4) / n / (m + gap * (m > 1)) >= max(map(len, said)) * look.size * 0.55 / 72
+    return (look.across - 0.4) / n / (m + gap * (m > 1)) >= max(map(len, said), default=6) * look.size * 0.55 / 72
 
 
 def _names_size(c: Chart, look: Look) -> float:
@@ -321,10 +345,12 @@ def _names_size(c: Chart, look: Look) -> float:
 
 def crowded(c: Chart, look: Look) -> list[str]:
     """For the model: too much for this place."""
+    if c.kind.endswith("柱形图") and (n := len(c.places) * (1 if "堆积" in c.kind else len(c.series))) > 60:
+        return [f"有 {n} 根柱子，挤在一起看不清：随时间变的换折线图，别的只画一部分"]
     return [f"有 {len(c.places)} 条，名字只能用很小的字，只画一部分更清楚"] if _names_size(c, look) < 8 else []
 
 
-def xml(c: Chart, look: Look, boxed: bool = False, book: str = "") -> str:
+def xml(c: Chart, look: Look, boxed: bool = False, book: str = "", since_1904: bool = False) -> str:
     """The part of the file that holds the chart. boxed: on paper of its own, with an edge. book: the relation to its workbook."""
     pie, line, flat, stacked = c.kind == "饼图", c.kind == "折线图", "条形" in c.kind, "堆积" in c.kind
     n, m = len(c.places), len(c.series)
@@ -360,14 +386,16 @@ def xml(c: Chart, look: Look, boxed: bool = False, book: str = "") -> str:
         low = [i for i in range(n) if line and of[i] is not None and all(of[k] is None or of[i] < of[k] for k in (i - 1, i + 1) if 0 <= k < n)]  # there the line runs up on both sides
         return ("<c:dLbls>" + "".join(f'<c:dLbl><c:idx val="{i}"/>{one("b")}</c:dLbl>' for i in low) + one(where)
                 + ('<c:separator>\n</c:separator><c:showLeaderLines val="1"/>' if pie else "") + "</c:dLbls>")
-    if c.places_look:
-        days = [holds(x)[1] for x in c.places]
-        cat = f"<c:cat><c:numRef><c:f>{esc(c.places_at)}</c:f><c:numCache>{cached(days, c.places_look)}</c:numCache></c:numRef></c:cat>"
-    else:
-        cat = f"<c:cat><c:strRef><c:f>{esc(c.places_at)}</c:f><c:strCache>{cached(c.places)}</c:strCache></c:strRef></c:cat>"
+    bare = lambda x: "" if x[:1] == "=" else x  # what a formula says nobody knows here
+    if c.places_look and c.places_at:
+        cat = f"<c:cat><c:numRef><c:f>{esc(c.places_at)}</c:f><c:numCache>{cached(c.days, c.places_look)}</c:numCache></c:numRef></c:cat>"
+    elif c.places_at:
+        cat = f"<c:cat><c:strRef><c:f>{esc(c.places_at)}</c:f><c:strCache>{cached([*map(bare, c.places)])}</c:strCache></c:strRef></c:cat>"
+    else:  # names that no cell holds as they are: 2024年 一季度, of two rows
+        cat = f"<c:cat><c:strLit>{cached(c.places)}</c:strLit></c:cat>" if any(c.places) else ""
     series = ""
     for i, s in enumerate(c.series):
-        tx = f"<c:tx><c:strRef><c:f>{esc(s.name_at)}</c:f><c:strCache>{cached([s.name])}</c:strCache></c:strRef></c:tx>" if s.name else ""
+        tx = (f"<c:tx><c:strRef><c:f>{esc(s.name_at)}</c:f><c:strCache>{cached([bare(s.name)])}</c:strCache></c:strRef></c:tx>" if s.name_at else f"<c:tx><c:v>{esc(s.name)}</c:v></c:tx>") if s.name else ""
         val = f"<c:val><c:numRef><c:f>{esc(s.values_at)}</c:f><c:numCache>{cached(s.values, c.look or 'General')}</c:numCache></c:numRef></c:val>"
         if line:
             mark = (f'<c:marker><c:symbol val="circle"/><c:size val="7"/><c:spPr>{_fill(colour(i))}{edge}</c:spPr></c:marker>' if n <= 24 else '<c:marker><c:symbol val="none"/></c:marker>')
@@ -390,8 +418,8 @@ def xml(c: Chart, look: Look, boxed: bool = False, book: str = "") -> str:
         ends = [sum(s.values[k] or 0 for s in c.series[:i + 1]) for k in range(n) for i in range(m)] if stacked else known
         low, top = min(ends, default=0), max(ends, default=0)
         span = top - low if line and low > 0 and top - low < top / 6 else max(top, 0) - min(low, 0)  # Office lets the axis of a line begin near the numbers when they lie so close together
-        places = min(4, max(0, -math.floor(math.log10(span * 100 / 8) + 1e-9))) if span > 0 else 0  # Office marks about eight steps
-        steps = "0" + "." * bool(places) + "0" * places + "%" if c.look.endswith("%") else "0%" if c.share else "#,##0" if c.look and max(top, -low) >= 1000 and span >= 10 else "General"
+        places = min(4, max(0, -math.floor(math.log10(span * 100 / 8) + 1e-9))) if 0 < span < 1e300 else 0  # Office marks about eight steps
+        steps = c.look if _span_of(c.look) else "0" + "." * bool(places) + "0" * places + "%" if c.look.endswith("%") else "0%" if c.share else "#,##0" if c.look and max(top, -low) >= 1000 and span >= 10 else "General"
         # a column that does not begin at 0 lies, and Office begins above it when all are nearly alike, now or after somebody has changed one. What may fall below 0 is held there only when it has to be
         together = min(map(abs, ends), default=0) > 0.75 * max(map(abs, ends), default=0)
         held = not line and (low >= 0 and (together or not c.may_fall) or top <= 0 and together)
@@ -405,11 +433,11 @@ def xml(c: Chart, look: Look, boxed: bool = False, book: str = "") -> str:
                  f'<c:crossAx val="111111111"/><c:crosses val="{"max" if flat else "autoZero"}"/><c:crossBetween val="between"/></c:valAx>')
     how = f"<a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr {letters(look.size + 2, True)}</a:defRPr></a:pPr>"
     title = "" if not c.title else (  # in a sheet it goes with the cell; a slide's workbook cannot be seen
-        f'<c:title><c:tx><c:strRef><c:f>{esc(c.title_at)}</c:f><c:strCache>{cached([c.title])}</c:strCache></c:strRef></c:tx><c:overlay val="0"/><c:txPr>{how}<a:endParaRPr lang="zh-CN"/></a:p></c:txPr></c:title>' if c.title_at and not book
+        f'<c:title><c:tx><c:strRef><c:f>{esc(c.title_at)}</c:f><c:strCache>{cached([bare(c.title)])}</c:strCache></c:strRef></c:tx><c:overlay val="0"/><c:txPr>{how}<a:endParaRPr lang="zh-CN"/></a:p></c:txPr></c:title>' if c.title_at and not book
         else f'<c:title><c:tx><c:rich>{how}<a:r><a:rPr lang="zh-CN" {letters(look.size + 2, True)}</a:rPr><a:t>{esc(c.title)}</a:t></a:r></a:p></c:rich></c:tx><c:overlay val="0"/></c:title>')
     legend = f'<c:legend><c:legendPos val="b"/><c:overlay val="0"/>{words(look.size)}</c:legend>' if c.legend else ""
     paper = f'<c:spPr>{_fill(look.paper)}<a:ln w="9525">{_fill(look.faint)}</a:ln></c:spPr>' if boxed else "<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>"
-    return (HEAD + f'<c:chartSpace xmlns:c="{C}" xmlns:a="{A}" xmlns:r="{REL}"><c:date1904 val="0"/><c:lang val="zh-CN"/><c:roundedCorners val="0"/>'
+    return (HEAD + f'<c:chartSpace xmlns:c="{C}" xmlns:a="{A}" xmlns:r="{REL}"><c:date1904 val="{int(since_1904)}"/><c:lang val="zh-CN"/><c:roundedCorners val="0"/>'
             f'<c:chart>{title}<c:autoTitleDeleted val="{int(not c.title)}"/><c:plotArea><c:layout/>{plot}<c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr></c:plotArea>{legend}'
             f'<c:plotVisOnly val="1"/><c:dispBlanksAs val="gap"/></c:chart>{paper}{words(look.size)}'
             + (f'<c:externalData r:id="{book}"><c:autoUpdate val="0"/></c:externalData>' if book else "") + "</c:chartSpace>")

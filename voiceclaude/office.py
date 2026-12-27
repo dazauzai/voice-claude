@@ -13,6 +13,7 @@ import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, BinaryIO, Iterator
+from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
 TYPES = {".docx", ".docm", ".dotx", ".xlsx", ".xlsm", ".xltx", ".pptx", ".pptm", ".ppsx", ".potx"}
@@ -48,6 +49,12 @@ def kind(source: Path | str | bytes) -> str:
     return next((k for top, k in MAIN.items() if top in tops), "")
 
 
+def _binary(source: Path | str | bytes) -> bool:
+    """Is it an .xlsb? It is packed like the others, with parts that are no XML."""
+    with _file(source) as f, zipfile.ZipFile(f) as z:
+        return "xl/workbook.bin" in z.namelist()
+
+
 def read(source: Path | str | bytes) -> str:
     """The whole file as text. Unreadable: with the reason."""
     what = kind(source)
@@ -58,6 +65,8 @@ def read(source: Path | str | bytes) -> str:
         raise Unreadable(f"是旧格式，读不了。请用户用 Word 或 WPS 打开，另存为 {new or '.docx / .xlsx / .pptx'}")
     if not what:
         raise Unreadable("不是完整的 Office 文件")
+    if what == "xlsx" and _binary(source):
+        raise Unreadable("是二进制工作簿（.xlsb），读不了。请用户在 Excel 里另存为 .xlsx")
     try:
         with _file(source) as f, zipfile.ZipFile(f) as z:
             return {"docx": _docx, "xlsx": _xlsx, "pptx": _pptx}[what](_Pack(z))
@@ -109,12 +118,31 @@ def _kids(e: ET.Element | None, name: str) -> Iterator[ET.Element]:
     return (c for c in e if _BARE[c.tag] == name) if e is not None else iter(())
 
 
+def _called(i: zipfile.ZipInfo) -> str:
+    """The name of a part. One that is not ASCII and does not say that it is UTF-8 has been read as MS-DOS wrote it: 商品图1.png, of files made by PHP and the like."""
+    if not i.filename.isascii() and not i.flag_bits & 0x800:
+        for code in ("utf-8", "gbk"):
+            try:
+                return i.filename.encode("cp437").decode(code)
+            except UnicodeError:
+                pass
+    return i.filename
+
+
 class _Pack:
     def __init__(self, z: zipfile.ZipFile):
         self.z, self.names = z, set(z.namelist())
+        self.known: dict[str, str] = {}  # without capitals and escapes: what points to a part may write its name otherwise
+        for i in z.infolist():
+            self.known.setdefault(unquote(_called(i)).lower(), i.filename)
         self.main = next((t for kind_, t in self.rels("").values() if kind_ == "officeDocument"), "")
 
+    def real(self, name: str) -> str:
+        """This part as the file itself calls it; the name as it is when there is none."""
+        return name if name in self.names else self.known.get(unquote(name).lower(), name)
+
     def xml(self, name: str) -> ET.Element | None:
+        name = self.real(name)
         if name not in self.names:
             return None
         if self.z.getinfo(name).file_size > MAX_PART:
@@ -129,7 +157,8 @@ class _Pack:
         for r in root if root is not None else ():
             target = _get(r, "Target")
             if _get(r, "TargetMode") != "External":
-                target = target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join(folder, target))
+                target = target.replace("\\", "/")
+                target = self.real(target.lstrip("/") if target.startswith("/") else posixpath.normpath(posixpath.join(folder, target)))
             out[_get(r, "Id")] = (_get(r, "Type").rsplit("/", 1)[-1], target)
         return out
 
@@ -417,7 +446,7 @@ _CHARTS = {"bar": "柱形图", "line": "折线图", "pie": "饼图", "ofPie": "�
 MAX_PLACES = 100  # so many rows are told of one chart
 
 
-def _points(e: ET.Element | None) -> tuple[list[str], str]:
+def _points(e: ET.Element | None, since_1904: bool = False) -> tuple[list[str], str]:
     """The names or numbers that a part of a chart had when it was last drawn, and the cells they come from."""
     ref = next((x for x in e if _name(x) in ("strRef", "numRef", "multiLvlStrRef", "strLit", "numLit")), None) if e is not None else None
     if ref is None:
@@ -437,7 +466,7 @@ def _points(e: ET.Element | None) -> tuple[list[str], str]:
             v = float(text) if _name(ref).startswith("num") else None
         except ValueError:
             v = None
-        out.append(text if v is None else f"{v * 100:.10g}%" if code.endswith("%") else _day(v, False, "") if _is_date(code) else f"{v:.15g}")
+        out.append(text if v is None else f"{v * 100:.10g}%" if code.endswith("%") else _day(v, since_1904, "") if _is_date(code) else f"{v:.15g}")
     return out, "".join(x.text or "" for x in _kids(ref, "f"))
 
 
@@ -452,6 +481,7 @@ def _rows(refs: list[str]) -> bool:
 def _chart(root: ET.Element | None) -> tuple[str, str, list[list[str]], list[str], bool]:
     """What a chart shows: its kind; its title; a table of its numbers, every series a column; the cells they come from; are its series rows there?"""
     kinds, names, rows, cells, refs = [], [], {}, [], []
+    since_1904 = (since := _kid(root, "date1904")) is not None and _get(since, "val", "1") in ("1", "true")
     for e in root.iter() if root is not None else ():
         n = _name(e)
         if n.endswith("Chart") and _kid(e, "ser") is not None:  # barChart, lineChart …; filteredBarSeries holds those that are not drawn
@@ -462,7 +492,7 @@ def _chart(root: ET.Element | None) -> tuple[str, str, list[list[str]], list[str
                 said = _points(_kid(s, "tx"))[0]
                 names.append(" ".join(said) or "".join(x.text or "" for x in _kids(_kid(s, "tx"), "v")).strip())
                 own = next((x for x in s if _name(x) in ("cat", "xVal")), None)
-                places, at = _points(own)
+                places, at = _points(own, since_1904)
                 values, of = _points(next((x for x in s if _name(x) in ("val", "yVal")), None))
                 cells += [x for x in (at, of) if x and x not in cells]
                 refs += [of] if of else []
@@ -536,6 +566,10 @@ def _sheet_charts(pack: _Pack, part: str, sheet: str) -> list[str]:
 # ---------- Excel ----------
 
 DATE_FORMATS = {*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)}  # the built-in ones, with the Chinese ones
+CODES = {"1": "0", "2": "0.00", "3": "#,##0", "4": "#,##0.00", "5": '"¥"#,##0', "6": '"¥"#,##0', "7": '"¥"#,##0.00', "8": '"¥"#,##0.00', "9": "0%", "10": "0.00%", "11": "0.00E+00", "14": "yyyy/m/d", "15": "d-mmm-yy",
+         "16": "d-mmm", "17": "mmm-yy", "18": "h:mm AM/PM", "19": "h:mm:ss AM/PM", "20": "h:mm", "21": "h:mm:ss", "22": "yyyy/m/d h:mm", "31": 'yyyy"年"m"月"d"日"', "32": 'h"时"mm"分"', "33": 'h"时"mm"分"ss"秒"',
+         "37": "#,##0", "38": "#,##0", "39": "#,##0.00", "40": "#,##0.00", "41": "#,##0", "42": '"¥"#,##0', "43": "#,##0.00", "44": '"¥"#,##0.00', "45": "mm:ss", "46": "[h]:mm:ss", "47": "mm:ss", "49": "@",
+         "55": 'yyyy"年"m"月"', "56": 'm"月"d"日"', "57": 'yyyy"年"m"月"', "58": 'm"月"d"日"'}  # those of them that a file only names by their number, as a Chinese Office writes them
 
 
 def _span_of(code: str) -> str:
@@ -591,10 +625,11 @@ class _Book:
                         for root in pack.related(pack.main, "sharedStrings") for si in _kids(root, "si")]
         styles = next(iter(pack.related(pack.main, "styles")), None)
         own = {_get(f, "numFmtId"): _get(f, "formatCode") for f in _kids(_kid(styles, "numFmts"), "numFmt")}
-        self.formats = []
+        self.formats, self.codes = [], []  # what the numbers of a style are, and how they are written
         for xf in _kids(_kid(styles, "cellXfs"), "xf"):
             fid = _get(xf, "numFmtId", "0")
             code = own.get(fid, "")
+            self.codes.append(code or CODES.get(fid, ""))
             span = _span_of(code) if code else "h" if fid == "46" else ""
             self.formats.append("span " + span if span else "date" if (int(fid) in DATE_FORMATS if not code else _is_date(code)) else
                                 "up " * bool(re.match(r"\\?\+", code)) + "percent" * (fid in ("9", "10") or re.sub(r'"[^"]*"', "", code).rstrip().endswith("%")))

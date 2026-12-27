@@ -833,7 +833,7 @@ class ChangedLater(Case):
         for old, more in (("图表：柱形图", True), ("甲", False)):
             with self.assertRaises(ValueError) as e:
                 documents.edited(Path("a.xlsx"), book, {"old_text": old, "new_text": "乙"})
-            self.assertEqual("图表改不了：刚用 write_file 新做的文件" in str(e.exception), more, old)
+            self.assertEqual("加图表也用它，写 charts。已有的图表改不了：刚用 write_file 新做的文件" in str(e.exception), more, old)
 
 
 if __name__ == "__main__":

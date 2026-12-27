@@ -60,10 +60,12 @@ def schemas() -> list[dict[str, Any]]:
               path=path, old_text=("string", "要换掉的原文，和文件里一字不差，并且只出现一次（多带几行上下文）"),
               new_text=("string", "换成的内容"), replace_all=("boolean", "把每一处都换掉，默认只换唯一的一处"),
               track=("boolean", "只对 Word：用修订标出改动，用户可以在 Word 里逐条接受或拒绝。默认直接改")),
-        _tool("edit_sheet", "改 Excel 文件里的格子，别的格子、公式和样式不动。会先自动问用户。", ("path", "cells"), path=path,
+        _tool("edit_sheet", "改 Excel 文件里的格子，也能给它加图表；别的格子、公式、样式和原有的图都不动。会先自动问用户。", ("path",), path=path,
               cells=("object", '格子和新内容，例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)", "D1": ""}。不写表名是第一张表；空的是清空；'
-                               "数字、日期、百分比照平常写；要当文字的数字前面加 '")),
-        _tool("write_file", "新建一个文件，或把整个文件重写。重写已有文件会先自动问用户。只改一部分用 edit_file。path 以 .docx 结尾就做成真的 Word 文件，"
+                               "数字、日期、百分比照平常写；要当文字的数字前面加 '"),
+              charts=("string", "加图表，一行一张，例如“图表：柱形图，标题：各店销售额”。能画的种类和能写的话同 write_file。表它自己找，图放在表格右边，格子改了图跟着变。"
+                                "文件里有好几块数据的，写明画哪块：“，表：一月”“，区域：A3:D8”；还能写“，数据：C列”“，横轴：A列”“，位置：H2”（别的表：汇总!H2）。和 cells 一起给时先改格子再画")),
+        _tool("write_file", "新建一个文件，或把整个文件重写。重写已有文件会先自动问用户。只改一部分用 edit_file，给已有的 Excel 改格子、加图表用 edit_sheet。path 以 .docx 结尾就做成真的 Word 文件，"
               "content 写 Markdown（标题、列表、表格、加粗、图片都行，版式会排好）；以 .xlsx 结尾做成 Excel，content 写 Markdown 表格或 CSV，"
               "一行“# 名字”开一张新表，= 开头的是公式；以 .pptx 结尾做成 PPT：# 是封面（后面再出现的是章节页），每个 ## 一页，下面写要点、表格、图片，"
               "写不下会接着排到下一页；一页里有两三个 ### 就左右并排；“备注：”开头的一行是讲稿；最前面写一行“主题：红”选颜色（蓝、红、绿、紫、橙、灰）。"
@@ -180,7 +182,7 @@ class Toolbox:
         """The same work for an engine with file tools of its own: documents, and moving and deleting files."""
         try:
             p = self._path(args.get("path"))
-            if name not in risk.LISTS and p.suffix.lower() not in documents.SUFFIXES:
+            if name not in risk.LISTS and p.suffix.lower() not in documents.SUFFIXES | {".xlsb"} and not (name == "edit_sheet" and args.get("charts")):
                 return False, f"{p.name} 不是 Word、Excel、PPT、PDF 文件，用你自己读写文件的工具。"
             ok, out, _ = self.run(job, OF_THE_SERVER[name], args)
         except (OSError, TypeError, ValueError) as e:
@@ -487,6 +489,8 @@ class Toolbox:
                 before, (after, notes) = now, edited(p, now)
         except native_files.NotText as e:
             return False, f"{p.name} 改不了：{e}。"
+        except office_wish.Cannot as e:
+            return False, f"没有改 {p.name}：{e}"
         except documents.Unreadable as e:
             return False, f"{p.name} {e}。"
         return True, "\n".join([f"改好了 {p}。", *notes, self._changed(job, p, before, after, True)[:4000]])
@@ -501,7 +505,7 @@ class Toolbox:
         return self._change(job, args, edited)
 
     def _edit_sheet(self, job: Job, args: dict) -> tuple:
-        return self._change(job, args, lambda p, raw: documents.with_cells(p, raw, args.get("cells")))
+        return self._change(job, args, lambda p, raw: documents.with_cells(p, raw, args.get("cells"), args.get("charts")))
 
     def _write_file(self, job: Job, args: dict) -> tuple:
         p, content = self._path(args.get("path")), args.get("content")

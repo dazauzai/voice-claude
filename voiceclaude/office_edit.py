@@ -82,21 +82,34 @@ def _put(xml: str, edits: list[tuple[int, int, str]]) -> str:
     return "".join(out) + xml[at:]
 
 
+class _AsItWas(zipfile.ZipInfo):
+    """An entry whose name is not ASCII and does not say so: it is written back as it stood there, or what points to it finds nothing."""
+    __slots__ = ()
+
+    def _encodeFilenameFlags(self) -> tuple[bytes, int]:
+        return self.filename.encode("cp437"), self.flag_bits & ~0x800
+
+
 def rezipped(data: bytes, changed: dict[str, str | None]) -> bytes:
-    """The same package with some parts replaced (None: left out); everything else as it is, in its order."""
+    """The same package with some parts replaced (None: left out), and new ones at its end; everything else as it is, in its order."""
     out = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(data)) as old, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as new:
         for info in old.infolist():
             if changed.get(info.filename, "") is None:
                 continue
             body = changed[info.filename].encode("utf-8") if info.filename in changed else old.read(info)
+            if not info.filename.isascii() and not info.flag_bits & 0x800:
+                info.__class__ = _AsItWas
             new.writestr(info, body)
+        there = {*old.namelist()}
+        for name in (n for n in changed if n not in there):
+            new.writestr(zipfile.ZipInfo(name), changed[name].encode("utf-8"), zipfile.ZIP_DEFLATED)
     return out.getvalue()
 
 
 def _opened(data: bytes, wanted: tuple[str, ...]) -> tuple[zipfile.ZipFile, str]:
     what = office.kind(data)
-    if what not in wanted:
+    if what not in wanted or what == "xlsx" and office._binary(data):
         office.read(data)  # says why, for one that cannot be read at all
         raise office.Unreadable("不是 " + " / ".join(wanted))
     z = zipfile.ZipFile(io.BytesIO(data))
@@ -962,6 +975,6 @@ def _recalculate(z: zipfile.ZipFile, book: office._Book, changed: dict[str, str 
     if chain in book.pack.names:
         changed[chain] = None
         folder, _, base = main.rpartition("/")
-        rels = f"{folder}/_rels/{base}.rels" if folder else f"_rels/{base}.rels"
+        rels = book.pack.real(f"{folder}/_rels/{base}.rels" if folder else f"_rels/{base}.rels")
         changed[rels] = re.sub(r"<(?:\w+:)?Relationship\b[^>]*calcChain[^>]*?/>", "", _xml(z, rels))
         changed["[Content_Types].xml"] = re.sub(r"<(?:\w+:)?Override\b[^>]*calcChain[^>]*?/>", "", _xml(z, "[Content_Types].xml"))

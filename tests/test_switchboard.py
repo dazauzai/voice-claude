@@ -539,6 +539,24 @@ class SwitchboardTests(unittest.TestCase):
         self.assertTrue(results["r"]["ok"], results)
         self.assertEqual((f.read_bytes(), results["r"]["files_restored"]), (was, 1))
 
+    def test_a_chart_into_an_excel_file_on_a_claude_line(self):
+        from voiceclaude import documents
+        self.projects[0].session_id = ""
+        self.sb.switch_to_project("服务器")
+        line, asked = self.sb.active(), []
+        f = Path(line.cwd) / "销售.xlsx"
+        f.write_bytes(documents.made(f, "| 店 | 销售额 |\n|---|---|\n| 甲 | 3 |\n| 乙 | 5 |\n"))
+        was = f.read_bytes()
+        self.sb.say(line.id, "加个柱状图")
+        with mock.patch.object(self.sb, "gate", lambda lid, *a: (asked.append(a[1]), (True, ""))[1]):
+            r = self.sb.control_request(line.id, "edit_sheet", {"path": "销售.xlsx", "cells": {}, "charts": "图表：雷达图"})
+            self.assertEqual((r["ok"], f.read_bytes(), asked), (False, was, []))
+            self.assertIn("没有改 销售.xlsx：「图表：雷达图」：雷达图还画不了", r["message"])
+            r = self.sb.control_request(line.id, "edit_sheet", {"path": "销售.xlsx", "cells": {}, "charts": ["图表：柱形图，标题：各店"]})
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(asked, ["要修改 销售.xlsx：在表「Sheet1」里加柱形图「各店」，可以吗？"])
+        self.assertIn("图表：柱形图，标题：各店", documents.text(f))
+
     def test_moving_files_on_a_claude_line(self):
         """Claude Code's Bash moves files so that nobody knows where they were: our tool server has move_files for it too."""
         self.projects[0].session_id = ""

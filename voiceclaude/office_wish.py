@@ -17,7 +17,7 @@ class Wish:
     """What the line asks for."""
     kind: str = ""  # "": it does not say which kind, so it is a line like any other
     title: str = ""
-    only: list[str] = field(default_factory=list)  # these columns, or rows
+    only: list[str | int] = field(default_factory=list)  # these columns, or rows; a number: that column
     axis: str = ""  # the column whose words stand along the axis
     up: str = ""  # what the other axis counts
     each: str = ""  # what has a colour of its own: 门店, 月份
@@ -25,6 +25,9 @@ class Wish:
     unit: str = ""
     all: bool = False  # sums too
     table: bool = False  # on a slide: the table stays
+    sheet: str = ""  # in a file that is there already: on which sheet, which of its cells are the table, and where the chart is to stand
+    area: str = ""
+    place: str = ""
     lost: list[str] = field(default_factory=list)  # what stands there and means nothing here
 
 
@@ -75,7 +78,7 @@ _OTHERS = (r"(?:圆环|环[形状]|环|甜甜圈|(?:百分比)?(?:堆[积叠]的
            r"百分比(?:堆[积叠])?(?:柱[形状]?|条形)?|仪表盘|流程|思维导|组织架构)图|地图|词云")
 _ANY = "|".join(words for _, words in _KINDS)
 _TWO = re.compile(rf"(?:{_ANY}|{_OTHERS})\s?[+＋和与及加、/]\s?(?:{_ANY}|{_OTHERS})", re.I)
-_PREFIX = re.compile(r"^(?:(?:类型|种类|type)\s?[:：=]\s?|(?:3D|三维|立体)\s?)", re.I)
+_PREFIX = re.compile(r"^(?:(?:(?:图表)?类型|种类|type)\s?[:：=]\s?|(?:3D|三维|立体)\s?)", re.I)
 _FLAT = re.compile(r"横着的?|横的|横向的?|水平的?|horizontal\s?", re.I)
 _PILED = re.compile(r"堆[积叠][式型]?的?|stacked\s?", re.I)
 _TALK = re.compile(r"^(?:详见|见(?!习|效|闻|面)|参见|参[照考](?!价|值|线|指标|数)|不(?:要|用|能|必|需|再|宜|画|做)|别(?:用|画|再|做)|由|下次|另附|请(?:用|画|做|换|改|把|在|见|看|参))"
@@ -86,16 +89,19 @@ _TALK = re.compile(r"^(?:详见|见(?!习|效|闻|面)|参见|参[照考](?!价|
 
 _KEYS = {**dict.fromkeys(("标题", "图表标题", "图标题", "主标题", "图名", "名称", "题目", "title"), "title"), **dict.fromkeys(("数据", "数据列", "只画", "列", "data"), "only"), **dict.fromkeys(("系列", "数据系列", "图例", "series"), "each"),
          **dict.fromkeys(("类型", "种类"), "kind"), **dict.fromkeys(("纵轴", "y轴", "y"), "up"), **dict.fromkeys(("横轴", "x轴", "x", "分类", "类别"), "axis"), "单位": "unit",
-         **dict.fromkeys(("颜色", "配色", "大小", "尺寸", "宽", "宽度", "高", "高度", "位置", "样式", "风格", "标签", "数据标签", "字体", "字号", "来源", "数据来源", "说明", "备注", "排序", "顺序", "坐标轴", "网格线",
+         **dict.fromkeys(("表", "工作表", "表名", "工作表名", "sheet"), "sheet"), **dict.fromkeys(("放在", "位置", "起始格子", "position", "anchor"), "place"),
+         **dict.fromkeys(("区域", "范围", "数据区域", "数据范围", "数据源", "单元格", "单元格区域", "格子", "range"), "area"),
+         **dict.fromkeys(("颜色", "配色", "大小", "尺寸", "宽", "宽度", "高", "高度", "样式", "风格", "标签", "数据标签", "字体", "字号", "来源", "数据来源", "说明", "备注", "排序", "顺序", "坐标轴", "网格线",
                           "横轴标题", "纵轴标题", "x轴标题", "y轴标题", "副标题", "要求", "效果"), "")}
 _FLAGS = (r"按\s?[行列]|[一每]行(?:是|为)?[一]?[组条个]|[一每]列(?:是|为)?[一]?[组条个]|全部?画|堆[积叠]|(?:同时|另外|也)?(?:带|附|留着?|保留)(?:上|着|有)?(?:原来?的?|数据)?表格?"
           r"|(?:原来?的?|数据)?表格?(?:也|同时)?(?:保留|留着|留下|要|都要)|图表?(?:和|与|加|＋|\+)(?:数据)?表格?(?:都要|都放|都有|都保留|都留着|并排|一起放|同时保留)?")
 _KEY = "|".join(sorted(_KEYS, key=len, reverse=True))
 _OPTION = re.compile(rf"(?:^|[\s，,；;。、（(|])\s?(?:({_KEY})\s?[:：=]|({_FLAGS})(?!\w)|(只)(?:画|要|看|显示)\s?(?=[^\s，,:：]))", re.I)
+_THERE = re.compile(_OPTION.pattern + r"|(?:^|[，,；;|])\s?([A-Za-z_][A-Za-z_ ]{0,20}|[\u4e00-\u9fff]{1,6})\s?[:：=]", re.I)  # and what no option is called: x_label：店
 _MORE = re.compile(r"(?:显示|标出|标注|标上|加上?|带上?|附上?|去掉|隐藏|不要|不带|不显示)?(?:每.{1,6}的)?(?:数据|数值|数字|百分比|占比)?(?:标签|图例|网格线?|坐标轴|趋势线|平均线|数值|数字|具体数据)"
                    r"|从.{1,3}[到往].{1,3}(?:排.{0,2})?|(?:按.{0,8})?(?:[升降]序|倒序)(?:排.{0,2})?|按?.{0,8}排[序列]|(?:用|配)?(?:深|浅|暗|亮)?[红橙黄绿青蓝紫灰黑粉棕]色?系?(?:色?调|配色|为主)?|(?:大|小|宽|窄|高|矮)一?[点些]")  # what charts cannot be told
 _FURTHER = re.compile(rf"(?:[*+•-]\s+|\d{{1,2}}[.)、]\s*)?((?:(?:图表)?(?:类型|种类|kind|type)|{_KEY})\s?[:：]\s?(?!来自|来源|取自|截至|\s*$).+|(?:{_FLAGS}))", re.I)
-_REMARKS = re.compile(r"(?:数据)?来源|说明|备注|要求|效果|列|x|y", re.I)  # these begin a line of words more often than they go on with a chart
+_REMARKS = re.compile(r"(?:数据)?来源|说明|备注|要求|效果|列|x|y|(?:工作)?表|sheet|(?:数据)?(?:区域|范围)|数据源|单元格|格子|range|放在", re.I)  # these begin a line of words more often than they go on with a chart
 
 
 def _said(s: str) -> str:
@@ -142,8 +148,13 @@ def _kind(rest: str, own: bool) -> tuple[str, str, int] | None:
     return None
 
 
-def wish(line: str) -> Wish | None:
-    """What a line 图表：… asks for; None for any other line. Cannot: a kind that we do not draw."""
+def begins(line: str) -> bool:
+    """Does it begin with the name of a chart, as in 柱形图，标题：各店销售额?"""
+    return bool(re.match(rf"(?:{_ANY}|{_OTHERS})(?!\w)", _PREFIX.sub("", line.strip()), re.I))
+
+
+def wish(line: str, there: bool = False) -> Wish | None:
+    """What a line 图表：… asks for; None for any other line. there: the file is there already, so the line may say which of its cells. Cannot: a kind that we do not draw."""
     m = chart_words(line)
     if not m:
         return None
@@ -153,11 +164,11 @@ def wish(line: str) -> Wish | None:
     if k := re.match(rf"({_OTHERS})(?!\w)", rest, re.I):
         if not m.own and re.match("流程|思维|组织|甘特|地图|词云", k[1]):  # 图：流程图, beside a table: a caption
             return w
-        raise Cannot(f"{k[1]}还画不了。能画的有{KINDS}：换一种，或者只放表格，并告诉用户。")
+        raise Cannot(f"{k[1]}还画不了。能画的有{KINDS}：换一种，或者不画，并告诉用户。")
     if not (found := _kind(rest, m.own)):
         return w
     w.kind, before, rest = found[0], found[1], rest[found[2]:]
-    marks = [*_OPTION.finditer(rest)]
+    marks = [*(_THERE if there else _OPTION).finditer(rest)]
     w.title = _title((rest[:marks[0].start()] if marks else rest).lstrip(":： -–—（("), w) or _said(before)
     for m, after in zip(marks, [*marks[1:], None]):
         said, key = rest[m.end():after.start() if after else len(rest)], "only" if m[3] else _KEYS.get((m[1] or "").lower(), "")
@@ -177,10 +188,10 @@ def wish(line: str) -> Wish | None:
             w.only += [y for x in _without_more(re.findall(r"「[^」]*」|“[^”]*”|《[^》]*》|[^、,，;；/]+", said), w) if (y := _said(x))]
         elif key == "unit" and is_unit(_said(said)):
             w.unit = _said(said)
-        elif key in ("axis", "up", "each"):
-            setattr(w, key, _title(said, w))
+        elif key in ("axis", "up", "each") or there and key in ("sheet", "area", "place"):
+            setattr(w, key, _title(said, w) if key in ("axis", "up", "each") else _said(said))
         else:
-            w.lost.append(f"{m[1]}：{_said(said)}")
+            w.lost.append(f"{m[1] or m[4]}：{_said(said)}")
     return w
 
 

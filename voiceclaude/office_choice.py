@@ -2,12 +2,14 @@
 average among what it is made of, numbers that count something else. What the line of the chart asks for by name (office_wish.py) goes before all this; what stays out is told."""
 from __future__ import annotations
 
+import json
 import re
 from collections import Counter
 from dataclasses import dataclass
 from itertools import permutations
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
+from .office import column_name
 from .office_make import holds
 from .office_wish import Cannot, Wish, _same, alike, bare_name, is_unit, unit_of, wish
 
@@ -33,21 +35,26 @@ _SUM = re.compile(r"(?:合计数?|共计|小计|总计|总和|(?:grand)?total|su
 _SUMS = re.compile(r"(?:合计|共计|小计|总计(?!划)).{0,8}|.*(?:合计|总计|小计)")  # 销售合计: a sum when it does add up
 _ALL = re.compile(r"(?:全(?:[国省市区县镇乡村校院系班厂司局所处店场网球线组队年月周天季体员部]|公司|集团|行业|平台|渠道|品类|系列)|总(?![店部公行院校仓台厂经裁务工监编站局所会队社馆代决统理承])|累计|汇总|整体).{0,8}|一?共|.*(?:总[数额量]|总人数|累计)")  # 全年, 员工总数: so may these be
 _REST = re.compile(r"利润|毛利|净利|结余|盈余|盈亏|余额|差额|剩余|结存|结转")  # what is left of the whole: 收入 = 成本 + 利润 adds up, and is no sum of a table
+_MEANS = re.compile(r".*(?:平均|均[值价分]|人均|average|mean|avg)[^比]*", re.I)  # and a row of them, when its numbers lie among the others
 _MEAN = re.compile(r"[日月周季年度]{0,2}(?:平均[值数分]?|均值)|[日月周季年]均|average|avg\.?|mean", re.I)
-_NAMES = re.compile(r".*(?:序号|编号|代码|工号|编码|学号|货号|款号|项次|排名|名次|邮编|身份证号?|手机号码?|电话号码)|id|no\.?|#", re.I)  # numbers that count nothing
+_TOP = re.compile(r"最[高大][值分]?|最[低小][值分]?|中位数|标准差|方差|极差|max|min", re.I)  # below the marks of a class
+_HOW_MANY = re.compile(r".{0,4}(?:及格|优秀|优良|良好|合格|达标|[参应实缺]考|[应实]到|参加|[高低]分).{0,2}(?:人数|率|数)|总?人数")  # rows below the marks of a class as well
+_NAMES = re.compile(r".*(?:序号|编号|(?<![\d一二三四五六七八九十大中小特加均a-z])号|号码|代码|编码|条形?码|[项行栏]次|排名|名次|邮编|身份证|联系电话)|电话|.*(?:班级|年级|楼层|组别)|id|no\.?|#", re.I)  # numbers that count nothing
+_WORDY = re.compile(r".*(?:评价|评级|等级|级别|状态|结果|结论|备注|说明|名称?|类别|类型|分类|部门|地区|城市|负责人|日期|时间|合格|达标)|是否.*")  # what a formula looks up under such a name is no number
 _WHEN = re.compile(r".*年份|年度?|月份?|日期|.*时间|季度|星期")  # and those of a later column that say when
 NOTHING = re.compile(r"[-—–－−/\\]+|无|暂无|没有|空|缺|待定|未知|n/?a|null|none|#n/a", re.I)  # words for a cell that is empty
-_ASIDE = re.compile(r"(?:注|备注|说明|(?:数据|资料)?来源|制表人?|填表人?|单位)\s*[:：].*|(?:[（(][一二三四五六七八九十]{1,3}[)）]|[一二三四五六七八九十]{1,3}[、.．]).*|其中[:：]?")  # a line of a table that is none of its rows
+REMARK = re.compile(r"(?:注|备注|说明|(?:数据|资料)?来源|制表人?|填表人?|单位)\s*[:：].*|(?:[（(][一二三四五六七八九十]{1,3}[)）]|[一二三四五六七八九十]{1,3}[、.．]).*|其中[:：]?")  # a line of a table that is none of its rows
 _TIME = re.compile(r"(?:\d{2,4}\s*年)?\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3})\s*(?:月份?|日|号|季度?|周|点|时)|(?:19|20)\d\d\s*(?:年度?)?|(?:\d{2,4}\s*年?\s*)?(?:Q[1-4]|第?[一二三四1-4]季度?|[上下]半年)"
-                   r"|(?:19|20)\d\d[-/.]\d{1,2}(?:[-/.]\d{1,2})?|(?:周|星期|礼拜)[一二三四五六日天]|第\s*[\d一二三四五六七八九十]+\s*[周天月年期]|\d{1,2}[:：]\d{2}"
+                   r"|(?:19|20)\d\d[-/.]\d{1,2}(?:[-/.]\d{1,2})?|(?:周|星期|礼拜)[一二三四五六日天]|第\s*[\d一二三四五六七八九十]+\s*[周天月年期]|\d{1,2}[:：]\d{2}|(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:[0-2]\d|3[01])?"
                    r"|(?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.?", re.I)
-_SPANS = [re.compile(x, re.I) for x in (r"\d{1,2}[:：]\d\d|.*[点时]", r"(?:周|星期|礼拜).|.*[日号天]|\d{4}[-/.]\d+[-/.]\d+", r".*周", r".*月份?|\d{4}[-/.]\d+|[a-z]{3,9}\.?", r".*(?:季度?|Q\d)", r".*半年", r".*年度?|\d{4}")]
+_SPANS = [re.compile(x, re.I) for x in (r"\d{1,2}[:：]\d\d|.*[点时]", r"(?:周|星期|礼拜).|.*[日号天]|\d{4}[-/.]\d+[-/.]\d+|\d{8}", r".*周", r".*月份?|\d{4}[-/.]\d+|\d{6}|[a-z]{3,9}\.?", r".*(?:季度?|Q\d)", r".*半年", r".*年度?|\d{4}")]
 _LIKE = re.compile(r"[约¥￥$€+＋↑↓(（]?\s*[-−–]?\s*\d[\d,.]*\s*\D{0,4}")  # 1200元, 约 30 人, ↑12: meant as a number
 _SHARE = re.compile(r".*(?:占比|比例|比重|百分比|份额|同比|环比|增幅|涨幅|[%％]|(?<![功频汇心速效倍])率).*")
 _KINDS = (("price", re.compile(r".*(?:单价|均价|进价|售价|零售价|批发价|成本价|市场价|原价|现价)")),  # what a number counts, by its name, when that says so
           ("money", re.compile(r".*(?:(?<!名)额|收入|营收|成本|费用?|支出|利润|毛利|工资|薪资|奖金|预算|产值|总价|现金|[货回贷借存付收欠退]款|开支|流水|gmv|投资|租金|房租)", re.I)),
           ("count", re.compile(r".*(?:销量|产量|数量|单量|订单量?|库存量?|客流量?|人次|(?<![指分系参基倍点])数)")),
           ("years", re.compile(r".*(?:年龄|工龄|司龄|账龄|教龄)")), ("score", re.compile(r".*(?:[得失总均评积学满]分|分数|成绩)")))
+_TIMES = re.compile(r"\$?([A-Z]{1,3})\$?(\d+)\s*\*\s*\$?([A-Z]{1,3})\$?\2(?!\d)", re.I)  # =B2*C2
 _RATIO = re.compile(r"=\s*(?:(?:ROUND|IFERROR)\()?\s*\$?[A-Z]+\$?\d+\s*/\s*\$?[A-Z]+\$?\d+\s*(?:,[^()]*\))?", re.I)  # =C2/B2, whatever its name is
 
 
@@ -116,16 +123,35 @@ def _found(name: str, names: list[str]) -> list[int]:
 
 # ---------- the table ----------
 
-class _Table:
-    """The cells, each understood once. Rows are counted without the header."""
+def is_nothing(cell: Any) -> bool:
+    """A cell of a file (office_tables.Cell) with something in it that is no number and means none: -, #DIV/0!, or a formula that comes out as nothing."""
+    return cell is not None and (cell.what == "wrong" or cell.what == "words" and (not cell.text or bool(NOTHING.fullmatch(cell.text))))
 
-    def __init__(self, rows: list[list[str]]):
+
+class _Table:
+    """The cells, each understood once. Rows are counted without the header. there: the table of a file (office_tables.Table), which knows itself what its cells are."""
+
+    def __init__(self, rows: list[list[str]], there: Any = None):
         clean = lambda r: [" ".join(x.split()) for x in r]
-        self.head, self.body = clean(rows[0]), [clean(r) for r in rows[1:]]
-        held = [[("", "", 0) if NOTHING.fullmatch(x) else holds(x) for x in r] for r in self.body]
+        self.head, self.body, self.there = clean(rows[0]), [clean(r) for r in rows[1:]], there
+        held = [[("", "", 0) if NOTHING.fullmatch(x) else holds(x) for x in r] for r in self.body] if there is None else [
+            [("", "", 0) if x is None or is_nothing(x) else (x.what, x.value, 0) for x in r] for r in there.cells[1:]]
         self.kind = [[k for k, _, _ in r] for r in held]
-        self.value = [[float(v) if k in ("number", "percent") else None for k, v, _ in r] for r in held]
+        self.value = [[float(v) if k in ("number", "percent") and v is not None else None for k, v, _ in r] for r in held]
+        self.written = self.body if there is None else [[x.formula or x.text if x else "" for x in r] for r in there.cells[1:]]
         self.total = {r: x for r in range(len(self.body)) if (x := self._total(r))}  # rows with 合计 in one of their first cells, and which word that is
+
+    def why(self, r: int, c: int) -> str:
+        """Why this cell is no number, and what to do about it."""
+        if self.there is None:
+            return _why(self.body[r][c])
+        t, holds_number = self.there, lambda i, k: self.kind[i][k] in ("number", "percent", "formula")
+        its = [k for k in range(len(self.head)) if self.kind[r][k] == "words" and any(holds_number(i, k) for i in range(len(self.body)))]
+        if any(holds_number(r, k) for k in range(len(self.head))) or t.cells[r + 1][c].counts(True):
+            return _why_there(t.cells[r + 1][c], t.where(r + 1, c))
+        if len(its) < 2:  # nothing else in this row: no number yet, or the heading of a part
+            return _why_there(t.cells[r + 1][c], t.where(r + 1, c)) + "；这一行是小标题或说明的，别清空，用「区域：…」避开它"
+        return f"第 {t.at[r + 1] + 1} 行写着{''.join(f'「{self.body[r][k][:12]}」' for k in its[:4])}，不是数，像是另一块的表头，别清空它。写「区域：…」只画它上面或者下面的那一块"
 
     def _total(self, r: int) -> str:
         for x, k in zip(self.body[r], self.kind[r]):
@@ -143,14 +169,14 @@ class _Table:
         rows = [r for r in range(len(body)) if r not in self.total and any(body[r])]
         words = lambda c: all(kind[r][c] in ("words", "day") for r in rows)
         apart = lambda c: len({body[r][c] for r in rows}) == len(rows)
-        if len(head) > 1 and rows and words(1) and (_NAMES.fullmatch(head[0]) or len(rows) > 1 and apart(1) and all(kind[r][0] == "number" for r in rows)
-                                                   and not re.search(r"[年月日季周级班岁龄时点度期轮次第]", head[0])):
-            return 1
-        if len(body) == 1 and kind[0][0] in ("number", "percent") and (all(map(is_time, head)) or not (is_time(body[0][0]) or is_time(head[0]) or re.search(r"[年月日季周]", head[0]))):
+        ids = next((c for c, x in enumerate(head) if not _NAMES.fullmatch(x) or re.search("[级层别]$", x)), 0) if rows else 0  # 序号, 学号, and then 姓名
+        first = (ids if words(ids) else ids - 1) if ids > 1 else int(len(head) > 1 and bool(rows) and words(1) and bool(ids or len(rows) > 1 and apart(1) and all(kind[r][0] == "number" for r in rows)
+                                                                       and not re.search(r"[年月日季周级班岁龄时点度期轮次第]", head[0])))
+        if not first and len(body) == 1 and kind[0][0] in ("number", "percent") and (all(map(is_time, head)) or not (is_time(body[0][0]) or is_time(head[0]) or re.search(r"[年月日季周]", head[0]))):
             return None
-        if not apart(0) or not all(body[r][0] for r in rows):  # 华东 上海, 华东 杭州; or 华东 once, and nothing below it
-            return next((c for c in range(1, len(head)) if apart(c) and all(kind[r][c] == "words" or kind[r][c] and _WHEN.fullmatch(head[c]) for r in rows)), 0)
-        return 0
+        if not apart(first) or not all(body[r][first] for r in rows):  # 华东 上海, 华东 杭州; or 华东 once, and nothing below it
+            return next((c for c in range(first + 1, len(head)) if apart(c) and all(kind[r][c] == "words" or kind[r][c] and _WHEN.fullmatch(head[c]) for r in rows)), first)
+        return first
 
 
 def _adds(own: list[float | None], others: list[list[float | None]]) -> bool:
@@ -173,8 +199,9 @@ def _sums(names: list[str], lines: list[list[float | None]], texts: list[list[st
     left = any(_REST.search(x) for x in names)  # then the whole is what came in, and no sum
     out: dict[int, None] = {}
     before = lambda i, fit=lambda j: True: [lines[j] for j in range(i - 1, max(-1, i - FAR), -1) if j not in out and fit(j)]
-    flat = re.compile(r"=\s*SUM\(\s*\$?[A-Z]+\$?(\d+)\s*:\s*\$?[A-Z]+\$?\1\s*\)" if columns else r"=\s*SUM\(\s*\$?([A-Z]+)\$?\d+\s*:\s*\$?\1\$?\d+\s*\)", re.I)
-    added = [i for i, its in enumerate(texts) if (own := [x for x in its if x[:1] == "="]) and not known[i] and any(map(flat.fullmatch, own))]
+    add = r"=\s*(?:SUM\(|SUBTOTAL\(\s*1?0?9\s*,)\s*"
+    flat = re.compile(add + (r"\$?[A-Z]+\$?(\d+)\s*:\s*\$?[A-Z]+\$?\1\s*\)" if columns else r"\$?([A-Z]+)\$?\d+\s*:\s*\$?\1\$?\d+\s*\)"), re.I)
+    added = [i for i, its in enumerate(texts) if (own := [x for x in its if x[:1] == "="]) and (not known[i] or 2 * len(own) > sum(map(bool, its))) and any(map(flat.fullmatch, own))]
     out |= dict.fromkeys(added if 2 * len(added) < n or n == 2 else ())
     spans = [_span(x) for x in names] if sum(map(is_time, names)) > 2 or are_times(names) else []
     least = 9  # the shortest time so far
@@ -191,6 +218,16 @@ def _sums(names: list[str], lines: list[list[float | None]], texts: list[list[st
             its = before(i, lambda j: 0 <= spans[j] < spans[i])
             if _adds(lines[i], its) or len(its) > 1 and all(v is None or min(some) <= v <= max(some) for k, v in enumerate(lines[i]) if (some := [y[k] for y in its if y[k] is not None])):
                 out[i] = None
+        elif not columns and i and _TOP.fullmatch(x) and (its := before(i)) and all(v is None or not (some := [y[k] for y in its if y[k] is not None]) or (
+                v == max(some) if re.match("最[高大]|max", x, re.I) else v == min(some) if re.match("最[低小]|min", x, re.I) else True) for k, v in enumerate(lines[i])):
+            out[i] = None
+        elif not columns and not x and i == n - 1 > 1 and _adds(lines[i], before(i)):  # the sums, and nobody has written so
+            out[i] = None
+        elif not columns and i > 1 and _MEANS.fullmatch(x) and not _MEAN.fullmatch(x) and len(its := before(i)) > 1 and any(v is not None for v in lines[i]) and all(
+                v is None or len(some := [y[k] for y in its if y[k] is not None]) > 1 and min(some) <= v <= max(some) for k, v in enumerate(lines[i])):  # 班级平均
+            out[i] = None
+        elif not columns and i > 1 and _HOW_MANY.fullmatch(x) and 2 * sum(map(bool, map(_HOW_MANY.fullmatch, names))) < n and all(j in out or _HOW_MANY.fullmatch(names[j]) for j in range(i + 1, n) if not _MEANS.fullmatch(names[j]) and not _TOP.fullmatch(names[j])):
+            out[i] = None
         elif _MEAN.fullmatch(x):
             its = [y for j, y in enumerate(lines) if j != i and j not in out and not _SUMS.fullmatch(names[j])] if columns else []
             if not columns or not known[i] or len(its) > 1 and all(v is None or len(some := [y[k] for y in its if y[k] is not None]) > 1 and min(some) <= v <= max(some) for k, v in enumerate(lines[i])):
@@ -239,11 +276,21 @@ def _why(word: str) -> str:
     return f"写着「{word[:20]}」，不算数。" + ("单位写在表头里，格子里只写数" if re.search(r"\d", word) else "没有数的格子写「-」")
 
 
+def _why_there(cell: Any, at: str) -> str:
+    """The same for a cell of a file: Excel draws words as 0."""
+    word, zero = f"{at} 写着「{cell.text[:20]}」", "Excel 会把它画成 0"
+    if cell.what == "day":
+        return f"{word}，是日期，不是数"
+    if holds(cell.text)[0] in ("number", "percent"):
+        return f"{word}，存成了文字，{zero}。" + ("请用户在 Excel 里选中这些格子，点旁边的感叹号，选「转换为数字」" if cell.code == "@" else f"先用 cells 照写一遍，例如 {json.dumps({at: cell.text}, ensure_ascii=False)}，就成了数")
+    return f"{word}，不算数，{zero}。" + ("先用 cells 改成只写数，单位写进表头" if re.search(r"\d", cell.text) else f'没有数就用 cells 清空它：{json.dumps({at: ""}, ensure_ascii=False)}')
+
+
 class _Choosing:
     """One table and one wish, and step by step what is drawn of it."""
 
-    def __init__(self, rows: list[list[str]], w: Wish):
-        self.t, self.w, self.notes, self.gone = _Table(rows), w, [], []
+    def __init__(self, rows: list[list[str]], w: Wish, there: Any = None):
+        self.t, self.w, self.notes, self.gone = _Table(rows, there), w, [], []
         t = self.t
         if not t.body:
             raise Cannot("这张表只有表头，没有数，画不成图。")
@@ -252,14 +299,19 @@ class _Choosing:
         self.label = [(r[self.names] if self.names is not None else "") or t.total.get(i, "") for i, r in enumerate(t.body)]
         plain = any(k == "number" for r in t.kind for k in r)  # shares are added up only where there is nothing else
         self.number = [[v if k == "number" or not plain else None for v, k in zip(vs, ks)] for vs, ks in zip(t.value, t.kind)]
-        self.sum_rows = _sums([t.total.get(i, x) for i, x in enumerate(self.label)], self.number, t.body, False)
-        self.counted = [r for r in range(len(t.body)) if r not in self.sum_rows] or [*range(len(t.body))]
+        self.sum_rows = _sums([t.total.get(i, x) for i, x in enumerate(self.label)], self.number, t.written, False)
+        self.counted = [r for r in range(len(t.body)) if r not in self.sum_rows]
+        if not self.counted:  # 华东小计, 华南小计, 总计: without the sum of the others
+            whole = [r for r, own in enumerate(self.number) if len(t.body) > 2 and any(own) and all(v is None or abs(2 * v - sum(x[k] or 0 for x in self.number)) <= NEAR * abs(v) for k, v in enumerate(own))]
+            self.sum_rows, self.counted = dict.fromkeys(whole), [r for r in range(len(t.body)) if r not in whole]
         self.count = [Counter(t.kind[r][c] for r in self.counted if t.kind[r][c]) for c in range(len(t.head))]
         numbers = lambda c: self.count[c]["number"] + self.count[c]["percent"] + self.count[c]["formula"]
         meant = lambda c: sum(t.kind[r][c] == "words" and bool(_LIKE.fullmatch(t.body[r][c])) and not _TIME.fullmatch(t.body[r][c]) for r in self.counted)
         others = [c for c in range(len(t.head)) if c != self.names]
-        self.cols = [c for c in others if numbers(c) and not self.count[c]["words"] and not self.count[c]["day"]]
-        self.not_all = [c for c in others if c not in self.cols and 2 * (numbers(c) + meant(c)) >= max(1, self.count[c].total())]  # meant as numbers, and words stand between them
+        looked = lambda c: t.there is not None and self.count[c]["formula"] == self.count[c].total() and bool(_WORDY.fullmatch(bare_name(t.head[c]))) and not any(re.search(r"[*/]|SUM|COUNT", t.written[r][c], re.I) for r in self.counted)
+        self.cols = [c for c in others if numbers(c) and not self.count[c]["words"] and not self.count[c]["day"] and not looked(c)]
+        self.gone += [f"{t.head[c]}（列，不是数）" for c in others if looked(c)]
+        self.not_all = [c for c in others if c not in self.cols and 2 * (numbers(c) + meant(c)) >= max(1, self.count[c].total()) and not looked(c)]  # meant as numbers, and words stand between them
         self.picked_cols: list[int] = []
         self.picked_rows: list[int] = []
 
@@ -274,8 +326,13 @@ class _Choosing:
             w.axis, w.up = "", w.axis
         w.unit = w.unit or (w.up if is_unit(w.up) else unit_of(w.up))
 
-    def bad(self, c: int) -> str:
-        return next((self.t.body[r][c] for r in self.counted if self.t.kind[r][c] in ("words", "day")), "")
+    def called(self, c: int) -> str:
+        """The name of a column, or its letter."""
+        return self.t.head[c] or (f"{column_name(self.t.there.columns[c])} 列" if self.t.there is not None else f"第 {c + 1} 列")
+
+    def bad(self, c: int, lead: str = "") -> str:
+        """Why this column is not drawn: what the first cell says that holds no number. A cell of a file has an address and needs no 里面."""
+        return ("" if self.t.there is not None else lead) + next((self.t.why(r, c) for r in self.counted if self.t.kind[r][c] in ("words", "day")), "")
 
     def asked(self) -> None:
         """What the line says about the axis, and which rows and columns it names."""
@@ -300,25 +357,41 @@ class _Choosing:
             elif not w.title:  # what the numbers are, where the names of the columns do not say it: 1月, 2月
                 w.title = bare_name(w.up)
         for name in only:
-            some = [(_found(x, head), _found(x, self.label)) for x in ([name] if _found(name, head) or _found(name, self.label) else re.split(r"[和与及]", name))]
+            some = [([name], [])] if isinstance(name, int) else [
+                (_found(x, head), _found(x, self.label)) for x in ([name] if _found(name, head) or _found(name, self.label) else re.split(r"[和与及]", name))]
             for a, b in some:
+                if not a and not b and t.there is not None and _found(name, t.there.unseen):
+                    raise Cannot(f"「{name}」这一列是隐藏的，Excel 不画隐藏的格子。请用户先取消隐藏。")
                 if not a and not b:
                     raise Cannot(f"表里没有叫「{name}」的列或行。列有：{listed([x for i, x in enumerate(head) if i != self.names and x], 12)}；行有：{listed([x for x in self.label if x], 12)}。")
                 if a and a[0] != self.names and a[0] not in self.cols:
-                    raise Cannot(f"「{head[a[0]]}」这一列里" + (f"{_why(self.bad(a[0]))}。" if a[0] in self.not_all else "没有数，画不了。"))
+                    raise Cannot(f"「{head[a[0]]}」这一列里" + (f"{'，' * (t.there is not None)}{self.bad(a[0])}。" if a[0] in self.not_all else "没有数，画不了。"))
                 self.picked_cols += a if a and a[0] != self.names else []
                 self.picked_rows += b if not a else []
+        if t.there is not None and not w.axis and self.names is not None and self.by != "行" and t.there.columns and not t.there.names() and (len(head) == 1 or self.cols):
+            raise Cannot(f"这{'一列' if len(head) == 1 else '几列'}都是数，没有一列是名字，看不出哪个数是谁的。名字在别处的，写「区域：…」把它也包进去；没有就先用 cells 在旁边补一列名字"
+                         + (f"；要拿其中一列当横轴，写「横轴：{head[0] or 'A列'}」。" if len(head) > 1 else "。"))
         if not self.cols:
-            word = self.bad(self.not_all[0]) if self.not_all else ""
-            raise Cannot(f"表里没有整列都是数的，画不成图：格子里{_why(word)}。" if word else "这张表里没有数，画不成图。")
-        self.notes += [f"「{head[c]}」没有画：里面{_why(self.bad(c))}" for c in self.not_all if not _NAMES.fullmatch(head[c]) and not self.picked_cols]
+            why = self.bad(self.not_all[0], "格子里") if self.not_all else ""
+            raise Cannot(f"表里没有整列都是数的，画不成图：{why}。" if why else "这张表里没有数，画不成图。")
+        self.notes += [f"「{self.called(c)}」没有画：{self.bad(c, '里面')}" for c in self.not_all if not _NAMES.fullmatch(head[c]) and not self.picked_cols]
+
+    def product(self) -> tuple[int, int, int] | None:
+        """The same as _amount, by =B2*C2: what comes out is not known yet."""
+        t = self.t
+        letters = {column_name(c if t.there is None else t.there.columns[c]): i for i, c in enumerate(self.cols)}
+        for i, c in enumerate(self.cols):
+            its = {(m[1].upper(), m[3].upper()) if (m := _TIMES.search(x)) else None for r in self.counted if (x := t.written[r][c])}
+            if len(its) == 1 and (pair := its.pop()) and all(x in letters for x in pair) and i not in (two := [letters[x] for x in pair]) and any("价" in t.head[self.cols[k]] for k in two):
+                return i, *sorted(two, key=lambda k: "价" not in t.head[self.cols[k]])
+        return None
 
     def trimmed(self) -> None:
         """Without the sums, the averages, and what is no number of anything."""
         t, w, head = self.t, self.w, self.t.head
         names, numbers = [head[c] for c in self.cols], [[self.number[r][c] for r in self.counted] for c in self.cols]
-        paid = _amount(names, numbers)
-        sums = [self.cols[i] for i in _sums(names, numbers, [[t.body[r][c] for r in self.counted] for c in self.cols], True) if not paid or i != paid[0]]
+        paid = _amount(names, numbers) or self.product()
+        sums = [self.cols[i] for i in _sums(names, numbers, [[t.written[r][c] for r in self.counted] for c in self.cols], True) if not paid or i != paid[0]]
         no_use = {c: "是编号" if _NAMES.fullmatch(head[c]) else "不是数量" for c in self.cols if c not in self.picked_cols and (_NAMES.fullmatch(head[c]) or _WHEN.fullmatch(head[c]))}
         spoken = [c for c in self.cols if c not in no_use and alike(bare_name(head[c]), w.title)]
         only = list(self.cols)
@@ -339,13 +412,13 @@ class _Choosing:
             self.notes.append(f"饼图只画一组，画的是「{head[only[0]]}」")
         rows = sorted({*(range(len(t.body)) if w.all else self.counted), *self.picked_rows})
         rows = [r for r in rows if self.label[r] or any(t.kind[r][c] for c in only)] or rows  # (a line of nothing in a CSV)
-        aside = {r for r in rows if _ASIDE.fullmatch(self.label[r]) and not any(x for c, x in enumerate(t.body[r]) if c != self.names)}
+        aside = {r for r in rows if REMARK.fullmatch(self.label[r]) and not any(x for c, x in enumerate(t.body[r]) if c != self.names)}
         rows = [r for r in rows if r in self.picked_rows or not self.picked_rows and r not in aside] or rows
         if not self.picked_rows:
             self.gone += [f"{self.label[r][:12]}（行，没有数）" for r in sorted(aside)] + [f"{t.total.get(r) or self.label[r] or '最后一行'}（行）" for r in self.sum_rows if r not in rows]
         if not self.picked_cols:
             quiet = re.compile(r".*(?:序号|编号)|id|no\.?|#", re.I)
-            self.gone += [f"{head[c]}（列{'，' + no_use[c] if c in no_use else ''}）" for c in self.cols if c not in only and not (c in no_use and quiet.fullmatch(head[c]))]
+            self.gone += [f"{self.called(c)}（列{'，' + no_use[c] if c in no_use else ''}）" for c in self.cols if c not in only and not (c in no_use and quiet.fullmatch(head[c]))]
         self.cols, self.rows = only, rows
 
     def turned(self) -> None:
@@ -355,7 +428,7 @@ class _Choosing:
         months = are_times([head[c] for c in cols]) and not any(is_time(label[r]) for r in rows)
         if months and not self.picked_cols:
             if (hole := next((c for c in self.not_all if is_time(head[c])), None)) is not None:
-                raise Cannot(f"「{head[hole]}」这一列里{_why(self.bad(hole))}。少了它，图里就缺一段。")
+                raise Cannot(f"「{head[hole]}」这一列里{'，' * (t.there is not None)}{self.bad(hole)}。少了它，图里就缺一段。")
             out = [c for c in cols if not _TIME.match(head[c]) and not (w.all and _SUMS.fullmatch(head[c]))]  # 单价 before 1月, 2月, 3月
             self.gone += [f"{head[c]}（列，不是时间）" for c in out]
             cols = [c for c in cols if c not in out]
@@ -367,7 +440,7 @@ class _Choosing:
             return any(not m.beside(what[0]) for m in what)
 
         def refused(way: str, names: list[str]) -> Cannot:
-            return Cannot(f"这几{way}数的不是同一种东西（{listed(names, 3)}），画在一张图里没法比。挑一样的写「数据：…」，或者只放表格，并告诉用户。")
+            return Cannot(f"这几{way}数的不是同一种东西（{listed(names, 3)}），画在一张图里没法比。挑一样的写「数据：…」，或者不画，并告诉用户。")
         mixed = 1 < len(rows) <= 60 and not any(any(_measure(head[c], ["number"], [])) for c in cols) and differ([label[r] for r in rows], [[(r, c) for c in cols] for r in rows])
         if mixed and len(cols) == 1 and self.by != "行" and not self.picked_rows:  # 销售额（万元） over 客流（人）: each row has a scale of its own
             raise refused("行", [label[r] for r in rows])
@@ -379,11 +452,20 @@ class _Choosing:
             raise Cannot(f"各列的单位不一样（{'、'.join(dict.fromkeys(unit_of(head[c]) or '没写单位' for c in cols))}），画在一起比不出大小。换成同一个单位。")
         names = Counter(label[r] for r in rows)
         twice = next((x for x, n in names.items() if n > 1 or not x), None)
+        if twice and not across and w.axis:
+            self.notes.append(f"「{twice}」有 {names[twice]} 行，图里各是各的，名字一样")
+        elif names[""] and not across and t.there is not None:
+            self.notes.append(f"有 {names['']} 行没有名字")
         if twice is not None and not across and not w.axis:
             by = next((c for c in range(len(head)) if c != self.names and c not in self.not_all and (self.count[c]["words"] or _WHEN.fullmatch(head[c])) and len({t.body[r][c] for r in rows}) > 1), None)
             if by is not None:
-                raise Cannot(f"「{head[self.names]}」这一列里" + (f"「{twice}」有好几行" if twice else "有空格子") + f"，是一行一条记的，画出来是乱的。先另做一张汇总表（一行一个{head[self.names]}，一列一个{head[by]}），"
-                             f"图放在那张表下面；要一条一根柱子，写「横轴：{head[by]}」。")
+                one, other = head[self.names] or "名字", head[by] or "别的列"
+                raise Cannot(f"「{one}」这一列里" + (f"「{twice}」有好几行" if twice else "有空格子") + "，是一行一条记的，画出来是乱的。" + (
+                    f"先另做一张汇总表（一行一个{one}，一列一个{other}），图放在那张表下面" if t.there is None else
+                    f"先用 cells 在旁边空的地方列一块汇总（一行一个{one}，数用 =SUMIF(…)），同一次里写「区域：…」画那一块") + f"；要一条一根柱子，写「横轴：{other}」。")
+            if t.there is not None and twice and not is_time(twice):
+                one = head[self.names] or "名字"
+                raise Cannot(f"「{one}」这一列里「{twice}」有好几行，画出来分不清。先用 cells 在旁边空的地方列一块汇总（一行一个{one}，数用 =SUMIF(…)），同一次里写「区域：…」画那一块；就要一行一根柱子，写「横轴：{one}」。")
         self.across, self.series, self.places = across, *((rows, cols) if across else (cols, rows))
 
     def name(self, s: int) -> str:
@@ -455,6 +537,16 @@ class _Choosing:
                     self.gone.append(f"{names[i]}（是别的几块加起来的）")
                     self.places = [o for o in self.places if o != p]
                     break
+            else:  # 人工费, 其中：工资, 社保: what is in it is there already
+                out: list[int] = []
+                for i, p in enumerate(self.places[:-1]):
+                    parts = self.places[i + 1:]
+                    end = next((n for n in range(len(parts), 1, -1) if names[i + 1].startswith("其中") and same(value(s, p), [value(s, o) for o in parts[:n]])), 0)
+                    out += parts[:end] if p not in out else []
+                out += [p for p, x in zip(self.places, names) if x.startswith("其中") and p not in out]
+                if out and len(self.places) - len(out) > 1:
+                    self.gone.append(f"{listed([self.place(p) for p in self.places if p in out], 4)}（已经算在前一块里）")
+                    self.places = [p for p in self.places if p not in out]
 
     def choice(self) -> Choice:
         w, series, places = self.w, self.series, self.places
@@ -468,6 +560,8 @@ class _Choosing:
             raise Cannot(f"有 {len(series)} 组数，画在一张图里看不清，最多 {MOST} 组。用「数据：…」挑出要比的几组，或者分成几张图。")
         if w.kind == "饼图" and len(places) > MOST:
             raise Cannot(f"有 {len(places)} 块，画成饼图分不清。换成条形图，或者先把小的合成「其他」。")
+        if self.t.there is not None and len(places) > 200 and "折线" not in w.kind and not w.axis and not w.area and not are_times([self.place(p) for p in places]):
+            raise Cannot(f"有 {len(places)} {'列' if self.across else '行'}，一{'列' if self.across else '行'}一根柱子挤成一片。先用 cells 在旁边空的地方列一块汇总（数用 =SUMIF(…)），同一次里写「区域：…」画那一块；或者用「区域：…」只画一部分。")
         if len(series) * len(places) < 2:
             raise Cannot("只有一个数，画不成图，直接写出来就行。" + (f"没有画：{listed(self.gone, 8)}。" if self.gone else ""))
         if self.gone:
@@ -475,10 +569,10 @@ class _Choosing:
         return Choice(self.names, self.across, series, places, self.notes, self.one_of, self.share)
 
 
-def choose(rows: list[list[str]], w: Wish) -> Choice:
+def choose(rows: list[list[str]], w: Wish, there: Any = None) -> Choice:
     """The columns and rows of a table that a chart is made of. By itself: the first column stands along the axis, every column of numbers is a series (or every row, when it is the
-    columns that go on in time), and what would lie there is left out."""
-    c = _Choosing(rows, w)
+    columns that go on in time), and what would lie there is left out. there: the same table as it stands in a file (office_tables.Table)."""
+    c = _Choosing(rows, w, there)
     c.asked()
     c.trimmed()
     c.turned()
