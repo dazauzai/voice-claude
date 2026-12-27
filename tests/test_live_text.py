@@ -456,8 +456,9 @@ class VoiceCase(Case):
         self.threads.clear()  # (the client's own)
         return w
 
-    def read(self, samples):
+    def read(self, samples, sure=True):
         self.reads.append(samples)
+        self.sure = sure
         return read(samples)
 
     def thread(self, target=None, args=(), **more):
@@ -487,6 +488,7 @@ class VoiceTests(VoiceCase):
         self.w._start_recording()
         self.hear("帮我查一下")
         self.assertEqual(self.hearing()[-1][:4], "帮我查一")
+        self.assertFalse(self.sure, "the numbers are looked at when you have finished")
         self.w._on_tap()
         self.assertEqual(self.w.state, BUSY)
         self.assertEqual(self.hearing(), [])  # it stays, until the whole of it is known
@@ -495,6 +497,7 @@ class VoiceTests(VoiceCase):
             target(*args)
         route.assert_called_once()
         self.assertEqual(route.call_args[0][0], "帮我查一下。")  # what is sent: all of it, as the recognizer has it
+        self.assertTrue(self.sure)
         self.assertEqual(self.hearing(), [""])
         np.testing.assert_array_equal(self.reads[-1], np.concatenate(spoken("帮我查一下")))
 
@@ -504,7 +507,7 @@ class VoiceTests(VoiceCase):
         self.w.state, self.w.record_buf = RECORDING, []
         quiet = [b / 25 for b in spoken("帮我查一下")]  # 0.002
         self.w.audio_q = Microphone(quiet, self.w)
-        self.w.recognizer.transcribe.side_effect = lambda x: "帮我。"
+        self.w.recognizer.transcribe.side_effect = lambda x, sure=True: "帮我。"
         with self.assertRaises(Enough):
             self.w._audio_worker()
         self.assertEqual(self.hearing(), ["帮我"])
@@ -799,7 +802,7 @@ class DropTests(VoiceCase):
         self.assertNotEqual(self.hearing()[-1], "")
         self.w.clock += 5
         self.w.record_buf += spoken("明天的高铁")
-        self.w.recognizer.transcribe.side_effect = lambda x: self.assertTrue(self.w._drop_said()) or "帮我查一下明天的。"
+        self.w.recognizer.transcribe.side_effect = lambda x, sure=True: self.assertTrue(self.w._drop_said()) or "帮我查一下明天的。"
         self.w.live.step()
         self.assertEqual(self.hearing(), [""])
         self.w.live.step()

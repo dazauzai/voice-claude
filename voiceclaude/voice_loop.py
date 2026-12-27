@@ -137,7 +137,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         self.ui_q: queue.Queue = queue.Queue()
         self.client = DaemonClient(self._on_event)
         self.recognizer: Recognizer | None = None
-        self.live = live_text.LiveText(self._being_said, lambda sound: self.recognizer.transcribe(sound), lambda text: self.ui_q.put(("hearing", text)), self._put_right)
+        self.live = live_text.LiveText(self._being_said, lambda sound: self.recognizer.transcribe(sound, sure=False), lambda text: self.ui_q.put(("hearing", text)), self._put_right)
         self.speaker: Speaker | None = None
         self.player: audio.Player | None = None
         self.endpointer: audio.Endpointer | None = None
