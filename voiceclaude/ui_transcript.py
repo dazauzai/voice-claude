@@ -327,6 +327,7 @@ class TranscriptMixin:
         txt.tag_config("del", foreground="#b02a37", background="#fdedec")
         txt.tag_config("hunk", foreground="#0a58ca")
         txt.pack(fill="both", expand=True)
+        txt.insert("end", "分不清是谁改的，里面可能有你自己存的\n\n" if rec.get("yours") == "perhaps" else "")
         txt.insert("end", f"{words}\n\n" if (words := changed.text(rec.get("told") or {}, changed.MOST)) else "")
         for line in (str(rec.get("diff") or "（无文本差异）")).splitlines(keepends=True):
             t = None if moved else "hunk" if line.startswith("@@") else ("add" if line.startswith("+") and not line.startswith("+++") else ("del" if line.startswith("-") and not line.startswith("---") else None))

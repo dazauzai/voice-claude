@@ -397,7 +397,7 @@ class _Work:
     def note(self) -> dict[str, Any]:
         undone = [*self._refused(), *self._not_taken_in(), *self._not_changed(), *self._not_run()]
         undone += self._left("\n".join(x["text"] for x in undone))
-        check = [*self._decided_itself(), *self._not_filled_in(), *self._left_behind(), *self._recognised(), *self._read_in_part(), *self._not_looked_up(), *self._not_there()]
+        check = [*self._decided_itself(), *self._whose(), *self._not_filled_in(), *self._left_behind(), *self._recognised(), *self._read_in_part(), *self._not_looked_up(), *self._not_there()]
         if not (self.files or undone or check):
             return {}
         files = [{"path": r["path"], "name": r["name"], "says": _says(r), "there": r["what"] != "deleted" and r["state"] != "gone", "code": r["code"], "list": r["list"],
@@ -460,6 +460,7 @@ class _Work:
                 r = rows.setdefault(moves.key(d["path"]), {"new": d["action"] == "create" or its, "was": "" if its else d.get("before_file") or ""})
                 r["by"] = "command" if its and d.get("call") in {s.call for s in spans} else ""
                 r["told"] = {} if "told" in r else d.get("told") or {}  # (of several changes: see _compare)
+                r["yours"] = d.get("yours", "")
                 r.update(path=d["path"], call=d.get("call") or "", gone=d["action"] == "delete" or bool(d.get("in_bin")), now=d.get("after_hash") or "", listed=bool(d.get("in_bin")),
                          number=d.get("number") or 0, edited=r.get("edited") or d["action"] != "delete")
         for c in (c for c in self.calls if _tool(c) in OTHERS_OWN and _done(c)):
@@ -485,7 +486,7 @@ class _Work:
             name = os.path.basename(r["path"])
             out.append({"path": r["path"], "name": name, "what": "deleted" if r.get("gone") else "new" if r["new"] else "moved" if "from" in r else "changed", "by": r.get("by", ""), "state": "",
                         "code": (_ext(name) or name.lower().lstrip(".")) in CODE, "list": False, "call": r["call"], "was": r.get("was", ""), "from": r.get("from", ""), "edited": r.get("edited", False),
-                        "told": r.get("told") or {}, "now": r.get("now", "")})
+                        "told": r.get("told") or {}, "now": r.get("now", ""), "yours": r.get("yours", "")})
         return sorted(out, key=lambda r: r["code"]) + lists
 
     def _followed(self, rows: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
@@ -544,7 +545,7 @@ class _Work:
             told, r["told"] = r.get("told") or {}, {}
             if r["list"] or r["state"] or r["what"] == "deleted" or not (r["was"] or r["what"] == "new") or time.monotonic() > until or (now := _content(r["path"])) is None:
                 continue
-            if r["was"] and told and hashlib.sha256(now).hexdigest() == r["now"]:
+            if r["was"] and told and (r["yours"] == "after" or hashlib.sha256(now).hexdigest() == r["now"]):  # (what you have saved on top of it is not its work)
                 r["told"] = told
             elif n < OPENED:
                 n += 1
@@ -738,6 +739,13 @@ class _Work:
         if self.turns[-1].get("status") == "ok":
             for a in self._open_questions(True):
                 yield {"text": f"没等到你回答，它自己定的：{_brief(a['q'], 60)}", "call": a.get("call", "")}
+
+    def _whose(self) -> Iterator[dict[str, str]]:
+        """While a command ran you had it open in Excel or WPS too, and it cannot be told who has changed what (watch.py)."""
+        here = {moves.key(r["path"]): r["name"] for r in self.files if r["what"] != "deleted"}
+        for k, call in {moves.key(d["path"]): d.get("call", "") for d in self.changes if d.get("yours") == "perhaps"}.items():
+            if k in here:
+                yield {"text": f"{here[k]} 分不清是谁改的，里面可能有你自己存的", "call": call}
 
     def _not_filled_in(self) -> Iterator[dict[str, str]]:
         """Blanks in a document, and cells that came out wrong; not those that were there before or stand in your own files."""

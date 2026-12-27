@@ -78,6 +78,7 @@ PUT_RIGHT = "（用户改正了语音认错的一句话，原话是：「{}」�
 _PUT_RIGHT = re.compile("(.*)".join(map(re.escape, PUT_RIGHT.split("{}"))), re.S)
 MEMORY_CHANGED = "（关于用户的记忆变了："
 STILL_IN_THE_BIN = "删掉的还在回收站里，要拿回来在那里选中，点还原。"  # the turn that knew how they get back is taken back itself
+ONLY_THE_USER = "分不清的那些，里面可能有用户自己存的内容，不要用别的办法改回去。用户点回答下面的「改回文件」，或者说“把文件改回去”，会先问再改。"
 
 
 class Answer(NamedTuple):
@@ -1760,23 +1761,24 @@ class Switchboard:
                     note = "文件保持现在的样子。"
         elif ours:
             note = "文件没法改回去（这一句的记录不全）。"
-        if docs["ok"]:
-            if docs_yes is None:
+        if docs["ok"] or docs["yours"]:
+            if docs_yes is None and docs["ok"]:
                 docs_yes = bool(self.ask_frontend(line.id, "rewind_files", self._files_question(docs["restored"] + docs["deleted"], [], docs["deleted"], [], docs["what"]),
                                                   "\n".join(self._docs_listed(docs))))
-                if line.in_turn:
-                    return self._rewind_no("正在回答，先打断再撤回。", restored)
-            r = line.store.rollback(ids) if docs_yes else {}
+            yours = docs_yes is not False and self._yours_too(line.id, docs["yours"])
+            if line.in_turn:
+                return self._rewind_no("正在回答，先打断再撤回。", restored)
+            r = line.store.rollback(ids, yours=yours) if docs_yes and docs["ok"] or yours else {}
             back = [f for k in ("restored", "deleted", "moved") for f in r.get(k, ())]
             if back:
                 restored, said = restored + len(back), "、".join(x for x in (said, self._names(back)) if x)
                 note = self._came_back(r) + note
             elif not note:
                 note = "文件保持现在的样子。"
+            docs = r or docs
         elif self._tells_all(docs):
             note += docs["message"]
-        if docs["changed"] and not self._tells_all(docs):
-            note += f"{self._names(docs['changed'])}之后又被改过，保持现在的样子。"
+        note += "" if self._tells_all(docs) or note == "文件保持现在的样子。" else self._left_so(docs)
         note += STILL_IN_THE_BIN if line.store.in_the_bin(ids) else ""
         # ---- the conversation ----
         try:
@@ -1833,23 +1835,23 @@ class Switchboard:
         plan_was = self._plan_before(line, first["id"])
         dry = line.session.rewind_files(ids, dry_run=True)
         restored, note = 0, ""
-        later = f"{self._names(dry['changed'])}之后又被改过，保持现在的样子。" if dry["changed"] else ""
-        if dry["ok"]:
-            answer = self.ask_frontend(line.id, "rewind_files", self._files_question(dry["files"], [], dry["deleted"], [], dry["what"]),
-                                       "\n".join(self._docs_listed(dry)))
+        if dry["ok"] or dry["yours"]:
+            answer = not dry["ok"] or self.ask_frontend(line.id, "rewind_files", self._files_question(dry["files"], [], dry["deleted"], [], dry["what"]),
+                                                        "\n".join(self._docs_listed(dry)))
+            yours = bool(answer) and self._yours_too(line.id, dry["yours"])
             if line.in_turn:
                 return self._rewind_no("正在回答，先打断再撤回。")
-            if answer:
-                res = line.session.rewind_files(ids)
+            if answer and (dry["ok"] or yours):
+                res = line.session.rewind_files(ids, yours=yours)
                 restored = len(res["files"]) + len(res["moved"])
                 note = self._came_back(res) or "文件没有改回去。"
-                note += "" if self._tells_all(dry) else later
+                note += "" if self._tells_all(res) else self._left_so(res)
             else:
                 note = "文件保持现在的样子。"
         elif self._tells_all(dry):
             note = dry["message"]
-        elif later or dry["skipped"]:
-            note = later + (f"{len(dry['skipped'])} 个文件没有留底，改不回去。" if dry["skipped"] else "")
+        else:
+            note = self._left_so(dry) + (f"{len(dry['skipped'])} 个文件没有留底，改不回去。" if dry["skipped"] else "")
         note += STILL_IN_THE_BIN if line.store.in_the_bin(ids) else ""
         try:
             line.session.rewind_to(None, {"turn": first["id"]})
@@ -1873,35 +1875,46 @@ class Switchboard:
         """Put back what one turn did to files. Without an id the latest one not put back yet: that changed files (what: "edits"),
         that moved them ("moves"); or of the latest that deleted some, only those ("deleted"). One question first: a line's own wish
         goes through the permission table (`may`), the user's click or words are only confirmed; not even that when all of it is files
-        going back to where they were, of the turn that was clicked or the last one that did anything to files."""
+        going back to where they were, of the turn that was clicked or the last one that did anything to files. Those that may hold what
+        the user has saved are a question of their own, and no line can put them back."""
         line = self.lines.get(line_id)
         if line is None:
             return {"ok": False, "message": "找不到当前线路"}
         if may is None and line.store.moving and (what != "deleted" or line.store.moving == "deleted"):  # the wrong thing is being done: it stops, and all of it goes back
             line.store.halt.set()
         plan = line.store.rollback_turn(turn_id.strip() or None, dry_run=True, what=what)
-        if not plan["ok"]:
-            return {"ok": False, "message": "\n".join(x for x in (plan["message"], plan["away"] if may else "") if x)}
+        if not plan["ok"] and (may or not plan["yours"]):
+            return {"ok": False, "message": "\n".join(x for x in (plan["message"], ONLY_THE_USER if plan["yours"] else "", plan["away"] if may else "") if x)}
         only_moved = plan["moved"] and not (plan["restored"] or plan["deleted"])
         question = f"要把 {plan['what']}放回原处吗？{plan['rest']}" if only_moved else f"要把文件改回去吗？{plan['message']}"
         detail = "\n".join(self._docs_listed(plan))
         if may:
             ok, why = may(question, detail, {"kind": "move_files" if only_moved else "file_change", "changes": [
                 {"path": p, "to": p, "kind": k} for k, files in (("update", plan["restored"]), ("delete", plan["deleted"]), ("back", plan["moved"])) for p in files]})
-        elif only_moved and (turn_id or plan["latest"]):
+        elif not plan["ok"] or only_moved and (turn_id or plan["latest"]):
             ok, why = True, ""
         else:
             ok, why = bool(self.ask_frontend(line_id, "rewind_files", question, detail)), "文件没有动。" if only_moved else "文件没有改。"
         if not ok:
             return {"ok": False, "message": why}
-        res = line.store.rollback_turn(plan["turn_id"], dry_run=False, what=what if what == "deleted" else "")
-        said = "\n".join(x for x in (res["message"], res["away"]) if x)  # the user hears three names, the model all of them
+        yours = not may and self._yours_too(line_id, plan["yours"])
+        if not plan["ok"] and not yours:
+            return {"ok": False, "message": "文件没有改。"}
+        res = line.store.rollback_turn(plan["turn_id"], dry_run=False, what=what if what == "deleted" else "", yours=yours)
+        said = "\n".join(x for x in (res["message"], ONLY_THE_USER if may and res["yours"] else "", res["away"]) if x)  # the user hears three names, the model all of them
         if res["ok"]:
             self.emit("rolled_back", {"line": line_id, "turn": res["turn_id"]})
             self._note_soon(line, res["turn_id"])
             if may is None:  # not its own doing: it hears of it with the user's next words
                 line.pending_note = "\n".join(x for x in (line.pending_note, f"（说明：用户刚才撤掉了你对文件的改动：{said}）") if x)
         return {**res, "message": said if may else res["message"]}
+
+    def _yours_too(self, line_id: str, yours: dict[str, bool]) -> bool:
+        """Files that may hold what the user has saved are asked about apart from the others. yours: {file: is it a new one, that would go?}"""
+        gone = self._names([f for f, new in yours.items() if new])
+        return bool(yours) and bool(self.ask_frontend(
+            line_id, "rewind_files", f"要把 {self._names([*yours])} 改回去吗？{f'{gone} 是新建的，会被删掉。' if gone else ''}里面可能有你自己存的内容，也会没了。",
+            "\n".join(f"{f}（{'会被删掉' if new else '改回原来的内容'}）" for f, new in yours.items())))
 
     @staticmethod
     def _short(text: str) -> str:
@@ -1925,13 +1938,18 @@ class Switchboard:
         if len(moved) > 220:
             moved = moved[:200] + [f"…还有 {sum(x.startswith('  ') for x in moved[200:])} 个"]
         back = [f + "（改回原来的内容）" for f in docs["restored"]] if moved else docs["restored"]
-        return back + [f + "（会被删掉）" for f in docs["deleted"]] + moved + [f + "（之后又被改过，不动）" for f in docs["changed"]]
+        return back + [f + "（会被删掉）" for f in docs["deleted"]] + moved + [f + "（之后又被改过，不动）" for f in docs["changed"]] + [f + "（分不清是谁改的，不动）" for f in docs["yours"]]
 
     @classmethod
     def _came_back(cls, r: dict) -> str:
         """How the user is told what a way back (undo.py) has done."""
         back = r["restored"] + r["deleted"]
         return r["message"] if cls._tells_all(r) else f"{cls._names(back)}已改回去。" if back else ""
+
+    @classmethod
+    def _left_so(cls, r: dict) -> str:
+        """What a way back has left as it is, where its message is not used (see _tells_all)."""
+        return "".join(f"{cls._names([*r[k]])}{why}，保持现在的样子。" for k, why in (("changed", "之后又被改过"), ("yours", "分不清是谁改的")) if r[k])
 
     @staticmethod
     def _tells_all(r: dict) -> bool:
@@ -2814,7 +2832,7 @@ class Switchboard:
             if not diffs:
                 return {"ok": True, "message": "这个对话还没有改过文件。", "diffs": []}
             summary = "\n\n".join(f"[{d['turn_id']}] {d['name']}{'（后来放回去了）' if d['rolled_back'] else ''}\n{d['diff'][:3000]}" if d["action"] == "move" else
-                                  "\n".join(x for x in (f"[{d['turn_id']}] {d['path']} ({d['action']}{'，后来改回去了' if d['rolled_back'] else ''})", changed.text(d["told"]), d["diff"][:1000]) if x)
+                                  "\n".join(x for x in (f"[{d['turn_id']}] {d['path']} ({d['action']}{'，后来改回去了' if d['rolled_back'] else ''}{'，分不清是谁改的，里面可能有用户自己存的' if d['yours'] == 'perhaps' else ''})", changed.text(d["told"]), d["diff"][:1000]) if x)
                                   for d in diffs)
             return {"ok": True, "message": summary, "diffs": diffs}
         if path == "rollback_diffs":

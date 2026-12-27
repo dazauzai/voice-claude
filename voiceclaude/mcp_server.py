@@ -682,7 +682,7 @@ def session_diffs(limit: int = 5) -> str:
 
 @tool
 def rollback_diffs(turn_id: str = "", only_deleted: bool = False) -> str:
-    """把当前线路最近一轮（或指定 turn_id）改过的文件恢复原样、移动和改名的放回原处、删掉的从回收站拿回来；之后又改过的文件不动。程序会先问用户。
+    """把当前线路最近一轮（或指定 turn_id）改过的文件恢复原样、移动和改名的放回原处、删掉的从回收站拿回来；之后又改过的、分不清是不是用户自己存的文件不动。程序会先问用户。
     only_deleted=true：只把删掉的拿回来（不给 turn_id 就是最近删过文件的那一轮），那一轮做的别的事不动。"""
     return call("rollback_diffs", turn_id=turn_id, only_deleted=only_deleted)
 

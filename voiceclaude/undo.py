@@ -1,7 +1,8 @@
 """The way back: what some turns did to files, taken back from the last change to the first (SessionStore.rollback). A file
 gets the content it had, a new one goes, one that was moved, renamed or deleted goes back to its place. Left alone: a file whose
-content somebody has changed since, one that is not there any more, and a place that another file has taken by now. What could
-not go back can be tried again, and that is only what is still left."""
+content somebody has changed since, one that is not there any more, and a place that another file has taken by now. One that may
+hold what you have saved yourself in between goes back only when you have said so. What could not go back can be tried again, and
+that is only what is still left."""
 from __future__ import annotations
 
 import contextlib
@@ -181,19 +182,20 @@ Done = list[tuple[dict[str, Any], dict | None, Callable[[str], str] | None]]
 
 
 def put_back(records: list[dict[str, Any]], kept: Callable[[str], bytes | None], so_far: Callable[[Done, int], Any] | None,
-             stop: threading.Event | None = None) -> dict[str, Any]:
+             stop: threading.Event | None = None, yours: bool = False) -> dict[str, Any]:
     """records: the changes, the oldest first; kept: the content that was put by under its hash. so_far is to write down what is
     done, after the changes that follow a list of moves and after the list: should the program end, the rest is gone on with. It
     gets the records that something came of, the last one first, each with what is still to be done of its moves (None: nothing)
     and with where the files are that it has moved back, by where they were; and how many of them it had already. None: it is
-    only worked out what would come of it. stop ends it between two files.
+    only worked out what would come of it. stop ends it between two files. yours: those that may hold what you have saved too.
 
     What came of it, all of them paths but for the words: restored, deleted, moved (the places where files are again), changed,
-    lost, thrown out (of the bin) and replaced (thrown out, and another one has its place; all left alone), skipped (nothing was put by), stuck {place: why nothing went back there}, ok, what
+    lost, thrown out (of the bin) and replaced (thrown out, and another one has its place; all left alone), skipped (nothing was put by), stuck {place: why nothing went back there},
+    yours {a file that may hold what you have saved, left alone: is it a new one, that would go?}, ok, what
     (is moved), message, rest (of it, but for what is moved), away (every name that did not go back, for the model)."""
     dry = so_far is None
     disk = Thought() if dry else Disk()
-    out: dict[str, Any] = {"restored": [], "deleted": [], "changed": [], "skipped": [], "moved": [], "stuck": {}, "lost": [], "thrown_out": [], "replaced": []}
+    out: dict[str, Any] = {"restored": [], "deleted": [], "changed": [], "skipped": [], "moved": [], "stuck": {}, "lost": [], "thrown_out": [], "replaced": [], "yours": {}}
     done: Done = []
     folders: set[str] = set()  # the keys of those among what is moved that are folders
     records = [*records]
@@ -202,7 +204,7 @@ def put_back(records: list[dict[str, Any]], kept: Callable[[str], bytes | None],
         while records and records[-1]["action"] != "move":
             changes.append(records.pop())
         if changes:
-            _contents(changes[::-1], kept, disk, out, done)
+            _contents(changes[::-1], kept, disk, out, done, yours)
         else:
             folders = _moves(records.pop(), kept, disk, out, done, folders, stop)
         if so_far and len(done) > had:
@@ -221,7 +223,18 @@ def put_back(records: list[dict[str, Any]], kept: Callable[[str], bytes | None],
     return out
 
 
-def _contents(records: list[dict], kept: Callable[[str], bytes | None], disk: Disk, out: dict[str, Any], done: Done) -> None:
+def _perhaps_yours(changes: list[dict]) -> bool:
+    """One file, the oldest change first: does it hold, or did it hold in between, what somebody else has written there? You perhaps."""
+    known: set[str] = set()
+    for d in changes:
+        before = d.get("before_file") or ""
+        if d.get("yours") == "perhaps" or known and before and before not in known:
+            return True
+        known |= {before, d.get("after_hash") or ""}
+    return False
+
+
+def _contents(records: list[dict], kept: Callable[[str], bytes | None], disk: Disk, out: dict[str, Any], done: Done, yours: bool) -> None:
     changes: dict[str, list[dict]] = {}  # file -> what was done to it
     for d in records:
         changes.setdefault(os.path.normcase(d["path"]), []).append(d)
@@ -254,6 +267,9 @@ def _contents(records: list[dict], kept: Callable[[str], bytes | None], disk: Di
             continue
         if now != (was or ""):
             note("changed" if now else "lost", p)
+            continue
+        if not yours and _perhaps_yours(some):
+            out["yours"][p] = created
             continue
         try:
             if created:
@@ -331,6 +347,7 @@ def _moves(d: dict, kept: Callable[[str], bytes | None], disk: Disk, out: dict[s
     out["replaced"] += replaced
     for kind in ("restored", "changed", "skipped", "moved"):  # they are there now
         out[kind] = list(dict.fromkeys(map(now, out[kind])))
+    out["yours"] = {now(p): new for p, new in out["yours"].items()}
     folders = {moves.key(now(p)) for p in folders} | {moves.key(b) for b in back.values() if b in whole}
     have, made = set(out["moved"]), {moves.key(p) for p in what["made"]}
     out["moved"] = [p for p in out["moved"] if moves.key(p) not in made or disk.there(p)] + [b for b in reversed(back.values()) if b not in have]
@@ -415,10 +432,11 @@ def _in_words(out: dict[str, Any], dry: bool) -> list[str]:
         parts.append(("恢复 " if dry else "恢复了 ") + _names(out["restored"]))
     if out["deleted"]:
         parts.append(("删除新建的 " if dry else "删掉了新建的 ") + _names(out["deleted"]))
-    if changed := [p for p in out["changed"] if p in moved]:  # back in its place, as it is now
-        parts.append(("" if len(moved) == 1 else _first(changed) + " ") + "后来改过的内容留着")
-    if changed := [p for p in out["changed"] if p not in moved]:
-        parts.append(f"{_first(changed)} 后来又被改过，不动")
+    for kind, stays, why in (("changed", "后来改过的内容留着", "后来又被改过，不动"), ("yours", "分不清是谁改的内容留着", "分不清是谁改的，不动")):
+        if some := [p for p in out[kind] if p in moved]:  # back in its place, as it is now
+            parts.append(("" if len(moved) == 1 else _first(some) + " ") + stays)
+        if some := [p for p in out[kind] if p not in moved]:
+            parts.append(f"{_first(some)} {why}")
     if out["skipped"]:
         parts.append(f"{len(out['skipped'])} 个文件没有留底，恢复不了")
     for why in dict.fromkeys(out["stuck"].values()):

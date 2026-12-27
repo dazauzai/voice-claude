@@ -17,7 +17,7 @@ from collections import Counter
 from pathlib import Path
 from typing import Any, Callable, Iterator
 
-from . import access, changed, deletes, documents, files, moves, native_files, paths, pdf, risk, session_store, todos, web_search, wipes
+from . import access, changed, deletes, documents, files, moves, native_files, paths, pdf, risk, session_store, todos, watch, web_search, wipes
 
 log = logging.getLogger(__name__)
 
@@ -385,7 +385,7 @@ class Toolbox:
 
     def _noted(self, job: Job, p: Path, rec: dict[str, Any]) -> str:
         self.emit(job, "diff", {"id": rec["id"], "turn_id": job.id, "path": str(p), "action": rec["action"], "diff": rec["diff"], "name": rec.get("name", ""),
-                                **({"deleted": True} if rec.get("deleted") else {}), **({"told": rec["told"]} if rec.get("told") else {})})
+                                **{k: rec[k] for k in ("deleted", "told", "yours") if rec.get(k)}})
         return changed.text(rec.get("told") or {}) or rec["diff"]
 
     def _move_files(self, job: Job, args: dict) -> tuple:
@@ -558,25 +558,34 @@ class Toolbox:
             if not ok or never:
                 return False, never.told if never else why or "用户没有同意，没有运行。"
         timeout = max(5, min(600, int(args.get("timeout") or 120)))
-        began = time.time()
-        held = [(p, before, _stat(p), native_files.open_in_office(p)) for p, before in native_files.held_now(cmd, self.cwd, 3 * session_store.MAX_SNAPSHOT_BYTES)]
-        code, out, ended = native_files.run_command(cmd, self.cwd, timeout, job.stop, str(args.get("shell") or ""))
-        did, theirs, until = [], [], time.monotonic() + COMPARING
-        for p, before, was, busy in held:  # what it did to them is shown and can be taken back, like an edit
-            there, now = session_store.snapshot(p)
-            if now == before or now is None and there:
+        began, held = time.time(), {p: (raw, _stat(p)) for p, raw in native_files.held_now(cmd, self.cwd, 3 * session_store.MAX_SNAPSHOT_BYTES)}
+        with watch.Watch(((p, raw) for p, (raw, _) in held.items()), began) as seen:
+            code, out, ended = native_files.run_command(cmd, self.cwd, timeout, job.stop, str(args.get("shell") or ""), 200_000, seen.look)
+            whose = {p: seen.whose(p) for p in held}
+        did, until = [], time.monotonic() + COMPARING
+        theirs, too, unsure = [], [], []  # files that somebody else has changed: only they; before or after the command did; nobody knows which of it
+        for p, (who, before, after, now) in whose.items():  # what it did to them is shown and can be taken back, like an edit
+            first, was = held[p]
+            if (who != watch.ITS or (before, after) != (first, now)) and native_files.drives_office(cmd, self.cwd):
+                who, before, after = watch.ITS, first, now
+            if after == before or now is None and p.is_file():
                 continue
-            if session_store.by_another(p, now, self.store.line_id, began) or busy and native_files.open_in_office(p) and not native_files.drives_office(cmd, self.cwd):
+            if who == watch.YOURS or session_store.by_another(p, now, self.store.line_id, began):
                 theirs.append(p)  # taking it back would take away what you, or another conversation, have saved
                 continue
-            rec = self.store.record_file_diff(job.id, str(p), before, now, existed=True, was=was, look=time.monotonic() < until and not job.stop.is_set())
+            rec = self.store.record_file_diff(job.id, str(p), before, after, existed=True, was=was, look=time.monotonic() < until and not job.stop.is_set(),
+                                              yours="perhaps" if who == watch.PERHAPS else "after" if after != now else "")
+            (unsure if who == watch.PERHAPS else too if (before, after) != (first, now) else []).append(p)
             words = self._noted(job, p, rec)
             did += [f"{p.name}：{words}"] if rec.get("told") else []
         out = shorten(access.redact(out), MAX_COMMAND_CHARS)
         words = ["改动（程序对比出来的）：", *did] if did else []  # how the cells and words are now, and not only what the script says of itself
         if theirs:
             self.store.saved_by_others(job.id, [str(p) for p in theirs])
-            words.append(f"命令跑的时候，{'、'.join(p.name for p in theirs[:5])}{f' 等 {len(theirs)} 个文件' if len(theirs) > 5 else ''} 被别的程序或别的对话改过，不是这条命令改的。")
+        for some, say in ((theirs, "命令跑的时候，{} 被别的程序或别的对话改过，不是这条命令改的。"), (too, "命令跑的时候，用户自己也存过 {}，上面只写了命令改的。"),
+                          (unsure, "命令跑的时候，{} 也在 Excel 或 WPS 里开过，上面的改动里可能有用户自己存的，分不清是谁改的。")):
+            if some:
+                words.append(say.format("、".join(p.name for p in some[:5]) + (f" 等 {len(some)} 个文件" if len(some) > 5 else "")))
         if words:
             out = (f"{out.rstrip()}\n\n" if out.strip() else "") + shorten("\n".join(words), 4000)
         if ended == "stopped":

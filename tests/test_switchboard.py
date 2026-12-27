@@ -680,6 +680,33 @@ class SwitchboardTests(unittest.TestCase):
                     self.assertTrue(self.sb.rewind(line.id)["ok"])
                     self.assertEqual({k: v for k, v in there().items() if v}, before)
 
+    def test_a_rewind_asks_apart_about_what_you_may_have_saved(self):
+        """A table that voice-claude's own tool has changed for Claude Code, twice, and that you have saved in between."""
+        self.projects[0].session_id = ""
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        a, b = Path(line.cwd) / "费用.csv", Path(line.cwd) / "名单.csv"
+        q1, q2 = "这几轮改过 名单.csv，要一起改回去吗？", "要把 费用.csv 改回去吗？里面可能有你自己存的内容，也会没了。"
+        for n, (others, yes, says, now) in enumerate(((False, [True], "费用.csv已改回去。", "0"), (False, [False], "文件保持现在的样子。", "2"),
+                                                      (True, [True, True], "2 个文件", "0"), (True, [True, False], "名单.csv已改回去。费用.csv分不清是谁改的，保持现在的样子。", "2"),
+                                                      (True, [False], "文件保持现在的样子。", "2"))):
+            with self.subTest(others=others, yes=yes):
+                turn, asked, left = self._turn(line, "改表", n + 1), [], [*yes]
+                for f, was, is_ in ((a, "0", "1"), (a, "你存的", "2"), *([(b, "0", "2")] if others else [])):
+                    line.store.record_file_diff(turn, str(f), was, is_)
+                    f.write_bytes(is_.encode())
+
+                def emit(kind, data):
+                    if kind == "ask":
+                        asked.append(data["question"])
+                        threading.Thread(target=self.sb.answer, args=(data["request"], left.pop(0)), daemon=True).start()
+                with mock.patch.object(self.sb, "emit", emit), mock.patch.object(line.session, "rewind_files", lambda *a, **k: {"ok": True, "error": "", "files": [], "skipped": 0}):
+                    r = self.sb.rewind(line.id)
+                self.assertTrue(r["ok"], r)
+                self.assertIn(says, r["message"].replace("名单.csv、费用.csv", "2 个文件").replace("费用.csv、名单.csv", "2 个文件"))
+                self.assertEqual("分不清" in r["message"], "分不清" in says)  # (once it is put back, no more is said of that)
+                self.assertEqual((asked, a.read_text("utf-8")), (([q1] if others else []) + [q2] * (len(yes) - others), now))
+
     def test_rewind_waits_while_a_line_is_answering(self):
         self.sb.switch_to_project("Atlas")
         line = self.sb.active()

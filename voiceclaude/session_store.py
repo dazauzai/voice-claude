@@ -587,11 +587,12 @@ class SessionStore:
             pass
 
     def record_file_diff(self, turn_id: str, path: str, before: str | bytes | None, after: str | bytes | None,
-                         *, existed: bool | None = None, was: os.stat_result | None = None, look: bool = True) -> dict[str, Any]:
+                         *, existed: bool | None = None, was: os.stat_result | None = None, look: bool = True, yours: str = "") -> dict[str, Any]:
         """A file written, changed or deleted by this turn. before / after: its content, None = not there. existed:
         the file was there although `before` could not be kept (too large). call: the tool call that did it (they run
         one at a time), so the page can show it in its place. was: how the file was before; it is known again by its number
-        when it has another name then (delivery.py). look: what is different is worked out; of many large files that takes too long."""
+        when it has another name then (delivery.py). look: what is different is worked out; of many large files that takes too long. yours: while
+        the command ran you had it open too (watch.py): "perhaps" some of this is what you saved, "after": you have saved it again since."""
         b, a = _as_bytes(before), _as_bytes(after)
         existed = b is not None if existed is None else existed
         told = changed.cut(changed.told(path, b, a), changed.MOST, hide_keys) if look else {}  # which cells, which words; of a large table it takes a moment
@@ -608,6 +609,8 @@ class SessionStore:
                    else "（不是文本，或者太大，不显示改动）" if look else "（改的文件多，没有逐个对比）", "timestamp": time.time()}
             if told:
                 rec["told"] = told
+            if yours:
+                rec["yours"] = yours
             if was is not None:
                 rec["number"], rec["born"] = was.st_ino, getattr(was, "st_birthtime", was.st_ctime)
             _wrote(rec["path"], rec["after_hash"], self.line_id)
@@ -718,8 +721,9 @@ class SessionStore:
         with self.lock:
             return any(self._steps(d) for t in self.turns if t["id"] in turn_ids for d in standing(t, "deleted"))
 
-    def rollback(self, turn_ids: list[str], *, dry_run: bool = False, stop: threading.Event | None = None, what: str = "") -> dict[str, Any]:
-        """Take back what these turns did to files (undo.py), but for what is taken back already. what: "deleted": only that."""
+    def rollback(self, turn_ids: list[str], *, dry_run: bool = False, stop: threading.Event | None = None, what: str = "", yours: bool = False) -> dict[str, Any]:
+        """Take back what these turns did to files (undo.py), but for what is taken back already. what: "deleted": only that.
+        yours: also those files that may hold what you have saved yourself; you have said so."""
         with self.undoing:
             with self.lock:
                 every = [(d, t["id"] in turn_ids and _is(d, what)) for t in self.turns for d in standing(t)]
@@ -729,7 +733,7 @@ class SessionStore:
                     records.insert(0, _followed(d, [*later]))
                 elif d["action"] == "move":
                     later.insert(0, moves.places(self._steps(d)))
-            return undo.put_back(records, self._kept, None if dry_run else self._taken_back, stop)
+            return undo.put_back(records, self._kept, None if dry_run else self._taken_back, stop, yours)
 
     def _taken_back(self, done: undo.Done, had: int) -> None:
         for d in {d["path"]: d for d, *_ in reversed(done[had:]) if d["action"] != "move"}.values():  # of several changes of one file the first
@@ -752,7 +756,7 @@ class SessionStore:
             if now:
                 self.on_moved(now)
 
-    def rollback_turn(self, turn_id: str | None = None, *, dry_run: bool = False, what: str = "") -> dict[str, Any]:
+    def rollback_turn(self, turn_id: str | None = None, *, dry_run: bool = False, what: str = "", yours: bool = False) -> dict[str, Any]:
         """The same for one turn. Without an id the latest one that is not put back yet; what: "edits": that changed a content,
         if there is one, "moves": the latest that moved anything, and no older one when that has been put back; "deleted": the same
         for what was put into the recycle bin, and nothing else that this turn did."""
@@ -774,12 +778,12 @@ class SessionStore:
                 "" if only else self._moved_on(turn)
             if why:
                 return {**self.rollback([], dry_run=True), "message": why, "turn_id": turn["id"] if turn else ""}
-            r = self.rollback([turn["id"]], dry_run=dry_run, stop=self.halt, what=only)
+            r = self.rollback([turn["id"]], dry_run=dry_run, stop=self.halt, what=only, yours=yours)
             if not dry_run and (r["ok"] or not standing(turn)) and len(standing(turn)) == len(standing(turn, only)):  # else a part of it stays as it is
                 with self.lock:
                     for d in turn["diffs"]:
                         d.setdefault("undone", False)  # one that was changed since: a rewind further back still counts it
-                    turn["rolled_back"] = not r["stuck"]  # what could not go back can be tried again
+                    turn["rolled_back"] = not (r["stuck"] or r["yours"])  # what could not go back can be tried again
                     self.save()
         return {**r, "turn_id": turn["id"], "latest": turn is next((t for t, moved in left if moved), None)}
 
@@ -796,7 +800,7 @@ class SessionStore:
     def list_diffs(self, limit: int = 10) -> list[dict[str, Any]]:
         with self.lock:
             out = [{"turn_id": t["id"], "diff_id": d["id"], "path": d["path"], "action": d["action"], "name": d.get("name", ""), "diff": d["diff"], "told": d.get("told") or {},
-                    "rolled_back": d not in standing(t), "timestamp": d.get("timestamp", t.get("timestamp", 0))}
+                    "yours": d.get("yours", ""), "rolled_back": d not in standing(t), "timestamp": d.get("timestamp", t.get("timestamp", 0))}
                    for t in reversed(self.turns) for d in reversed(t.get("diffs") or [])]
         return out[:limit]
 

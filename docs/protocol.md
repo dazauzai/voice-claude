@@ -53,7 +53,7 @@ client.restore_chat(which)               # 恢复一个：它的 id，或者只�
 client.purge_chat(which="", every=False) # 彻底删除一个；every=True 是全部
 client.switch(line)                      # 换到一条开着的线（窗口的线路列表用）
 client.rewind(line="", turn=None, steps=1)          # 撤回到一句话之前（5b）
-client.session_diffs(line="", limit=10)  # 这个对话改过的文件：每项 path、action、name、diff、told（哪几格、哪几个字，同 `diff` 事件，没有就是空的）、turn_id、rolled_back
+client.session_diffs(line="", limit=10)  # 这个对话改过的文件：每项 path、action、name、diff、told（哪几格、哪几个字，同 `diff` 事件，没有就是空的）、yours（同 `diff` 事件）、turn_id、rolled_back
 client.rollback_diffs(line="", turn_id="", what="") # 把一轮改的、移动的、删掉的文件改回去；不给 turn_id = 最近一次还没改回的，
                                          # what="edits" 只找改过内容的，"moves" 只看最后一次移动、改名、删除，"deleted" 只把删掉的拿回来
 client.delivered(line, turn, n)          # 这一轮交付单（`note`）上第 n 个文件现在在哪："path"；窗口自己打开。不在了、在回收站里，"ok" 为假，"message" 说明
@@ -106,7 +106,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 | `tool` | `{"line", "turn", "name", "detail", "input", "id"}` | 开始用一个工具，显示一行 |
 | `tool_result` | `{"line", "turn", "id", "name", "ok", "output", …}` | 那个工具做完了 |
 | `todos` | `{"line", "turn", "now", "todos": [{"text", "state": "todo"/"doing"/"done"/"dropped"}]}` | 模型列的步骤变了：`now` 是一句"第 3 步，共 6 步：画图"。没有 `now` = 没有没做完的步骤了，收起来。各家模型列步骤的工具（`todo_write`、`TodoWrite`、`update_plan`）在 `tool` 事件里的 `input` 也是这个样子，见 `todos.py` |
-| `diff` | `{"line", "turn", "id", "path", "action", "diff"}` | 自己的引擎改了一个文件（紧跟在改它的那次 `tool` 后面）；`action` = 新建、修改还是删除。`action` 是 `move` 时是一次移动或改名（`move_files`）：`path` 是整理的文件夹，`name` 是一句"移动 37 个文件"，`diff` 是整张清单。删除（`delete_files`）也是 `move`，移进回收站，另有 `"deleted": true`。表格、Word、PPT 另有 `told`（`changed.py`）：`{"says": "动了 3 格", "rows": [{"at": "B2", "of": "房租，金额", "was": "1200", "now": "1500"} 或 {"at", "of", "says"}], "more": 没列出的处数, "check": {要核对的}}`；`was` 为空 = 原来是空的，`now` 为空 = 清空了，`of`、`check` 可能没有 |
+| `diff` | `{"line", "turn", "id", "path", "action", "diff"}` | 自己的引擎改了一个文件（紧跟在改它的那次 `tool` 后面）；`action` = 新建、修改还是删除。`action` 是 `move` 时是一次移动或改名（`move_files`）：`path` 是整理的文件夹，`name` 是一句"移动 37 个文件"，`diff` 是整张清单。删除（`delete_files`）也是 `move`，移进回收站，另有 `"deleted": true`。命令改的文件，命令跑着时用户也在 Excel、WPS 里开着它，另有 `yours`：`"perhaps"` = 分不清是谁改的，`"after"` = 用户在它后面又存过。表格、Word、PPT 另有 `told`（`changed.py`）：`{"says": "动了 3 格", "rows": [{"at": "B2", "of": "房租，金额", "was": "1200", "now": "1500"} 或 {"at", "of", "says"}], "more": 没列出的处数, "check": {要核对的}}`；`was` 为空 = 原来是空的，`now` 为空 = 清空了，`of`、`check` 可能没有 |
 | `thought` | `{"line", "turn", "id", "text", "from", "secs", "done"}` | 它在想的一小段（最多每 0.15 秒一次）。`id` 在一轮里从 0 数起，`from` = `text` 从这一段想法的第几个字开始，`secs` = 从轮到它起过了几秒，`done` = 想完了。给屏幕看的，不念。小窗口不显示，只数秒 |
 | `writing` | `{"line", "turn", "tool", "chars", "seconds", "done"}` | 一个很长的工具参数还在写（比如写一个大文件），免得人以为卡住了 |
 | `done` | `{"line", "turn", "status": "ok"/"error"/"interrupted", "last": 最后一句, "kind": "needs_you"（它在问你）/"error"/""}` | 这一轮结束：念完剩余，把排队的话 `say` 出去。每一轮一定有一个，而且在下一轮开始之前到。是定时任务自己做的那一轮时带 `"task": 编号`，它的结果由 `task_over` 说。带 `"goes_on": true` 时活还没做完，是为排队的话停下的：队里没有话了，就 `say` 一句"（接着做）" |
@@ -216,6 +216,7 @@ client.shutdown(jobs="ask", lines_confirmed=False)   # 关掉后台服务（6a�
 ### 只改回文件（rollback）
 
 - `client.rollback_diffs(line, turn_id, what)`：把一轮改过的文件放回那一轮之前的样子，移动、改名过的放回原处，删掉的从回收站拿回来，对话不动。内容的改动只有自己的引擎的线路记得；别的引擎的线路上，能放回的是用 `move_files`、`delete_files` 移动和删掉的，没有就返回 `ok: false` 和原因。
+- 里面可能有用户自己存的内容的（`yours` 是 `"perhaps"`，或者两次改动之间有别人改过），不和别的一起退：用户点的或说的，另发一个 `ask`（也是 `rewind_files`）单独问，"要把 费用.xlsx 改回去吗？里面可能有你自己存的内容，也会没了。"；模型的工具退不了它们，`message` 里说明。撤回对话时也这样单独问。
 - 先问一次：用户自己点的或说的以 `ask`（action `rewind_files`）确认；只是把移动过的放回原处、而且点的就是那一轮（或者它是最后一次动文件的）时不问。模型的工具 `rollback_diffs` 走权限表的 `native_write`。
 - 没给 `turn_id` 时：说"把文件改回去"找最近一次改过内容的（`what="edits"`，没有就找移动过的），说"放回原处"只看最后一次移动、改名、删除（`what="moves"`），说"把删掉的文件拿回来"只看最后一次删除、只退那一轮里删掉的（`what="deleted"`），放回去过了就说"已经放回去了"，不接着退更早的。
 - 正在移动时说"放回原处"：先停下，再把已经移动的放回去。后面又移动过、删掉过同样文件的，要先退后面那一次。

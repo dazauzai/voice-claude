@@ -16,7 +16,7 @@ from unittest import mock
 
 from tests import test_changed as cells, test_conversations as tc, test_deletes, test_pdf
 from tests.test_conversations import Scripted, until
-from voiceclaude import attachments, changed, delivery, documents, jobs, native_files, opening, pdf, session_store, text as textmod
+from voiceclaude import attachments, changed, delivery, documents, jobs, native_files, opening, pdf, session_store, text as textmod, watch
 from voiceclaude.line import WORKING
 from voiceclaude.switchboard import MANAGER
 
@@ -399,6 +399,19 @@ class CellTests(Case):
             note = self.noted("合计多少", *self.by_script("print(len(open('费用.xlsx', 'rb').read()))\nopen('结果.csv', 'w').write('1')"), "1807。")
         self.assertEqual(self.files(note), [("结果.csv", "命令做的"), ("fix.py", "新建")])
         self.assertIn("费用.xlsx 被别的程序或别的对话改过，不是这条命令改的", self.store.turns[-1]["tools"][-1]["output"])
+
+    def test_whose_change_it_was(self):
+        """You had the table open too while the script ran. Where it cannot be told apart the note says so; what you saved after it is not its work."""
+        first, its, now = cells.book(cells.FEES), cells.book(cells.with_(cells.FEES, B2=1500)), cells.book(cells.with_(cells.FEES, B2=1500, B3=88))
+        run = lambda *a: (fees.write_bytes(now), (0, "", ""))[1]  # noqa: E731
+        for whose, check, cell in (((watch.PERHAPS, first, now, now), ["费用.xlsx 分不清是谁改的，里面可能有你自己存的"], ["B2", "B3"]), ((watch.ITS, first, its, now), [], ["B2"])):
+            with self.subTest(whose[0]), mock.patch.object(watch.Watch, "whose", lambda w, p: whose), mock.patch.object(native_files, "run_command", run):
+                fees = self.there("费用.xlsx", first)
+                note = self.noted("房租改成 1500", self.call("run_shell", command="python 改.py 费用.xlsx", shell="cmd"), "改好了。")
+                row = next(r for r in note["files"] if r["name"] == "费用.xlsx")
+                self.assertEqual(([c["text"] for c in note["check"]], [r["at"] for r in row["told"]["rows"]]), (check, cell))
+                call = self.store.turns[-1]["tools"][-1]["id"]
+                self.assertEqual({c["call"] for c in note["check"]} | {row["call"]}, {call})
 
     def test_last_months_table_beside_it(self):
         """Nobody looked at it: a new table with a like name has lost nothing."""

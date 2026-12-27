@@ -411,6 +411,7 @@ class Step {
       if (r.ok === false && r.output) kids.push(el('h5', {}, '结果'), el('pre', {}, r.output));
     } else if (r.diff) {
       if (r.path) kids.push(el('h5', {}, r.path));
+      if (r.yours === 'perhaps') kids.push(el('p.whose', {}, '分不清是谁改的，里面可能有你自己存的'));
       if (r.told) kids.push(cellRows(r.told));
       kids.push(diffLines(r.diff));
       if (r.ok === false && r.output) kids.push(el('h5', {}, '结果'), el('pre', {}, r.output));
@@ -642,7 +643,7 @@ class Turn {
     const same = (s) => { const i = s.rec.input || {}, name = (s.rec.name || '').replace(/^mcp__.+?__/, ''); return !s.rec.diff && (moved ? LISTS.includes(name) && (s.rec.id === d.call || !s.over)
       : FILE_TOOLS.test(name) && baseName(i.path || i.file_path || i.notebook_path || '') === baseName(d.path) && s.rec.ok !== false); };
     const s = [...this.steps.values()].find(same) || this.step({ id: 'd-' + (d.id || this.steps.size), name: moved ? LISTS[+!!d.deleted] : 'edit_file', ok: true });
-    s.update({ diff: d.diff || '', diff_id: d.id, path: d.path, action: d.action, what: d.name, told: d.told, undone: !!d.undone });
+    s.update({ diff: d.diff || '', diff_id: d.id, path: d.path, action: d.action, what: d.name, told: d.told, yours: d.yours, undone: !!d.undone });
     this.drawTail();
   }
   /** why: the reason it failed. A vendor's refusal is the answer itself; any other stands in a box. */

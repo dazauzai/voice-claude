@@ -18,6 +18,7 @@ import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any, Callable
 
 from . import access, office, paths, risk, self_dev
 
@@ -311,9 +312,14 @@ def drives_office(command: str, cwd: str) -> bool:
     return any(map(_OFFICE.search, _code_of(command, cwd)[0]))
 
 
+def beside(name: str) -> tuple[str, ...]:
+    """The small file that Excel, Word, WPS or LibreOffice puts beside one of that name while it is open."""
+    return f"~${name}", f"~${name[1:]}", f"~${name[2:]}", f".~{name}", f".~lock.{name}#"
+
+
 def open_in_office(p: Path) -> bool:
     """Does Excel, Word or WPS have it open? They put a small file beside it, and nobody else can write to it."""
-    if not any((p.parent / n).exists() for n in (f"~${p.name}", f"~${p.name[1:]}", f"~${p.name[2:]}", f".~{p.name}", f".~lock.{p.name}#")):
+    if not any((p.parent / n).exists() for n in beside(p.name)):
         return False
     try:
         with open(p, "r+b"):
@@ -426,8 +432,9 @@ def shell_argv(command: str, shell: str = "") -> list[str] | str:
 
 
 def run_command(command: str, cwd: str, timeout: float, stop: threading.Event, shell: str = "",
-                keep: int = 200_000) -> tuple[int | None, str, str]:
-    """(exit code, output, why it ended early: "" | "stopped" | "timeout"). Ends with its whole process tree."""
+                keep: int = 200_000, meanwhile: Callable[[], Any] = lambda: None) -> tuple[int | None, str, str]:
+    """(exit code, output, why it ended early: "" | "stopped" | "timeout"). Ends with its whole process tree. meanwhile: done again and again
+    while it runs."""
     env = {k: v for k, v in access.without_host_session(dict(os.environ)).items()
            if k not in ("VOICECLAUDE_PORT", "VOICECLAUDE_LINE")}
     env["PYTHONIOENCODING"] = "utf-8"
@@ -458,6 +465,7 @@ def run_command(command: str, cwd: str, timeout: float, stop: threading.Event, s
             ended = "stopped" if stop.is_set() else "timeout"
             kill_tree(proc.pid)
             break
+        meanwhile()
         stop.wait(0.05)
     try:
         proc.wait(5)

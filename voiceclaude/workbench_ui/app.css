@@ -210,6 +210,7 @@ button.slip-row:hover, .slip-more:hover, button.slip-name:hover { background: va
 .step-body h5 { font-size: .8rem; color: var(--text-3); font-weight: 600; }
 .step-body pre { font: .85rem/1.55 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .step-body :is(pre, .thought-text) + h5 { margin-top: .6rem; }
+.whose { font-size: .88rem; color: var(--text-2); margin: .15rem 0 .3rem; }
 .cells { display: grid; gap: .3rem; font-size: .88rem; line-height: 1.5; margin: .15rem 0 .55rem; }
 .cell { overflow-wrap: anywhere; }
 .cell > b { font-weight: 600; margin-right: .5em; }
