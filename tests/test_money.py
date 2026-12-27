@@ -126,6 +126,7 @@ class BalanceTests(unittest.TestCase):
         class Server(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 seen.append((self.path, self.headers.get("Authorization")))
+                self.rfile.read(int(self.headers.get("Content-Length") or 0))  # else Windows now and then cuts the connection off (10053)
                 self.send_response(302)
                 self.send_header("Location", "/login")
                 self.end_headers()
