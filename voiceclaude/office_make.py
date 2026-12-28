@@ -113,6 +113,11 @@ INLINE = re.compile(r"\\([\\`*_{}\[\]()#+\-.!|~<>])|(`+)(.+?)\2|!\[([^\]]*)\]\(\
                      r"|(?<!\w)_(?=[^\s_])(.+?)(?<=[^\s_])_(?!\w)|<br\s*/?>", re.S)
 
 
+def literal(rows: list[list[str]]) -> list[list[str]]:
+    """The cells of an Excel file, 箱子*大*, as Markdown that says just that."""
+    return [[re.sub(r"([\\`*_\[\]~<>!])", r"\\\1", c) for c in r] for r in rows]
+
+
 def bare(text: str) -> str:
     """The words without their marks."""
     return INLINE.sub(lambda m: m[1] or m[3] or m[4] or bare(next((g for g in (m[6], *m.groups()[7:]) if g), "")), text)
@@ -345,12 +350,19 @@ def word(text: str, picture: Picture | None = None, told: list[str] | None = Non
             counting = {}
             level, words_ = len(s) - len(s.lstrip("#")), re.sub(r"\s+#+$", "", s.lstrip("#").strip())
             level = level if not titled else level - 1
-            under, own = _under(lines, after) if chart else [], bool(chart) and office_wish.takes(chart, True)
-            if (again := any(map(office_wish.asks, under)) and not own) or own or any(is_table(under, k) for k in range(len(under))):  # ### 图表：柱形图，标题：各店销售额, and its table
+            under = _under(lines, after) if chart else []
+            tables = any(is_table(under, k) for k in range(len(under)))
+            own = bool(chart) and office_wish.takes(chart, tables or at[i])
+            again = any(office_wish.twice(chart, x) for x in under)
+            if chart and not own and not again and office_wish.at_tables(lines, True)[i]:  # right below its table, and none right below it
+                ask(chart)
+                i = after
+                continue
+            if again or own or tables:  # ### 图表：柱形图，标题：各店销售额, and its table
                 words_, later, i = office_wish.heading(chart), "" if again or own else chart, after - 1
             marks[len(d.body)] = "head", words_
             d.body.append(d.paragraph(words_, "Title" if level == 0 else f"Heading{min(6, level)}"))
-            if own:  # its numbers are in an Excel file
+            if own and not again:  # its numbers are in an Excel file
                 ask(chart)
         elif re.fullmatch(r"(-\s*){3,}|(\*\s*){3,}|(_\s*){3,}", s):
             flush()
@@ -398,7 +410,7 @@ def word(text: str, picture: Picture | None = None, told: list[str] | None = Non
             d.body[k] = ""
         for k in sorted(drawn):
             chart_, book, tabled = drawn[k]
-            d.body[k] = (d.table(chart_.own, ["left", *["right"] * len(chart_.series)]) if tabled else "") + d.chart(chart_, book)
+            d.body[k] = (d.table(literal(chart_.own), ["left", *["right"] * len(chart_.series)]) if tabled else "") + d.chart(chart_, book)
         told += said
     body = "".join(d.body) or "<w:p/>"
     section = ('<w:sectPr><w:footerReference w:type="default" r:id="rId3"/><w:pgSz w:w="11906" w:h="16838"/>'
@@ -460,6 +472,8 @@ def holds(text: str) -> tuple[str, str, int]:
     n = s[1:] if s[:1] in "¥￥" else s
     if re.fullmatch(r"-?(0|[1-9]\d{0,9})(\.\d{1,10})?", n, re.A):
         return "number", n, UP if up else PLAIN if n == s else MONEY
+    if re.fullmatch(r"-?[1-9](\.\d{1,16})?[eE][-+]\d{1,3}", n, re.A):  # 1.5E-05, as Excel and other programs write it
+        return ("number", n, PLAIN) if n == s and not up and float(n) - float(n) == 0 else ("words", t, PLAIN)
     if re.fullmatch(r"-?[1-9]\d{0,2}(,\d{3})+(\.\d{1,10})?", n, re.A):
         return "number", n.replace(",", ""), MONEY if "." in n else WHOLE
     if (m := re.fullmatch(r"(-?\d{1,6}(?:\.(\d{1,8}))?)[%％]", s, re.A)):
@@ -488,17 +502,27 @@ class Sheet:
     charts: list[tuple[str, int]]  # the lines 图表：…, and to which of the tables each belongs
 
 
-def whose(order: list[str | None]) -> list[int]:
+def whose(order: list[str | None], tables: list[list[list[str]]]) -> list[int]:
     """To which table each line 图表：… belongs, in the order they stand in (None: a table; "": words): to the one above it; to the one below when the very first stands above its table, or
-    when words part it from the one above and the one below has no such line of its own. -1: there is no table."""
-    out, above, tables = [], 0, order.count(None)
+    when words part it from the one above and the one below has no such line of its own. Where that is not certain the names in the line decide: 标题：各店销售额 is of the table with 销售额 in it.
+    -1: there is no table. tables: their rows."""
+    from .office_choice import speaks_of  # it needs this file
+    out, above, count = [], 0, order.count(None)
     lines = [x for x in order if x != ""]
-    before = bool(tables and lines[0])
+    before = bool(count and lines[0])
+    at = [i for i, x in enumerate(order) if x is None]
+    each = not before and all(any(order[a + 1:b]) for a, b in zip(at, [*at[1:], len(order)]))  # every table has a line below it: then only names that the one above does not have speak for the next
     for i, x in enumerate(order):
         above += x is None
-        if x:
-            next_ = order[i - 1] == "" and order[i + 1:i + 2] == [None] and not any(order[i + 2:i + 3])
-            out.append(min(above, tables - 1) if before or next_ else above - 1)
+        if not x:
+            continue
+        next_ = order[i - 1] == "" and order[i + 1:i + 2] == [None] and not any(order[i + 2:i + 3])
+        over, under = (next((y for y in some if not y), "") for some in (order[i - 1::-1] if i else [], order[i + 1:]))  # what stands next to it, but for lines like it
+        beneath = over is None and under == ""  # right below a table, and words before the next
+        t = min(above, count - 1) if before and not beneath or next_ else above - 1
+        if 0 < above < count and (before or not beneath) and (a := speaks_of(x, tables[above - 1])) != (b := speaks_of(x, tables[above])) and (not each or b == 3):
+            t = above - (a > b)
+        out.append(t)
     return out
 
 
@@ -514,7 +538,7 @@ def sheets_of(text: str) -> list[Sheet]:
         if head and not (asked and not _has_rows(under)):
             if out and len(head[1]) > out[-1][1] and not out[-1][2]:
                 out.pop()  # "# 经营数据" and at once "## 各店销售额": the title of them all, and no sheet
-            out.append((office_wish.heading(line) if asked else head[2], len(head[1]), [line] if asked and not any(map(office_wish.asks, under)) else []))
+            out.append((office_wish.heading(line) if asked else head[2], len(head[1]), [line] if asked and not any(office_wish.twice(line, x) for x in under) else []))
         elif line.strip() or out and out[-1][2]:
             if not out:
                 out.append(("", 0, []))
@@ -525,6 +549,7 @@ def sheets_of(text: str) -> list[Sheet]:
             lines.pop()
         first = next((i for i in range(len(lines)) if is_table(lines, i)), -1)
         tables: list[tuple[int, int]] = []
+        its: list[list[list[str]]] = []
         order: list[str | None] = []
         if first >= 0:
             rows, i = [], 0
@@ -532,6 +557,7 @@ def sheets_of(text: str) -> list[Sheet]:
                 if is_table(lines, i):
                     more, _, i = table_at(lines, i)
                     tables.append((len(rows) + bool(rows), len(more)))
+                    its.append(more)
                     order.append(None)
                     rows += ([[]] if rows else []) + [[re.sub(r"\*\*(.+?)\*\*|`([^`]+)`", lambda m: m[1] or m[2], re.sub(r"<br\s*/?>", "\n", c)) for c in r] for r in more]
                 else:
@@ -549,6 +575,7 @@ def sheets_of(text: str) -> list[Sheet]:
             rows = list(csv.reader(lines_with_ends(lines), delimiter=sep))
             if (above or below) and (top := next((i for i, r in enumerate(rows) if sum(bool(x.strip()) for x in r) > 1), -1)) >= 0:
                 tables.append((top, len(rows) - top))
+                its.append(rows[top:])
             order = [*above, *[None] * len(tables), *below]
         base = " ".join(re.sub(r"[\[\]:*?/\\]", " ", name).split()).strip(" '")
         while len(base.encode("utf-16-le")) > 56:  # Excel counts so, and takes 31 with the number that may follow
@@ -558,7 +585,7 @@ def sheets_of(text: str) -> list[Sheet]:
         while name.lower() in used:
             name, k = f"{base} {k}", k + 1
         used.add(name.lower())
-        sheets.append(Sheet(name, rows, tables, [*zip([x for x in order if x], whose(order))]))
+        sheets.append(Sheet(name, rows, tables, [*zip([x for x in order if x], whose(order, its))]))
     return sheets
 
 

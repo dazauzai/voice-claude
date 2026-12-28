@@ -12,17 +12,18 @@ from typing import Callable
 
 from . import native_files, office, office_make
 from .office import column_name
-from .office_choice import _found, listed
+from .office_choice import OWN, _found, listed
 from .office_tables import LAST_ROW, NUMBERS, Area, Cell, Sheet, Table, corners, named, second_list, table, within
-from .office_wish import Cannot, Wish, alike, bare_name
+from .office_wish import Cannot, Wish, _same, alike, bare_name
 
 _REF = re.compile(r"(?:(?:'((?:[^']|'')+)'|([^'!，,、\s]+))\s*[!！])?\s*(\$?[A-Za-z]{1,3}\$?\d{1,7}(?:\s*[:：]\s*\$?[A-Za-z]{1,3}\$?\d{1,7})?|\$?[A-Z]{1,3}\s*列?(?:\s*(?:[:：]|到|至|-)\s*\$?[A-Z]{1,3}\s*列)|\$?[A-Z]{1,3}\s*[:：]\s*\$?[A-Z]{1,3}|[A-Za-z]{1,3}\s*列)")
 
 
 def _addresses(w: Wish) -> tuple[list[str], list[Area]]:
     """What the line says of cells, taken out of it: (sheets, areas). 数据：B列 stays a column to be drawn; 数据：A1:C5 is the whole table."""
-    if w.title and not w.area and _REF.fullmatch(w.title):  # 图表：柱形图，A1:B4
-        w.area, w.title = w.title, ""
+    said = re.sub(r"^(?:数据)?(?:区域|范围)\s*(?=\$?[A-Za-z])", "", w.title)
+    if not w.area and _REF.fullmatch(said) and not re.fullmatch(r"[A-Za-z]{1,3}\d+", said):  # 图表：柱形图，A1:B4; Q3 and FY2026 are titles
+        w.area, w.title = said, ""
     sheets, areas = [w.sheet], []
     for x in filter(None, re.split(r"[,，、;；]", w.area)):
         m = _REF.fullmatch(x.strip())
@@ -50,10 +51,13 @@ class _Columns:
         whole = [a for x, a in self.at.items() if a[1] < a[3] and a[2] < LAST_ROW and x != self.w.axis]
         return whole[0] if len(whole) == 1 == len(self.w.only) else None
 
+    def known(self, x: str, t: Table) -> bool:
+        """Is a column of this table called so, or a row (B1, B2: buildings; Q3)? That goes before an address."""
+        return bool(_found(x, t.rows[0])) or x != self.w.axis and any(_same(x) == _same(n) for r in t.rows[1:] for n in r[:2])
+
     def cut(self, t: Table) -> Table:
         """Without the rows that the addresses leave out: 数据：B2:B9, of a table that goes on below."""
-        head = t.rows[0]
-        some = [a for x, a in self.at.items() if a[2] < LAST_ROW and not _found(x, head) and (a[0] < a[2] or a[1] < a[3] and x != self.w.axis)]  # (one cell stands for its column)
+        some = [a for x, a in self.at.items() if a[2] < LAST_ROW and not self.known(x, t) and (a[0] < a[2] or a[1] < a[3] and x != self.w.axis)]  # (one cell stands for its column)
         there = lambda r: any(a[0] <= r <= a[2] for a in some)
         rows = [i for i, r in enumerate(t.at) if i and there(r)]
         return t.only(rows or range(1, len(t.rows)), range(len(t.columns)), [r for r in t.hidden if not rows or there(r)])
@@ -69,7 +73,7 @@ class _Columns:
         self.w.by = self.w.by or "行" * (0 < len(flat) == len(self.w.only))  # B2:D2、B5:D5: two rows
         for x in self.w.only:
             a = self.at.get(x)
-            if a is None or _found(x, head):
+            if a is None or self.known(x, t):
                 only.append(x)
                 continue
             its = [i for i, c in enumerate(t.columns) if a[1] <= c <= a[3]]
@@ -102,7 +106,7 @@ _unknown = lambda x: bool(x.formula) and x.text == x.formula and x.value is None
 class Source:
     """An Excel file and its tables."""
     broken = "文件坏了，读不出来"
-    apart = "分成几张图；或者把要画的数写成一张表格，这一行放在它下面"  # for numbers that stand on several sheets
+    apart = f"分成几张图；或者{OWN}"  # for numbers that stand on several sheets
 
     def __init__(self, z: zipfile.ZipFile):
         self.z, self.pack = z, office._Pack(z)
@@ -268,7 +272,7 @@ class Files:
         except ValueError as e:
             raise Cannot(f"{e}。" if str(e)[-1:] != "。" else str(e)) from None
         some += [plain if plain.is_absolute() else self.folder / plain]
-        return [*dict.fromkeys(p.with_name(p.name + ext) for p in some if p.name for ext in ("", *(() if p.suffix.lower() in (*self.KINDS, *office.OLD_TYPES, ".xlsb") else self.KINDS)))]
+        return [*dict.fromkeys(p.with_name(p.name + ext) for p in some if p.name for ext in ("", *self.KINDS))]  # (费用.xlsx.xlsx is shown as 费用.xlsx where endings are hidden)
 
     def path(self, name: str) -> Path:
         ways = self.ways(name.removeprefix("file:///"))
@@ -288,7 +292,11 @@ class Files:
                     raise Cannot(f"「{p.name}」不是 Excel 文件，没有表格可以取数。")
                 self.read[p] = Source(zipfile.ZipFile(io.BytesIO(raw)))
                 self.read[p].opened()
+            except Cannot:
+                raise
             except (office.Unreadable, native_files.NotText) as e:
+                if p.suffix.lower() in (".xls", ".xlsx", ".xlsm", ".et") and raw.strip() and raw[:2] != b"PK" and (b"\0" not in raw[:4096] or raw[:2] in (b"\xff\xfe", b"\xfe\xff")):
+                    raise Cannot(f"「{p.name}」里面是网页或者文字，不是 Excel 的格式（有的系统导出来就是这样）。请用户用 Excel 或 WPS 打开它，另存为 .xlsx。") from None
                 raise Cannot(f"「{p.name}」{e}。") from None
             except OSError as e:
                 raise Cannot(f"「{p.name}」读不出来（{e.strerror or type(e).__name__}）。") from None
@@ -302,11 +310,17 @@ class Files:
         s = self.source(p)
         others = {str(x).lower() for x in self.ways(w.file) if x.is_file()}
         name = w.file = str(p) if len(others) > 1 else p.name  # (two of that name: which one it was)
+        for x in [] if w.sheet else w.lost:  # 费用.xlsx 的六月
+            if len(its := [n for n, _, _ in s.book.sheets if _speaks_of(x, n)]) == 1:
+                w.sheet, w.lost = its[0], [y for y in w.lost if y is not x]
+                break
         try:
             t = s.table(w)
         except office.Unreadable as e:
             raise Cannot(f"「{name}」{e}。") from None
-        return t, f"「{name}」" + (f"的表「{t.sheet.name}」{named(t.area)}" if p.suffix.lower() not in (".csv", ".tsv") else "") + "（它正开着，没保存的改动不在图里）" * native_files.open_in_office(p)
+        rows, columns = [*t.head, *t.at[1:]], t.columns
+        area = named((min(rows), min(columns), max(rows), max(columns)))
+        return t, f"「{name}」" + (f"的表「{t.sheet.name}」{area}" if p.suffix.lower() not in (".csv", ".tsv") else "") + "（它正开着，没保存的改动不在图里）" * native_files.open_in_office(p)
 
 
 def _names(folder: Path) -> list[str]:
@@ -316,11 +330,21 @@ def _names(folder: Path) -> list[str]:
         return []
 
 
+def _short(x: str) -> str:
+    """0.30000000000000004, as programs write it, with ten places after the point."""
+    if not re.fullmatch(r"-?\d{1,10}\.\d{11,30}", x.strip(), re.A):
+        return x
+    v = float(x)
+    return f"{v:.10e}" if 0 < abs(v) < 1e-4 else f"{v:.10f}".rstrip("0").rstrip(".")
+
+
 def _of_words(p: Path) -> bytes:
     """A .csv or .tsv as a workbook."""
     text = native_files.read_text(p).text.lstrip("\ufeff")
     first = text.partition("\n")[0]
     rows = [r for r in csv.reader(io.StringIO(text, newline=""), delimiter=max(",\t;", key=first.count) if p.suffix.lower() == ".csv" else "\t")]
+    if re.search(r"\d\.\d{11}", text):
+        rows = [[_short(x) for x in r] for r in rows]
     return office_make._book([p.stem], [office_make._sheet(rows, False, True)], still=True)
 
 

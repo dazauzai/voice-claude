@@ -562,7 +562,7 @@ class Toolbox:
     def _document(self, p: Path, content: str, told: list[str]) -> bytes:
         """The Word, Excel or PowerPoint file; told gets what has become of the charts in it. office_wish.Cannot: why one cannot be drawn."""
         data = documents.made(p, content, told, self._path)
-        told += office_wish.missed(content)
+        told += office_wish.missed(content, documents.words(data))
         return data
 
     # ---------- commands, the web ----------

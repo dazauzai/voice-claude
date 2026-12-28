@@ -781,6 +781,19 @@ class ToolTests(engine.Case):
             self.assertIn(why, self.result()["output"])
         self.assertEqual((f.read_bytes(), self.asked), (raw, []))
 
+    def test_a_file_of_the_same_name_elsewhere(self):
+        """去年/销售.xlsx is not the file that gets the chart."""
+        f, other = self.tmp / "销售.xlsx", self.tmp / "去年" / "销售.xlsx"
+        other.parent.mkdir()
+        for p, rows in ((f, SHOPS), (other, [["店", "销售额"], ["甲", 3], ["乙", 5]])):
+            p.write_bytes(book(rows))
+        raw = f.read_bytes()
+        for said, ok in (("去年/销售.xlsx", False), (str(other), False), ("销售.xlsx", True), (str(f), True)):
+            f.write_bytes(raw)
+            self.turn("加", engine.tools(engine.call("edit_sheet", path="销售.xlsx", charts=f"图表：柱形图，文件：{said}")), engine.says("好"))
+            self.assertEqual(self.result()["ok"], ok, self.result()["output"])
+            self.assertEqual("加在 Excel 里的图只能画这份文件自己的表，不能从" in self.result()["output"], not ok)
+
     def test_cells_and_charts_in_one_question(self):
         f = self.tmp / "销售.xlsx"
         f.write_bytes(book(SHOPS))

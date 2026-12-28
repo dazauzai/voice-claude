@@ -4,6 +4,7 @@ one, office_choice.py says what of the table it shows), office_edit.py changes t
 from __future__ import annotations
 
 import functools
+import html
 import io
 import os
 import json
@@ -119,19 +120,34 @@ def edited(path: Path, raw: bytes, args: dict[str, Any]) -> bytes:
         raise ValueError("PDF 改不了。请用户给原来的 Word 文件，或者读出来重新做一份 Word。")
     if office.kind(raw) == "xlsx":
         raise ValueError("Excel 的格子用 edit_sheet 改。" + "加图表也用它，写 charts。已有的图表改不了：刚用 write_file 新做的文件，改好「图表：」那一行后整份重写；别的请用户在 Excel 里改。" * ("图" in str(args.get("old_text") or "")))
-    return _as_named(path, office_edit.edit_words(raw, str(args.get("old_text") or ""), str(args.get("new_text") or ""),
+    old, new = (str(args.get(k) or "") for k in ("old_text", "new_text"))
+    asks = lambda s: [x.strip() for x in s.split("\n") if (m := office_make.chart_words(x)) and m.own and office_wish.asks(x, alone=True)]
+    if not asks(old) and (line := next(iter(asks(new)), "")):
+        raise ValueError(f"往已有的 Word、PPT 里加图表还做不到，「{line}」只会变成一行字。刚用 write_file 新做的文件，加上这一行整份重写；别的就另做一份带图的新文件，或者只改文字，并告诉用户。")
+    return _as_named(path, office_edit.edit_words(raw, old, new,
                                                   every=bool(args.get("replace_all")), track=bool(args.get("track"))))
 
 
+def words(raw: bytes) -> str:
+    """All words that stand in such a file, without those in its charts."""
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        some = [z.read(n).decode("utf-8", "replace") for n in z.namelist() if re.fullmatch(r"word/document\.xml|ppt/(?:slides|notesSlides)/\w+\.xml|xl/(?:worksheets/\w+|sharedStrings)\.xml", n)]
+    return "".join(html.unescape(x) for part in some for x in re.findall(r"<(?:\w+:)?t(?:\s[^>]*)?>([^<]*)<", part))
+
+
 def left_behind(before: bytes, after: bytes) -> list[str]:
-    """What to say of the charts in a Word file that showed the numbers of the table above them until that was changed: they have numbers of their own."""
-    if b"word/charts/" not in after or office.kind(after) != "docx":
+    """What to say of the charts in a Word or PowerPoint file that showed what a table there says, until that was changed: they have numbers of their own."""
+    kind = office.kind(after)
+    if kind not in ("docx", "pptx") or b"/charts/" not in after:
         return []
-    was, now = ([x for x in office.read(raw).split("\n") if x.startswith("图表：")] for raw in (before, after))
-    own = "，不带表格"
-    some = [w.title or w.kind for a, b in zip(was, now) if b.endswith(own) and not a.endswith(own) and (w := office_wish.wish(a))] if len(was) == len(now) else []
+    try:
+        was, now = (office.charts_and_tables(raw) for raw in (before, after))
+    except office.BROKEN:
+        return []
+    some = [title or what for part, (what, title, table, data) in now[0].items() if was[0].get(part, ("",) * 4)[3] == data
+            and any(office.says(t, table) for t in was[1]) and not any(office.says(t, table) for t in now[1])]
     return [f"{'、'.join(f'「{x}」' for x in some)}这{'张' if len(some) == 1 else '几张'}图画的还是原来的数：图不跟着表格变。刚用 write_file 新做的文件，整份重写一遍就对了；"
-            "别的请用户在 Word 里右键点图，选「编辑数据」。"] if some else []
+            f"别的请用户在 {'Word' if kind == 'docx' else 'PPT'} 里右键点图，选「编辑数据」。"] if some else []
 
 
 def with_cells(path: Path, raw: bytes, cells: Any = None, charts: Any = None) -> tuple[bytes, list[str]]:
@@ -150,6 +166,6 @@ def with_cells(path: Path, raw: bytes, cells: Any = None, charts: Any = None) ->
         raise ValueError('要给 cells，例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)"}；加图表给 charts，例如 "图表：柱形图，标题：各店销售额"。')
     after, notes = office_edit.edit_cells(raw, {str(k): "" if v is None else v if isinstance(v, str) else f"{v}" for k, v in cells.items()}) if cells else (raw, [])
     if said:
-        after, more = office_add.charts_into(after, said, raw if cells else None, path.name)
+        after, more = office_add.charts_into(after, said, raw if cells else None, str(path))
         notes = [*notes, *more]
     return _as_named(path, after), notes

@@ -119,9 +119,9 @@ class TheLine(Case):
     def test_units(self):
         self.all(office_wish.unit_of, ("销售额（万元）", "万元"), ("销售额(单位：万元)", "万元"), ("单价【元/件】", "元/件"), ("收入（人民币）", "元"), ("完成率（％）", "%"), ("面积（㎡）", "平方米"), ("含量（mg/L）", "mg/l"), ("销售额（含税）", ""), ("销售额", ""), ("1月（万元）预计", ""))
         fits = lambda x: "yes" if office_choice.may_be_in(x.split()[0], "%" in x.split()[0], x.split()[1]) else "no"
-        self.all(fits, *((x, "yes") for x in ("销售额 元", "预算数 万元", "本年数 万元", "一月 元", "数 元", "成本 元/件", "单价 元/件", "收入 USD", "销售额 万", "销量 万件", "库存 万元", "人数 人", "完成率 %", "一月 %", "面积 平方米")),
-                 *((x, "no") for x in ("客流 元", "人数 万元", "销量 元", "毛利率 元", "占比% 元", "平均年龄 元", "销售额 件", "成本 吨", "销售额 %", "满意度得分 元", "排名 元")))
-        self.all(office_wish.unit_line, ("单位：万元", "万元"), ("（单位: 元）", "元"), ("单位：市场部", ""), ("各单位：万元", ""), ("单位：万元，含税", ""))
+        self.all(fits, *((x, "yes") for x in ("销售额 元", "预算数 万元", "本年数 万元", "一月 元", "数 元", "成本 元/件", "单价 元/件", "收入 USD", "销售额 万", "销量 万件", "库存 万元", "人数 人", "完成率 %", "一月 %", "面积 平方米", "成交量 万元", "期末数 万元", "应收数 元", "新增会员 人", "加班时长 小时", "重量 吨", "总产量 吨", "出勤天数 天")),
+                 *((x, "no") for x in ("客流 元", "人数 万元", "销量 元", "毛利率 元", "占比% 元", "平均年龄 元", "销售额 件", "成本 吨", "销售额 %", "满意度得分 元", "排名 元", "销售量 万元", "合同数 万元", "项目数 元", "新增会员 元", "员工 万元", "访问量 元", "场次 元", "人数 吨", "天数 吨", "气温 吨", "加班时长 人")))
+        self.all(office_wish.unit_line, ("单位：万元", "万元"), ("（单位: 元）", "元"), ("单位：市场部", ""), ("金额单位：万元", "万元"), ("单位：人民币万元", "万元"), ("计量单位：吨", "吨"), ("（金额单位：人民币元）", "元"), ("单位：人民币", "人民币"), ("各单位：万元", ""), ("单位：万元，含税", ""))
         self.assertEqual([office_wish.bare_name(x) for x in ("销售额（万元）", "（万元）", "数")], ["销售额", "（万元）", "数"])
 
     def test_no_line_takes_long(self):
@@ -255,6 +255,40 @@ class TheChoice(Case):
     def test_a_title_that_speaks_of_the_sum(self):
         self.assertEqual(picked("店 线上 门店 合计; 甲 3 4 7; 乙 5 1 6", "图表：柱形图，标题：各店合计"), "合计 | 甲 乙 // 标题说的是「合计」，只画了它 // 没有画：线上（列）、门店（列）")
         self.assertEqual(picked("店 线上 门店 合计; 甲 3 4 7; 乙 5 1 6", "图表：柱形图，标题：各店合计，全画"), "线上 门店 合计 | 甲 乙")
+
+    def test_a_title_with_one_name_in_another(self):
+        """完成率 is not 完成, and 各月销售额 speaks of 一月 销售额."""
+        rates = "部门 计划 完成 完成率; 一部 100 90 90%; 二部 80 60 75%"
+        self.all(picked, (rates, "图表：柱形图，标题：各部门完成率", "完成率 | 一部 二部 // 没有画：计划（数，和别的不是一个刻度）、完成（数，和别的不是一个刻度）"),
+                 (rates, "图表：柱形图，标题：各部门计划和完成", "计划 完成 | 一部 二部 // 没有画：完成率（百分比，和别的不是一个刻度）"), (rates, "图表：饼图，标题：各部门完成", "完成 | 一部 二部 // 饼图只画一组，画的是「完成」 // 没有画：计划（列）、完成率（列）"))
+        rows = [["店", "一月 销量", "一月 销售额", "二月 销量", "二月 销售额"], ["甲", "5", "50", "6", "60"], ["乙", "7", "70", "8", "80"]]
+        self.assertEqual(office_choice.choose(rows, office_wish.wish("图表：柱形图，标题：各月销售额")).series, [2, 4])
+        names = ["计划", "完成", "完成率", "一月 销售额"]
+        self.assertEqual([office_choice.said_in(x, names) for x in ("各部门完成率", "完成与完成率", "各月销售额", "别的", "")], [[2], [1, 2], [3], [], []])
+
+    def test_a_title_that_speaks_of_what_cannot_be_drawn(self):
+        """Nothing else stands under that title."""
+        for cell, why in (("3:15", "标题说的是「时长」，这一列里写着「3:15」，是时间，不是数"), ("1 200", "标题说的是「时长」，这一列里写着「1 200」，不算数")):
+            rows = [["人", "时长", "次数"], ["甲", cell, "2"], ["乙", cell, "3"]]
+            with self.assertRaisesRegex(Cannot, why):
+                office_choice.choose(rows, office_wish.wish("图表：柱形图，标题：各人时长"))
+            self.assertEqual(office_choice.choose(rows, office_wish.wish("图表：柱形图，标题：各人时长和次数")).series, [2])
+        self.assertEqual(picked("月份 门店 销售额; 1月 东店 5; 2月 西店 6", "图表：柱形图，标题：6月门店情况"), "销售额 | 1月 2月")
+
+    def test_a_name_that_stands_there_twice(self):
+        sales = "店 月份 销售额 成本; 东店 1月 10 6; 东店 2月 12 7; 西店 1月 9 5"
+        self.assertIn("「东店」有好几行，是一行一条记的", picked(sales, "图表：柱形图，数据：东店"))
+        self.assertEqual(picked(sales, "图表：柱形图，数据：西店"), "西店 | 销售额 成本")
+        parts = "区 城市 一月 二月; 华东 上海 3 4; . 杭州 5 6; 小计 . 8 10; 华南 广州 2 3; . 深圳 4 5; 小计 . 6 8"
+        self.assertIn("叫「小计」的有 2 行，画出来分不清是谁的。给它们写上不一样的名字，例如「华东小计」", picked(parts, "图表：柱形图，数据：小计"))
+
+    def test_the_sum_in_a_survey(self):
+        self.all(picked, *((f"选项 小计; 男 40; 女 60; {x} 100", "图表：饼图", f"小计 | 男 女 // 没有画：{x}（行）") for x in ("本题有效填写人次", "加总", "计", "公司合计人数", "有效问卷")),
+                 ("选项 小计; 男 40; 女 60; 本题有效填写人次 98", "图表：饼图", "小计 | 男 女 本题有效填写人次"), ("款 数; 甲 2; 乙 3; 丙 5", "图表：饼图", "数 | 甲 乙 丙"))
+
+    def test_the_unit_over_it_is_not_of_all(self):
+        near = lambda table, unit: (w := office_wish.wish("图表：柱形图"), setattr(w, "near", unit), office_choice.choose([r.split(" ") for r in table.split("; ")], w).series)[-1]
+        self.assertEqual([near("车间 产量 人数; 一 520 45; 二 480 38", "吨"), near("车间 产量 人数; 一 520 45; 二 480 38", ""), near("店 计划 实际; 甲 3 4; 乙 5 6", "万元")], [[1], [1, 2], [1, 2]])
 
     def test_cells_that_are_no_numbers(self):
         for cell, why in (("13800138000", "超过 10 位的当成了编号：写成 13,800,138,000，或者换成万元、亿元"), ("(3.2)", "负数写成 -3.2"), ("约30", "单位写在表头里，格子里只写数"), ("1.23456789012", "小数太长：少写几位"), ("停业", "画不成图")):

@@ -9,10 +9,10 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .office import _span_of, column_name
+from .office import _scaled, _span_of, column_name
 from .office_choice import _NAMES, NOTHING, OWN, choose, is_nothing, is_time, listed, may_be_in, only_these
 from .office_make import HEAD, MOMENT, PLAIN, REL, Sheet, bare, esc, exact_book, holds, small_book, whose, width
-from .office_wish import Cannot, Wish, alike, bare_name, takes, unit_line, unit_of, wish
+from .office_wish import Cannot, Wish, alike, bare_name, is_unit, takes, unit_line, unit_of, wish
 
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 C = "http://schemas.openxmlformats.org/drawingml/2006/chart"
@@ -88,6 +88,7 @@ def _look(texts: list[str], values: list[float], percent: bool) -> str:
 
 
 _FALLS = re.compile(r"利润|盈|亏|净|增|减|涨|跌|同比|环比|差|变化|变动|结余|余额|偏|温度|气温|profit|loss|growth|change", re.I)  # names of what may be below 0
+_STOCK = re.compile(r"(?:sheet|table|data|工作表|表格?|数据)?\s*[（(]?\d*[)）]?", re.I)  # names of sheets that say nothing
 _brackets = lambda s: re.sub(r"[()]", lambda m: "（）"["()".index(m[0])], s)
 
 
@@ -150,6 +151,8 @@ def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], ce
     of_all = unit_of(above)
     above = bare_name(above) if of_all and not fits(of_all) else above
     given = w.title or (above if w.file and not w.untitled and re.search(r"[^\W\d]", above) else "")  # (2026 年 6 月费用, above a table in another file: nobody sees that here; a mere 2026 says nothing)
+    if not given and there is not None and w.file and not w.untitled and len(series) > 1 and len(there.sheet.book.sheets) > 1 and not _STOCK.fullmatch(there.sheet.name) and not alike(there.sheet.name, w.under):
+        given = there.sheet.name  # 六月 and 七月 look the same otherwise
     title = given or ("" if w.untitled else series[0].name if len(series) == 1 else above)
     legend = len(series) > 1 or w.untitled and w.kind != "饼图"  # what is counted has to stand somewhere
     name, _, unit = _brackets(series[0].name).removesuffix("）").partition("（")
@@ -172,8 +175,8 @@ def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], ce
     axis = "" if ch.across or ch.names is None else text((0, ch.names))
     chart = Chart(w.kind, title, axis, [text(place_at(p)) for p in ch.places], cells([place_at(p) for p in ch.places]), look, series, "" if formula else _look(said, found, percent), legend, notes)
     spans = {x.code for s in ch.series for p in ch.places if there is not None and (x := there.cells[at(s, p)[0]][at(s, p)[1]]) is not None and x.what in ("number", "formula")}
-    if spans and all(map(_span_of, spans)):  # 41:30, and not 1.7 days
-        chart.look = min(spans)
+    if spans and (all(map(_span_of, spans)) or all(map(_scaled, spans))):  # 41:30, and not 1.7 days; 123.5 under 万元, and not 1234567
+        chart.look = min(spans, key=lambda x: (len(x), x))
     if w.kind == "饼图" and ch.share == "%" and chart.look == "General":
         chart.look = 'General"%"'  # (its names say %, its cells do not)
     chart.days = [float(value) if value is not None else None for _, value, _ in along] if look else []
@@ -262,13 +265,32 @@ def drawing(some: list[Placed]) -> str:
 _WITH_UNIT = re.compile(r"([-+＋−]?\d[\d,]*(?:\.\d+)?)\s*([^\d\s%％.,，。、/:：年月日号季周点时分期~～-][^\d\s]{0,4})")  # 120万元, 30 人
 
 
+_WHICH = re.compile(r".*(?:规格|型号|尺寸|尺码|码数|大小|容量|含量|内存|口径|包装|版本|套餐|档位?)")  # what says which one it is, 500ml, and is seldom what a chart is for
+
+
+def _is_amount(name: str, unit: str, values: list[str]) -> bool | None:
+    """Do 120万元 and 30人 under this name count something? 1车间, 38码 and 3栋 are names. None: only when nothing else there does."""
+    own = bare_name(name)
+    if re.search(r"(?:[数额价费]|人次)$", own) or own[-1:] == "量" and not _WHICH.fullmatch(own):
+        return True
+    steps = [float(v.replace(",", "").replace("−", "-").replace("＋", "+")) for v in values]
+    if unit in own and (not is_unit(unit) or unit == "栋" or len(steps) > 1 and all(b - a == 1 for a, b in zip(steps, steps[1:]))):
+        return False
+    return True if is_unit(unit) and not _WHICH.fullmatch(own) else None
+
+
 def _bare_numbers(rows: list[list[str]]) -> tuple[list[list[str]], str]:
     """Columns in which every number has the same unit, without it: it goes to the name of the column; or is handed back, when all have the same one and the names are times."""
-    units = {}
+    units, sure, others = {}, {}, False
     for c in range(1, len(rows[0])):
-        its = [_WITH_UNIT.fullmatch(r[c]) for r in rows[1:] if r[c] and not NOTHING.fullmatch(r[c])]
+        filled = [r[c] for r in rows[1:] if r[c] and not NOTHING.fullmatch(r[c])]
+        its = [_WITH_UNIT.fullmatch(x) for x in filled]
         if its and all(its) and len({m[2] for m in its}) == 1:
+            sure[c] = _is_amount(rows[0][c], its[0][2], [m[1] for m in its])
             units[c] = its[0][2]
+        others = others or 2 * sum(holds(x)[0] in ("number", "percent", "formula") for x in filled) > len(filled) and not _NAMES.fullmatch(rows[0][c])
+    others = others or any(sure.values())
+    units = {c: u for c, u in units.items() if sure[c] or sure[c] is None and not others}
     one = next(iter(units.values()), "") if len(set(units.values())) == 1 and all(is_time(rows[0][c]) for c in units) else ""
     named = lambda x, u: x if one or u in x else f"{x}（{u}）"
     return [[named(x, units[c]) if c in units else x for c, x in enumerate(rows[0])],
@@ -303,11 +325,12 @@ def _numbers(t: Any) -> tuple[Any, str]:
     """The table of a file with the numbers that it keeps as words, "1,200" and "30 元", as numbers: Excel would draw them as 0, a copy need not. And the unit of them all, if names are times."""
     rows, unit = _bare_numbers(t.rows)
     cells = [[*r] for r in t.cells]
+    elsewhere = lambda c: any(k != c and not _NAMES.fullmatch(rows[0][k]) and any(x is not None and x.what in ("number", "percent", "formula") for x in (r[k] for r in t.cells[1:])) for k in range(1, len(rows[0])))
     for c in range(1, len(rows[0])):
-        held = {r: holds(rows[r][c]) for r in range(1, len(rows)) if (x := t.cells[r][c]) is not None and x.what == "words" and not is_nothing(x)}
+        held = {r: holds(re.sub(r"(?<=\d) (?=\d{3}(?:\D|$))", "", rows[r][c]) if re.fullmatch(r"-?\d{1,3}(?: \d{3})+(?:\.\d+)?", rows[r][c]) else rows[r][c]) for r in range(1, len(rows)) if (x := t.cells[r][c]) is not None and x.what == "words" and not is_nothing(x)}
         meant = {r: x for r, x in held.items() if x[0] in ("number", "percent")}
         others = sum(x is not None and x.what in ("number", "percent") for x in (r[c] for r in t.cells[1:]))
-        if meant and not _NAMES.fullmatch(rows[0][c]) and len(meant) + others > len(held) - len(meant):
+        if meant and not _NAMES.fullmatch(rows[0][c]) and not (_WHICH.fullmatch(bare_name(rows[0][c])) and elsewhere(c)) and len(meant) + others > len(held) - len(meant):
             for r, (what, value, _) in meant.items():
                 cells[r][c] = dataclasses.replace(t.cells[r][c], text=rows[r][c], what=what, value=float(value), code="")
         elif rows[0][c] != t.rows[0][c]:
@@ -328,7 +351,7 @@ def copied(t: Any, w: Wish, where: str) -> tuple[Chart, bytes]:
     w.unit, w.near = w.unit or unit, t.unit
     c, nothing = _drawn(t.rows, w, lambda r, c: True, cells, t)
     unknown = lambda its: any(x is not None and x.formula and x.value is None and x.text == x.formula for x in its)
-    lost = [f"「{s.name}」" if s.name[:1] != "=" else "表头" for s in c.series if unknown(held(s.values_at)) or unknown(held(s.name_at))] + [f"「{c.axis}」" if c.axis else "横轴的名字"] * unknown(held(c.places_at))
+    lost = [f"「{s.name}」" if s.name[:1] not in ("", "=") else "表头" for s in c.series if unknown(held(s.values_at)) or unknown(held(s.name_at))] + [f"「{c.axis}」" if c.axis else "横轴的名字"] * unknown(held(c.places_at))
     if lost:
         raise Cannot(f"{listed(lost)}是公式，「{w.file}」里没有存算好的结果。请用户用 Excel 或 WPS 打开它，保存一次；或者把算好的数写成一张表格，这一行放在它下面。")
     along = held(c.places_at)
@@ -389,12 +412,14 @@ def in_text(marks: dict[int, tuple[str, Any]], end: int, copy: Copy) -> tuple[di
         head = bare(marks[start][1]).strip() if start >= 0 else ""
         ways: dict[int, list[bool | None]] = {}
         own = {i for i in its["asked"] if takes(marks[i][1], bool(its["table"]))}  # those that take their numbers from a file
-        belongs = dict(zip((i for i in its["asked"] if i not in own), whose([None if i in its["table"] else marks[i][1] if i in its["asked"] else "" for i in range(start + 1, stop) if i not in own])))
+        belongs = dict(zip((i for i in its["asked"] if i not in own), whose([None if i in its["table"] else marks[i][1] if i in its["asked"] else "" for i in range(start + 1, stop) if i not in own],
+                                                                             [marks[i][1] for i in its["table"]])))
         for i in its["asked"]:
             line = marks[i][1]
             try:
                 w = wish(line)
                 if i in own:
+                    w.under = head
                     chart, book = copy(w)
                 elif belongs[i] < 0:
                     raise Cannot(("这一节" if head else "这份文件") + "里没有表格，没有数可以画。把这一行放在它的表格下面；还没有表格，就先把数写成表格；数在 Excel 里的，写「文件：费用.xlsx，表：六月」。")
@@ -494,8 +519,8 @@ def slide_look(across: float, down: float) -> Look:
 def _fits(c: Chart, look: Look, gap: float) -> bool:
     """Is there room for the number at every mark?"""
     n, m = len(c.places), len(c.series)
-    after = len(c.look.partition(".")[2].rstrip("%"))
-    said = ["00:00" if _span_of(c.look) else f"{v * 100:.{after}f}%" if c.look.endswith("%") else f"{v:,.{after}f}" for s in c.series for v in s.values if v is not None]
+    after, its = len(c.look.partition(".")[2].rstrip("%")), _scaled(c.look)
+    said = ["00:00" if _span_of(c.look) else f"{v / its[0]:,.{its[1]}f}" if its else f"{v * 100:.{after}f}%" if c.look.endswith("%") else f"{v:,.{after}f}" for s in c.series for v in s.values if v is not None]
     if "条形" in c.kind:
         return (look.down - 0.9) / n / (m + gap * (m > 1)) >= look.size * 1.15 / 72
     return (look.across - 0.4) / n / (m + gap * (m > 1)) >= max(map(len, said), default=6) * look.size * 0.55 / 72
@@ -582,7 +607,7 @@ def xml(c: Chart, look: Look, boxed: bool = False, book: str = "", since_1904: b
         low, top = min(ends, default=0), max(ends, default=0)
         span = top - low if line and low > 0 and top - low < top / 6 else max(top, 0) - min(low, 0)  # Office lets the axis of a line begin near the numbers when they lie so close together
         places = min(4, max(0, -math.floor(math.log10(span * 100 / 8) + 1e-9))) if 0 < span < 1e300 else 0  # Office marks about eight steps
-        steps = c.look if _span_of(c.look) else "0" + "." * bool(places) + "0" * places + "%" if c.look.endswith("%") else "0%" if c.share else "#,##0" if c.look and max(top, -low) >= 1000 and span >= 10 else "General"
+        steps = esc(c.look) if _span_of(c.look) or _scaled(c.look) else "0" + "." * bool(places) + "0" * places + "%" if c.look.endswith("%") else "0%" if c.share else "#,##0" if c.look and max(top, -low) >= 1000 and span >= 10 else "General"
         # a column that does not begin at 0 lies, and Office begins above it when all are nearly alike, now or after somebody has changed one. What may fall below 0 is held there only when it has to be
         together = min(map(abs, ends), default=0) > 0.75 * max(map(abs, ends), default=0)
         held = not line and (low >= 0 and (together or not c.may_fall) or top <= 0 and together)

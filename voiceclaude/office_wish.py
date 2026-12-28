@@ -23,6 +23,7 @@ class Wish:
     each: str = ""  # what has a colour of its own: 门店, 月份
     by: str = ""  # 行: every row is a series, 列: every column, "": as the table looks
     unit: str = ""
+    under: str = ""  # the heading that the line stands under, in a document or on a slide
     near: str = ""  # the unit that only stands above the table: it goes with numbers that can be in it
     all: bool = False  # sums too
     untitled: bool = False  # 标题：无
@@ -61,10 +62,19 @@ def is_unit(s: str) -> bool:
     return bool(_UNIT.fullmatch(s.strip()))
 
 
+_IN_UNITS = r"(?:金额|数量|计量|货币|数据)?单位\s*[:：]\s*(?:人民币\s*(?=[十百千万亿元]))?"
+
+
 def unit_line(s: str) -> str:
     """What the numbers of a table are in, when that stands above it: 单位：万元."""
-    m = re.fullmatch(r"[（(]?\s*单位\s*[:：]\s*(.{1,8}?)\s*[)）]?", s.strip())
+    m = re.fullmatch(rf"[（(]?\s*{_IN_UNITS}(.{{1,8}}?)\s*[)）]?", s.strip())
     return m[1] if m and is_unit(m[1]) else ""
+
+
+def with_unit(title: str) -> str:
+    """销售情况表（单位：万元） and 销售情况表  单位：万元 -> 销售情况表（万元）"""
+    m = re.fullmatch(rf"(.*?\S)\s*(?:[（(【\[]\s*{_IN_UNITS}(.{{1,8}}?)\s*[)）】\]]|(?<=\S)\s+{_IN_UNITS}(\S{{1,8}}))", title.strip())
+    return f"{m[1]}（{m[2] or m[3]}）" if m and is_unit(m[2] or m[3]) else title
 
 
 def unit_of(name: str) -> str:
@@ -108,13 +118,13 @@ _FLAGS = (r"按\s?[行列]|[一每]行(?:是|为)?[一]?[组条个]|[一每]列(
           r"|(?:原来?的?|数据)?表格?(?:也|同时)?(?:保留|留着|留下|要|都要)|图表?(?:和|与|加|＋|\+)(?:数据)?表格?(?:都要|都放|都有|都保留|都留着|并排|一起放|同时保留)?")
 _KEY = "|".join(sorted(_KEYS, key=len, reverse=True))
 _OPTION = re.compile(rf"(?:^|[\s，,；;。、（(|])\s?(?:({_KEY})\s?[:：=]|({_FLAGS})(?!\w)|(只)(?:画|要|看|显示)\s?(?=[^\s，,:：]))", re.I)
-_THERE = re.compile(_OPTION.pattern + r"|(?:^|[，,；;|])\s?([A-Za-z_][A-Za-z_ ]{0,20}|[\u4e00-\u9fff]{1,6})\s?[:：=]", re.I)  # and what no option is called: x_label：店
+_THERE = re.compile(_OPTION.pattern + r"|(?:^|[，,；;|])\s?(?!\$?[A-Za-z]{1,3}\s?[:：]\s?\$?[A-Za-z]{1,3}(?![A-Za-z]))([A-Za-z_][A-Za-z_ ]{0,20}|[\u4e00-\u9fff]{1,6})\s?[:：=]", re.I)  # and what no option is called: x_label：店
 _NONE = re.compile(r"(?:无|没有|不[要带用写加])(?:标题)?|空|none|no", re.I)
 _MORE = re.compile(r"(?:显示|标出|标注|标上|加上?|带上?|附上?|去掉|隐藏|不要|不带|不显示)?(?:每.{1,6}的)?(?:数据|数值|数字|百分比|占比)?(?:标签|图例|网格线?|坐标轴|趋势线|平均线|数值|数字|具体数据)"
                    r"|从.{1,3}[到往].{1,3}(?:排.{0,2})?|(?:按.{0,8})?(?:[升降]序|倒序)(?:排.{0,2})?|按?.{0,8}排[序列]|(?:用|配)?(?:深|浅|暗|亮)?[红橙黄绿青蓝紫灰黑粉棕]色?系?(?:色?调|配色|为主)?|(?:大|小|宽|窄|高|矮)一?[点些]")  # what charts cannot be told
-_BOOK = re.compile(r"\.(?:xls[xmb]?|xlt[xm]?|ett?|csv|tsv)(?![A-Za-z0-9])", re.I)
-_PARTS = re.compile(r"[，,；;|]|[:：](?![\\/])|[（(](?![^（）()]*[）)])")  # what may stand before the name of a file that no 文件： leads in; not the colon of a drive, nor a bracket in the name
-_FROM = re.compile(r"(?:数据?)?(?:(?:来自|取自|来源于|根据|按照|从|用|读取?)(?:\s+|(?=[「『《“\"']))|来自|取自|来源于)")
+_BOOK = re.compile(r"(?:\.(?:xls[xmb]?|xlt[xm]?|ett?|csv|tsv))+(?![A-Za-z0-9])", re.I)
+_PARTS = re.compile(r"[，,；;|]|[:：](?![\\/])|(?<![A-Za-z])[:：]|[（(](?![^（）()]*[）)])")  # what may stand before the name of a file that no 文件： leads in; not the colon of a drive, nor a bracket in the name
+_FROM = re.compile(r"^(?:(?:数据?)?(?:根据|按照|从|用|读取?)(?:\s+|(?=[「『《“\"']))|[^\\/:：.「『《“\"']{0,12}?(?:来自|取自|来源于)\s*)")
 _AT = re.compile(r"'?[]!！#:：]\s*'?([^!！]+?)'?(?:[!！]\s*([$A-Za-z\d:：\s]+))?")  # !六月!A1:C4, ]六月'!$A$1:$C$4
 _CELLS = re.compile(r"\$?[A-Za-z]{1,3}\$?\d{1,7}(?:\s*[:：]\s*\$?[A-Za-z]{1,3}\$?\d{1,7})?|\$?[A-Za-z]{1,3}\s*[:：]\s*\$?[A-Za-z]{1,3}")
 _FURTHER = re.compile(rf"(?:[*+•-]\s+|\d{{1,2}}[.)、]\s*)?((?:(?:图表)?(?:类型|种类|kind|type)|{_KEY})\s?[:：]\s?(?!来自|来源|取自|截至|\s*$).+|(?:{_FLAGS}))", re.I)
@@ -154,7 +164,7 @@ def _kind(rest: str, own: bool) -> tuple[str, str, int] | None:
     """(which kind; the words before it, a title: 各店销售额柱形图; where it ends). own: it is a line of ours, and no caption."""
     if found := next(((name, "", k.end()) for name, words in (*_KINDS, *_SHORT) if (k := re.match(rf"(?:{words})(?!\w)", rest, re.I))), None):
         return found
-    if own and (k := next(((name, m) for name, words in _KINDS if (m := re.match(rf"([^，,；;。]{{2,40}}?)的?(?:{words})(?=\s?(?:$|[，,；;）)\]】]))", rest, re.I))), None)):
+    if own and (k := next(((name, m) for name, words in _KINDS if (m := re.match(rf"([^，,；;。]{{2,{200 if _BOOK.search(rest) else 40}}}?)的?(?:{words})(?=\s?(?:$|[，,；;（()）\]】]))", rest, re.I))), None)):
         name, words, end = k[0], k[1][1], k[1].end()
         if _TALK.search(words.strip()):
             return None
@@ -168,32 +178,43 @@ def _kind(rest: str, own: bool) -> tuple[str, str, int] | None:
 def _with_file(rest: str, w: Wish) -> str:
     """Notes down which Excel file the line takes its numbers from, and gives back the line without it: its name may have in it whatever parts one option from the next."""
     for m in _BOOK.finditer(rest):
-        keys = [k for k in _OPTION.finditer(rest, 0, m.start()) if k[1] and rest[k.end():k.end() + 1] not in ("\\", "/")]
+        keys = [k for k in _OPTION.finditer(rest, 0, m.start()) if k[1] and not (k[1] in "xyXY" and rest[k.end():k.end() + 1] in ("\\", "/"))]  # (X:\\ is a drive)
         key = _KEYS[keys[-1][1].lower()] if keys else ""
         noted = bool(keys) and keys[-1][1] in ("来源", "数据来源")
         if not keys or key != "file" and re.search(r"[，,；;|]", rest[keys[-1].end():m.start()]):  # 柱形图，费用.xlsx，表：六月
             cut = start = max((x.end() for x in _PARTS.finditer(rest, 0, m.start())), default=0)
             if re.search(r"见|附件|附表", rest[start:m.start()]):
                 continue
-            noted = False
+            key, noted = "", False
         elif key in ("file", "only", "area", "sheet") or noted:
             cut, start = keys[-1].span()
         else:
             continue
-        name = _FROM.sub("", rest[start:m.end()].strip(), count=1).lstrip(" 「『《“\"'‘")
+        name = rest[start:m.end()].strip()
+        name = (name if key == "file" else _FROM.sub("", name)).lstrip(" 「『《“\"'‘")  # 文件：来自门店.xlsx is called so
         name = name.replace("[", "") if "]" not in name else name  # '[费用.xlsx]六月'!A1:C4
         if name.startswith("."):
             continue
-        if w.file:
-            raise Cannot(_ONE_FILE.format(w.file, name))
         end = min((x.start() for x in (_OPTION.search(rest, m.end()), re.compile(r"[，,；;|]").search(rest, m.end())) if x), default=len(rest))
-        w.file, w.remark = name, noted
+        _from(name, noted, w)
         _where_in_it(rest[m.end():end], w)
         return _with_file(f"{rest[:cut]}，{rest[end:]}", w)
     return rest
 
 
-_ONE_FILE = "一张图只能从一份文件取数，这里写了「{}」和「{}」。一份文件画一张；要放在一起比，先把数写成一张表格，这一行放在它下面。"
+_ONE_FILE = "一张图只能从一份文件取数，这里写了「{}」和「{}」。一份文件画一张；要放在一起比，先把数写成一张表格，这一行放在它下面，不写「文件：…」。"
+
+
+def _from(name: str, noted: bool, w: Wish) -> None:
+    """Notes down the file; it may stand there twice, 文件：费用.xlsx，…，数据来源：费用.xlsx."""
+    was, now = ([x for x in re.split(r"[\\/]+", s.lower()) if x not in ("", ".")] for s in (w.file, name))
+    if was and now:
+        plain = [_BOOK.sub("", x[-1]) for x in (was, now)]
+        if (was[-1] == now[-1] or plain[0] == plain[1] and (plain[0] == was[-1] or plain[1] == now[-1])) and all(a == b for a, b in zip(was[-2::-1], now[-2::-1])):
+            name, noted = max(w.file, name, key=len), w.remark and noted  # (with its folder, with its ending)
+        else:
+            raise Cannot(_ONE_FILE.format(w.file, name))
+    w.file, w.remark = name, noted
 
 
 def _where_in_it(said: str, w: Wish) -> None:
@@ -241,9 +262,15 @@ def wish(line: str, there: bool = False) -> Wish | None:
 def _options(rest: str, w: Wish, before: str = "", there: bool = False) -> None:
     """What stands behind the kind. before: a title that stands in front of it."""
     rest = _with_file(rest, w)
+    if _BOOK.search(before):  # 图表：费用.xlsx 的各店销售额柱形图
+        before = _with_file(before, w).strip("，, ") or (w.lost.pop() if w.lost else "")
+        before = re.sub(r"^(?:来?[画做]成?|的)?(?:一?[张个])?$", "", before)
     marks = [*(_THERE if there or w.file else _OPTION).finditer(rest)]
     in_file = there or bool(w.file) or any(m[1] and _KEYS[m[1].lower()] == "file" for m in marks)
-    w.title = _title((rest[:marks[0].start()] if marks else rest).lstrip(":： -–—（("), w) or _said(before)
+    w.title = _title((rest[:marks[0].start()] if marks else rest).lstrip(":： -–—（("), w)
+    if _BOOK.search(w.title) and re.search(r"见|附件|附表", w.title):  # 图表：柱形图，数据见附件 费用.xlsx
+        w.title, w.lost = "", [*w.lost, w.title]
+    w.title = w.title or _said(before)
     for m, after in zip(marks, [*marks[1:], None]):
         said, key = rest[m.end():after.start() if after else len(rest)], "only" if m[3] else _KEYS.get((m[1] or "").lower(), "")
         if m[2] or key == "kind" and _PILED.fullmatch(_said(said)):  # 堆积, 类型：堆积
@@ -269,9 +296,7 @@ def _options(rest: str, w: Wish, before: str = "", there: bool = False) -> None:
         elif key in ("axis", "up", "each") or in_file and key in ("sheet", "area") or there and key == "place":
             setattr(w, key, _title(said, w) if key in ("axis", "up", "each") else _said(said))
         elif key == "file" and (name := _said(said)) and not _NONE.fullmatch(name):
-            if w.file:
-                raise Cannot(_ONE_FILE.format(w.file, name))
-            w.file, w.remark = name, False
+            _from(name, False, w)
         elif key != "file":
             w.lost.append(f"{m[1] or m[4]}：{_said(said)}")
     w.remark = w.remark and not w.sheet and not w.area
@@ -312,13 +337,22 @@ def gathered(lines: list[str], i: int) -> tuple[str, int]:
 def asks(line: str, alone: bool = False) -> bool:
     """Is a chart meant by this line, one that we can draw or not? alone: there is no table by it. Then a point of a list, a sentence that ends in the name of a chart, or one we do not draw are words."""
     m = chart_words(line)
-    own = bool(m) and takes(line, True)  # it needs no table by it
+    own = bool(m) and takes(line, not alone)  # it needs no table by it
     if not m or alone and not own and (m.point or not _kind(_words(m), False)):
         return False
     try:
         return bool(wish(line).kind)
     except Cannot:
         return own or not alone
+
+
+def twice(a: str, b: str) -> bool:
+    """Is the chart of the heading a meant by the line b under it: 图表：柱形图, and 图表：柱形图，标题：各店销售额; or 图表：各店销售额柱形图, and 图表：条形图, which leaves its title to the heading?"""
+    try:
+        x, y = wish(a), wish(b)
+    except Cannot:
+        return False
+    return bool(x and y and x.kind and y.kind) and (x.kind == y.kind and (not x.title or _same(x.title) == _same(y.title)) or not y.title and (bool(x.title) or x.kind == y.kind))
 
 
 def heading(line: str) -> str:
@@ -330,8 +364,8 @@ def heading(line: str) -> str:
     return w.title or w.kind if w else ""
 
 
-def at_tables(lines: list[str]) -> list[bool]:
-    """For every line: does a table stand right above or below it, with nothing but lines of charts between?"""
+def at_tables(lines: list[str], below: bool = False) -> list[bool]:
+    """For every line: does a table stand right above or below it, with nothing but lines of charts between? below: one above it, and none below."""
     own, k = [False] * len(lines), 0
     while k < len(lines):
         if is_table(lines, k):
@@ -348,29 +382,45 @@ def at_tables(lines: list[str]) -> list[bool]:
             out[i] = last
             last = own[i] or last and through[i]
         return out
-    return [a or b for a, b in zip(beyond(range(len(lines))), beyond(range(len(lines) - 1, -1, -1)))]
+    return [a and not b if below else a or b for a, b in zip(beyond(range(len(lines))), beyond(range(len(lines) - 1, -1, -1)))]
 
 
 _NAMED = re.compile(rf"\W*(?:(?:此处|这里)?(?:插入|生成|添加|[加放配画])(?:一?[个张])?)?({_ANY})(?:\s?[:：]\s?(.*)|\W*)", re.I)  # 柱形图：各店销售额
 
 
-def missed(text: str) -> list[str]:
-    """Lines at a table that seem to ask for a chart and get none: they are left as words."""
+_FILED = re.compile(rf"\W*(?:图表\W*)?(?:(?:此处|这里)?(?:插入|生成|添加|[加放配画])(?:一?[个张])?)?({_ANY})\s?[，,:：（(]\s?(.*)", re.I)  # 柱形图，文件：费用.xlsx
+_plain = lambda s: re.sub(r"[\s*_`#>\\-]", "", re.sub(r"^\s*\d{1,4}[.)、]\s*", "", s))
+
+
+def missed(text: str, left: str | None = None) -> list[str]:
+    """Lines that seem to ask for a chart and got none: they are left as words. left: all words of the file that was made of the text; without it only lines at a table are looked at."""
     if "图" not in text and "chart" not in text.lower():
         return []
-    lines, out = text.replace("\r\n", "\n").split("\n"), []
-    at, own = at_tables(lines), [takes(x, True) for x in lines]
-    drawn = [(at[i] or own[i]) and asks(gathered(lines, i)[0]) for i in range(len(lines))]
+    lines, out, inside = text.replace("\r\n", "\n").split("\n"), [], False
+    at, own, left = at_tables(lines), [takes(x, True) for x in lines], None if left is None else _plain(left)
+    stays = [left is None or bool(_plain(x)) and _plain(x) in left for x in lines]
+    drawn = [(at[i] or own[i] or left is not None) and asks(gathered(lines, i)[0]) and (left is None or not stays[i]) for i in range(len(lines))]
     for i, x in enumerate(lines):
-        if not at[i] and not own[i] or drawn[i] or "|" in x:
+        inside ^= bool(re.match(r"\s*(?:`{3}|~{3})", x))
+        if inside or drawn[i] or not stays[i] or "|" in x:
             continue
-        m, named = chart_words(x), None if own[i] else _NAMED.fullmatch(x.replace("**", "").strip())
+        m = chart_words(x)
+        if left is not None and m and m.own and _kind(_words(m), True):
+            out.append(f"「{x.strip()}」当成文字写进去了。要画成图，单独写一行，放在它的表格下面，前面不加 # 和 -；数在 Excel 里的，写「文件：费用.xlsx，表：六月」")
+            continue
+        filed = None if m else _FILED.fullmatch(x.replace("**", "").strip())
+        if filed and takes(f"图表：{filed[1]}，{filed[2]}", True):
+            out.append(f"「{x.strip()}」当成文字写进去了。要画成图，写「图表：{filed[1]}，{filed[2].strip('）) 】')}」")
+            continue
+        if not at[i] and not own[i]:
+            continue
+        named = None if own[i] else _NAMED.fullmatch(x.replace("**", "").strip())
         if named or m and not m.own and _kind(_words(m), True):
             if any(drawn[max(0, i - 3):i + 4]):
                 continue  # (a caption of the chart that is there)
-            kind, title, _ = _kind(named[1] if named else _words(m), True)
-            title = (named[2] or "") if named else title
-            out.append(f"「{x.strip()}」当成文字写进去了。要画成图，写「图表：{kind}{f'，标题：{title}' if title else ''}」")
+            kind, title, end = _kind(named[1] if named else _words(m), True)
+            title, more = ((named[2] or ""), "") if named else (title, _words(m)[end:].strip("，, ") if own[i] else "")
+            out.append(f"「{x.strip()}」当成文字写进去了。要画成图，写「图表：{kind}{f'，标题：{title}' if title else ''}{f'，{more}' if more else ''}」")
         elif m and _words(m) and not asks(gathered(lines, i)[0]):
             out.append(f"「{x.strip()}」没看出要画哪种图，当成文字写进去了。能画的有{KINDS}")
     return out

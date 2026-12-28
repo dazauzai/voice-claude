@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import os
 import posixpath
 import re
 from typing import Any
@@ -139,7 +140,7 @@ class _File(Source):
         w = wish(line, True)
         if w is None or not w.kind:
             raise Cannot(f"没看出要画哪种图。写成「图表：柱形图，标题：各店销售额」，能画的有{KINDS}。")
-        if w.file and not w.remark and posixpath.basename(w.file.replace("\\", "/")).lower() not in (self.name.lower(), self.name.rpartition(".")[0].lower()):
+        if w.file and not w.remark and not _itself(w.file, self.name):
             raise Cannot(f"加在 Excel 里的图只能画这份文件自己的表，不能从「{w.file}」取数。先用 cells 把数写到这份文件里，再画。")
         w.by_its_table() if w.remark else setattr(w, "file", "")
         place, t = w.place, self.table(w)
@@ -395,9 +396,15 @@ def _with_drawing(xml: str, rid: str) -> str:
     return xml[:m.end() + at] + f'<{prefix + ":" if prefix else ""}drawing xmlns:r="{REL}" r:id="{rid}"/>' + xml[m.end() + at:]
 
 
+def _itself(said: str, path: str) -> bool:
+    """Is it this file that the line names, with its folder or without, with its ending or without? 去年/销售.xlsx is another one than 销售.xlsx."""
+    a, b = ([x for x in re.split(r"[\\/]+", s.lower()) if x not in ("", ".")] for s in (os.path.expandvars(os.path.expanduser(said)), path))
+    return bool(a and b) and a[:-1] == b[max(0, len(b) - len(a)):-1] and a[-1] in (b[-1], b[-1].rpartition(".")[0])
+
+
 def charts_into(data: bytes, charts: Any, before: bytes | None = None, name: str = "") -> tuple[bytes, list[str]]:
     """The workbook with these charts in it, and what has become of each. office.Unreadable, Cannot: why not; then nothing is changed. before: what it was before its cells were changed.
-    name: that of the file."""
+    name: where the file lies."""
     lines = lines_of(charts)
     if not lines:
         raise Cannot("要画什么图？写一行「图表：柱形图，标题：各店销售额」。")

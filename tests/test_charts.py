@@ -122,7 +122,7 @@ class TheLine(Case):
     def test_to_which_table_it_belongs(self):
         for order, want in (("tc", [0]), ("tcc", [0, 0]), ("tctc", [0, 1]), ("ct", [0]), ("ctct", [0, 1]), ("cctc", [0, 0, 0]), ("ttc", [1]), ("c", [-1]),
                             ("tct", [0]), ("tc-t", [0]), ("t-ct", [1]), ("t-c-t", [0]), ("t-ctc", [0, 1]), ("t-cct", [0, 0]), ("-ct", [0])):  # -: words between
-            self.assertEqual(office_make.whose([{"t": None, "-": ""}.get(x, x) for x in order]), want, order)
+            self.assertEqual(office_make.whose([{"t": None, "-": ""}.get(x, x) for x in order], [[]] * order.count("t")), want, order)
 
     def test_where_a_table_ends(self):
         at = lambda *lines: office_make.table_at(["| 店 | 数 |", "|:---|---:|", "| 甲 | 3 |", *lines], 0)
@@ -668,6 +668,21 @@ class OnASlide(Case):
     def test_a_cover_keeps_its_words(self):
         text = office.read(self.make(f"# 上半年\n市场部\n\n{SHOPS}\n图表：柱形图\n\n## 别的\n- 没有了\n")[0])
         self.assertIn("## 第 1 页：上半年\n市场部\n\n## 第 2 页：上半年\n|  | 一季度（万元） |", text)
+
+    def test_a_cover_with_too_many_words(self):
+        """They go onto a page of their own: nothing is lost."""
+        points = "\n".join(f"- 第{x}点" for x in "一二三四五六七")
+        for text, pages in ((f"# 总标题\n\n总体可控。\n\n{points}\n\n## 明细\n\n- 见附件\n", ["总体可控。", "第一点", "见附件"]), (f"# 总标题\n\n## 一\n- 甲\n\n# 第二部分\n\n{points}\n", ["", "甲", "", "第一点"])):
+            read = office.read(self.make(text)[0])
+            self.assertTrue(all(f"第{x}点" in read for x in "一二三四五六七"), read)
+            self.assertEqual([(x.split("\n")[1:2] or [""])[0] for x in read.split("## 第 ")[1:]], pages)
+        self.assertEqual(office.read(self.make("# 总标题\n甲\n乙\n丙\n丁\n戊\n己\n\n## 明细\n- 一\n")[0]).count("## 第 "), 2)
+
+    def test_options_under_a_heading_that_asks(self):
+        data, told = self.make(f"## 图表：柱形图\n标题：各店收支\n数据：成本\n\n{SALES}\n- 都涨了\n")
+        self.assertEqual(shown(*charts(data)), ("柱形图", "", {"成本": {"甲": "70", "乙": "60"}}))
+        self.assertIn("各店收支", office.read(data).split("图表：")[0])  # the title of the page
+        self.assertNotIn("\n数据：成本", office.read(data))
 
     def test_colours_go_with_the_theme(self):
         for theme in office_slides.THEMES:

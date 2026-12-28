@@ -31,9 +31,9 @@ class Choice:
 
 # ---------- names ----------
 
-_SUM = re.compile(r"(?:合计数?|共计|小计|总计|总和|(?:grand)?total|sub-?total|sum)(?:[:：]|[（(].*)?", re.I)  # a sum, whatever is in it
+_SUM = re.compile(r"(?:合计(?:[金数]额|人[数次]|数量?)?|共计|小计|总计|总和|加总|(?:grand)?total|sub-?total|sum)(?:[:：]|[（(].*)?", re.I)  # a sum, whatever is in it
 _SUMS = re.compile(r"(?:合计|共计|小计|总计(?!划)).{0,8}|.*(?:合计|总计|小计)")  # 销售合计: a sum when it does add up
-_ALL = re.compile(r"(?:全(?:[国省市区县镇乡村校院系班厂司局所处店场网球线组队年月周天季体员部]|公司|集团|行业|平台|渠道|品类|系列)|总(?![店部公行院校仓台厂经裁务工监编站局所会队社馆代决统理承])|累计|汇总|整体).{0,8}|一?共|.*(?:总[数额量]|总人数|累计)")  # 全年, 员工总数: so may these be
+_ALL = re.compile(r"(?:全(?:[国省市区县镇乡村校院系班厂司局所处店场网球线组队年月周天季体员部]|公司|集团|行业|平台|渠道|品类|系列)|总(?![店部公行院校仓台厂经裁务工监编站局所会队社馆代决统理承])|累计|汇总|整体).{0,8}|一?共|计|.*(?:总[数额量]|总人数|累计|合计).{0,4}|.*有效(?:填写|答卷|问卷|样本|回答).{0,4}|样本[量数]")  # 全年, 员工总数: so may these be
 _REST = re.compile(r"利润|毛利|净利|结余|盈余|盈亏|余额|差额|剩余|结存|结转")  # what is left of the whole: 收入 = 成本 + 利润 adds up, and is no sum of a table
 _MEANS = re.compile(r".*(?:平均|均[值价分]|人均|average|mean|avg)[^比]*", re.I)  # and a row of them, when its numbers lie among the others
 _MEAN = re.compile(r"[日月周季年度]{0,2}(?:平均[值数分]?|均值)|[日月周季年]均|average|avg\.?|mean", re.I)
@@ -42,18 +42,19 @@ _HOW_MANY = re.compile(r".{0,4}(?:及格|优秀|优良|良好|合格|达标|[参
 _NAMES = re.compile(r".*(?:序号|编号|(?<![\d一二三四五六七八九十大中小特加均a-z])号|号码|代码|编码|条形?码|[项行栏]次|排名|名次|邮编|身份证|联系电话)|电话|.*(?:班级|年级|楼层|组别)|id|no\.?|#", re.I)  # numbers that count nothing
 _WORDY = re.compile(r".*(?:评价|评级|等级|级别|状态|结果|结论|备注|说明|名称?|类别|类型|分类|部门|地区|城市|负责人|日期|时间|合格|达标)|是否.*")  # what a formula looks up under such a name is no number
 _WHEN = re.compile(r".*年份|年度?|月份?|日期|.*时间|季度|星期")  # and those of a later column that say when
-NOTHING = re.compile(r"[-—–－−/\\]+|无|暂无|没有|空|缺|待定|未知|n/?a|null|none|#n/a", re.I)  # words for a cell that is empty
+NOTHING = re.compile(r"[-—–－−/\\]+|无|暂无|没有|空|缺|待定|未知|<?n/?a>?|nan|nat|null|none|#n/a", re.I)  # words for a cell that is empty
 REMARK = re.compile(r"(?:注|备注|说明|(?:数据|资料)?来源|制表人?|填表人?|单位)\s*[:：].*|(?:[（(][一二三四五六七八九十]{1,3}[)）]|[一二三四五六七八九十]{1,3}[、.．]).*|其中[:：]?")  # a line of a table that is none of its rows
 _TIME = re.compile(r"(?:\d{2,4}\s*年)?\s*(?:\d{1,2}|[一二三四五六七八九十]{1,3})\s*(?:月份?|日|号|季度?|周|点|时)|(?:19|20)\d\d\s*(?:年度?)?|(?:\d{2,4}\s*年?\s*)?(?:Q[1-4]|第?[一二三四1-4]季度?|[上下]半年)"
                    r"|(?:19|20)\d\d[-/.]\d{1,2}(?:[-/.]\d{1,2})?|(?:周|星期|礼拜)[一二三四五六日天]|第\s*[\d一二三四五六七八九十]+\s*[周天月年期]|\d{1,2}[:：]\d{2}|(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:[0-2]\d|3[01])?"
                    r"|(?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.?", re.I)
 _SPANS = [re.compile(x, re.I) for x in (r"\d{1,2}[:：]\d\d|.*[点时]", r"(?:周|星期|礼拜).|.*[日号天]|\d{4}[-/.]\d+[-/.]\d+|\d{8}", r".*周", r".*月份?|\d{4}[-/.]\d+|\d{6}|[a-z]{3,9}\.?", r".*(?:季度?|Q\d)", r".*半年", r".*年度?|\d{4}")]
-_LIKE = re.compile(r"[约¥￥$€+＋↑↓(（]?\s*[-−–]?\s*\d[\d,.]*\s*\D{0,4}")  # 1200元, 约 30 人, ↑12: meant as a number
+_LIKE = re.compile(r"[约¥￥$€+＋↑↓(（]?\s*[-−–]?\s*\d[\d,.]*(?: \d{3})*\s*\D{0,4}")  # 1200元, 约 30 人, ↑12: meant as a number
 _SHARE = re.compile(r".*(?:占比|比例|比重|百分比|份额|同比|环比|增幅|涨幅|[%％]|(?<![功频汇心速效倍])率).*")
 _KINDS = (("price", re.compile(r".*(?:单价|均价|进价|售价|零售价|批发价|成本价|市场价|原价|现价)")),  # what a number counts, by its name, when that says so
           ("money", re.compile(r".*(?:(?<!名)额|收入|营收|成本|费用?|支出|利润|毛利|工资|薪资|奖金|预算|产值|总价|现金|[货回贷借存付收欠退]款|开支|流水|gmv|投资|租金|房租)", re.I)),
-          ("count", re.compile(r".*(?:销量|产量|数量|单量|订单量?|库存量?|客流量?|人次|(?<![指分系参基倍点])数)")),
+          ("count", re.compile(r".*(?:(?<!交易)(?<!成交)(?<!业务)(?<![容质重含流力能增减存总体])量|(?:订单|库存|[客车人]流)量?|人次|会员|用户|粉丝|访客|顾客|学员|员工|职工|人员|(?<![指分系参基倍点])数)")),
           ("years", re.compile(r".*(?:年龄|工龄|司龄|账龄|教龄)")), ("score", re.compile(r".*(?:[得失总均评积学满]分|分数|成绩)")))
+CLOCK = re.compile(r"\d{1,4}[:：]\d\d(?:[:：]\d\d)?")  # 3:15: when, or how long, and no number
 _TIMES = re.compile(r"\$?([A-Z]{1,3})\$?(\d+)\s*\*\s*\$?([A-Z]{1,3})\$?\2(?!\d)", re.I)  # =B2*C2
 _RATIO = re.compile(r"=\s*(?:(?:ROUND|IFERROR)\()?\s*\$?[A-Z]+\$?\d+\s*/\s*\$?[A-Z]+\$?\d+\s*(?:,[^()]*\))?", re.I)  # =C2/B2, whatever its name is
 
@@ -102,16 +103,23 @@ def _measure(name: str, kinds: list[str], texts: list[str]) -> _Measure:
 
 
 _MONEY = re.compile(r"[十百千万亿]*(?:.{0,2}元|人民币|美金|英镑|港币|rmb|cny|usd|eur|gbp|jpy|hkd|[¥￥$€£])", re.I)
-_NO_MONEY = re.compile(r".*(?:[人次家个件台套辆单笔户份张名票天页]数|(?:门店|员工|职工|客户|用户|会员|学生|商品|产品|订单)数|数量|[销产单货流电水油]量|(?:订单|库存|客流|使?用)量|客流|人次|人员|面积|重量|体积|长度|高度|距离|里程|时长|工时|温度|气温|湿度"
-                       r"|年龄|工龄|司龄|[得失总均评积学满]分|分数|成绩|排名|名次)")
+_NO_MONEY = re.compile(r"(?:.*(?:(?<!交易)(?<!成交)(?<!业务)(?<!变动)(?<![增减存总体])量|曝光|点击|浏览|播放|点赞|收藏|转发|评论|[场车班频批]次|排名|名次|体积|湿度|汇率|满意度)|.+(?<!预算)(?<!决算)(?<!执行)(?<!计划)(?<!实际)(?<!完成)(?<!目标)(?<!累计)(?<!合计)(?<!总计)(?<!调整)(?<!同期)(?<![本上去今当][年月季期周日])(?<![年月季期][初末])(?<![实应][收付])"
+                       r"(?<!发生)(?<!金额)(?<![余差基总])数)")
+_ITS_UNITS = [(re.compile(rf".*(?:{a})"), re.compile(rf"(?:{b})", re.I)) for a, b in (  # what is counted in units of its own, whatever stands over the table
+    ("人数|人次|人员|员工|职工|会员|用户|客户|顾客|学生|学员|访客|粉丝|客流量?", "人次|人|名|位|户|家|个|头|"), ("天数|工期|时长|工时|耗时|用时|时间", "天|日|周|个?月|年|小时|分钟|秒|工时|人天|h|min|m?s"), ("次数", "人次|次|回|"),
+    ("温度|气温", "度|℃|°c"), ("面积", "平方米|平米|平方公里|公顷|亩|㎡|k?m[²2]|"), ("重量|[净毛]重", "吨|公斤|千克|克|斤|[kmμu]?g|t|"), ("长度|高度|宽度|距离|里程", "米|公里|千米|[kcmn]?m|"),
+    ("年龄|工龄|司龄|账龄|教龄", "岁|年|个?月|天"), ("[得失总均评积学满]分|分数|成绩", "分"))]
 
 
 def may_be_in(name: str, share: bool, unit: str) -> bool:
-    """Can these numbers be in the unit that stands over their table? 客流 is not in 元, and a rate in none. Not every 数 is a count: 预算数、本年数."""
+    """Can these numbers be in the unit that stands over their table? 客流 is not in 元, 人数 not in 吨, and a rate in none. Not every 数 is a count: 预算数、本年数."""
     own, what = bare_name(name), _measure(name, ["percent" if share else "number"], [""]).what
     if unit in ("%", "％") or what in ("percent", "%"):
         return unit in ("%", "％") and what in ("", "percent", "%")
-    if _MONEY.fullmatch(re.split(r"\s*[/／每]", unit)[0]):
+    base = re.split(r"\s*[/／每]", unit)[0]
+    if its := next((u for n, u in _ITS_UNITS if n.fullmatch(own)), None):
+        return bool(its.fullmatch(_scale(base)[1]))
+    if _MONEY.fullmatch(base):
         return not _NO_MONEY.fullmatch(own)
     return what not in ("money", "price") or not _scale(unit)[1]
 
@@ -134,6 +142,42 @@ def _found(name: str, names: list[str]) -> list[int]:
     whole = re.compile((r"(?<![\d十])" if re.match(r"[\d一二三四五六七八九十]", own) else "") + re.escape(own))
     some = [i for i, x in enumerate(names) if own and whole.search(_same(x))]
     return some if len(some) == 1 else []
+
+
+def said_in(title: str, names: list[str]) -> list[int]:
+    """Which of these names stand in the title. 完成率 is not 完成 as well; 各月销售额 speaks of 一月 销售额 and 二月 销售额."""
+    left, out = _same(title), []
+    own = [_same(bare_name(x)) for x in names]
+    last = [_same(bare_name(x).split(" ")[-1]) if " " in x.strip() else "" for x in names]
+    for some in (own, last):
+        for x in sorted({*some}, key=len, reverse=True):
+            if x and x in left:
+                left = left.replace(x, "\0")
+                out += [i for i, y in enumerate(some) if y == x and i not in out]
+    return sorted(out)
+
+
+def number_of(text: str) -> float | None:
+    """1,200 and 12% and 30 元 as numbers; None for words and days."""
+    what, value, _ = holds(text)
+    if what == "words" and (m := re.fullmatch(r"([-+]?[\d,]*\d(?:\.\d+)?)\s?(\D{1,6})", text.strip())) and is_unit(m[2]):
+        what, value, _ = holds(m[1])
+    return float(value) if what in ("number", "percent") else None
+
+
+def speaks_of(line: str, rows: list[list[str]]) -> int:
+    """How much of what the line 图表：… names stands in this table: 数据：甲店, a title with the name of a column in it (各店销售额), at least its 各店."""
+    try:
+        w = wish(line)
+    except Cannot:
+        return 0
+    if not w or not rows:
+        return 0
+    head = rows[0]
+    said = [x for x in (*w.only, w.axis) if isinstance(x, str) and x]
+    if said:
+        return 3 * all(_found(x, head) or _found(x, [n for r in rows[1:] for n in r[:2]]) for x in said)
+    return 2 * any(len(_same(x)) > 1 and alike(bare_name(x), w.title) for x in head[1:]) + any(c in head[0] for c in re.findall(r"[各每按分]个?(\w)", w.title))
 
 
 # ---------- the table ----------
@@ -288,6 +332,8 @@ def _why(word: str) -> str:
         return f"写着「{word[:20]}」，小数太长：少写几位"
     if m := re.fullmatch(r"[(（]\s*(\d[\d,]*(?:\.\d+)?%?)\s*[)）]", word):
         return f"写着「{word[:20]}」，不算数。负数写成 -{m[1]}"
+    if CLOCK.fullmatch(word):
+        return f"写着「{word}」，是时间，不是数。画时长就换算成小时或者分钟，只写数"
     if holds(word)[0] == "day":
         return f"写着「{word[:20]}」，是日期，不是数"
     return f"写着「{word[:20]}」，不算数。" + ("单位写在表头里，格子里只写数" if re.search(r"\d", word) else "没有数的格子写「-」")
@@ -295,6 +341,8 @@ def _why(word: str) -> str:
 
 def _why_there(cell: Any, at: str, copied: bool = False) -> str:
     """The same for a cell of a file: Excel draws words as 0."""
+    if CLOCK.fullmatch(cell.text):
+        return f"{at} 写着「{cell.text}」，是时间，不是数。画时长就换算成小时或者分钟：" + (OWN if copied else f"先用 cells 在旁边补一列，例如 ={at}*24，再画那一列")
     if copied:
         return f"{at} 写着「{cell.text[:20]}」，" + ("是日期，不是数" if cell.what == "day" else f"不算数。要画它，就{OWN}，没有数的格子写「-」")
     word, zero = f"{at} 写着「{cell.text[:20]}」", "Excel 会把它画成 0"
@@ -305,7 +353,7 @@ def _why_there(cell: Any, at: str, copied: bool = False) -> str:
     return f"{word}，不算数，{zero}。" + ("先用 cells 改成只写数，单位写进表头" if re.search(r"\d", cell.text) else f'没有数就用 cells 清空它：{json.dumps({at: ""}, ensure_ascii=False)}')
 
 
-OWN = "把要画的数写成一张表格，这一行放在它下面"  # when the cells of the file do not do as they are, and nothing can be written there
+OWN = "把要画的数写成一张表格，这一行放在它下面，去掉「文件：…」"  # when the cells of the file do not do as they are, and nothing can be written there
 
 
 class _Choosing:
@@ -334,6 +382,7 @@ class _Choosing:
         self.cols = [c for c in others if numbers(c) and not self.count[c]["words"] and not self.count[c]["day"] and not looked(c)]
         self.gone += [f"{t.head[c]}（列，不是数）" for c in others if looked(c)]
         self.not_all = [c for c in others if c not in self.cols and 2 * (numbers(c) + meant(c)) >= max(1, self.count[c].total()) and not looked(c)]  # meant as numbers, and words stand between them
+        self.clocks = [c for c in others if c not in self.cols and c not in self.not_all and 2 * sum(bool(CLOCK.fullmatch(t.body[r][c])) for r in self.counted) > self.count[c].total() > 0]  # 加班时长: 3:15
         self.picked_cols: list[int] = []
         self.picked_rows: list[int] = []
 
@@ -387,16 +436,30 @@ class _Choosing:
                 if not a and not b:
                     raise Cannot(f"表里没有叫「{name}」的列或行。列有：{listed([x for i, x in enumerate(head) if i != self.names and x], 12)}；行有：{listed([x for x in self.label if x], 12)}。")
                 if a and a[0] != self.names and a[0] not in self.cols:
-                    raise Cannot(f"「{head[a[0]]}」这一列里" + (f"{'，' * (t.there is not None)}{self.bad(a[0])}。" if a[0] in self.not_all else "没有数，画不了。"))
+                    raise Cannot(f"「{head[a[0]]}」这一列里" + (f"{'，' * (t.there is not None)}{self.bad(a[0])}。" if a[0] in self.not_all or a[0] in self.clocks else "没有数，画不了。"))
                 self.picked_cols += a if a and a[0] != self.names else []
-                self.picked_rows += b if not a else []
+                self.picked_rows += self.all_called(b[0]) if b and not a else []
         if t.there is not None and not w.axis and self.names is not None and self.by != "行" and t.there.columns and not t.there.names() and (len(head) == 1 or self.cols):
             raise Cannot(f"这{'一列' if len(head) == 1 else '几列'}都是数，没有一列是名字，看不出哪个数是谁的。名字在别处的，写「区域：…」把它也包进去；没有就" + (f"{OWN}，第一列写名字" if w.file else "先用 cells 在旁边补一列名字")
                          + (f"；要拿其中一列当横轴，写「横轴：{head[0] or 'A列'}」。" if len(head) > 1 else "。"))
         if not self.cols:
-            why = self.bad(self.not_all[0], "格子里") if self.not_all else ""
+            why = self.bad(some[0], "格子里") if (some := self.not_all or self.clocks) else ""
             raise Cannot(f"表里没有整列都是数的，画不成图：{why}。" if why else "这张表里没有数，画不成图。")
+        its = said_in(w.title, head) if not self.picked_cols else []
+        if (c := next((c for c in its if c in self.not_all or c in self.clocks), None)) is not None and not any(c in self.cols for c in its):  # what else there is would stand under this title and be something else
+            raise Cannot(f"标题说的是「{head[c]}」，这一列里{'，' * (t.there is not None)}{self.bad(c)}。")
         self.notes += [f"「{self.called(c)}」没有画：{self.bad(c, '里面')}" for c in self.not_all if not _NAMES.fullmatch(head[c]) and not self.picked_cols]
+        self.gone += [f"{self.called(c)}（列，是时间，不是数）" for c in self.clocks if not _WHEN.fullmatch(head[c]) and not self.picked_cols]
+
+    def all_called(self, r: int) -> list[int]:
+        """This row and all others with its name. Two sums called 小计 look the same in a chart."""
+        t, name = self.t, self.label[r]
+        its = [i for i, x in enumerate(self.label) if x == name]
+        if len(its) > 1 and all(i in self.sum_rows for i in its):
+            part = next((x for k in range(its[0] - 1, -1, -1) if k not in self.sum_rows and (x := t.body[k][0]) and t.kind[k][0] == "words"), "")
+            raise Cannot(f"叫「{name}」的有 {len(its)} 行，画出来分不清是谁的。" + (OWN if self.w.file else "先用 cells 给它们改成不一样的名字" if t.there is not None else "给它们写上不一样的名字")
+                         + (f"，例如「{part}{name}」" if part and not self.w.file else "") + "。")
+        return its
 
     def product(self) -> tuple[int, int, int] | None:
         """The same as _amount, by =B2*C2: what comes out is not known yet."""
@@ -415,7 +478,7 @@ class _Choosing:
         paid = _amount(names, numbers) or self.product()
         sums = [self.cols[i] for i in _sums(names, numbers, [[t.written[r][c] for r in self.counted] for c in self.cols], True) if not paid or i != paid[0]]
         no_use = {c: "是编号" if _NAMES.fullmatch(head[c]) else "不是数量" for c in self.cols if c not in self.picked_cols and (_NAMES.fullmatch(head[c]) or _WHEN.fullmatch(head[c]))}
-        spoken = [c for c in self.cols if c not in no_use and alike(bare_name(head[c]), w.title)]
+        spoken = [c for c in said_in(w.title, head) if c in self.cols and c not in no_use]
         only = list(self.cols)
         if self.picked_cols:
             only = [c for c in self.cols if c in self.picked_cols]
@@ -504,13 +567,15 @@ class _Choosing:
         t, w, picked = self.t, self.w, self.picked_rows if self.across else self.picked_cols
         cells = {s: [p for p in self.places if self.at(t.kind, s, p)] for s in self.series}
         measure = {s: _measure(self.name(s), [self.at(t.kind, s, p) for p in its], [self.at(t.body, s, p) for p in its]) for s, its in cells.items()}
-        spoken = next((s for s in self.series if alike(bare_name(self.name(s)), w.title)), None)
+        spoken = next((self.series[i] for i in said_in(w.title, [self.name(s) for s in self.series])), None)
         first = self.series[0] if spoken is None else spoken
         main = measure[first]
         if spoken is None and not main.unit and main.what in ("", "years"):  # its name says little: the first that says more (someone's age is seldom what a chart is for)
             first, main = next(((s, m) for s, m in measure.items() if m.what not in ("percent", "%", "ratio", "years", "")), (first, main))
         share = lambda m: m.what in ("percent", "%")
-        for s in [s for s in self.series if not measure[s].beside(main)]:
+        over = w.unit or w.near  # what stands over the table is said of the first: of 产量, and not of 人数 beside it
+        fits = lambda s: not over or may_be_in(self.name(s), share(measure[s]), over)
+        for s in [s for s in self.series if not measure[s].beside(main) or fits(first) and not fits(s)]:
             m, two = measure[s], f"「{self.name(first)}」和「{self.name(s)}」"
             if not picked:
                 self.gone.append(f"{self.name(s)}（{'百分比，和别的不是一个刻度' if share(m) else '数，和别的不是一个刻度' if share(main) else f'单位是{m.unit}，和别的不一样' if m.unit else '和别的不是一种数'}）")

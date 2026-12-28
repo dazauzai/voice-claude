@@ -10,7 +10,7 @@ from xml.etree import ElementTree as ET
 
 from tests.test_charts import C, HEADS, SALES, SHOPS, Case, charts, refs, shown, table
 from tests.test_documents import packed, parts_of
-from voiceclaude import changed, documents, office, office_make, past
+from voiceclaude import changed, documents, office, office_make, office_wish, past
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 WP = "{http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing}"
@@ -79,6 +79,29 @@ class InWord(Case):
                                 (f"## 一\n{SALES}\n## 二\n图表：柱形图\n\n{HEADS}\n## 三\n\n{SHOPS}", "HTHCTHT", "人数")):
             data, _ = self.make(md)
             self.assertEqual((order(data), [*shown(charts(data)[0])[2]][0]), (want, first), md)
+
+    def test_the_names_in_it_decide_where_the_place_does_not(self):
+        months = "| 月份 | 客流 |\n| --- | --- |\n| 1月 | 500 |\n| 2月 | 700 |\n"
+        for text, want, places in ((f"图表：柱形图，标题：各店销售额\n\n{SALES}\n图表：饼图，标题：各店销售额占几成\n\n{months}", ["甲、乙", "甲、乙"], "CTCT"), (f"{SALES}\n说一句。\n\n图表：柱形图，标题：各店销售额\n\n{months}", ["甲、乙"], "T-CT"),
+                                   (f"{SALES}\n说一句。\n\n图表：折线图，标题：每月客流\n\n{months}", ["1月、2月"], "T-CT"), (f"{SALES}\n图表：柱形图，标题：客流（个）\n\n{months}\n图表：折线图\n", ["甲、乙", "1月、2月"], "TCTC"),
+                                   (f"{SALES}\n图表：柱形图，数据：客流\n\n{months}\n图表：折线图\n", ["1月、2月", "1月、2月"], "TCTC")):
+            data, _ = self.make(text)
+            self.assertEqual((["、".join(next(iter(shown(x)[2].values()))) for x in charts(data)], order(data)), (want, places), text)
+
+    def test_a_heading_that_asks_right_below_its_table(self):
+        for text, want in ((f"## 各店\n\n{SALES}\n## 图表：柱形图，标题：各店收支\n", "HTC"), (f"## 图表：柱形图，标题：各店收支\n\n{SALES}\n图表：条形图\n", "HTC"), (f"## 图表：柱形图，标题：各店收支\n\n{SALES}\n图表：饼图，标题：各店成本\n", "HTCC")):
+            data, told = self.make(text)
+            self.assertEqual((order(data), len(charts(data))), (want, want.count("C")), text)
+            self.assertEqual(office_wish.missed(text, documents.words(data)), [], text)
+
+    def test_what_stayed_words_is_told(self):
+        for line in ("- 图表：柱形图，标题：各店收支", "1. 图表：柱形图，标题：各店收支"):
+            text = f"## 各店\n\n{SALES}\n## 图\n\n{line}\n"
+            data, told = self.make(text)
+            self.assertEqual((charts(data), told), ([], []))
+            self.assertEqual(office_wish.missed(text, documents.words(data)), [f"「{line}」当成文字写进去了。要画成图，单独写一行，放在它的表格下面，前面不加 # 和 -；数在 Excel 里的，写「文件：费用.xlsx，表：六月」"])
+        for text in (f"{SALES}\n图表：柱形图\n", "```\n图表：柱形图\n```\n", "图表：见第 5 页的折线图\n"):
+            self.assertEqual(office_wish.missed(text, documents.words(self.make(text)[0])), [], text)
 
     def test_a_section_without_a_table(self):
         """The one further up is of something else: a chart of that with this title would say what is not so."""
@@ -219,6 +242,20 @@ class Read(Case):
         after = documents.edited(Path("a.docx"), data, {"old_text": "| 甲 | 12 |", "new_text": "| 甲店 | 12 |"})
         notes = documents.left_behind(data, after)
         self.assertIn("「人数」这张图", notes[0])
+
+    def test_a_table_changed_below_its_chart(self):
+        for name, how in (("a.docx", "Word"), ("a.pptx", "PPT")):
+            data = documents.made(Path(name), f"## 各店\n\n图表：柱形图，标题：各店，带表格\n\n{SALES}\n", [])
+            after = documents.edited(Path(name), data, {"old_text": "| 甲 | 120 | 70 |", "new_text": "| 甲 | 150 | 70 |"})
+            self.assertRegex("".join(documents.left_behind(data, after)), rf"这张图画的还是原来的数：.*在 {how} 里右键点图", name)
+
+    def test_no_new_chart_in_a_file_that_is_there(self):
+        """The line would only be words in it."""
+        for name in ("a.docx", "a.pptx"):
+            data = documents.made(Path(name), f"## 各店\n\n- 甲店最高\n\n{SALES}\n图表：柱形图，标题：各店\n", [])
+            with self.assertRaisesRegex(ValueError, "往已有的 Word、PPT 里加图表还做不到"):
+                documents.edited(Path(name), data, {"old_text": "甲店最高", "new_text": "甲店最高\n图表：饼图，标题：成本"})
+            self.assertIn("甲店最低", office.read(documents.edited(Path(name), data, {"old_text": "甲店最高", "new_text": "甲店最低"})))
 
     def test_words_of_a_chart(self):
         data = word(f"{SALES}\n图表：柱形图，标题：各店\n")[0]

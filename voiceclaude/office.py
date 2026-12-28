@@ -486,7 +486,8 @@ def _points(e: ET.Element | None, since_1904: bool = False) -> tuple[list[str], 
             v = float(text) if _name(ref).startswith("num") else None
         except ValueError:
             v = None
-        out.append(text if v is None else f"{v * 100:.10g}%" if code.endswith("%") else _day(v, since_1904, "") if _is_date(code) else f"{v:.15g}")
+        out.append(text if v is None else f"{v * 100:.10g}%" if code.endswith("%") else _span(v, _span_of(code)) if _span_of(code) else _day(v, since_1904, code) if _is_date(code) else
+                   f"{v / its[0]:.{its[1]}f}" if (its := _scaled(code)) else f"{v:.15g}")
     return out, "".join(x.text or "" for x in _kids(ref, "f"))
 
 
@@ -530,6 +531,33 @@ def _chart(root: ET.Element | None) -> tuple[str, str, list[list[str]], list[str
     empty = {i for i, its in enumerate(zip(*table)) if i and not any(its)}  # a series that somebody has left without a name and numbers
     table = [[x for i, x in enumerate(r) if i not in empty] for r in table]
     return "＋".join(dict.fromkeys(kinds)) or "别的图", " ".join(words.split()), table, cells, _rows(refs)
+
+
+def charts_and_tables(raw: bytes) -> tuple[dict[str, tuple[str, str, list[list[str]], bytes]], list[list[list[str]]]]:
+    """Of a document, or of slides: every chart (its kind, its title, its numbers with every series a column, and the part as it is), and the rows of every table."""
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        pack, charts, tables = _Pack(z), {}, []
+        for n in z.namelist():
+            if re.fullmatch(r"(?:word|ppt)/charts/chart\d+\.xml", n):
+                try:
+                    charts[n] = (*_chart(pack.xml(n))[:3], z.read(n))
+                except BROKEN:
+                    continue
+            elif re.fullmatch(r"word/document\.xml|ppt/slides/\w+\.xml", n):
+                tables += [[["".join(t.text or "" for t in c.iter() if _name(t) == "t").strip() for c in _kids(r, "tc")] for r in _kids(e, "tr")] for e in pack.xml(n).iter() if _name(e) == "tbl"]
+    return charts, tables
+
+
+def says(rows: list[list[str]], table: list[list[str]]) -> bool:
+    """Does a table hold every number of a chart (table: every series a column), each in the row or the column of its name?"""
+    from .office_choice import number_of  # it needs this file
+    its = {(r[0], f"{number_of(x):.10g}") for r in table[1:] for x in r[1:] if number_of(x) is not None}
+    if not its or len(rows) * max(map(len, rows), default=0) > 20_000:
+        return False
+    places, wide = {p for p, _ in its}, max(map(len, rows))
+    lines = [*rows, *([r[c] if c < len(r) else "" for r in rows] for c in range(wide))]
+    there = {(n, f"{v:.10g}") for line in lines if (names := places & {*line}) for x in line if (v := number_of(x)) is not None for n in names}
+    return its <= there
 
 
 NO_CHART = "[1 个图表，读不出来]"
@@ -620,7 +648,17 @@ def _span_of(code: str) -> str:
 
 def _is_date(code: str) -> bool:
     bare = re.sub(r'"[^"]*"|\\.|\[[^\]]*\]', "", code)
-    return bool(re.search(r"[ymdhs年月日]", bare, re.I)) and "General" not in code
+    return bool(re.search(r"[ymdhs年月日]|aaa", bare, re.I)) and "General" not in code
+
+
+def _scaled(code: str) -> tuple[int, int] | None:
+    """What a cell shows of a larger number: 0!.0, and 0"."0000 make 123.5 and 123.4567 of 1234567 (万), #,##0, makes 1,235 of it. (it is divided by so much, places after the point); None for all others."""
+    first = re.sub(r'(?<=[0#?])(?:"\."|[!\\]\.)(?=[0#?])', "\0", re.sub(r"\[[^\]]*\]|_.|\*.", "", code.split(";")[0]))  # a point that is only drawn
+    first = re.sub(r'"[^"]*"|[!\\].', "", first)
+    m = re.search(r"[0#?](?:[0#?,]*[0#?])?(?:\.([0#?]*)|\0([0#?]+))?(,*)", first)
+    if not m or not (m[2] or m[3]) or re.search(r"[%eE/]", first):
+        return None
+    return 1000 ** len(m[3]) * 10 ** len(m[2] or ""), len(m[2] or m[1] or "")
 
 
 def column_name(i: int) -> str:
@@ -646,6 +684,8 @@ def _day(v: float, since_1904: bool, code: str) -> str:
     except OverflowError:
         return f"{v:g}"
     at = (at + timedelta(microseconds=500000)).replace(microsecond=0)
+    if re.search("aaa", bare := re.sub(r'"[^"]*"|\\.|\[[^\]]*\]', "", code), re.I) and not re.search("[ymdhs]", bare, re.I):
+        return "星期" + "一二三四五六日"[at.weekday()]
     if 0 <= v < 1:
         return at.strftime("%H:%M:%S" if at.second else "%H:%M")
     return at.strftime("%Y-%m-%d") + (at.strftime(" %H:%M:%S" if at.second else " %H:%M") if v % 1 else "")
@@ -673,7 +713,7 @@ class _Book:
             self.codes.append(code or CODES.get(fid, ""))
             span = _span_of(code) if code else "h" if fid == "46" else ""
             self.formats.append("span " + span if span else "date" if (int(fid) in DATE_FORMATS if not code else _is_date(code)) else
-                                "up " * bool(re.match(r"\\?\+", code)) + "percent" * (fid in ("9", "10") or re.sub(r'"[^"]*"', "", code).rstrip().endswith("%")))
+                                "up " * bool(re.match(r"\\?\+", code)) + "percent" * (fid in ("9", "10") or "%" in re.sub(r'"[^"]*"|\\.|\[[^\]]*\]|_.|\*.', "", code).split(";")[0]))
         rels = pack.rels(pack.main)
         self.sheets = [(_get(s, "name"), rels.get(_get(s, "id"), ("", ""))[1], _get(s, "state")) for s in _kids(_kid(self.root, "sheets"), "sheet")]
 
@@ -702,7 +742,7 @@ class _Book:
         if how.startswith("span"):
             return _span(n, how[5:])
         if how == "date":
-            return _day(n, self.since_1904, "")
+            return _day(n, self.since_1904, self.codes[int(s)])
         up = "+" * (how.startswith("up ") and n > 0)  # it is shown with its sign: +5.2%
         if how.endswith("percent"):
             return up + f"{n * 100:.10g}%"

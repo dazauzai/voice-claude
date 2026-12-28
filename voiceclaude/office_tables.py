@@ -11,8 +11,8 @@ from xml.etree import ElementTree as ET
 from . import office
 from .office import column_name
 from .office_choice import _LIKE as _NUMBERED
-from .office_choice import _SUM, _SUMS, NOTHING, REMARK, is_time
-from .office_wish import Cannot, bare_name, is_unit, unit_line
+from .office_choice import _SUM, _SUMS, CLOCK, NOTHING, REMARK, is_time
+from .office_wish import Cannot, bare_name, is_unit, unit_line, with_unit
 
 Area = tuple[int, int, int, int]  # first row, first column, last row, last column, all counted from 0
 NUMBERS = ("number", "percent", "formula")
@@ -21,6 +21,8 @@ _MEANT = re.compile(r"约?\s?[-+¥￥$]?\s?\d[\d,]*(?:\.\d+)?\s?\D{0,3}")  # 120
 _NAMED = re.compile(r"[年月日季周号级班岁龄时点度期轮次第]|序|名|编|码|id|no", re.I)  # the header of numbers that say which row it is
 _CORNER = re.compile(r"(?:\w{0,4}(?:名称|名字|姓名|类别|类型|分类|编号|序号|代码|日期|月份|年份|年度|季度|时间)|[门分商]?店[铺名]?|班级|年级|项目|科目|款[式号]|部门|科室|产品|品名|商品|品类|品牌|地区|区域|城市|省份|星期|周次|尺码|规格|型号|渠道|平台|客户|供应商|车间"
                      r"|产线|线路|站点|岗位|职务|人员|员工|老师|教师|学生|指标|内容|事项|行标签|机台|楼层|组别|[月年日周人省市区县组班])(?:\s*[/／\\].+)?")  # what stands over the names of the rows
+_NONE_YET = re.compile(r"[（(]\s*[-−]?\d[\d,]*(?:\.\d+)?\s*%?\s*[)）]|(?:未|已|暂|停|无|没|缺|待|不|休|请|关|闭|装修|筹|放假|免|新开|新店|刚).{0,6}|\*+|\.{2,}|…+|[xX×?？]+")  # in the place of a number: 停业, 未开业, (350)
+_DAYS = re.compile(r"(?:[1-9]|1[0-2])\.(?:[1-9]|[12]\d|3[01])")  # 6.1, 6.15
 _AND_ONE = re.compile(r"=(?:\s*\$?[A-Z]{1,3}\$?\d+\s*\+\s*\d{1,2})?")  # 2025, worked out of the 2024 beside it
 _PIVOT = re.compile(r"^(?:求和|计数|数值计数|平均值|最大值|最小值|乘积|(?:总体)?(?:标准偏差|方差))项\s*[:：]")  # the names of a pivot table: 求和项:销售额
 MOST_CELLS = 400_000
@@ -38,7 +40,7 @@ class Cell:
 
     def counts(self, loose: bool) -> bool:
         """Is it a number, or one that is kept as words? loose: also one with its unit."""
-        return self.what in NUMBERS or self.what == "words" and bool(_MEANT.fullmatch(self.text) and not is_time(self.text) if loose else _LIKE.fullmatch(self.text))
+        return self.what in NUMBERS or loose and self.what in ("words", "day") and bool(CLOCK.fullmatch(self.text)) or self.what == "words" and bool(_MEANT.fullmatch(self.text) and not is_time(self.text) if loose else _LIKE.fullmatch(self.text))
 
 
 def _shown(v: float, code: str) -> str:
@@ -46,6 +48,9 @@ def _shown(v: float, code: str) -> str:
     first = code.split(";")[0]
     digits = re.sub(r'"[^"]*"|\\.|\[[^\]]*\]|_.|\*.', "", first)
     percent, after = "%" in digits, re.search(r"\.([0#?]+)", digits)
+    if its := office._scaled(code):  # 123.5, or 123.5万, for 1234567
+        said = "".join(a or b for a, b in re.findall(r'"([^"]*)"|([十百千万亿元])', re.sub(r'"\."', "", first)))
+        return f"{v / its[0]:{',' if re.search(r'[0#?],[0#?]', digits) else ''}.{its[1]}f}" + (said if re.fullmatch(r"[十百千万亿]{1,2}元?|[KkMm]", said) else "")
     if not re.search(r"[0#?]", digits) or re.search(r"[eE/]", digits):  # General, 1.2E+05, 1/2
         return (f"{v:.10g}" if not v or 1e-4 < abs(v) < 1e10 else f"{v:.10f}".rstrip("0").rstrip(".")) + "%" * percent
     commas, places = "," if re.search(r"[0#?],[0#?]", digits) else "", len(after[1]) if after else 0
@@ -111,7 +116,7 @@ def _cell(book: office._Book, c: ET.Element) -> Cell | None:
         except ValueError:
             return Cell(raw, "words", formula=formula)
         if how == "date":
-            return Cell(office._day(n, book.since_1904, ""), "day", n, code, formula)
+            return Cell(office._day(n, book.since_1904, code), "day", n, code, formula)
         return Cell(office._span(n, how[5:]) if how.startswith("span") else _shown(n, code), "percent" if how.endswith("percent") else "number", n, code, formula)
     if v is None and formula:
         return _unworked(formula, how, code)
@@ -429,6 +434,11 @@ def _remarks(s: Sheet, r: int, left: int, right: int) -> bool:
     return bool(words) and 2 * sum(bool(re.search(r"[:：](?!\d\d)", bare(x)) or REMARK.fullmatch(x)) for x in words) >= len(words)
 
 
+def _row_alone(s: Sheet, r: int, left: int, right: int) -> bool:
+    """Is there only the name of the row, and nothing over several columns?"""
+    return [c for c in s.cells.get(r, {}) if left <= c <= right] == [left] and s._row(r) != []
+
+
 def _header(s: Sheet, a: Area) -> tuple[list[int], int] | None:
     """Its rows, and the first one below it. None: there is no number in all this."""
     top, left, bottom, right = a
@@ -442,10 +452,13 @@ def _header(s: Sheet, a: Area) -> tuple[list[int], int] | None:
         """Is this first row with numbers the header all the same: 店 | 2024 | 2025, 尺码 | 160 | 165 | 170, 姓名 | 1 … 31 over ticks?"""
         its, below = line(rows[i]), [line(q) for q in rows[i + 1:i + 5]]
         own = [v for c in at if (v := value(its[c])) is not None]
-        if not below or not own or any(v != int(v) for v in own) or any(x.formula and not _AND_ONE.fullmatch(x.formula) for x in its.values()):
+        if not below or not own or any(x.formula and not _AND_ONE.fullmatch(x.formula) for x in its.values()):
             return False
         corner, under = its.get(left), [x for b in below if (x := b.get(left)) is not None and x.text]
         known = corner is not None and bool(_CORNER.fullmatch(bare_name(corner.text))) and bool(under) and not any(_CORNER.fullmatch(bare_name(x.text)) for x in under)
+        if any(v != int(v) for v in own):  # 6.1, 6.2, 6.3 are days
+            steps = [round(b - a, 6) for a, b in zip(own, own[1:])]
+            return known and bool(steps) and min(steps) > 0 and all(_DAYS.fullmatch(f"{v:g}") for v in own) and ({*steps} == {0.1} or len(own) > 2 and len({int(v) for v in own}) == 1)
         columns = [[v for b in below if (x := b.get(c)) is not None and (v := value(x)) is not None] for c in at]
         for kind in (lambda v: 1950 <= v <= 2100, lambda v: bool(re.fullmatch(r"(?:19|20)\d\d(?:0[1-9]|1[0-2])(?:[0-2]\d|3[01])?", str(int(v))))):  # 2024; 202401 and 20240131
             if all(map(kind, own)) and len({*own}) == len(own):
@@ -469,9 +482,26 @@ def _header(s: Sheet, a: Area) -> tuple[list[int], int] | None:
     counted = sorted({c for r in [r for r in rows if r >= first][:30] for c in numbers(r)})
     says = lambda r: worded(r, counted) | {(r, c) for c in counted if (x := s.cells.get(r, {}).get(c)) is not None and x.counts(s.loose)}
     wide = lambda r: len({s.home(r, c) for c in range(left, right + 1) if s.get(r, c) is not None})
-    last = next((r for r in range(first - 1, max(top - 1, first - 5), -1) if says(r) and (wide(r) > 1 or right == left) and not _remarks(s, r, left, right)), None)
+    above = lambda r, far: next((q for q in range(r - 1, max(top - 1, r - far), -1) if says(q) and (wide(q) > 1 or right == left) and not _remarks(s, q, left, right)), None)
+
+    def is_row(r: int, up: int | None) -> bool:
+        """东店 | - and 东店 | 停业 below 门店 | 销售额: the first of the rows already, and no names of columns."""
+        its = {c: x.text for c in counted if (x := s.cells.get(r, {}).get(c)) is not None and x.text}
+        if its and all(map(NOTHING.fullmatch, its.values())):
+            return True
+        if up is None or not its or len({s.home(up, c) for c in its}) < len(its) or any(s.home(r, c) == s.home(up, c) or (x := s.get(up, c)) is None or not x.text for c in its):
+            return False  # 2025年 over 销售额 and 成本
+        name, corner = (x.text if (x := s.cells.get(q, {}).get(left)) is not None else "" for q in (r, up))
+        if not name or name == corner or _CORNER.fullmatch(bare_name(name)):
+            return False
+        return all(NOTHING.fullmatch(x) or _NONE_YET.fullmatch(x) for x in its.values()) or bool(_CORNER.fullmatch(bare_name(corner))) and not any(re.fullmatch(r"[\x00-\x7f]+|[（(].*[)）]|[必选]填", x) or is_unit(x) for x in its.values())
+    last = above(first, 5)
+    while last is not None and is_row(last, up := above(last, 4)):
+        first, last = last, up
     if last is None:
         return [], first
+    while first - 1 > last and (x := s.cells.get(first - 1, {}).get(left)) is not None and is_time(x.text) and _row_alone(s, first - 1, left, right):  # 1月, and no number yet
+        first -= 1
     head = [last]
     for r in range(last - 1, max(top - 1, last - 3), -1):
         joined = any(s.home(last, c) == s.home(r, c) for c in range(left, right + 1)) or any(s.home(r, c) == s.home(r, c - 1) for c in range(left + 1, right + 1) if s.get(r, c) is not None)
@@ -536,7 +566,7 @@ def table(s: Sheet, a: Area, heads: int | None = None, sums: int = 0) -> Table |
     lines = [[one(r, c) for c in columns] for r in seen]
     top = head[0] if head else first
     alone = [(r, [x.text for c, x in sorted(s.cells.get(r, {}).items()) if x.text and (x.text != x.formula or x.value is not None)]) for r in range(top - 1, max(-1, top - 4), -1)]
-    bare = lambda x: re.sub(r"^(?:[（(]?[一二三四五六七八九十]{1,3}[)）、.．]|\d{1,2}[、.．](?!\d))\s*", "", x)  # 一、各店销售
+    bare = lambda x: with_unit(re.sub(r"^(?:[（(]?[一二三四五六七八九十]{1,3}[)）、.．]|\d{1,2}[、.．](?!\d))\s*", "", x))  # 一、各店销售
     title = next((t for r, x in alone if len(x) == 1 and s.get(r, left) is not None and 1 < len(t := bare(x[0])) <= 40 and not re.search(r"[:：]", t) and not REMARK.fullmatch(t) and not unit_line(t)), "")
     unit = next((u for r in range(first - 1, max(-1, (head[0] if head else first) - 4), -1) for c, x in sorted(s.cells.get(r, {}).items()) if left <= c <= right and (u := unit_line(x.text))), "")
     return Table(s, a, head, places, [names, *([x.text if x else "" for x in line] for line in lines)], [cells, *lines], [head[-1] if head else first - 1, *seen], columns,
