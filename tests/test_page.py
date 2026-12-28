@@ -198,6 +198,7 @@ class Same:
     def window(self):
         ctrl = workbench.WorkbenchController.__new__(workbench.WorkbenchController)
         ctrl.bus, ctrl.lock, ctrl.outbox, ctrl.client = mock.Mock(seq=0), mock.MagicMock(), {}, self.sb
+        ctrl._draft_parts, ctrl.attachments, ctrl.turn_line = {}, [], self.sb.active_id
         return ctrl
 
     def history(self, line) -> dict:
@@ -306,6 +307,22 @@ class WordTests(unittest.TestCase):
             out.right = [t.said, t.el.querySelector('.bubble').textContent, of('words/fix').pop()[1]];""")
         self.assertEqual(r, {"acts": [False, True, False], "box": ["找裴听兰", True], "refused": [True, "写上那句话", "找裴听兰"],
                              "right": ["找裴听澜", "找裴听澜", {"line": "l1", "turn": "t1", "text": "找裴听澜"}]})
+
+    def test_draft_follows_history_and_background_returns(self):
+        r = run("""
+            showHistory({line: LINE, turns: []});
+            box.value = '甲';
+            showHistory({line: 'l2', turns: []});
+            out.empty = box.value;
+            box.value = '乙';
+            onEvent('draft', {line: LINE, text: '退回'});
+            out.second = box.value;
+            showHistory({line: LINE, turns: []});
+            out.first = box.value;
+            showHistory({line: 'l2', turns: []});
+            out.back = box.value;
+        """)
+        self.assertEqual(r, {"empty": "", "second": "乙", "first": "退回\n甲", "back": "乙"})
 
     def test_what_came_back_into_the_box(self):
         """Changed there it is a correction; typed anew after the box was empty, or sent with a button, it is not."""
