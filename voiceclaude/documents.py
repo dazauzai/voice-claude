@@ -146,8 +146,11 @@ def with_charts(path: Path, raw: bytes, args: dict[str, Any], find: Callable[[st
     what = office.kind(raw)
     if what == "xlsx":
         raise ValueError("给 Excel 加图表用 edit_sheet，也是写 charts。")
+    if what in ("old", "locked"):
+        office.readable(raw)  # says why not, and what can be done
     if what not in ("docx", "pptx"):
-        raise ValueError("PDF 加不了图表。请用户给原来的 Word 或 PPT 文件。" if pdf.is_pdf(raw) else "只有 Word、PPT 和 Excel 文件放得了图表。")
+        broken = path.suffix.lower() in (".docx", ".docm", ".dotx", ".dotm", ".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".xlsx", ".xlsm")
+        raise ValueError("PDF 加不了图表。请用户给原来的 Word 或 PPT 文件。" if pdf.is_pdf(raw) else "这个文件坏了，或者没有下载完整，打不开。请用户重新要一份。" if broken else "只有 Word、PPT 和 Excel 文件放得了图表。")
     words = str(args.get("old_text") or "") or str(args.get("new_text") or "")
     after = edited(path, raw, args) if words else raw
     notes, copies = left_behind(raw, after) if words else [], _Copies(path.parent, find)

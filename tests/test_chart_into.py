@@ -134,7 +134,7 @@ class IntoWord(Base):
 
     def test_where_it_cannot_go(self):
         for place, why in (("第 3 页", "Word 文件里没有页码"), ("「没有这句」后面", "文件里没有「没有这句」。这份文件里有这些标题：「一季度报告」、「一、销售情况」、「（一）东店」、「二、费用情况」、「三、下一步」。"), ("「一」后面", "「一」在文件里有"),
-                           ("第八节", "文件里没有「第八节」")):
+                           ("第八节", "没有第八节")):
             self.no(why, f"图表：柱形图，表：第 1 张，位置：{place}")
 
     def test_which_table(self):
@@ -178,9 +178,125 @@ class IntoWord(Base):
 
     def test_which_table_comes_along_with_which_line(self):
         a, b, line = "| 店 | 数 |\n|---|---|\n| 甲 | 1 |", "| 店 | 数 |\n|---|---|\n| 乙 | 2 |", "图表：饼图"
-        for asked, want in ((f"{a}\n{line}", "甲"), (f"{line}\n{a}", "甲"), (f"{line}\n{line}", "--"), (f"{a}\n{line}\n{line}", "甲甲"), (f"{line}\n{a}\n{line}", "-甲"), (f"{a}\n{line}\n{b}\n{line}", "甲乙"), (f"{line}\n{a}\n\n{line}\n{b}", "-甲"),
-                            ([a, line], "甲"), ([f"{a}\n{line}", line], "甲-"), ([line, f"{a}\n{line}"], "-甲"), ([a, {"类型": "饼图"}, line], "甲-"), ([{"类型": "饼图", "数据": a}, line], "甲-")):
+        for asked, want in ((f"{a}\n{line}", "甲"), (f"{line}\n{a}", "甲"), (f"{line}\n{line}", "--"), (f"{a}\n{line}\n{line}", "甲甲"), (f"{a}\n{line}\n{b}\n{line}", "甲乙"), (f"{line}\n{a}\n\n{line}\n{b}", "甲乙"),
+                            ([a, line], "甲"), ([f"{a}\n{line}", line], "甲-"), ([line, f"{a}\n{line}"], "-甲"), ([a, {"类型": "饼图"}, line], "甲甲"), ([{"类型": "饼图", "数据": a}, line], "甲-")):
             self.assertEqual("".join(rows[1][0] if rows else "-" for _, rows in office_into.asked(asked)), want, asked)
+
+    def test_all_tables_first_or_all_lines_first(self):
+        """Which one belongs to which line is not guessed."""
+        a, b = "| 店 | 数 |\n|---|---|\n| 甲 | 1 |", "| 店 | 数 |\n|---|---|\n| 乙 | 2 |"
+        for some in ([a, b, "图表：饼图，标题：甲", "图表：饼图，标题：乙"], ["图表：饼图，标题：甲", "图表：饼图，标题：乙", a, b], ["图表：饼图，标题：甲", a, "图表：饼图，标题：乙"], [a, a, "图表：饼图"]):
+            for asked in (some, "\n\n".join(some)):
+                self.no("分不清哪张表格是哪张图的。先写一张表格，紧接着写它的那一行「图表：…」，再写下一张", asked)
+
+    def test_numbers_as_other_programs_write_them(self):
+        """Names and values in lists of their own, as for Chart.js or ECharts."""
+        want = {"甲": "12", "乙": "9"}
+        for asked in ({"labels": ["甲", "乙"], "values": [12, 9]}, {"x": ["甲", "乙"], "y": [12, 9]}, {"headers": ["店", "人数"], "rows": [["甲", 12], ["乙", 9]]}, {"数据": {"甲": 12, "乙": 9}}, {"data": [["甲", 12], ["乙", 9]]},
+                      {"data": {"labels": ["甲", "乙"], "datasets": [{"label": "人数", "data": [12, 9]}]}}, {"xAxis": {"type": "category", "data": ["甲", "乙"]}, "yAxis": {"type": "value"}, "series": [{"name": "人数", "type": "bar", "data": [12, 9]}]},
+                      {"series": [{"type": "bar", "data": [{"name": "甲", "value": 12}, {"name": "乙", "value": 9}]}]}):
+            new, _ = put(doc(), {"类型": "柱形图", "标题": "人数", **asked, "位置": "文末"})
+            self.assertEqual(shown(charts(new)[0]), ("柱形图", "人数", {"人数": want}), asked)
+        two, _ = put(doc(), {"type": "bar", "title": "对比", "data": {"labels": ["甲", "乙"], "datasets": [{"label": "人数", "data": [12, 9]}, {"label": "面积", "data": [30, 18]}]}, "position": "文末"})
+        self.assertEqual(shown(charts(two)[0])[2], {"人数": want, "面积": {"甲": "30", "乙": "18"}})
+        pie, _ = put(doc(), {"type": "饼图", "title": "费用占比", "data": [["房租", 30], ["人工", 52]], "position": "文末"})  # no per cents that lack something
+        self.assertEqual(shown(charts(pie)[0])[2], {"数值": {"房租": "30", "人工": "52"}})
+        for asked, why in (({"values": [12, 9]}, "只有数，没有说各是谁的"), ({"labels": ["甲"], "values": [12, 9]}, "有 1 个名字，数却有 2 个，对不上"), ("图表：柱形图，标题：客流，甲店 7，乙店 9，位置：文末", "「甲店 7，乙店 9」是数，写在这一行里画不了。把数写成表格"),
+                           ("图表：柱形图，甲店：7，乙店：9，位置：文末", "「甲店：7，乙店：9」是数，写在这一行里画不了")):
+            self.no(why, asked if isinstance(asked, str) else {"类型": "柱形图", "标题": "人数", **asked, "位置": "文末"})
+
+    def test_the_table_that_stands_at_that_place(self):
+        """With a title that is not what it is called; and 表二 is the one that has this name, not the second."""
+        for title in ("一月费用占比", "各店费用"):
+            self.assertIn("数取自第 2 张表格", put(doc(), f"图表：柱形图，标题：{title}，位置：「二、费用情况」后面")[1][0])
+        data = doc(tbl([["编制", "审核"], ["12", "9"]]), p("表一 各店人数"), tbl([["门店", "人数"], ["东店", "12"], ["西店", "9"]]), p("表二 各店面积"), tbl([["门店", "面积"], ["东店", "300"], ["西店", "180"]]))
+        for said, want in (("表二", "面积"), ("表 2", "面积"), ("表2", "面积"), ("表 2 各店面积", "面积"), ("第 3 张「各店面积」", "面积"), ("第 2 张", "人数"), ("2", "人数"), ("表一", "人数")):
+            for key in ("表", "表格"):
+                self.assertEqual([*shown(charts(put(data, f"图表：柱形图，标题：对比，{key}：{said}")[0])[0])[2]], [want], said)
+        self.assertEqual([*shown(charts(put(data, {"type": "柱形图", "table": 2, "title": "对比"})[0])[0])[2]], ["人数"])
+        self.no("没有叫「表 7」的表格", "图表：柱形图，表：表 7", data)
+
+    def test_the_words_of_a_place(self):
+        """However it is put; what says nothing that is known is asked about, not passed over."""
+        before, after = ("| 人工 | 52,000 |", "三、下一步"), ("三月做了促销。", "二、费用情况")
+        for place, want in (("「三、下一步」前面。", before), ("「三、下一步」前边", before), ("「三、下一步」之上", before), ("「三、下一步」之前插入", before), ("before 「三、下一步」", before), ("after 「二、费用情况」", before), ("「二、费用情况」和「三、下一步」之间", before),
+                            ("「二、费用情况」后面、「三、下一步」前面", before), ("「二、费用情况」后面，「三、下一步」前面", before), ("「一、销售情况」后面。", after), ("“「一、销售情况」后面”", after), ("「一、销售情况」后边", after), ('"文末"', ("开一家新店。", "")),
+                            ("「一、销售情况」开头", ("一、销售情况", "见下表。")), ("标题下面", ("一季度报告", "三家门店的情况。")), ("第二部分的第一张表格下面", before), ("二、费用情况里的第 1 张表格前面", ("主要是人工。", "| 项目 | 金额（元） |")), ("最后一张表格下面", before),
+                            ("最后一节后面", ("开一家新店。", "")), ("最后一段前面", ("三、下一步", "开一家新店。")), ("第一段后面", ("三家门店的情况。", "一、销售情况")), ("第二节前面", after)):
+            self.beside(*want, f"图表：柱形图，标题：各店，表：第 1 张，位置：{place}")
+        self.assertIn("在标题「一季度报告」下面", put(doc(), "图表：柱形图，表：第 1 张，位置：标题下面")[1][0])
+        for place, why in (("「三、下一步」左下角斜着", "没看懂「「三、下一步」左下角斜着」是哪里"), ("「一、销售情况」和「三、下一步」之间", "不是挨着的"), ("第九段后面", "没有第九段")):
+            self.no(why, f"图表：柱形图，表：第 1 张，位置：{place}")
+        self.beside("| 人工 | 52,000 |", "三、下一步", "图表：柱形图，放在「二、费用情况」后面，标题：各店，表：第 1 张")
+        self.assertEqual(shown(charts(put(doc(), "图表：柱形图，表：第 1 张，位置：文末 标题：「对比」")[0])[0])[1], "对比（万元）")
+
+    def test_sections_in_sections(self):
+        data = doc(head("第一章 总则"), head("第一节 目的", "2"), p("甲。"), head("第二节 范围", "2"), p("乙。"), head("第二章 考勤"), p("丙。"), head("（一）小结", "2"), p("丁。"), head("第三章 薪酬"), p("戊。"), head("（一）小结", "2"), p("己。"))
+        for place, want in (("第二节后面", ("乙。", "第二章 考勤")), ("第二章后面", ("丁。", "第三章 薪酬")), ("第二章的开头", ("第二章 考勤", "丙。")), ("第一章的第二节后面", ("乙。", "第二章 考勤")), ("「第三章 薪酬」的「（一）小结」后面", ("己。", "")), ("「第二章 考勤」的小结后面", ("丁。", "第三章 薪酬"))):
+            self.beside(*want, f"{HEADS}图表：柱形图，位置：{place}", data)
+        for place, why in (("第三节后面", "没有第三节"), ("「（一）小结」后面", "「（一）小结」在文件里有 2 处，不知道放在哪一处")):
+            self.no(why, f"{HEADS}图表：柱形图，位置：{place}", data)
+
+    def test_years_as_names(self):
+        """A second row of names is one of names when it says 2023, 2024 or 1月."""
+        for a, b in (("2023", "2024"), ("2023年", "2024年"), ("1月", "2月")):
+            new, _ = put(doc(tbl([["门店", "销售额", ""], ["", a, b], ["东店", "120", "135"], ["西店", "95", "88"]])), "图表：柱形图，标题：各店")
+            self.assertEqual(shown(charts(new)[0])[2], {f"销售额 {a}": {"东店": "120", "西店": "95"}, f"销售额 {b}": {"东店": "135", "西店": "88"}})
+
+    def test_a_first_row_that_says_what_it_is(self):
+        new, _ = put(doc(tbl([["各店销售情况", "单位：万元", ""], ["门店", "一月", "二月"], ["东店", "120", "135"], ["西店", "95", "88"]])), "图表：柱形图，标题：对比")
+        self.assertEqual(shown(charts(new)[0]), ("柱形图", "对比（万元）", {"一月": {"东店": "120", "西店": "95"}, "二月": {"东店": "135", "西店": "88"}}))
+
+    def test_names_below_their_tables(self):
+        data = doc(head("一、经营情况"), tbl(SHOPS), p("表 1 各店销售额"), tbl(COSTS), p("表 2 各项费用"), p("以上。"))
+        for line, want in (("图表：柱形图，标题：各店销售额", ("表 1 各店销售额", "| 项目 | 金额（元） |")), ("图表：柱形图，表：表 1", ("表 1 各店销售额", "| 项目 | 金额（元） |")), ("图表：柱形图，表：表 2", ("表 2 各项费用", "以上。"))):
+            self.beside(*want, line, data)
+        for notes in (("注：数据为含税口径。", "数据来源：财务部"), ("注1：数据为含税口径。", "注2：东店三月装修。")):
+            self.beside(notes[1], "以上。", "图表：柱形图", doc(tbl(SHOPS), *map(p, notes), p("以上。")))
+
+    def test_what_is_not_part_of_a_cell(self):
+        """The marks that reading puts there for a model: a comment, a heading, a number of a list."""
+        cell = lambda x: f'<w:commentRangeStart w:id="0"/><w:r><w:t>{x}</w:t></w:r><w:commentRangeEnd w:id="0"/><w:r><w:commentReference w:id="0"/></w:r>'
+        rows = [["门店", "一月"], ["东店", "120"], ["西店", "95"]]
+        table = tbl(rows).replace(p("东店"), p(cell("东店"))).replace(p("西店"), head("西店", "2")).replace(p("一月"), p(cell("一月")))
+        said = rels(rId1="styles|styles.xml", rId2="comments|comments.xml")
+        more = {"word/_rels/document.xml.rels": said, "word/comments.xml": f'<w:comments {W}><w:comment w:id="0" w:author="甲"><w:p><w:r><w:t>核对过</w:t></w:r></w:p></w:comment></w:comments>'}
+        data = doc(table, about='<Override PartName="/word/comments.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.comments+xml"/>', more=more)
+        self.assertIn("[批注", office.read(data))
+        self.assertEqual(shown(charts(put(data, "图表：柱形图")[0])[0])[2], {"一月": {"东店": "120", "西店": "95"}})
+
+    def test_one_heading_made_by_hand(self):
+        """Among others that have a style: the one whose number is missing."""
+        data = doc(head("一、概况"), p("平稳。"), bold("二、销售情况"), p("比上月好。"), tbl(SHOPS), head("三、费用情况"), p("费用如下。"))
+        self.beside("平稳。", "二、销售情况", "图表：柱形图，位置：「一、概况」后面", data)
+        self.beside("| 合计 | 215 | 223 |", "三、费用情况", "图表：柱形图，位置：「二、销售情况」后面", data)
+
+    def test_not_inside_a_field(self):
+        """A table of figures, a chart of which would go when Word makes it anew."""
+        mark = lambda kind: f'<w:r><w:fldChar w:fldCharType="{kind}"/></w:r>'
+        data = doc(p(mark("begin") + '<w:r><w:instrText> TOC \\o "1-3" </w:instrText></w:r>' + mark("separate") + "<w:r><w:t>一、销售 1</w:t></w:r>"), p("二、费用 2"), p("<w:r><w:t>三、人员 3</w:t></w:r>" + mark("end")), head("一、销售"), tbl(SHOPS), p("以上。"))
+        for place in ("「二、费用 2」后面", "「一、销售 1」后面"):
+            self.beside("三、人员 3", "一、销售", f"图表：柱形图，位置：{place}", data)
+
+    def test_the_break_goes_behind_it(self):
+        """A section or a page that ends with the paragraph before the chart: the chart belongs to it still."""
+        page = '<w:p><w:r><w:t>注：含税。</w:t></w:r><w:r><w:br w:type="page"/></w:r></w:p>'
+        section = p("注：含税。", ppr=PAGE.replace("<w:sectPr>", '<w:sectPr><w:type w:val="nextPage"/>'))
+        for end, mark in ((page, 'w:type="page"'), (section, "nextPage")):
+            data = doc(p("如下表。"), tbl(SHOPS), end, p("附表。"))
+            xml = parts_of(put(data, "图表：柱形图")[0])["word/document.xml"].decode()
+            its, = (x for x in re.findall(r"<w:p[ >].*?</w:p>", xml, re.S) if "<c:chart" in x)
+            self.assertEqual((xml.count(mark), mark in its), (1, True))
+            ET.fromstring(xml)
+            marked, notes = put(data, "图表：柱形图", track=True)  # a change of theirs is not to be hidden in one that can be refused
+            self.assertIn("前面那一段的末尾就换页，图在下一页", " ".join(notes))
+            self.assertLess(parts_of(marked)["word/document.xml"].decode().index(mark), parts_of(marked)["word/document.xml"].decode().index("<c:chart"))
+
+    def test_files_with_a_rule(self):
+        rule = lambda x: {"word/_rels/document.xml.rels": rels(rId1="styles|styles.xml", rId2="settings|settings.xml"), "word/settings.xml": f"<w:settings {W}>{x}</w:settings>"}
+        self.no("设了修改密码", "图表：柱形图，表：第 1 张", doc(more=rule('<w:writeProtection w:hash="x" w:salt="y"/>')))
+        new, _ = put(doc(more=rule('<w:documentProtection w:edit="trackedChanges" w:enforcement="1"/>')), "图表：柱形图，表：第 1 张")
+        self.assertRegex(parts_of(new)["word/document.xml"].decode(), r"<w:ins [^>]*>(?:(?!</w:ins>).)*<c:chart")
 
     def test_one_that_cannot_be_drawn_spoils_none(self):
         self.no("「图表：饼图，数据：利润」：", ["图表：柱形图，标题：各店销售额", "图表：饼图，数据：利润"])
@@ -345,7 +461,7 @@ class IntoSlides(Base):
 
     def test_the_side(self):
         """As it is asked for, when there is room on that side; else where there is, and that is told."""
-        for place, want in (("第 2 页右边", "在第 2 页右边："), ("第 2 页下面", "在第 2 页下面："), ("第 3 页表格下面", "在第 3 页下面："), ("第 3 页表格的右边", "在第 3 页下面（右边没有空的地方）："), ("第 3 页上面", "在第 3 页下面（上面没有空的地方）：")):
+        for place, want in (("第 2 页右边", "在第 2 页右边："), ("第 2 页下面", "在第 2 页下面："), ("第 3 页表格下面", "在第 3 页下面："), ("第 3 页表格的右边", "在第 3 页右边："), ("第 3 页的上面", "在第 3 页下面（上面没有空的地方）："), ("第 3 页上面", "在第 3 页下面：")):
             self.assertIn(want, put(deck(), f"{HEADS}图表：饼图，标题：人数，位置：{place}")[1][0], place)
         for place in ("表格下面", "表格后面", "表格旁边", "这张表的下面", "后面", "中间", "表格所在的那页", "第 1 张表格下面", "第一张表旁边"):
             self.assertIn("在第 3 页下面：", put(deck(), f"图表：柱形图，标题：各店销售额，位置：{place}")[1][0], place)
@@ -361,6 +477,69 @@ class IntoSlides(Base):
             for e in s.page.its:
                 if (r := s.page.reach(e)) is not None:
                     self.assertFalse(b[0] < r[2] and b[2] > r[0] and b[1] < r[3] and b[3] > r[1], (n, b, r, office_room.words(e)))
+
+    def test_which_slide_in_other_words(self):
+        """With its title behind the number, which may have 前 or 后 in it; between two; in English."""
+        data = deck(MD.replace("## 说明", "## 售后情况").replace("## 费用", "## 前三季度费用"))
+        for place, page in (("第 5 页：前三季度费用", 5), ("第 5 页（前三季度费用）", 5), ("第 5 页「前三季度费用」", 5), ("当前第 2 页", 2), ("slide 2", 2), ("on slide 2", 2), ("last slide", 5), ("最后一张表格下面", 5), ("第 2 页上", 2), ("第 2 页上面", 2), ("第 2 张幻灯片", 2)):
+            self.assertRegex(put(data, f"{HEADS}图表：柱形图，标题：人数，位置：{place}")[1][0], f"^加了图表，在第 {page} 页", place)
+        for place, page in (("第 2 页之后、第 3 页之前", 3), ("第 2 和第 3 页之间", 3), ("第 2 页和第 3 页中间", 3), ("「总体情况」和「各店销售额」之间", 3), ("after slide 2", 3), ("before slide 2", 2), ("第 4 页：售后情况，后面", 5), ("第 4 页「售后情况」后面新开一页", 5)):
+            self.assertRegex(put(data, f"{HEADS}图表：柱形图，标题：人数，位置：{place}")[1][0], f"^新开了第 {page} 页放图表", place)
+        for place, why in (("第 2 页和第 5 页之间", "第 2 页和第 5 页不是挨着的"), ("第 2 页斜对角", "没看懂「第 2 页斜对角」是哪里。写「位置：第 3 页」"), ("第一张图片下面", "没有哪一页写着"), ("第 2 页「没有这句」", "第 2 页上没有「没有这句」")):
+            self.no(why, f"{HEADS}图表：柱形图，位置：{place}", data)
+        new, _ = put(data, "图表：柱形图，标题：三月费用对比，位置：第 5 页")  # the table there, though it is not called so
+        self.assertEqual([*shown(charts(new)[0])[2]], ["金额（元）"])
+
+    def test_both_sides_of_an_empty_slide(self):
+        """Halves of it, when that is what is asked for; so there is room for a second one."""
+        data = deck("# 汇报\n三家门店\n\n## 各店情况\n\n## 说明\n- 一家\n")
+        new, notes = put(data, [f"{HEADS}图表：柱形图，标题：人数，位置：第 2 页左边", f"{HEADS}图表：饼图，标题：占比，位置：第 2 页右边"])
+        self.assertEqual([x[:14] for x in notes[:2]], ["加了图表，在第 2 页左边：", "加了图表，在第 2 页右边："])
+        (a, b), _ = boxes(new, 2)
+        self.assertLess(a[2], b[0])
+        for up, down in (("的上面", "下面"), ("顶部", "底部"), ("的上半部分", "下半部分"), ("上方", "靠下的地方")):
+            up, down = (boxes(put(data, f"{HEADS}图表：柱形图，位置：第 2 页{x}")[0], 2)[0][0] for x in (up, down))
+            self.assertLess(up[3], down[1])
+        for place, want in (("标题下面", "下面"), ("文字右边", "右边"), ("靠左", "左边"), ("偏右的位置", "右边"), ("右下角", "右边")):
+            self.assertIn(f"在第 2 页{want}：", put(data, f"{HEADS}图表：柱形图，位置：第 2 页{place}")[1][0])
+        hold = lambda x: x.replace("</p:spTree>", '<p:sp><p:nvSpPr><p:cNvPr id="9" name="内容"/><p:cNvSpPr/><p:nvPr><p:ph idx="1"/></p:nvPr></p:nvSpPr><p:spPr><a:xfrm><a:off x="640080" y="1417320"/><a:ext cx="10911840" cy="4754880"/></a:xfrm></p:spPr>'
+                                   "<p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp></p:spTree>")
+        new, notes = put(deck("# 汇报\n三家门店\n\n## 各店情况\n\n## 说明\n- 一家\n", slide2=hold), f"{HEADS}图表：柱形图，位置：第 2 页右边")
+        self.assertIn("在第 2 页右边：", notes[0])
+        self.assertEqual([round(x, 1) for x in boxes(new, 2)[0][0]], [6.7, 1.6, 12.6, 6.8])
+
+    def test_what_comes_with_every_slide(self):
+        """Watermarks are ground; a bar with things in a group takes the room of these things."""
+        md, e = "# 汇报\n三家门店\n\n## 各店情况\n\n## 说明\n- 一家\n", lambda v: round(v * 914400)
+        sp = lambda x, y, w, h, fill="<a:noFill/>", more="", words="": (f'<p:sp><p:nvSpPr><p:cNvPr id="{70 + int(x)}" name="x"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm{more}><a:off x="{e(x)}" y="{e(y)}"/><a:ext cx="{e(w)}" cy="{e(h)}"/></a:xfrm><a:prstGeom prst="rect"/>{fill}</p:spPr>'
+                                                                         f'<p:txBody><a:bodyPr anchor="ctr"/><a:p><a:pPr algn="ctr"/>{f"<a:r><a:rPr sz={chr(34)}6000{chr(34)}/><a:t>{words}</a:t></a:r>" if words else ""}</a:p></p:txBody></p:sp>')
+        put_in = lambda xml: lambda x: x.replace("</p:spTree>", xml + "</p:spTree>")
+        box = lambda line="第 2 页", **parts: boxes(put(deck(md, **parts), f"{HEADS}图表：柱形图，位置：{line}")[0], 2)[0][0]
+        dark, white = ('<a:solidFill><a:srgbClr val="%s"/></a:solidFill>' % c for c in ("1F4E79", "FFFFFF"))
+        whole = box(slide2=lambda x: x + " ")
+        self.assertEqual(box(slideMaster1=put_in(sp(2.2, 3, 9, 1.4, more=' rot="19800000"', words="内部资料 请勿外传"))), whole)
+        group = lambda *some: ('<p:grpSp><p:nvGrpSpPr><p:cNvPr id="60" name="g"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="6858000"/><a:chOff x="0" y="0"/><a:chExt cx="12192000" cy="6858000"/></a:xfrm></p:grpSpPr>'
+                               f'{"".join(some)}</p:grpSp>')
+        self.assertGreater(box(slideMaster1=put_in(group(sp(0, 0, 2.4, 7.5, dark), sp(3, 0, 10.3, 0.1, dark))))[0], 2.4)
+        self.assertEqual(box(slide2=put_in(group(sp(0, 0, 0.5, 0.5, dark), sp(12.8, 7, 0.5, 0.5, dark)))), whole)
+        card = box(slide2=put_in(sp(0.6, 1.4, 12.1, 5.5, white)))
+        self.assertTrue(0.6 < card[0] and 1.4 < card[1] and card[2] < 12.7 and card[3] < 6.9, card)  # on it, not across its edge
+        ink = ('<mc:AlternateContent xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"><mc:Choice xmlns:p14="http://schemas.microsoft.com/office/powerpoint/2010/main" Requires="p14"><p:contentPart r:id="rId9"><p14:xfrm>'
+               f'<a:off x="{e(10)}" y="{e(0.5)}"/><a:ext cx="{e(0.9)}" cy="{e(0.3)}"/></p14:xfrm></p:contentPart></mc:Choice></mc:AlternateContent>')
+        self.assertEqual(box(slide2=put_in(ink)), whole)
+
+    def test_a_new_slide_is_like_its_neighbours(self):
+        """With their feet: not like the cover, nor like a last page that says 谢谢."""
+        its = parts_of(deck())
+        ends = packed(its | {"ppt/slides/slide5.xml": its["ppt/slides/slide1.xml"], "ppt/slides/_rels/slide5.xml.rels": its["ppt/slides/_rels/slide1.xml.rels"]})
+        self.assertNotIn(b'type="slidenum"', its["ppt/slides/slide1.xml"])
+        for data, place in ((deck(), "第 1 页后面新开一页"), (ends, "最后新开一页"), (ends, "第 5 页前面新开一页")):
+            self.assertIn('type="slidenum"', parts_of(put(data, f"{HEADS}图表：柱形图，位置：{place}")[0])["ppt/slides/slide6.xml"].decode(), place)
+
+    def test_the_number_of_the_slide_with_the_table(self):
+        """As it is when the new one is there."""
+        self.assertIn("数取自第 4 页的表格。", put(deck(), "图表：柱形图，标题：对比，表：第 1 张，位置：第 1 页后面新开一页")[1][0])
+        self.assertIn("数取自第 3 页的表格。", put(deck(), "图表：柱形图，标题：对比，表：第 1 张，位置：第 3 页后面新开一页")[1][0])
 
     def test_no_room(self):
         self.no("第 4 页「说明」没有空的地方放得下图，原来的内容不动。写「位置：第 4 页后面新开一页」，图就单独放一页。", f"{HEADS}图表：柱形图，位置：第 4 页")
@@ -429,6 +608,25 @@ class IntoSlides(Base):
         self.assertEqual(changed.text(changed.told("a.pptx", once, put(once, "图表：饼图，标题：费用，表：第 2 张，位置：第 5 页后面")[0])), "加了 1 页，加了 1 个图表：\n- 图表：新开了第 6 页，放了饼图「费用」")
         old, new = (documents.made(Path("a.pptx"), f"## 各店\n{HEADS}图表：柱形图，标题：人数\n{more}") for more in ("", f"\n## 又一页\n先看图\n\n{HEADS}图表：饼图，标题：占比\n"))
         self.assertEqual(changed.text(changed.told("a.pptx", old, new)), "加了 1 页，加了 1 个图表：\n- 图表：原来有 1 个，现在有 2 个\n- 第 2 页：加的：又一页 先看图 图表：饼图，标题：占比")
+
+    def test_slides_without_words_are_told_apart(self):
+        """One that has nothing but charts: what goes into it is added, nothing is told as gone."""
+        data = deck("## 各店\n| 门店 | 一月 |\n|---|---|\n| 东店 | 120 |\n| 西店 | 95 |\n\n## 空页\n\n## 说明\n- 一家\n", slide2=lambda x: re.sub(r"<a:t>空页</a:t>", "<a:t></a:t>", x))
+        once = put(data, "图表：柱形图，标题：甲，表：第 1 张，位置：第 2 页左边")[0]
+        for before, line, want in ((data, "图表：柱形图，标题：甲，表：第 1 张，位置：第 2 页左边", ["图表：在第 2 页加了柱形图「甲」"]), (once, "图表：饼图，标题：乙，表：第 1 张，位置：第 2 页右边", ["图表：在第 2 页加了饼图「乙」"]),
+                                   (once, ["图表：饼图，标题：乙，表：第 1 张，位置：第 2 页右边", "图表：条形图，标题：丙，表：第 1 张，位置：第 2 页后面新开一页"], ["图表：在第 2 页加了饼图「乙」", "图表：新开了第 3 页，放了条形图「丙」"])):
+            self.assertEqual([changed.line(r) for r in changed.told("a.pptx", before, put(before, line)[0])["rows"]], want)
+
+    def test_the_reader_s_remark_is_no_change(self):
+        days = "| 日 | 数 |\n|---|---|\n" + "".join(f"| {i} 号 | {i} |\n" for i in range(1, 131))
+        new = put(deck(), f"{days}图表：折线图，标题：每日，位置：第 5 页")[0]
+        self.assertIn("（100 行以后的没有列出）", office.read(new))
+        self.assertEqual([changed.line(r) for r in changed.told("a.pptx", deck(), new)["rows"]], ["图表：在第 5 页加了折线图「每日」"])
+
+    def test_words_that_only_look_like_a_chart(self):
+        for words in ("图表：2025 年各店销售额", "图表：各区域收入占比", "图表：招聘计划，见附件"):
+            new = documents.edited(Path("a.pptx"), deck(), {"old_text": "三家都有增长", "new_text": f"三家都有增长\n{words}"})
+            self.assertEqual([changed.line(r) for r in changed.told("a.pptx", deck(), new)["rows"]], [f"第 2 页（总体情况）：加的：{words}"])
 
     def test_other_changes_of_charts_are_told(self):
         md = "## 各店\n{}\n## 说明\n- 甲\n- 乙\n"
@@ -564,6 +762,27 @@ class Room(unittest.TestCase):
         self.assertEqual(reach(1, 1, 8, 5, ""), ())
         self.assertEqual(reach(1, 1, 8, 5, "竖着写", body='vert="eaVert"'), (1.0, 1.0, 9.0, 6.0))
         self.assertEqual(reach(3, 3, 4, 1, "x", fill="<a:solidFill/>", rot=5400000), (4.5, 1.5, 5.5, 5.5))
+        self.assertEqual(reach(1, 1, 2, 0.5, "一共十六个字要写成好几行才写得下", fill="<a:solidFill/>"), (1.0, 1.0, 3.0, 2.0))  # out of its box
+        self.assertEqual(reach(1, 1, 8, 5, "四个字的", body='anchorCtr="1"'), (4.5, 1.1, 5.5, 1.4))
+        self.assertEqual(reach(1, 1, 8, 5, "甲\t乙\t丙")[2], 3.4)  # a tab goes on to the next inch
+
+    def test_what_is_larger_than_its_words(self):
+        """Space below each paragraph, a formula, letters bent into a shape, an edge that the style draws."""
+        plain = self.shape(1, 1, 8, 5, "四个字的\n四个字的")
+
+        def reach(xml: str) -> tuple[float, ...]:
+            page = self.page(xml)
+            return tuple(round(v, 1) for v in page.reach(page.its[0]) or ())
+        self.assertEqual(reach(plain), (1.1, 1.1, 2.2, 1.8))
+        self.assertEqual(reach(plain.replace("<a:p>", '<a:p><a:pPr><a:spcAft><a:spcPts val="3600"/></a:spcAft></a:pPr>')), (1.1, 1.1, 2.2, 2.8))
+        self.assertEqual(reach(plain.replace("<a:p>", '<a:p><a:pPr><a:spcAft><a:spcPct val="100000"/></a:spcAft></a:pPr>')), (1.1, 1.1, 2.2, 2.4))
+        self.assertEqual(reach(plain.replace("<a:bodyPr />", "<a:bodyPr><a:spAutoFit/></a:bodyPr>")), (1.1, 1.0, 2.2, 6.0))
+        self.assertEqual(reach(plain.replace("<a:bodyPr />", '<a:bodyPr><a:prstTxWarp prst="textPlain"/></a:bodyPr>')), (1.0, 1.0, 9.0, 6.0))
+        self.assertEqual(reach(plain.replace("</a:p>", '<m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"/></a:p>', 1)), (1.0, 1.0, 9.0, 6.0))
+        style = lambda line, fill: f'</p:spPr><p:style><a:lnRef idx="{line}"/><a:fillRef idx="{fill}"/></p:style>'
+        empty = self.shape(1, 1, 8, 5)
+        self.assertEqual([reach(empty.replace("</p:spPr>", style(*x))) for x in ((1, 0), (0, 1), (0, 0))], [(1.0, 1.0, 9.0, 6.0)] * 2 + [()])
+        self.assertEqual(reach(empty.replace("</p:spPr>", "<a:noFill/><a:ln><a:noFill/></a:ln>" + style(1, 1))), ())
 
     def test_the_best_place(self):
         """The largest one, or the largest on the side that was asked for."""
@@ -615,6 +834,25 @@ class ToolTests(engine.Case):
             self.assertFalse(self.result()["ok"], args)
             self.assertIn(why, self.result()["output"])
         self.assertEqual((f.read_bytes(), self.asked), (raw, []))
+
+    def test_nothing_is_not_an_empty_text(self):
+        """A null for the new words does not take the old ones away."""
+        f, raw = self.tmp / "报告.docx", doc()
+        f.write_bytes(raw)
+        for args in ({"old_text": "东店最好。", "new_text": None}, {"old_string": "东店最好。", "new_string": None}):
+            self.turn("改", engine.tools(engine.call("edit_file", path="报告.docx", **args)), engine.says("不行"))
+            self.assertEqual((self.result()["ok"], f.read_bytes(), self.asked), (False, raw, []))
+            self.assertIn("少了 new_text", self.result()["output"])
+        self.turn("改", engine.tools(engine.call("edit_file", path="报告.docx", old_text=None, new_text=None, charts="图表：柱形图，表：第 1 张")), engine.says("好了"))
+        self.assertTrue(self.result()["ok"], self.result()["output"])
+
+    def test_files_that_are_none(self):
+        old = bytes.fromhex("D0CF11E0A1B11AE1") + b"\0" * 504
+        for name, raw, why in (("旧.doc", old + "WordDocument".encode("utf-16-le") + b"\0" * 2000, "旧.doc 是旧格式，读不了。请用户用 Word 或 WPS 打开，另存为 .docx"), ("锁.pptx", old + "EncryptedPackage".encode("utf-16-le") + b"\0" * 2000, "锁.pptx 有密码，打不开"), ("断了.docx", doc()[:900], "没有下载完整")):
+            (self.tmp / name).write_bytes(raw)
+            self.turn("加", engine.tools(engine.call("edit_file", path=name, charts="图表：柱形图")), engine.says("不行"))
+            self.assertEqual((self.result()["ok"], (self.tmp / name).read_bytes()), (False, raw))
+            self.assertIn(why, self.result()["output"])
 
     def test_half_a_change_is_none(self):
         """The words may be left out when there is a chart, and only then."""

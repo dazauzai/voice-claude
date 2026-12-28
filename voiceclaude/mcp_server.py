@@ -7,10 +7,11 @@ import json
 import os
 import urllib.error
 import urllib.request
-from typing import Any
+from typing import Annotated, Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from pydantic import WrapValidator
 
 PORT = os.environ.get("VOICECLAUDE_PORT", "")
 LINE = os.environ.get("VOICECLAUDE_LINE", "")
@@ -631,8 +632,11 @@ def write_document(path: str, content: str) -> str:
     return call("write_document", path=path, content=content)
 
 
+_Words = Annotated[str, WrapValidator(lambda v, check: v if v is None else check(v))]  # a text that may be left out. Not "str | None": the library reads JSON out of all that is no plain str, and the words [1] would be a list
+
+
 @tool
-def edit_document(path: str, old_text: str | None = None, new_text: str | None = None, replace_all: bool = False, track: bool = False, charts: str | list | dict | None = None) -> str:
+def edit_document(path: str, old_text: _Words = None, new_text: _Words = None, replace_all: bool = False, track: bool = False, charts: str | list | dict | None = None) -> str:
     """改 Word 或 PPT 里的一段，别处和格式不动：把 old_text 换成 new_text。old_text 照 read_document 给你的写，一字不差，只出现一次；
     可以是一段、几段，或表格的整行（| 甲 | 乙 |）；new_text 多写几行就是加段落、加行。track=true 是用修订标出来（只对 Word），
     用户可以在 Word 里逐条接受。

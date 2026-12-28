@@ -1315,7 +1315,7 @@ def _of_slides(raw_old: bytes, raw_new: bytes, veil: _Veil) -> tuple[dict[str, A
                 out.append((m[1] or "", [m[1]] if m[1] else [], bool(m[2])))
             elif line.startswith(office.FOOT):
                 foot = line[len(office.FOOT):]
-            elif out and re.search(r"[^|:\s-]", line):  # (not the line under the head of a table)
+            elif out and re.search(r"[^|:\s-]", line) and not office.CHART_REMARK.fullmatch(line.strip()):  # (not the line under the head of a table)
                 out[-1][1].append(line.strip().strip("|").replace(" | ", "，").strip())
         return out, foot
     (old, foot_old), (new, foot_new) = pages(raw_old), pages(raw_new)
@@ -1324,7 +1324,7 @@ def _of_slides(raw_old: bytes, raw_new: bytes, veil: _Veil) -> tuple[dict[str, A
         """Where the charts are among the lines: from the head of the numbers to the line that names the chart."""
         out = []
         for end, x in enumerate(lines):
-            if x.startswith("图表："):
+            if office.CHART_LINE.match(x):
                 first = end
                 while first and not lines[first].startswith("，") and 0 < lines[first - 1].count("，") == lines[end - 1].count("，"):
                     first -= 1
@@ -1351,7 +1351,10 @@ def _of_slides(raw_old: bytes, raw_new: bytes, veil: _Veil) -> tuple[dict[str, A
                 now = [*now[:c], *map("，".join, zip(*grids[1])), *now[d - 1:]]
         return now
     bags = [[(_bag("\n".join(lines)), _bag("\n".join(plain(lines)))) for _, lines, _ in some] for some in (old, new)]
-    m = _matched([tuple(x[1]) for x in old], [tuple(x[1]) for x in new], lambda i, j: max(_share(bags[0][i][0], bags[1][j][0]), 0.9 * _share(bags[0][i][1], bags[1][j][1])))  # (a chart brings many words along)
+    ids = [office.slide_ids(raw) for raw in (raw_old, raw_new)]
+    graphs = [[collections.Counter(tuple(lines[a:b]) for a, b in drawn(lines)) for _, lines, _ in some] for some in (old, new)]
+    grown = lambda i, j: ids[0][i:i + 1] == ids[1][j:j + 1] != [] and not plain(old[i][1]) and not graphs[0][i] - graphs[1][j]  # a slide without words, which has one chart more now
+    m = _matched([tuple(x[1]) for x in old], [tuple(x[1]) for x in new], lambda i, j: max(_share(bags[0][i][0], bags[1][j][0]), 0.9 * _share(bags[0][i][1], bags[1][j][1]), 1.0 * grown(i, j)))  # (a chart brings many words along)
     rows: list[tuple[int, dict[str, str], int]] = []
     changed = places = 0
     off, on = ([j for i, j in sorted(m.pairs.items()) if (old[i][2], new[j][2]) == x] for x in ((False, True), (True, False)))

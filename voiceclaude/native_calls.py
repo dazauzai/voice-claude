@@ -201,7 +201,8 @@ def arguments(raw: str, schema: dict | None, strict: bool = False) -> tuple[dict
                 args[name] = args.pop(others[0])
         if wrong := not_known(args, props):
             return None, wrong
-    out = {k: _as(v, str((props.get(k) or {}).get("type") or "")) for k, v in args.items()}
+    kinds = {k: str((props.get(k) or {}).get("type") or "") for k in args}
+    out = {k: _as(v, kinds[k]) for k, v in args.items() if v is not None or not kinds[k]}  # null: not given (as a text it would be an empty one, and new_text: null would take the old one away)
     if isinstance(out.get("path"), str):
         out["path"] = out["path"].translate(_CONTROL)  # "C:\new" written with one backslash
     return out, ""

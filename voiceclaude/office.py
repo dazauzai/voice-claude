@@ -313,7 +313,7 @@ class _Docx:
                 self.drawn += charts
                 art = [self.pack.xml(self.rels.get(_get(e, "dm"), ("", ""))[1]) for e in c.iter() if _name(e) == "relIds"]
                 words = " ".join(filter(None, (*(" ".join(self.blocks(b, inside=True)).strip() for b in _boxes(c)), *(w for x in art for w in _art_words(x)))))
-                out.append(f"[{words}]" if words else "" if charts else "[图]")
+                out.append(self.picture(words, bool(charts)))
             elif n == "AlternateContent":
                 pick = _kid(c, "Choice")
                 out.append(self.inline(pick if pick is not None else c))
@@ -331,6 +331,9 @@ class _Docx:
                     self.revised = True
                 out.append(self.inline(c))
         return "".join(out)
+
+    def picture(self, words: str, charts: bool) -> str:
+        return f"[{words}]" if words else "" if charts else "[图]"
 
     def note(self, what: str, text: str, who: str = "") -> str:
         mark = f"{what}{sum(x.startswith(what) for x in self.notes) + 1}"
@@ -465,6 +468,9 @@ def _squeeze(lines: list[str]) -> str:
 _CHARTS = {"bar": "柱形图", "line": "折线图", "pie": "饼图", "ofPie": "复合饼图", "doughnut": "圆环图", "area": "面积图", "scatter": "散点图", "bubble": "气泡图", "radar": "雷达图", "stock": "股价图",
            "surface": "曲面图", "waterfall": "瀑布图", "treemap": "树状图", "sunburst": "旭日图", "funnel": "漏斗图", "boxWhisker": "箱形图", "clusteredColumn": "直方图", "regionMap": "地图"}
 MAX_PLACES = 100  # so many rows are told of one chart
+_KIND = rf"(?:百分比堆积|堆积)?(?:条形图|别的图|{'|'.join(_CHARTS.values())})"
+CHART_LINE = re.compile(rf"图表：({_KIND}(?:＋{_KIND})*)(?=，|$)")  # what is read of a chart ends with this line,
+CHART_REMARK = re.compile(r"（(?:\d+ 行以后的|气泡的大小)没有列出）")  # and with one of these
 
 
 def _points(e: ET.Element | None, since_1904: bool = False) -> tuple[list[str], str]:
@@ -559,6 +565,13 @@ def says(rows: list[list[str]], table: list[list[str]]) -> bool:
     lines = [*rows, *([r[c] if c < len(r) else "" for r in rows] for c in range(wide))]
     there = {(n, f"{v:.10g}") for line in lines if (names := places & {*line}) for x in line if (v := number_of(x)) is not None for n in names}
     return its <= there
+
+
+def slide_ids(raw: bytes) -> list[str]:
+    """What each slide is called inside of the file, whatever is on it, in their order."""
+    with zipfile.ZipFile(io.BytesIO(raw)) as z:
+        pack = _Pack(z)
+        return [next((v for k, v in s.attrib.items() if not k.startswith("{")), "") for s in _kids(_kid(pack.xml(pack.main), "sldIdLst"), "sldId")]
 
 
 NO_CHART = "[1 个图表，读不出来]"

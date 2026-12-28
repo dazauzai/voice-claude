@@ -108,7 +108,7 @@ _TALK = re.compile(r"^(?:详见|见(?!习|效|闻|面)|参见|参[照考](?!价|
 
 _KEYS = {**dict.fromkeys(("标题", "图表标题", "图标题", "主标题", "图名", "名称", "题目", "title"), "title"), **dict.fromkeys(("数据", "数据列", "只画", "列", "data"), "only"), **dict.fromkeys(("系列", "数据系列", "图例", "series"), "each"),
          **dict.fromkeys(("类型", "种类"), "kind"), **dict.fromkeys(("纵轴", "y轴", "y"), "up"), **dict.fromkeys(("横轴", "x轴", "x", "分类", "类别"), "axis"), "单位": "unit",
-         **dict.fromkeys(("表", "工作表", "表名", "工作表名", "sheet"), "sheet"), **dict.fromkeys(("放在", "位置", "起始格子", "position", "anchor"), "place"),
+         **dict.fromkeys(("表", "工作表", "表名", "工作表名", "表格", "数据表", "哪张表", "sheet", "table"), "sheet"), **dict.fromkeys(("放在", "位置", "起始格子", "position", "anchor"), "place"),
          **dict.fromkeys(("文件", "数据文件", "源文件", "原文件", "excel", "excel文件", "excel 文件", "表格文件", "工作簿", "取自", "来自", "file", "workbook"), "file"),
          **dict.fromkeys(("区域", "范围", "数据区域", "数据范围", "数据源", "单元格", "单元格区域", "格子", "range"), "area"),
          **dict.fromkeys(("颜色", "配色", "大小", "尺寸", "宽", "宽度", "高", "高度", "样式", "风格", "标签", "数据标签", "字体", "字号", "来源", "数据来源", "说明", "备注", "排序", "顺序", "坐标轴", "网格线",

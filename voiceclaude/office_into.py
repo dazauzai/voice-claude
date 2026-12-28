@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator
 from xml.etree import ElementTree as ET
 
-from . import office, office_charts, office_edit, office_room
+from . import office, office_charts, office_edit, office_room, office_wish
 from .office import _get, _kid, _kids, _name
 from .office_add import Parts, lines_of, rels_part
 from .office_charts import Chart, Look
@@ -30,75 +30,229 @@ _said = lambda s, n=16: s if len(s) <= n else s[:n] + "…"
 
 # ---------- what is asked for ----------
 
+_DIGITS = "一二三四五六七八九十百"
+_key = lambda k: re.sub(r"[\s_-]", "", str(k)).lower()
+_NAMES = {"labels", "label", "categories", "category", "x", "xaxis", "xdata", "xvalues", "names", "name", "类别", "分类", "名称", "标签", "项目", "横轴", "x轴"}  # how others call the lists that a chart is made of
+_NUMBERS = {"values", "value", "data", "y", "yaxis", "ydata", "yvalues", "numbers", "数据", "数值", "值", "数", "纵轴", "y轴"}
+_SERIES = {"series", "datasets", "dataset", "系列", "数据系列"}
+_HEADS = {"headers", "header", "columns", "head", "columnnames", "表头", "列名"}
+_A_NUMBER = re.compile(r"[-+]?(?:\d{1,3}(?:,\d{3})+|\d+)?(?:\.\d+)?\s*%?")
+_YEAR = re.compile(r"(?:19|20)\d\d")
+AS_TABLE = "把数写成表格，放在它的「图表：…」那一行上面：第一行写每一列叫什么，下面一行一个，例如 | 店 | 人数 |。"
+_text = lambda x: "" if x is None else f"{x:.15g}" if isinstance(x, float) else str(x)
+
+
+def _is_number(x: Any) -> bool:
+    return isinstance(x, (int, float)) and not isinstance(x, bool) or isinstance(x, str) and any(c.isdigit() for c in x) and bool(_A_NUMBER.fullmatch(x.strip()))
+
+
+def _flat(v: Any) -> bool:
+    return isinstance(v, (list, tuple)) and len(v) > 0 and not any(isinstance(x, (dict, list, tuple)) for x in v)
+
+
+def _all_numbers(v: Any) -> bool:
+    return _flat(v) and any(map(_is_number, v)) and all(x in (None, "") or _is_number(x) for x in v)
+
+
 def _rows_of(v: Any) -> Rows | None:
     """A table, in one of the ways a model writes it down: | 店 | 销售额 |, [["店", "销售额"], ["一店", 120]], [{"店": "一店", "销售额": 120}]."""
-    text = lambda x: "" if x is None else f"{x:.15g}" if isinstance(x, float) else str(x)
     if isinstance(v, str):
         lines = v.replace("\r\n", "\n").split("\n")
         return next((table_at(lines, i)[0] for i in range(len(lines)) if is_table(lines, i)), None)
     if not isinstance(v, (list, tuple)) or len(v) < 2 and not (v and isinstance(v[0], dict)):
         return None
-    if all(isinstance(r, dict) for r in v):
+    if all(isinstance(r, dict) and r and _flat([*r.values()]) for r in v):
         head = [*dict.fromkeys(k for r in v for k in r)]
-        return [[text(k) for k in head], *([text(r.get(k)) for k in head] for r in v)]
-    if all(isinstance(r, (list, tuple)) for r in v) and max(map(len, v)) > 1:
-        return [[text(x) for x in r] + [""] * (max(map(len, v)) - len(r)) for r in v]
+        return [[_text(k) for k in head], *([_text(r.get(k)) for k in head] for r in v)]
+    if all(_flat(r) for r in v) and max(map(len, v)) > 1:
+        return [[_text(x) for x in r] + [""] * (max(map(len, v)) - len(r)) for r in v]
     return None
 
 
+def _of(title: str) -> str:
+    """What the only column of numbers is called when nobody says it: like the chart. Not 占比: 30, 52 and 8 would be taken for per cents."""
+    return title if title and not re.search("占比|比例|比重|百分|率", title) else "数值"
+
+
+def _in_lists(d: dict, title: str) -> tuple[Rows, set[Any]] | None:
+    """The numbers that an entry has in lists: labels and values, a list for each series, {"甲": 12, "乙": 9}; and which of its keys those are. Cannot: numbers that are no table."""
+    names: list[Any] | None = None
+    series: list[tuple[str, list[Any]]] = []
+    used: set[Any] = set()
+    for k, v in d.items():
+        key, before = _key(k), len(series)
+        if key in _NAMES and (its := v if _flat(v) else next((x for x in v.values() if _flat(x)), None) if isinstance(v, dict) else None):
+            names = [*its]
+            used.add(k)
+        elif key in _NUMBERS and _all_numbers(v):
+            series.append(("", [*v]))
+        elif key in _NUMBERS | _SERIES and isinstance(v, dict) and v:
+            if all(map(_is_number, v.values())):
+                names = [*v]
+                series.append(("", [*v.values()]))
+            elif all(map(_all_numbers, v.values())) and not {*map(_key, v)} & (_NAMES | _NUMBERS):
+                series += [(str(n), [*x]) for n, x in v.items()]
+            elif (its := _in_lists(v, title)) is not None:
+                return its[0], {k}
+        elif key in _NUMBERS | _SERIES and isinstance(v, (list, tuple)) and v and all(isinstance(x, dict) for x in v):
+            some = [(next((str(x) for n, x in one.items() if _key(n) in ("name", "label", "title", "名称", "标题") and not isinstance(x, (dict, list))), ""), next((x for n, x in one.items() if _key(n) in _NUMBERS and isinstance(x, (list, tuple))), None)) for one in v]
+            if all(_all_numbers(x) for _, x in some):
+                series += [(n, [*x]) for n, x in some]
+            elif len(some) == 1 and some[0][1] is not None and (rows := _rows_of(some[0][1])):
+                return _headed(rows, some[0][0] or title), {k}
+        if len(series) > before:
+            used.add(k)
+    if not series:
+        return None
+    if names is None or any(len(x) != len(names) for _, x in series):
+        raise Cannot(f"{'只有数，没有说各是谁的' if names is None else f'有 {len(names)} 个名字，数却有 {max(len(x) for _, x in series)} 个，对不上'}。{AS_TABLE}")
+    if len(series) > 1 and not all(n for n, _ in series):
+        raise Cannot(f"有 {len(series)} 组数，没有写各叫什么。{AS_TABLE}")
+    return [["", *(n or _of(title) for n, _ in series)], *([_text(name), *(_text(x[i]) for _, x in series)] for i, name in enumerate(names))], used
+
+
+def _headed(rows: Rows, title: str, head: Any = None) -> Rows:
+    """The table with its names on top: some hand on nothing but [["房租", 30], ["人工", 52]]."""
+    if _flat(head) and len(head) == len(rows[0]):
+        return rows if rows[0] == [*map(_text, head)] else [[*map(_text, head)], *rows]
+    if {*map(_key, rows[0])} <= _NAMES | _NUMBERS and len(rows[0]) == 2:  # {"name": "房租", "value": 30}
+        rows = [["", _of(title)] if _key(rows[0][0]) in _NAMES else rows[0], *rows[1:]]
+    if not any(_is_number(x) and not (_YEAR.fullmatch(x) and not all(_YEAR.fullmatch(r[c]) for r in rows[1:])) for c, x in enumerate(rows[0]) if c):
+        return rows
+    if len(rows[0]) != 2 or all(_is_number(r[0]) and not _YEAR.fullmatch(r[0]) for r in rows):
+        raise Cannot(f"带来的表格没有列名：第一行「{'、'.join(rows[0][:4])}」是数。{AS_TABLE}")
+    return [["", _of(title)], *rows]
+
+
+def _brought(one: dict) -> tuple[Rows | None, dict]:
+    """The table that an entry brings along, however it is written down, and the rest of the entry."""
+    one = {k: v["text"] if isinstance(v, dict) and isinstance(v.get("text"), str) else v for k, v in one.items()}  # "title": {"text": …}
+    title = next((v for k, v in one.items() if _key(k) in ("标题", "图表标题", "title", "charttitle") and isinstance(v, str)), "")
+    kinds = lambda d: any(_key(k) in ("类型", "种类", "图表", "图表类型", "kind", "type", "charttype", "chart") for k in d)
+    if not kinds(one):  # it stands with the series
+        one |= next(({"type": x["type"]} for k, v in one.items() if _key(k) in _SERIES and isinstance(v, (list, tuple)) for x in v[:1] if isinstance(x, dict) and isinstance(x.get("type"), str)), {})
+    if (own := _in_lists(one, title)) is not None:
+        return own[0], {k: v for k, v in one.items() if k not in own[1] and not isinstance(v, dict)}  # (options of other tools)
+    key = next((k for k, v in one.items() if _rows_of(v)), None)
+    if key is None:
+        return None, one
+    rows, rest = _rows_of(one[key]), {k: v for k, v in one.items() if k != key}
+    if not isinstance(one[key], str):
+        head = next((k for k, v in rest.items() if _key(k) in _HEADS and _flat(v) and len(v) == len(rows[0])), None)
+        rows = _headed(rows, title, rest.pop(head) if head is not None else None)
+    return rows, rest
+
+
+_ITS_OWN = re.compile(r"[，,；;|\s](?:数据)?(?:文件|表格?|工作表|file|sheet|table)\s?[:：=]", re.I)
+
+
+def _matched(some: list[Rows | list[str]]) -> list[tuple[str, Rows | None]]:
+    """The lines, each with its table: the one above it, or the one below it when the first line comes before all tables. some: the tables, and what stands between them, as lists of lines."""
+    is_lines = lambda x: isinstance(x[0], str)
+    its: dict[int, Rows] = {}
+    if not all(map(is_lines, some)):
+        clear = lambda x: (o := [*map(is_lines, x)]) and o[0] != o[-1] and not any(not a and not b for a, b in zip(o, o[1:]))
+        needy = next((x for x in ([x for x in some if not is_lines(x) or not all(map(_ITS_OWN.search, x))], some) if clear(x)), None)  # 表：第 1 张 needs none that comes along
+        if needy is None:
+            raise Cannot("分不清哪张表格是哪张图的。先写一张表格，紧接着写它的那一行「图表：…」，再写下一张。")
+        below, now = is_lines(needy[0]), None
+        for x in needy[::-1] if below else needy:
+            if is_lines(x):
+                its[id(x)] = now
+            else:
+                now = x
+    return [(line, its.get(id(x))) for x in some if is_lines(x) for line in x]
+
+
 def asked(charts: Any) -> list[tuple[str, Rows | None]]:
-    """The lines 图表：…, each with the table that comes along with it, when there is one: the one above it, or the one below it that no other line stands under."""
+    """The lines 图表：…, each with the table that comes along with it, when there is one."""
     if isinstance(charts, str) and charts.lstrip()[:1] in ("[", "{"):  # a list, handed on as the text of one
         with contextlib.suppress(ValueError, RecursionError):
             charts = json.loads(charts)
     out: list[tuple[str, Rows | None]] = []
-    left: Rows | None = None  # a table that is all there is of one entry of the list goes with the next one
+    open_: list[Rows | list[str]] = []  # entries of the list that are nothing but a table, or nothing but lines
     for one in charts if isinstance(charts, (list, tuple)) else [charts]:
         if isinstance(one, dict):
-            key = next((k for k, v in one.items() if _rows_of(v)), None)
-            out += [(x, _rows_of(one[key]) if key is not None else left) for x in lines_of({k: v for k, v in one.items() if k != key})]
-            left = None
-            continue
-        lines, some, i = str(one or "").replace("\r\n", "\n").split("\n"), [], 0
-        its: list[tuple[Rows | None, list[str]]] = [(left, [])]  # each table with the lines under it
-        while i < len(lines):
-            if is_table(lines, i):
-                rows, _, i = table_at(lines, i)
-                its.append((rows, []))
-            else:
-                its[-1][1].append(lines[i])
-                i += 1
-        some = [(rows, lines_of("\n".join(under))) for rows, under in its]
-        left = some[-1][0] if not any(under for _, under in some) else None
-        for k, (rows, under) in enumerate(some):
-            below = some[k + 1][0] if rows is None and k + 1 < len(some) and not some[k + 1][1] else rows
-            out += [(x, below) for x in under]
-    return out
+            rows, rest = _brought(one)
+            some = [x for x in (rows, lines_of(rest)) if x]
+        elif isinstance(one, (list, tuple)):
+            some = [rows] if (rows := _rows_of(one)) else [x for x in [lines_of([*one])] if x]
+        else:
+            lines, i = str(one or "").replace("\r\n", "\n").split("\n"), 0
+            parts: list[Any] = [[]]
+            while i < len(lines):
+                if is_table(lines, i):
+                    rows, _, i = table_at(lines, i)
+                    parts += [rows, []]
+                else:
+                    parts[-1].append(lines[i])
+                    i += 1
+            some = [y for k, x in enumerate(parts) if (y := x if k % 2 else lines_of("\n".join(x)))]
+        if len(some) > 1:  # it has both: nothing of it belongs to another entry
+            out += _matched(open_) + _matched(some)
+            open_ = []
+        else:
+            open_ += some
+    return out + _matched(open_)
 
 
-_PLACE = re.compile(r"(?:^|[，,；;|。\s])(?:放在|位置|position|anchor|place|location)\s?[:：=]\s?([^，,；;|「“『\"《]{0,16}(?:「[^」]*」|“[^”]*”|『[^』]*』|\"[^\"]*\"|《[^》]*》)[^，,；;|]*)", re.I)
+_QUOTE = r"(?:「[^」]*」|“[^”]*”|『[^』]*』|\"[^\"]*\"|《[^》]*》)"
+_PLACE = re.compile(rf"(?:^|[，,；;|。\s])(?:放在|位置|position|anchor|place|location)\s?[:：=]\s?([^，,；;|「“『\"《:：]{{0,16}}{_QUOTE}[^，,；;|]*)", re.I)
+_PUT = re.compile(rf"(?:^|[，,；;|。])\s?(?:请?把?图?)(?:放|加|插|画)(?:在|到|入)\s?((?:[^，,；;|「“『\"《:：]{{0,16}}{_QUOTE})?[^，,；;|:：「“『\"《]*)(?=[，,；;|]|$)")  # without a colon
+_SOMEWHERE = re.compile(rf"{_QUOTE}|第\s*[\d{_DIGITS}]{{1,4}}\s*(?:页|张|章|节|部分|段)|文末|文尾|开头|末尾|最后|结尾|封面|[前后上下左右旁](?:面|边|方|侧)")
+_PIECE = re.compile(rf"\s*[，,；;|]\s*((?:{_QUOTE}|[^，,；;|:：「“『\"《]){{1,80}})(?=[，,；;|]|$)")
+_OF = re.compile(rf"(?:^|(?<=[，,；;|\s]))(?:用|取自?|根据|按照?|来自)\s?(第\s*[\d{_DIGITS}]{{1,3}}\s*[张个]\s*表格?|表\s?[\d{_DIGITS}]{{1,3}}(?:[-.–—]\d{{1,3}})*)(?:的?数据?)?(?:来?画)?(?=[，,；;|]|$)")
 
 
-def placed(line: str) -> tuple[str, str]:
-    """The line without its place, and the place, when that quotes something: the words of a paragraph may have in them whatever parts one option from the next."""
+def placed(line: str) -> tuple[str, str, list[str]]:
+    """The line without its place; the place, when that quotes something (the words of a paragraph may have in them whatever parts one option from the next) or has no colon; what stands behind it and says nothing."""
+    line, lost = _OF.sub(r"表：\1", line), []
     m = _PLACE.search(line)
-    return (line[:m.start()] + line[m.end():], m[1].strip()) if m else (line, "")
+    if m is None and not re.search(r"(?:放在|位置|position|anchor|place|location)\s?[:：=]", line, re.I):
+        m = next((m for m in _PUT.finditer(line) if _SOMEWHERE.search(m[1])), None)
+    if m is None:
+        return line, "", lost
+    place, end = m[1].strip(), m.end()
+    while (more := _PIECE.match(line, end)) and not re.fullmatch(office_wish._FLAGS, more[1].strip(), re.I) and not re.match("只[画要看]", more[1]):
+        if _SOMEWHERE.search(more[1]):
+            place += "，" + more[1].strip()
+        else:
+            lost.append(more[1].strip())
+        end = more.end()
+    return line[:m.start()] + line[end:], place, lost
 
 
 # ---------- its numbers ----------
 
-def one_head(rows: Rows) -> tuple[Rows, str]:
-    """A table as it is read, with one row of names on top, and its title, when that goes over all of it in a row of its own."""
-    rows, title = [r for r in rows if any(x.strip() for x in r)], ""
-    while len(rows) > 2 and len(rows[0]) > 1 and rows[0][0] and not any(rows[0][1:]):
-        title, rows = title or rows[0][0], rows[1:]
-    if len(rows) > 2 and rows[0] and any(not a and b for a, b in zip(rows[0][1:], rows[1][1:])) and not any(number_of(x) is not None for x in rows[1]):  # 一月 over 销售额 and 成本
+_REMARK = re.compile(r"[^:：（(]{1,12}[:：].*|(?:19|20)\d\d\s*(?:年.*|[-/.]\d{1,2}.*)?")  # 填报单位：总公司, 2024年6月
+_TIME = re.compile(r"(?:19|20)\d\d\s*(?:年度?|财年)?(?:\s*\d{1,2}\s*月)?|\d{1,2}\s*月份?|第?[一二三四1-4]\s*季度?|Q[1-4]", re.I)
+_COUNT = {office.chinese_number(i): str(i) for i in range(1, 200)}
+_digits = lambda s: re.sub(rf"[{_DIGITS}]+", lambda m: _COUNT.get(m[0], m[0]), s)  # 表二 is 表 2
+
+
+def _is_over(first: list[str], second: list[str]) -> bool:
+    """Is the first row a title with 单位：万元 or a date in its last cells, and no names over those of the second one?"""
+    more = [x for x in first[1:] if x]
+    return (not all(first) and second[0] not in ("", first[0]) and all(_REMARK.fullmatch(x) for x in more) and bool(more) and (len(more) == 1 and bool(first[0]) or all(re.search("[:：]", x) for x in more))
+            and all(number_of(x) is None or _TIME.fullmatch(x.strip()) for x in second))
+
+
+def one_head(rows: Rows) -> tuple[Rows, str, str]:
+    """A table as it is read, with one row of names on top; its title, when that stands in a row of its own; 万元, when that says 单位：万元."""
+    rows, title, unit = [r for r in rows if any(x.strip() for x in r)], "", ""
+    while len(rows) > 2 and len(rows[0]) > 1 and (rows[0][0] and not any(rows[0][1:]) or _is_over(*rows[:2])):
+        unit = unit or next(filter(None, map(unit_line, rows[0])), "")
+        title, rows = title or ("" if _REMARK.fullmatch(rows[0][0]) else rows[0][0]), rows[1:]
+    if m := re.search(r"[（(]?\s*单位\s*[:：]\s*[^（()）]{1,8}[)）]?\s*$", title):  # 各店销售额（单位：万元）
+        title, unit = (title[:m.start()].strip(), its) if (its := unit_line(m[0])) else (title, unit)
+    names = lambda r: all(number_of(x) is None or not (rows[0][0] and rows[1][0]) and _TIME.fullmatch(x.strip()) for x in r)
+    if len(rows) > 2 and rows[0] and any(not a and b for a, b in zip(rows[0][1:], rows[1][1:])) and names(rows[1]):  # 一月 over 销售额 and 成本
         out, over = [], ""
         for i, (a, b) in enumerate(zip(rows[0], rows[1])):
             over = a or (over if i else "")
             out.append(" ".join(dict.fromkeys(x for x in (over if b or a else "", b) if x)))
         rows = [out, *rows[2:]]
-    return rows, title
+    return rows, title, unit
 
 
 @dataclass
@@ -125,8 +279,11 @@ def meant(some: list[Table], w: Wish, line: str, near: list[Table], where: str) 
     count = lambda t: sum(number_of(x) is not None for r in t.rows[1:] for x in r)
     if w.sheet:
         said = re.sub(r"[\s「」“”\"]", "", w.sheet)
-        if m := re.fullmatch(r"(表格?|第)?([\dA-Z一二三四五六七八九十]{1,3}(?:[-.–—]\d+)*)[张个]?(?:表格?)?", said):
-            its = [t for t in some if (m[1] or "")[:1] == "表" and t.number == m[2]] or [t for i, t in enumerate(some, 1) if m[2] in (str(i), office.chinese_number(i))]
+        numbered = lambda n: [t for t in some if t.number and _digits(t.number) == _digits(n)]
+        if m := re.fullmatch(r"(表格?|第)?([\dA-Z一二三四五六七八九十]{1,3}(?:[-.–—]\d+)*)[张个]?(?:表格?)?", said) or re.match(r"(第)([\d一二三四五六七八九十]{1,3})[张个](?:表格?)?", said):
+            its = numbered(m[2]) if (m[1] or "")[:1] == "表" and any(t.number for t in some) else [t for i, t in enumerate(some, 1) if _digits(m[2]) == str(i)]
+        elif (m := _NAMED.match(w.sheet.strip())) and numbered(m[1]):  # 表 2 各店面积
+            its = numbered(m[1])
         else:
             its = [t for t in some if alike(said, t.name)] or [t for t in some if alike(said, t.head)] or [t for t in some if any(alike(said, x) for x in t.rows[0])]
         if len(its) != 1:
@@ -139,6 +296,9 @@ def meant(some: list[Table], w: Wish, line: str, near: list[Table], where: str) 
     pairs = lambda s: {s[i:i + 2] for i in range(len(s) - 1)} - _ANY
     score = [2 * speaks_of(line, t.rows) + (4 * about(t.name) or 3 * about(t.head)) + bool(pairs(w.title) & (pairs(t.name) | pairs(t.head))) for t in its]
     best = [t for t, n in zip(its, score) if n == max(score)]
+    here = [(t, n) for t, n in zip(its, score) if any(t is x for x in near)]
+    if len(here) == 1 and here[0][1] and not any(about(t.name) for t in its):  # the one table at the place where it is to stand, and there is something in the line that speaks for it
+        return here[0][0]
     close = [t for t in best if any(t is x for x in near)]
     if len(best) > 1 and len(close) != 1:
         raise Cannot(f"{where}有 {len(its)} 张表格，不知道画哪一张：{_all(some)}。在「图表：…」后面写清楚，例如「，表：第 {next(i for i, t in enumerate(some, 1) if t is best[0])} 张」。")
@@ -147,6 +307,9 @@ def meant(some: list[Table], w: Wish, line: str, near: list[Table], where: str) 
 
 def _all(some: list[Table]) -> str:
     return "；".join(f"第 {i} 张{t.said()}" for i, t in enumerate(some[:12], 1)) + (f"；还有 {len(some) - 12} 张" if len(some) > 12 else "")
+
+
+_SAID = re.compile(r"(?:(?:^|[，,、；;])\s*[^\s\d，,、；;:：]{1,12}\s?[:：]?\s?(?!(?:19|20)\d\d(?!\d))[-+]?\d[\d,.]{0,20}\s*(?:%|[\u4e00-\u9fff]{1,2})?(?=[，,、；;]|$)){2,}")  # 甲店 7，乙店 9
 
 
 class _File(Parts):
@@ -177,14 +340,17 @@ class _File(Parts):
             if rows and w.sheet:  # 表：…: one of the file, when there is such a one
                 with contextlib.suppress(Cannot):
                     t = meant(tables, w, line, near, where)
+            if rows is None and (m := _SAID.search("，".join([w.title, *w.lost]))):
+                raise Cannot(f"「{m[0].strip('，, ')}」是数，写在这一行里画不了。{AS_TABLE}")
             if rows and t is None:
-                rows, title = one_head(rows)
+                rows, title, unit = one_head(rows)
+                w.near = unit or w.near
             else:
                 t = t or meant(tables, w, line, near, where)
                 rows, title, w.near, self.of_table = literal(t.rows), t.name, t.unit, True
             chart, book = office_charts.alone(rows, w, title)
             if t is not None and len(tables) > 1:
-                chart.notes.insert(0, f"数取自{t.page}的表格" if t.page else f"数取自第 {next(i for i, x in enumerate(tables, 1) if x is t)} 张表格{f'「{_said(t.name, 20)}」' if t.name else ''}")
+                chart.notes.insert(0, f"数取自第 \0{t.at}\0 页的表格" if t.page else f"数取自第 {next(i for i, x in enumerate(tables, 1) if x is t)} 张表格{f'「{_said(t.name, 20)}」' if t.name else ''}")
         chart.notes = [x.replace("能写的有 标题、", "能写的有 标题、位置、表、") for x in chart.notes]
         if w.table is not None:
             chart.notes.append("只加了图：往已有的文件里还加不了表格" if w.table and t is None else "" if w.table else "原来的表格没有动")
@@ -243,22 +409,65 @@ class _Block:
     index: bool = False  # a line of the table of contents
 
 
-_DIGITS = "一二三四五六七八九十百"
+class _Reader(office._Docx):
+    """The words and numbers as they stand there: without the marks that are for the model, [批注1] and [图], and in a cell also without ### and the numbers of a list."""
+    in_table = False
+
+    def picture(self, words: str, charts: bool) -> str:
+        return ""
+
+    def note(self, what: str, text: str, who: str = "") -> str:
+        return ""
+
+    def paragraph(self, p: ET.Element) -> str:
+        line = super().paragraph(p)  # (it counts the lists)
+        return self.inline(p).strip("\n") if self.in_table and line.lstrip()[:1] in "#-0123456789（(第一二三四五六七八九十" else line
+
+    def rows(self, table: ET.Element) -> Rows:
+        before, self.in_table = self.in_table, True
+        try:
+            return super().rows(table)
+        finally:
+            self.in_table = before
+
+
 _RANKS = [(11 + i, re.compile(x)) for i, x in enumerate((rf"第[{_DIGITS}\d]{{1,4}}(?:[章篇]|部分)", rf"第[{_DIGITS}\d]{{1,4}}节", rf"[{_DIGITS}]{{1,3}}[、.．]", rf"[（(][{_DIGITS}]{{1,3}}[)）]"))]
 _COUNTED = re.compile(r"\d{1,2}(?:[、.．)）]|(?:\.\d{1,2})+)|[（(]\d{1,2}[)）]")
 _CAPTION = re.compile(r"(?:续?表|图)\s*[\dA-Z一二三四五六七八九十]")
 _NAMED = re.compile(r"^续?表\s*([\dA-Z一二三四五六七八九十]+(?:[-.–—]\d+)*)\s*[:：、.．]?\s*")
+_number = lambda s: int(x) if (x := _digits(m[0] if (m := re.search(rf"[{_DIGITS}]{{1,4}}|\d{{1,3}}", s)) else "")).isdigit() else 0
 _NUMBER = re.compile(rf"第?\s*([{_DIGITS}]{{1,3}}|\d{{1,2}})\s*(?:[章节篇、.．\s]|部分|$)")
-_BELOW = re.compile(r"[（(]?\s*(?:注|备注|说明|数据来源|资料来源|来源)\s*[:：]")  # what still belongs to the table above it
+_BELOW = re.compile(r"[（(]?\s*(?:注|备注|说明|数据来源|资料来源|来源)\s*[\d一二三四五①②③④⑤]{0,2}\s*[:：]")  # what still belongs to the table above it
 _norm = lambda s: re.sub(r"[\s#*_`「」『』“”\"'‘’《》:：，,。.、;；!！?？（）()\[\]【】—–\-…|]", "", s).lower()
 _QUOTED = re.compile(r"「([^」]+)」|“([^”]+)”|『([^』]+)』|\"([^\"]+)\"|《([^》]+)》")
 _ALL = r"(?:整?[个份篇]?(?:文档|报告|文件|全文|正文|文章|word|ppt|幻灯片|演示文稿)\s*的?)?\s*"
 _END = re.compile(_ALL + r"(?:最后面?|末尾|结尾|文末|文尾|最下面|尾部|后面)处?", re.I)
-_START = re.compile(_ALL + r"(?:开头|最前面?|最上面|开始|文首|顶部|(?:大|总|主)?标题的?下面?)处?", re.I)
-_TABLE = re.compile(r"(?:(?:这|那|该|原来?的?|它的?|数据|对应的?)*[张个]?(?:表格?|数据)的?)?(?:正|紧接着)?(?:(下面?|下方|后面?|之后|旁边|右[边侧面])|(上面|上方|前面?|之前))")
-_SIDE = re.compile(r"(?:\s|的){0,3}[这那本该]?一?(?:小?节|章|段话?|部分|句话?|标题|表格|张图)?的?\s*(?:最?(前面?|上面|之前|上方)|(最?后面?|末尾|结尾|之后|以后)|(下面?|下方|之下|里面?|中间?|旁边))\s*$")
-_NTH = re.compile(rf"第\s*([{_DIGITS}]{{1,3}}|\d{{1,2}})\s*(?:个?小?节|章|个?部分|个?标题|大?点|项)")
-_NTH_TABLE = re.compile(rf"第\s*([\d{_DIGITS}]{{1,4}})\s*[张个]\s*(?:表格?|数据)")
+_TITLE = re.compile(_ALL + r"(?:大|总|主|报告)?标题的?(?:正?下面?|下方|后面?|之后)处?", re.I)
+_START = re.compile(_ALL + r"(?:开头|最前面?|最上面|开始|文首|顶部)处?", re.I)
+_TABLE = re.compile(r"(?:(?:这|那|该|原来?的?|它的?|数据|对应的?)*[张个]?(?:表格?|数据)的?)?(?:正|紧接着)?(?:(下面?|下方|下边|后面?|后边|之后|旁边|右[边侧面])|(上面|上方|上边|前面?|前边|之前))")
+_AT_IT = r"(?:这|那|本|该|一|个|小?节|章|段落?|段话|部分|句话?|小?标题|表格?|张|图|的|话|行|正|紧接着|紧挨着|处){0,6}"
+_SIDE = re.compile(rf"[\s，,]*{_AT_IT}\s*(?:(最前面|最上面|开头|开始处?|顶部)|(前面?|前边|前方|上面|上边|上方|之前|以前|之上)|(最?后面?|后边|后方|末尾|结尾|结束处?|之后|以后|最末尾?)|(下面?|下边|下方|底下|之下|里面?|之内|中间?|旁边))?"
+                   r"(?:的|那)?(?:空白)?(?:位置|地方|处|那里)?\s*(?:单独|另起)?(?:一[段行])?(?:插入?|加入?|添加|放|新增)?(?:进去|一?[张个]?图表?)?\s*[。.！!，,]*\s*")
+_TAIL = re.compile(_AT_IT + r"\s*(?:最?前面|前边|前方|上面|上边|上方|之前|以前|之上|最?后面?|后边|后方|末尾|结尾|之后|以后|下面|下边|下方|底下|之下|里面?|旁边|开头|前|下|中间?)(?:的?(?:位置|地方|处))?\s*[。.！!]*\s*$")
+_BESIDE = {"before": "前", "above": "前", "after": "后", "behind": "后", "following": "后", "below": "", "under": "", "in": "", "at": "", "紧接着": "", "紧接": "", "紧跟": ""}
+_REF = re.compile(rf"(?P<quote>「[^」]+」|“[^”]+”|『[^』]+』|\"[^\"]+\"|《[^》]+》|‘[^’]+’|'[^']+')|第\s*(?P<n>[{_DIGITS}]{{1,4}}|\d{{1,3}})\s*(?P<what>[张个]\s*(?:表格?|数据表?)|个?自然段|段落?话?|个?小?节|章|篇|个?部分|个?标题|大?点|项)"
+                  rf"|(?P<last>最后(?:面的?)?一)\s*(?P<whats>[张个]\s*(?:表格?|数据表?)|个?自然段|段落?话?|个?小?节|章|篇|个?部分|个?标题)|(?P<name>(?:续?表|图)\s*(?:[\dA-Z]{{1,3}}|[一二三四五六七八九十]{{1,3}})(?:[-.–—]\d{{1,3}})*)(?![\w\u4e00-\u9fff]*(?:情况|店))")
+
+
+def _side(s: str) -> str | None:
+    """前, 后, 头, "" for 下面 and for nothing at all; None: that is something else."""
+    if s.strip().lower() in _BESIDE:
+        return _BESIDE[s.strip().lower()]
+    m = _SIDE.fullmatch(s)
+    return None if m is None else "头" if m[1] else "前" if m[2] else "后" if m[3] else ""
+
+
+def _plain(place: str) -> str:
+    """Without the marks around all of it, and without 放在."""
+    said = re.sub(r"[。.！!\s]+$", "", re.sub(r"^\s*(?:请?(?:放|插入?|加)?(?:在|到|于)|从)\s*", "", place.strip()))
+    if (m := re.fullmatch(r"[\"“'‘](.+)[\"”'’]", said)) and (_QUOTED.search(m[1]) or re.search(rf"^第\s*[\d{_DIGITS}]{{1,4}}\s*[页张]|(?:文末|开头|末尾|最后|[前后下上]面)$", m[1])) and not re.search("[\"“”]", m[1]):
+        return _plain(m[1])  # "文末"
+    return said
 
 
 class _Document(_File):
@@ -270,9 +479,12 @@ class _Document(_File):
             lock = _kid(s, "documentProtection")
             if _get(lock, "enforcement") in ("1", "true", "on") and _get(lock, "edit", "none") not in ("none", "trackedChanges"):
                 raise office.Unreadable("设了「限制编辑」，加不了图表。请用户先在 Word 里停止保护")
+            if any(k.rpartition("}")[2] in ("hash", "hashValue") for x in _kids(s, "writeProtection") for k in x.attrib):
+                raise office.Unreadable("设了修改密码，加不了图表。请用户先在 Word 里去掉")
+            track = track or _get(lock, "enforcement") in ("1", "true", "on") and _get(lock, "edit") == "trackedChanges"  # nothing else is allowed in it
         self.part, self.track = self.pack.main, track
         self.xml = self.text(self.part)
-        d = self.reader = office._Docx(self.pack)
+        d = self.reader = _Reader(self.pack)
         body = _kid(d.root, "body")
         if body is None:
             raise office.Unreadable("文件坏了，改不了")
@@ -280,17 +492,47 @@ class _Document(_File):
         self.body = self.node[id(body)]
         self.blocks = [self._block(e) for e in _blocks(body)]
         real = [b for b in self.blocks if b.rank is not None and b.rank < 11]
-        for b in self.blocks if len(real) > 1 else ():
-            b.rank = None if b.rank is None or b.rank > 10 else b.rank
+        if len(real) > 1:
+            self._by_hand(real)
+        self.open, now = [], 0  # behind each block: how many fields are not at their end yet
+        for e in _blocks(body):
+            for c in (x for x in e.iter() if _name(x) == "fldChar"):
+                now = max(0, now + {"begin": 1, "end": -1}.get(_get(c, "fldCharType"), 0))
+            self.open.append(now)
+        tables = {i for i, b in enumerate(self.blocks) if b.rows}
+        over = [(self._next(i, -1), self._next(i, 1)) for i, b in enumerate(self.blocks) if b.rows is None and _NAMED.match(b.text)]
+        self.under = sum(a in tables and b not in tables for a, b in over) > sum(a not in tables and b in tables for a, b in over)  # do the names of the tables stand below them here?
         if (first := next((b for b in self.blocks if not b.empty), None)) is not None and first.rank == 1 and sum(b.rank == 1 for b in real) == 1 and len(real) > 1:
             first.rank = 0  # the only one of its level, and it begins the document
         self.tables = [self._table(i) for i, b in enumerate(self.blocks) if b.rows]
         self.sections = [n for n in self._all("sectPr") if n.up.name != "sectPrChange"]
         self.edits: list[tuple[int, int, str]] = []
+        self.ends: dict[int, tuple[bool, str]] = {}  # what ends a page or a section, and goes to the last chart at this place: is it of the section?
         numbers = [int(x) for part in self.pack.names if part.startswith(self.folder + "/") and part.endswith(".xml") and part.count("/") == 1
                    for x in re.findall(r"<(?:[\w.-]+:)?docPr\b[^>]*?\sid\s*=\s*[\"'](\d{1,10})[\"']", self.text(part) if part == self.part else self.z.read(part).decode("utf-8", "replace"))]
         self.taken = {*numbers}
         self.next_mark = max((int(x) for x in re.findall(r"<(?:[\w.-]+:)?(?:ins|del|moveFrom|moveTo|comment\w*|bookmark\w*|\w+Change|\w+Range(?:Start|End))\b[^>]*?:id\s*=\s*[\"'](\d{1,9})[\"']", self.xml)), default=0)
+
+    def _next(self, i: int, step: int) -> int | None:
+        """The block after (1) or before (-1) this one in which there is something."""
+        return next((k for k in range(i + step, len(self.blocks) if step > 0 else -1, step) if not self.blocks[k].empty), None)
+
+    def _by_hand(self, real: list[_Block]) -> None:
+        """In a document with headings a line that only looks like one is text, unless it has the number that is missing between them: 二、 between 一、 and 三、."""
+        said = lambda b: next(((n, x) for n, words in _RANKS if words.match(b.text) and (x := _number(b.text))), (0, 0))
+        level = {said(b)[0]: b.rank for b in reversed(real) if said(b)[0]}
+        its, follows, then = [b for b in self.blocks if b.rank is not None], [], {}
+        for b in reversed(its):
+            what, n = said(b)
+            follows.append(then.get(what))
+            then[what] = n
+        last: dict[int, int] = {}
+        for b, after in zip(its, reversed(follows)):
+            what, n = said(b)
+            if b.rank > 10:
+                b.rank = level[what] if what in level and n == last.get(what, 0) + 1 and after in (None, 1, n + 1) and not b.index else None
+            if b.rank is not None and what:
+                last = {k: v for k, v in last.items() if k <= what} | {what: n}
 
     def _all(self, name: str) -> Iterator[office_edit._Node]:
         return iter(sorted((n for n in self.node.values() if n.name == name), key=lambda n: n.start))
@@ -320,13 +562,13 @@ class _Document(_File):
             marks[-k] = ("table", b.rows) if b.rows else ("head", literal([[b.text]])[0][0]) if b.rank is not None else ("words", literal([b.text.split("\n")])[0])
             if k == 3:
                 break
-        rows, title = one_head(self.blocks[i].rows)
+        rows, title, its = one_head(self.blocks[i].rows)
         name, unit = office_charts._called(marks, 0)
-        if title and (m := re.search(r"[（(]?\s*单位\s*[:：]\s*[^（()）]{1,8}[)）]?\s*$", title)) and (its := unit_line(m[0])):  # 各店销售额（单位：万元）
-            title, unit = title[:m.start()].strip(), unit or its
         head = next((self.blocks[k].text for k in range(i, -1, -1) if self.blocks[k].rank), "")
-        over = _NAMED.match(self.blocks[self.above(i)].text)
-        return Table(rows, _NAMED.sub("", title, 1) or name, unit, i, head, over[1] if over and self.above(i) != i else "")
+        its_name = next((self.blocks[k].text for k in ((self._next(i, 1),) if self.under else range(self.above(i), i)) if k is not None and self.blocks[k].rows is None and _NAMED.match(self.blocks[k].text)), "")
+        if self.under:
+            name = _NAMED.sub("", its_name, 1).strip() or ("" if (k := self._next(i, -1)) is not None and _NAMED.match(self.blocks[k].text) else name)
+        return Table(rows, _NAMED.sub("", title, 1) or name, unit or its, i, head, m[1] if (m := _NAMED.match(its_name)) else "")
 
     # ---------- where it goes ----------
 
@@ -335,10 +577,11 @@ class _Document(_File):
         some = [f"「{_said(b.text, 24)}」" for b in self.blocks if b.rank is not None and not b.index]
         return f"这份文件里有这些标题：{listed(some, 12)}。" if some else ""
 
-    def find(self, what: str) -> int:
+    def find(self, what: str, among: range | None = None) -> int:
         """The block with these words: a heading rather than a paragraph, and one that says just that rather than one that has it among others."""
+        what = office_edit._NOTES.sub("", what)
         want = _norm(re.split(r"…|\.{3}", what)[0] or what)
-        there = [(i, b) for i, b in enumerate(self.blocks) if b.text and not b.index]
+        there = [(i, b) for i, b in enumerate(self.blocks) if b.text and not b.index and (among is None or i in among)]
         bare = lambda b: (_norm(b.text), _norm(office_edit._MARKS.sub("", b.text, 1)))
         for fits in (lambda b: want in bare(b), lambda b: want in _norm(b.text)) if want else ():
             some = [i for i, b in there if fits(b)]
@@ -349,10 +592,16 @@ class _Document(_File):
                 raise Cannot(f"「{_said(what, 24)}」在文件里有 {len(some)} 处，不知道放在哪一处。写那一处的一句话，多带几个字。")
         raise Cannot(f"文件里没有「{_said(what, 24)}」。{self.heads()}写「位置：「标题或者那段话里的几个字」后面」。")
 
-    def nth(self, said: str) -> int | None:
-        """第二节: the heading that has this number, else the second of the highest that there are several of."""
-        n = next((i for i in range(1, 100) if said in (str(i), office.chinese_number(i))), 0)
-        heads = [(i, b.rank) for i, b in enumerate(self.blocks) if b.rank and not b.index]
+    def nth(self, said: str, what: str = "", among: range | None = None) -> int | None:
+        """第二节: the heading that begins like this, else the one that has this number, else the second of the highest that there are several of."""
+        n = _number(said)
+        heads = [(i, b.rank) for i, b in enumerate(self.blocks) if b.rank and not b.index and (among is None or i in among)]
+        if what in ("章", "节", "篇", "部分") and (its := [i for i, _ in heads if (m := re.match(rf"第\s*([\d{_DIGITS}]{{1,4}})\s*{what}", self.blocks[i].text)) and _number(m[1]) == n]):
+            if len(its) > 1:
+                raise Cannot(f"有 {len(its)} 个第 {n} {what}，不知道放在哪一个里。连同它上面的标题一起写：「第一章」的「第二节」后面。{self.heads()}")
+            return its[0]
+        if what and any(re.match(rf"第\s*[\d{_DIGITS}]{{1,4}}\s*{what}", self.blocks[i].text) for i, _ in heads):  # there are some that are called so, this one is not among them
+            return None
         its = [(i, r) for i, r in heads if (m := _NUMBER.match(self.blocks[i].text)) and m[1] in (str(n), office.chinese_number(n))]
         its = [i for i, r in its if r == min(r for _, r in its)]
         if len(its) == 1:
@@ -367,53 +616,142 @@ class _Document(_File):
         return next((k for k in range(stop - 1, i, -1) if not self.blocks[k].empty), i)
 
     def below(self, i: int) -> int:
-        """The table of this block with the notes under it: 注：…"""
-        k = next((k for k in range(i + 1, len(self.blocks)) if not self.blocks[k].empty), i)
-        return k if k != i and self.blocks[k].rows is None and _BELOW.match(self.blocks[k].text) else i
+        """The table of this block with what stands under it: its name, where that is the way here, 注：…, 数据来源：…"""
+        named = not self.under
+        while (k := self._next(i, 1)) is not None and self.blocks[k].rows is None and (_BELOW.match(self.blocks[k].text) or not named and _NAMED.match(self.blocks[k].text)):
+            i, named = k, named or bool(_NAMED.match(self.blocks[k].text))
+        return i
 
     def above(self, i: int) -> int:
         """The table of this block with what is written over it: 表 1 各店销售额, 单位：万元."""
-        while i and self.blocks[i - 1].rows is None and (_CAPTION.match(self.blocks[i - 1].text) or unit_line(self.blocks[i - 1].text)):
+        while i and self.blocks[i - 1].rows is None and (_NAMED.match(self.blocks[i - 1].text) and not self.under or unit_line(self.blocks[i - 1].text)):
             i -= 1
         return i
 
-    def spot(self, place: str) -> tuple[int, bool, str, range] | None:
-        """(the block; before it, not after; in words; the blocks of the section that it is in). None: at its table."""
-        said = re.sub(r"^(?:放?在|到|从)\s*", "", place.strip())
-        its = range(len(self.blocks))
+    def spot(self, place: str) -> tuple[int, bool, str, range]:
+        """(the block; before it, not after; in words; the blocks of the section that it is in)"""
+        said, its = _plain(place), range(len(self.blocks))
         if not self.blocks:
             return -1, False, "", its
         if _END.fullmatch(said):
             return self.last(0, len(self.blocks)), False, "在文件的最后", its
-        if _START.fullmatch(said):
-            first = self.last(-1, next((k for k, b in enumerate(self.blocks) if not b.empty), 0) + 1)
-            return first, self.blocks[max(0, first)].rank is None, "在文件的开头", its
-        if re.search(rf"第\s*[\d{_DIGITS}]{{1,4}}\s*页", said) and not _QUOTED.search(said):
+        if (at_title := bool(_TITLE.fullmatch(said))) or _START.fullmatch(said):
+            top = self.title()
+            if top is None and at_title:
+                raise Cannot(f"没看出哪一行是这份文件的标题。写「位置：「那一行的几个字」后面」，或者「位置：开头」。{self.heads()}")
+            first = top if top is not None else self.last(-1, next((k for k, b in enumerate(self.blocks) if not b.empty), 0) + 1)
+            return first, top is None, f"在标题「{_said(self.blocks[top].text)}」下面" if at_title else "在文件的开头", its
+        if re.search(rf"第\s*[\d{_DIGITS}]{{1,4}}\s*页", _QUOTED.sub("", said)):
             raise Cannot(f"Word 文件里没有页码：哪段在第几页，要打开时才排。写「位置：「标题或者那段话里的几个字」后面」。{self.heads()}")
-        quoted = _QUOTED.search(said)
-        side = _SIDE.search(said if not quoted else said[quoted.end():] or "")
-        before, behind = bool(side and side[1]) or bool(quoted and re.search(r"前|上", said[:quoted.start()])), bool(side and side[2])
-        what = next(filter(None, quoted.groups())) if quoted else said[:side.start()] if side else said
-        m = _NTH.match(said) if not quoted else None
-        i = self.nth(m[1]) if m and (not said[m.end():] or _SIDE.fullmatch(said[m.end():])) else None
-        if (t := _NTH_TABLE.search(said)) and not quoted:
-            i = self.numbered(t[1]).at
-        i = self.find(what if not m else said[:m.end()]) if i is None else i
-        b = self.blocks[i]
+        i, side = self.named(said)
+        b, before, behind = self.blocks[i], side == "前", side == "后"
         if b.rank is None:
-            if b.rows is None and _NAMED.match(b.text) and not before:  # the name of a table, above it
+            if b.rows is None and _NAMED.match(b.text) and not before and not self.under:  # the name of a table, above it
                 k = next((k for k in range(i + 1, len(self.blocks)) if not self.blocks[k].empty and not unit_line(self.blocks[k].text)), i)
                 i = k if self.blocks[k].rows else i
             table = self.blocks[i].rows is not None
             words = f"在表格「{_said(self._table(i).name or b.text)}」" if table else f"在「{_said(b.text)}」"
+            if not table and before and re.match(r"图\s*[\d一二三四五六七八九十]", b.text) and (k := self._next(i, -1)) is not None and not self.blocks[k].text:  # the name of a picture, below it
+                i = k
+            if not table and _norm(b.text) in ("目录", "目次", "contents"):
+                i = max(i, next((k - 1 for k in range(i + 1, len(self.blocks)) if not self.blocks[k].index and not self.blocks[k].empty), i))
             i = self.above(i) if table and before else self.below(i) if table else i
             return i, before, words + ("上下" if table else "前后")[not before] + "面", self.around(i)
-        its = range(i, next((k for k in range(i + 1, len(self.blocks)) if self.blocks[k].rank is not None and self.blocks[k].rank <= b.rank), len(self.blocks)))
+        its = self.section(i)
         if before:
             return i, True, f"在「{_said(b.text)}」前面", its
         stop = its.stop if behind else next((k for k in its[1:] if self.blocks[k].rank is not None), its.stop)
-        k = self.last(i, stop)
+        k = i if side == "头" else self.last(i, stop)
         return k, False, f"在「{_said(b.text)}」" + ("下面" if k == i else "这一节的最后" if stop == its.stop else "下面、它的第一个小标题前面"), its
+
+    def title(self) -> int | None:
+        """The line that says what the whole document is: with a style, or a short one in the middle before all else."""
+        some = [i for i, b in enumerate(self.blocks) if not b.empty][:6]
+        if (i := next((i for i in some if self.blocks[i].rank == 0), None)) is not None:
+            return i
+        centred = lambda i: (n := self.blocks[i].node.kid("pPr", "jc")) is not None and office_edit._attr(self.xml, n, "val") == "center"
+        short = [i for i in some[:4] if self.blocks[i].rows is None and 4 <= len(self.blocks[i].text) <= 60 and self.blocks[i].text[-1] not in "。；;，,：:" and not _NAMED.match(self.blocks[i].text)]
+        counted = lambda b: any(words.match(b.text) for _, words in _RANKS)
+        ranked = [i for i in some[:3] if self.blocks[i].rank is not None and not counted(self.blocks[i]) and (
+            i == some[0] or all(counted(b) for k, b in enumerate(self.blocks) if k != i and b.rank == self.blocks[i].rank))]  # (内部资料 stands over it)
+        return next((i for i in short if centred(i)), None) if not ranked else ranked[0]
+
+    def section(self, i: int) -> range:
+        """What belongs to this heading, with all that is below it."""
+        return range(i, next((k for k in range(i + 1, len(self.blocks)) if self.blocks[k].rank is not None and self.blocks[k].rank <= self.blocks[i].rank), len(self.blocks)))
+
+    def named(self, said: str) -> tuple[int, str]:
+        """Which block a place names, and where at it: 前, 后, 头 (right below a heading), or nothing. All of its words have to make sense: those that do not would be passed over, and the chart stand somewhere else."""
+        puzzled = Cannot(f"没看懂「{_said(said, 40)}」是哪里。写「位置：「标题或者那段话里的几个字」后面」，或者前面、下面。{self.heads()}")
+        refs, among, at = [*_REF.finditer(said)], range(len(self.blocks)), None
+        lead, _, first = said[:refs[0].start()].rpartition("在") if refs else ("", "", "")
+        if not refs or lead.strip():
+            first = said[:refs[0].start()] if refs else said
+        side = _BESIDE.get(first.strip().lower(), "") if refs else ""
+        for k, m in enumerate(refs):
+            gap = said[refs[k - 1].end():m.start()] if k else "" if side else first
+            if k == 0 and gap.strip():  # 二、费用情况里的第 1 张表格: the first part of it is not quoted
+                if not (w := re.fullmatch(r"\s*(.+?)\s*(?:(?:里|中|下|之中|里面|下面)的?|的)?[，,\s]*", gap)):
+                    raise puzzled
+                at = self.find(w[1], among)
+                among = self.section(at) if self.blocks[at].rank is not None else among
+            elif k and (w := re.fullmatch(r"\s*(?:和|与|跟|、|到|至|，|,)\s*", gap)) and k == len(refs) - 1 and re.fullmatch(r"\s*(?:这?两[节章段个])?(?:的?之间|(?:的?正?中间))(?:的?(?:位置|地方))?\s*", said[m.end():]) or (
+                    k and _side(re.sub(r"[，,、和]\s*$", "", gap)) == "后" and k == len(refs) - 1 and _side(said[m.end():]) == "前"):  # between two of them
+                to = self.at(m, range(len(self.blocks)))
+                end = self.section(at).stop if self.blocks[at].rank is not None else self._next(self.below(at) if self.blocks[at].rows else at, 1)
+                if to <= at or self.last(at, to) != self.last(at, end if end is not None else to) and self._next(self.last(at, end or to), 1) != to:
+                    raise Cannot(f"「{_said(self.blocks[at].text)}」和「{_said(self.blocks[to].text)}」不是挨着的，不知道放在中间哪里。写其中一个的前面或者后面。")
+                return to, "前"
+            elif k:
+                if not re.fullmatch(r"\s*(?:(?:这?一?[章节部分]{0,2})(?:里面?|中|下面?|之中|底下)?的?|，|,)\s*", gap) or self.blocks[at].rank is None:
+                    raise puzzled
+                among = self.section(at)
+            at = self.at(m, among)
+        rest = said[refs[-1].end():] if refs else said
+        if (its := _side(rest)) is not None and refs:
+            return at, its or side
+        m = _TAIL.search(rest)  # 费用情况后面; 「二、华南区」的小结后面
+        what = re.sub(r"^\s*(?:里面?|中|下面?)?的" if refs else r"^\s*(?:请?放?在|到|从)\s*", "", rest[:m.start()] if m else rest).strip()
+        if not what or refs and (self.blocks[at].rank is None or not re.match(r"\s*(?:里面?|中|下面?)?的", rest)):
+            raise puzzled
+        return self.find(what, self.section(at) if refs else None), (_side(m[0]) or "") if m else ""
+
+    def at(self, m: re.Match, among: range) -> int:
+        """The block that one part of a place means: 「小结」, 第二节, 第 1 张表格, 表 2, 第一段, 最后一张表格."""
+        its = [t for t in self.tables if t.at in among]
+        if m["quote"]:
+            words = next(filter(None, _QUOTED.fullmatch(m["quote"]).groups()))
+            if not (k := re.fullmatch(r"续?表\s*([\dA-Z一二三四五六七八九十]+(?:[-.–—]\d+)*)", words.strip())) or not any(t.number for t in its):
+                return self.find(words, among)
+        else:
+            k = re.fullmatch(r"(?:续?表|图)\s*([\dA-Z一二三四五六七八九十]+(?:[-.–—]\d+)*)", m["name"]) if m["name"] else None
+        if k:  # 表 2, 图 1
+            if k[0].startswith("图"):
+                return self.find(re.sub(r"\s", "", k[0]), range(0)) if not (some := [i for i in among if (x := re.match(r"图\s*([\dA-Z一二三四五六七八九十]+(?:[-.–—]\d+)*)", self.blocks[i].text)) and _digits(x[1]) == _digits(k[1])]) else some[0]
+            if some := [t for t in its if _digits(t.number) == _digits(k[1])]:
+                return some[0].at
+            n = _number(k[1])
+        else:
+            n = -1 if m["last"] else _number(m["n"])
+        what = m["what"] or m["whats"] or ""
+        if k or "表" in what or "数据" in what:
+            if n > len(its) or not n or not its or k and any(t.number for t in its):
+                raise Cannot(f"没有{re.sub(r'(?<=[第张个])|(?=[张个表])', '', m[0]).strip()}：{'文件' if len(among) == len(self.blocks) else '这一节'}里{f'一共 {len(its)} 张：{_all(its)}' if its else '一张也没有'}。")
+            return its[n - 1 if n > 0 else -1].at
+        if "段" in what:
+            some = [i for i in among if (b := self.blocks[i]).text and b.rank is None and b.rows is None and not b.index and not _CAPTION.match(b.text) and not _BELOW.match(b.text) and i != self.title()]
+            if not some or n > len(some):
+                raise Cannot(f"没有{m[0].strip()}：一共 {len(some)} 段。写那段话里的几个字：「位置：「…」后面」。")
+            return some[n - 1 if n > 0 else -1]
+        heads = [i for i in among if self.blocks[i].rank is not None and not self.blocks[i].index]
+        if n < 0:
+            level = min((self.blocks[i].rank for i in heads if self.blocks[i].rank), default=None)
+            its_ = [i for i in heads if self.blocks[i].rank == level]
+            if its_:
+                return its_[-1]
+        elif (i := self.nth(m["n"], re.sub(r"^[个小大]+", "", what), among if len(among) < len(self.blocks) else None)) is not None:
+            return i
+        raise Cannot(f"没有{m[0].strip()}。{self.heads()}写「位置：「标题里的几个字」后面」。")
 
     def around(self, i: int) -> range:
         """The section that this block stands in."""
@@ -463,12 +801,12 @@ class _Document(_File):
 
     def add(self, line: str, rows: Rows | None) -> str:
         """One chart; what has become of it, for the model."""
-        line, place = placed(line)
+        line, place, lost = placed(line)
         w = wish(line, True)
         if w is None or not w.kind:
             raise Cannot(f"没看出要画哪种图。写成「图表：柱形图，标题：各店销售额」，能画的有{KINDS}。")
-        place = place or w.place
-        at_table = _TABLE.fullmatch(re.sub(r"^(?:放?在|到|从)\s*", "", place)) if place else None
+        place, w.lost = place or w.place, w.lost + lost
+        at_table = _TABLE.fullmatch(_plain(place)) if place else None
         spot = self.spot(place) if place and not at_table else None
         near = [t for t in self.tables if spot and t.at in spot[3]]
         if spot is not None and spot[0] >= 0:
@@ -479,12 +817,36 @@ class _Document(_File):
                 raise Cannot(f"要放在哪里？写「位置：「标题或者那段话里的几个字」后面」，或者「位置：文末」。{self.heads()}")
             over = bool(at_table and at_table[2])
             spot = self.above(t.at) if over else self.below(t.at), over, f"在{f'「{_said(t.name)}」这张' if t.name else '它的'}表格{'上面' if over else '下面'}", range(0)
-        at = self.edge(spot[0], spot[1])
-        across, down = self.room(at)
+        i = self.outside(spot[0], spot[1])
+        at, end = self.edge(i, spot[1]), self.ending(i) if i >= 0 and not spot[1] else None
+        across, down = self.room(end.start if end is not None and not self.track else at)
         look = office_charts.paper_look(chart, across, down * 0.9, self.letters(), self.theme)
         chart.notes += office_charts.crowded(chart, look)
+        if end is not None and self.track:
+            chart.notes.append("前面那一段的末尾就换页，图在下一页")
+        elif end is not None and at not in self.ends:  # the page ends behind the chart then
+            self.ends[at] = end.name == "sectPr", self.xml[end.start:end.end]
+            self.edits.append((end.start, end.end, ""))
         self.edits.append((at, at, self.paragraph(chart, look, self.put(self.part, chart, look, book))))
         return f"加了图表{f'，{spot[2]}' if spot[2] else ''}：{chart.told()}。"
+
+    def outside(self, i: int, before: bool) -> int:
+        """The same place outside of a field (a table of contents, a list of references): what is inside is made anew when that is brought up to date."""
+        if i < 0:
+            return i
+        if before:
+            return next((k for k in range(i, -1, -1) if not k or not self.open[k - 1]), i)
+        return next((k for k in range(i, len(self.open)) if not self.open[k]), i)
+
+    def ending(self, i: int) -> office_edit._Node | None:
+        """What ends the page or the section at the end of this paragraph."""
+        n = self.blocks[i].node
+        if n.name != "p":
+            return None
+        if (s := n.kid("pPr", "sectPr")) is not None:
+            return s
+        breaks = [x for x in n.all("br") if office_edit._attr(self.xml, x, "type") == "page"]
+        return breaks[-1] if breaks and not any(x.start > breaks[-1].start for name in ("t", "drawing", "pict", "object", "oMath") for x in n.all(name)) else None
 
     def paragraph(self, chart: Chart, look: Look, rid: str) -> str:
         """A paragraph with the chart and nothing else. It says for itself how it stands: that of the text may have lines of a fixed height, and then nothing but a strip of the chart is seen."""
@@ -503,6 +865,11 @@ class _Document(_File):
                 f'<w:ind w:left="0" w:right="0" w:firstLineChars="0" w:firstLine="0"/><w:jc w:val="center"/>{mark}</w:pPr>{run}</w:p>').encode("ascii", "xmlcharrefreplace").decode()
 
     def written(self) -> dict[str, str | bytes]:
+        for at, (section, raw) in self.ends.items():
+            k = max(k for k, x in enumerate(self.edits) if x[0] == x[1] == at)
+            text = self.edits[k][2]
+            where = text.index("</w:pPr>") if section else text.rindex("</w:p>")
+            self.edits[k] = at, at, text[:where] + (raw if section else f"<w:r>{raw}</w:r>") + text[where:]
         self.out[self.part] = office_edit._put(self.xml, self.edits)
         return super().written()
 
@@ -532,16 +899,23 @@ class _Slide:
 
 _NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
        'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
-_PAGE = re.compile(rf"(?:(?:倒数)?第\s*([\d{_DIGITS}]{{1,4}})\s*(?:页|张(?!\s*(?:表|数据)))|\bP\s?(\d{{1,3}})\b|\bslide\s*(\d{{1,3}})\b|^\s*(\d{{1,3}})\s*页?\s*$)(?:\s*(?:幻灯片|PPT))?", re.I)
-_LAYOUTS = tuple((k, re.compile(words, re.I)) for k, words in (("titleOnly", r"仅标题|只有标题|title\s*only"), ("obj", r"标题(?:和|与)内容|title\s*(?:and|&|\+)\s*content"),
+_PAGE = re.compile(rf"(?:(?:倒数)?第\s*([\d{_DIGITS}]{{1,4}})\s*(?:页|张(?!\s*(?:表|数据|图|照)))|\bP\s?(\d{{1,3}})\b|\b(?:slide|page)\s*(\d{{1,3}})\b|^\s*(\d{{1,3}})\s*页?\s*$)(?:\s*(?:幻灯片|PPT))?", re.I)
+_LAYOUTS = tuple((k, re.compile(words, re.I)) for k, words in (("titleOnly", r"仅标题|只有标题|(?:title|heading)\s*only"), ("obj", r"标题(?:和|与)内容|title\s*(?:and|&|\+)\s*content"),
                                                                 ("title", r"标题幻灯片|封面|title\s*slide|cover"), ("secHead", r"节标题|章节|过渡|section|divider"), ("title", r"封底|结束|致谢|closing|thank")))  # those without a type have a name
 _PAGE_NUMBER = re.compile(r"(<a:fld\b[^>]*\stype\s*=\s*[\"']slidenum[\"'][^>]*>(?:(?!</a:fld).)*?<a:t>)[^<]*<", re.S)  # what is shown until the program has counted again
-_LAST = re.compile(r"(?:最后|末尾?)\s*(?:的)?一?(?:页|张)|最末页")
+_LAST = re.compile(r"(?:最后|末尾?)\s*(?:的)?一?(?:页|张(?!\s*(?:表|数据|图|照)))|最末页")
+_NTH_TABLE = re.compile(rf"第\s*([\d{_DIGITS}]{{1,4}})\s*[张个]\s*(?:表格?|数据)")
+_LAST_TABLE = re.compile(r"最后(?:的)?一?[张个]\s*表格?")
 _COVER = re.compile(r"封面|首页|标题页")
 _FRESH = re.compile(r"(?:新|另|单独|再)(?:开|建|加|增|起|做|放)*(?:一)?(?:页|张)|(?:加|插入?|新增)一?(?:页|张)|新的一?(?:页|张)")
-_AFTER = re.compile(r"(?:之后|以后|后面?|后边)(?!的?(?:空白|位置))|[和与跟、到至].*(?:之间|中间)")
+_AFTER = re.compile(r"(?:之后|以后|后面?|后边)(?!的?(?:空白|位置))")
+_BETWEEN = re.compile(rf"第?\s*([\d{_DIGITS}]{{1,4}})\s*页?\s*(?:和|与|跟|、|到|至|[-~—～])\s*第?\s*([\d{_DIGITS}]{{1,4}})\s*页\s*(?:这?两页)?的?(?:之间|正?中间)")
+_ENGLISH = [(re.compile(rf"\b{a}\s+(?:the\s+)?((?:slide|page)\s*\d{{1,3}}|「[^」]*」|“[^”]*”|\"[^\"]*\"|第\s*[\d{_DIGITS}]{{1,4}}\s*[页张])", re.I), rf"\1 {b}") for a, b in (("(?:after|behind|following)", "后面"), ("before", "前面"), ("(?:below|under)", "下面"), ("above", "上面"))] + [
+    (re.compile(rf"\b(?:{a})\b", re.I), b) for a, b in ((r"last\s+(?:slide|page)", "最后一页"), (r"first\s+(?:slide|page)", "第 1 页"), (r"(?:a\s+)?(?:new|separate|own)\s+(?:slide|page)", "新开一页"), ("right", "右边"), ("left", "左边"),
+                                                           ("bottom|below|under", "下面"), ("top|above", "上面"), ("at the end|end", "最后"), ("on|at|the|of|in|side|to|an?|beside", ""))]
+_FILL = re.compile(r"(?:标题|文字|正文|要点|列表|内容|图片|照片|占位符|居中|中央|剩下|留白|附近|边上|靠近|紧挨|挨着|适合|合适|对齐|[在放到的这那该当目前现页面张个所原来空白着地方处位置旁边侧部分半角之以中间里内容区域上下左右后最表格数据对应图幻灯片加插入另再请给把一单独起和与新开建做紧接跟讲说有靠偏近顶底正大小幅\s，,。.、：:；;（）()“”\"'！!—\-])+")
 _BEFORE = re.compile(r"(?:之前|以前|前面?|前边)")
-_SIDES = (("右", re.compile(r"右")), ("左", re.compile(r"左")), ("下", re.compile(r"下")), ("上", re.compile(r"上")))
+_SIDES = (("右", re.compile(r"右")), ("左", re.compile(r"左")), ("下", re.compile(r"下|底")), ("上", re.compile(r"上(?!的)|顶")))
 
 
 class _Deck(_File):
@@ -577,9 +951,9 @@ class _Deck(_File):
         unit = next((u for e in s.page.its if _name(e) == "sp" for x in office._slide_words(_kid(e, "txBody")) if (u := unit_line(x))), "")
         for e in s.page.its:
             for tbl in (x for x in e.iter() if _name(x) == "tbl"):
-                rows, title = one_head([[" ".join(office._slide_words(_kid(tc, "txBody"))) for tc in _kids(tr, "tc")] for tr in _kids(tbl, "tr")])
+                rows, title, its = one_head([[" ".join(office._slide_words(_kid(tc, "txBody"))) for tc in _kids(tr, "tc")] for tr in _kids(tbl, "tr")])
                 if rows:
-                    yield Table(rows, title or s.title, unit, i, s.title, page=f"第 {i + 1} 页")
+                    yield Table(rows, title or s.title, unit or its, i, s.title, page=f"第 {i + 1} 页")
 
     def pages(self) -> str:
         some = [f"第 {i} 页{f'「{_said(s.title, 20)}」' if s.title else ''}" for i, s in enumerate(self.slides, 1)]
@@ -588,35 +962,80 @@ class _Deck(_File):
     # ---------- where it goes ----------
 
     def spot(self, place: str) -> tuple[int | None, str, str]:
-        """(which slide; after or before it on a new one, "" on itself; the side of it: 右 左 下 上)"""
-        said, quoted = place.strip(), _QUOTED.search(place)
-        rest = said[:quoted.start()] + said[quoted.end():] if quoted else said
-        fresh, rest = bool(_FRESH.search(rest)), _FRESH.sub("", rest)
-        n: int | None = None
-        m = _PAGE.search(rest)
-        if t := _NTH_TABLE.search(rest) if not m and not quoted else None:
-            n, rest = self.numbered(t[1]).at + 1, rest[:t.start()] + "表格" + rest[t.end():]
-        elif m:
+        """(which slide; after or before it on a new one, "" on itself; the side of it: 右 左 下 上). Words that say nothing of all this and do not stand on that slide: refused, not passed over."""
+        said = _plain(place)
+        for words, ours in _ENGLISH if re.search("[A-Za-z]{2}", _QUOTED.sub("", said)) else ():
+            said = words.sub(ours, said)
+        puzzled = Cannot(f"没看懂「{_said(said, 40)}」是哪里。写「位置：第 3 页」，或者「位置：第 3 页后面新开一页」。{self.pages()}")
+        apart = lambda a, b: Cannot(f"第 {a} 页和第 {b} 页不是挨着的，不知道放在哪两页中间。写「位置：第 {a} 页后面新开一页」。")
+        number = lambda m, text: _number(text) if 0 < _number(text) <= len(self.slides) else self._none(m)
+        bare = _QUOTED.sub(lambda m: "「" + "\0" * (len(m[0]) - 2) + "」", said)
+        if m := _BETWEEN.search(bare):
+            a, b = sorted((number(m, m[1]), number(m, m[2])))
+            if b != a + 1:
+                raise apart(a, b)
+            return a - 1, "after", ""
+        spans: list[tuple[int, int, int]] = []  # what names a slide, and which one
+        for m in _PAGE.finditer(bare):
+            n = number(m, next(filter(None, m.groups())))
+            spans.append((m.start(), m.end(), len(self.slides) + 1 - n if m[0].startswith("倒数") else n))
+        spans += [(m.start(), m.end(), n) for words, n in ((_LAST, len(self.slides)), (_COVER, 1)) for m in words.finditer(bare) if not any(a <= m.start() < b for a, b, _ in spans)]
+        page = spans[0][2] if len({n for *_, n in spans}) == 1 else 0
+        tables = [(m, self.numbered(m[1])) for m in _NTH_TABLE.finditer(bare)] if not page else [(m, None) for m in _NTH_TABLE.finditer(bare)]
+        if (m := _LAST_TABLE.search(bare)) and not page:
+            tables.append((m, self.tables[-1] if self.tables else self.numbered("1")))
+        spans += [(m.start(), m.end(), t.at + 1 if t else page) for m, t in tables]
+        for m in _QUOTED.finditer(said):
             text = next(filter(None, m.groups()))
-            n = next((i for i in range(1, len(self.slides) + 1) if text in (str(i), office.chinese_number(i))), 0)
-            if not n:
-                raise Cannot(f"没有{m[0].strip()}。{self.pages()}")
-            n, rest = len(self.slides) + 1 - n if m[0].startswith("倒数") else n, rest[:m.start()] + rest[m.end():]
-        elif _LAST.search(rest) or not quoted and rest.strip() not in ("后面", "后边") and _END.fullmatch(re.sub(r"^(?:请?放?在|到)", "", rest.strip())):
-            n, rest = len(self.slides), _LAST.sub("", rest) if _LAST.search(rest) else "后面"
-        elif _COVER.search(rest):
-            n, rest = 1, _COVER.sub("", rest)
-        elif quoted:
-            n = self.find(next(filter(None, quoted.groups())))
-        if n is None and not fresh and not re.fullmatch(r"[在放到的这那该张页个所原来表格数据对应空白地方处位置旁边面右左下上侧部半前后之以中间\s]*", rest):
+            if page and _norm(text) not in _norm(office_room.words(self.slides[page - 1].root)):
+                raise Cannot(f"第 {page} 页上没有「{_said(text, 24)}」。{self.pages()}")
+            spans.append((m.start(), m.end(), page or self.find(text)))
+        spans.sort()
+        behind = [bare[b:c] for (_, b, _), c in zip(spans, [a for a, *_ in spans[1:]] + [len(bare)])]
+        some = [n for *_, n in spans]
+        if len({*some}) > 1:  # 第 2 页之后、第 3 页之前; 「甲」和「乙」之间
+            if len(some) != 2 or not (_AFTER.search(behind[0]) and _BEFORE.search(behind[1]) or re.fullmatch(r"\s*[和与跟、到至]\s*", behind[0]) and re.search("之间|中间", behind[1])):
+                raise puzzled
+            if some[1] != some[0] + 1:
+                raise apart(*some)
+            return some[0] - 1, "after", ""
+        n = some[0] if some else None
+        rest = said[:spans[0][0]] + "".join(said[b:c] for (_, b, _), c in zip(spans, [a for a, *_ in spans[1:]] + [len(said)])) if spans else said
+        on = n and not tables and re.match(r"\s*上(面?)\s*(?:$|[，,。]|放|加|插|画)", behind[0])  # 第 2 页上面: on it, as people say it; or at its top
+        if on:
+            rest = rest.replace(on[0].strip()[:2] if on[1] else "上", "", 1)
+        table = bool(tables)
+        if n is None and rest.strip() not in ("后面", "后边") and _END.fullmatch(_FRESH.sub("", rest).strip()):
+            n, rest = len(self.slides), "后面"
+        elif n:
+            rest = self._known(rest, n, puzzled)
+        fresh, rest = bool(_FRESH.search(rest)), _FRESH.sub("", rest)
+        if n is None and not fresh and _FILL.sub("", rest):
             what = re.sub(r"^(?:放?在|到)?(?:讲|写着?|说|介绍|关于)?|(?:的?(?:这|那))?一?(?:页|张)?(?:的)?(?:之?[前后上下左右](?:面|边|侧|方)?|旁边|里面?)?$", "", rest)
             n, rest = self.find(what), rest[rest.find(what) + len(what):]
-        table = bool(re.search(r"表", rest))
+        table = table or bool(re.search(r"表", rest))
         new = "before" if _BEFORE.search(rest) else "after" if _AFTER.search(rest) or fresh else ""
+        if _BEFORE.search(rest) and _AFTER.search(rest):
+            raise puzzled
         if new and not fresh and (table or n is None):  # 表格后面 is a place on the slide
             new, rest = "", rest + "下"
-        side = "" if new else next((side for side, words in _SIDES if words.search(rest)), "")
+        side = "" if new else next((side for side, words in _SIDES if words.search(rest)), "顶" if on and on[1] else "")
         return n - 1 if n else None, new, side
+
+    def _none(self, m: re.Match) -> int:
+        raise Cannot(f"没有{m[0].strip()}。{self.pages()}")
+
+    def _known(self, rest: str, n: int, puzzled: Cannot) -> str:
+        """What is said besides the number of the slide, without its title (第 2 页：售后情况) and what else stands on it."""
+        s = self.slides[n - 1]
+        rest = re.sub("当前|目前", "", rest.replace(s.title, "", 1) if s.title else rest)
+        for words in () if len(rest) > 300 else (_norm(s.title), _norm(office_room.words(s.root))):
+            for piece in [x for x in re.split(r"[\s，,。、：:；;（）()]+", rest) if _FILL.sub("", x)]:
+                its = next((piece[i:i + size] for size in range(min(len(piece), 40), 0, -1) for i in range(len(piece) - size + 1) if _FILL.sub("", piece[i:i + size]) and _norm(piece[i:i + size]) in words), "") if words else ""
+                rest = rest.replace(its, "", 1) if its else rest
+        if len(rest) > 300 or _FILL.sub("", _FRESH.sub("", rest).replace("…", "")):
+            raise puzzled
+        return rest
 
     def find(self, what: str) -> int:
         """The slide with this title, else the one that has these words."""
@@ -631,10 +1050,11 @@ class _Deck(_File):
 
     def add(self, line: str, rows: Rows | None) -> Any:
         """One chart; what has become of it, for the model, as soon as all of them are there."""
-        line, place = placed(line)
+        line, place, lost = placed(line)
         w = wish(line, True)
         if w is None or not w.kind:
             raise Cannot(f"没看出要画哪种图。写成「图表：柱形图，标题：各店销售额」，能画的有{KINDS}。")
+        w.lost += lost
         n, new, side = self.spot(place or w.place) if place or w.place else (None, "", "")
         w.under = self.slides[n].title if n is not None else ""
         chart, book, t = self.chart(line, w, rows, self.tables, [x for x in self.tables if x.at == n], "这份 PPT 里")
@@ -651,8 +1071,10 @@ class _Deck(_File):
         return look.across / look.down
 
     def onto(self, s: _Slide, chart: Chart, book: bytes, side: str = "") -> Any:
-        held = s.page.empty() if not side else None
+        held = s.page.empty(side)
         at = held[1] if held else s.page.place(self.natural(chart), side)
+        if side and not held and at is not None and not s.page.on(at, side) and (held := s.page.empty()):  # no room there: then where PowerPoint would put it
+            at = held[1]
         if at is None:
             raise Cannot(f"第 {s.number} 页{f'「{_said(s.title, 20)}」' if s.title else ''}没有空的地方放得下图，原来的内容不动。写「位置：第 {s.number} 页后面新开一页」，图就单独放一页。")
         nodes = _paired(s.root, s.xml)
@@ -665,9 +1087,13 @@ class _Deck(_File):
             start = end = next((k.start for k in tree.kids if k.name == "extLst"), tree.close)
         s.edits.append((start, end, self.frame(s, chart, book, at, held[0] if held else None)))
         s.page.more.append(at)
-        where = s.page.where(at)
-        other = f"（{side}{'边' if side in '左右' else '面'}没有空的地方）" if side and side not in where else ""
-        return lambda: f"加了图表，在第 {self.now(s)} 页{where}{other}：{chart.told()}。"
+        there, name = bool(side) and s.page.on(at, side), {"左": "左边", "右": "右边", "下": "下面"}.get(side, "上面")
+        where, other = name if there else s.page.where(at), f"（{name}没有空的地方）" if side not in ("", "顶") and not there else ""
+        return lambda: f"加了图表，在第 {self.now(s)} 页{where}{other}：{self.told(chart)}。"
+
+    def told(self, chart: Chart) -> str:
+        """With the numbers that the slides have when all of it is there."""
+        return re.sub(r"\0(\d+)\0", lambda m: str(self.now(self.slides[int(m[1])])), chart.told())
 
     def frame(self, s: _Slide, chart: Chart, book: bytes, at: office_room.Box, held: ET.Element | None = None) -> str:
         """The chart on this slide, as a shape. held: the empty holder that it takes the place of."""
@@ -707,12 +1133,17 @@ class _Deck(_File):
             return (7 if what in ("title", "secHead") else fits.index(what) if titled and what in fits else 4 if t == own else 5 if titled else 6), t != own, int(x[1]) if (x := re.search(r"(\d+)\.xml$", t)) else 0
         return sorted(some, key=key) or [own]
 
+    def _what(self, s: _Slide) -> str:
+        root = self.pack.xml(next((t for k, t in self.pack.rels(s.part).values() if k == "slideLayout"), ""))
+        return _get(root, "type") or next((k for k, words in _LAYOUTS if words.search(_get(_kid(root, "cSld"), "name", ""))), "")
+
     def on_a_new_one(self, chart: Chart, book: bytes, n: int, before: bool) -> Any:
         if not self.slides:
             raise Cannot("这份 PPT 里一页也没有，不知道照哪一页的样子新开。")
-        like = self.slides[max(0, n)]
+        near = [k for i in range(len(self.slides)) for k in dict.fromkeys((max(0, n) - i, max(0, n) + i)) if 0 <= k < len(self.slides)]
         if n == 0 and not before and len(self.slides) > 1:  # after a cover: it is to look like what follows
-            like = self.slides[1]
+            near = [1, *near]
+        like = self.slides[next((k for k in near[:9] if self._what(self.slides[k]) not in ("title", "secHead")), near[0])]  # not like a cover, or a page that says no more than what comes next
         part = self.free(self.folder + "/slides/slide{}.xml")
         s, at = next((x for layout in self.layouts(like) if (x := self.fresh(part, like, layout, chart))[1] is not None), (None, None))
         if s is None:
@@ -722,7 +1153,7 @@ class _Deck(_File):
         self.types.append((part, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"))
         self.after.setdefault(n - before, []).append(s)
         moved = n - before + 1 < len(self.slides)
-        return lambda: f"新开了第 {self.now(s)} 页放图表{'，后面的页往后顺延' if moved else ''}：{chart.told()}。"
+        return lambda: f"新开了第 {self.now(s)} 页放图表{'，后面的页往后顺延' if moved else ''}：{self.told(chart)}。"
 
     def fresh(self, part: str, like: _Slide, layout: str, chart: Chart) -> tuple[_Slide, office_room.Box | None]:
         """A slide in this layout with the title of the chart, and where on it the chart has room."""

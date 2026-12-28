@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import tempfile
@@ -600,6 +601,14 @@ class SwitchboardTests(unittest.TestCase):
             self.assertEqual(asked, [f"要修改 {name}：{ask}，可以吗？"])
             self.assertIn(told, r["message"])
             self.assertRegex(documents.text(f), r"图表：柱形图")
+
+    def test_words_that_are_json_stay_words(self):
+        """[1] is a mark in a paper, not a list; and nothing is nothing."""
+        from voiceclaude import mcp_server
+        for args in (("[1]", "[2]"), ("见文献", "[2025]"), ("{}", "null"), ("true", "12"), ("[1]", ""), (None, None)):
+            with mock.patch.object(mcp_server, "call", return_value="好了") as call:
+                asyncio.run(mcp_server.server.call_tool("edit_document", {"path": "a.docx", "old_text": args[0], "new_text": args[1]}))
+            self.assertEqual((call.call_args.kwargs["old_text"], call.call_args.kwargs["new_text"]), args)
 
     def test_moving_files_on_a_claude_line(self):
         """Claude Code's Bash moves files so that nobody knows where they were: our tool server has move_files for it too."""

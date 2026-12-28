@@ -38,6 +38,10 @@ class ArgumentTests(unittest.TestCase):
         self.assertEqual(self.read('{"n": 3.0, "text": {"a": 1}}', schema), {"n": 3, "text": '{"a": 1}'})
         self.assertEqual(self.read('{"n": "many"}', schema), {"n": "many"})  # not a number: the tool will say so
 
+    def test_a_null_is_nothing(self):
+        schema = {"properties": {"path": {"type": "string"}, "new_text": {"type": "string"}, "charts": {}}, "required": ["path"]}
+        self.assertEqual(self.read('{"path": "a", "new_text": null, "charts": null, "x": null}', schema), {"path": "a", "charts": None, "x": None})  # not the word "null", nor an empty text
+
     def test_what_cannot_be_read_is_explained(self):
         for raw, word in (('{"path": "a.txt", "content": "写到一', "不是完整的 JSON"), ("{oops", "不是完整的 JSON"), ("[1, 2]", "参数要写成"),
                           ('{"path": "a"} 然后 {"path": "b"}', "多出来一段"), ('{"path": "a.txt"}', "少了 content"), ('{"content": null, "path": "a"}', "少了 content")):

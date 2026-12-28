@@ -31,7 +31,7 @@ SCREEN = 760  # pixels: a chart that begins further to the right is out of sight
 
 _THEIRS = {theirs: ours for ours, words in {  # what a model may call it that is used to other tools
     "标题": "title charttitle name caption heading", "横轴": "xaxis x category categories labels xcolumn xcol xfield", "纵轴": "yaxis y value values ycolumn ycolumns ycol yfield", "数据": "data column columns datacolumns fields",
-    "区域": "datarange range source datasource cells cellrange area ref", "位置": "location position anchor cell place placement", "表": "sheet sheetname worksheet", "单位": "unit units", "系列": "series legend",
+    "区域": "datarange range source datasource cells cellrange area ref", "位置": "location position anchor cell place placement", "表": "sheet sheetname worksheet table tableindex tablenumber", "单位": "unit units", "系列": "series legend",
     "堆积": "stacked stack", "按行": "byrow byrows", "按列": "bycolumn bycolumns", "全画": "all"}.items() for theirs in words.split()}
 _NO_CHART = {"null", "none", "false", "无", "没有", "不要", "不画", "[]", "{}"}
 _NEXT = re.compile(r"(?:[；;，,、。]\s*|\s+)(?:\d{1,2}\s*[.)、]\s*)?(?=图表\s*\d{0,2}\s*[:：])")  # two charts in one line
