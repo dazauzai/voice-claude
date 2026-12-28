@@ -67,7 +67,7 @@ class Page:
     high: float
     more: list[Box] = field(default_factory=list)  # charts that have been put there meanwhile
     without: set[int] = field(default_factory=set)  # id() of holders that are used up
-    over: bool = False  # a picture in the middle of what comes with every slide is ground
+    over: bool = False  # a picture in the middle of the layout is ground too: there is no room beside it
 
     def __post_init__(self) -> None:
         tree = lambda root: _kid(root, "cSld", "spTree")
@@ -263,7 +263,7 @@ class Page:
 
     def _mark(self, e: ET.Element, b: Box) -> bool:
         """Ground: in the middle of what comes with every slide, and all else stands on it. Words across the slide, a picture that is washed out, whatever the holder for the contents lies on there
-        (a pale emblem); any other picture when self.over is set."""
+        (a pale emblem)."""
         x, y = (b[0] + b[2]) / 2 / self.wide, (b[1] + b[3]) / 2 / self.high
         if not (0.25 < x < 0.75 and 0.28 < y < 0.78 and b[2] - b[0] > 0.15 * self.wide and b[3] - b[1] > 0.1 * self.high and self._part(b) < 0.8):
             return False
@@ -271,7 +271,7 @@ class Page:
             return False
         if _int(_kid(e, "spPr", "xfrm"), "rot", 0) % 5_400_000 if _name(e) == "sp" else any(_name(k) == "lum" and _int(k, "bright", 0) >= 40_000 or _name(k) == "alphaModFix" and _int(k, "amt", 1e5) < 60_000 for k in e.iter()):
             return True
-        return 0.35 < x < 0.65 and self._part(b) < 0.5 and (_name(e) == "pic" and self.over or self._beneath(e, b))
+        return 0.35 < x < 0.65 and self._part(b) < 0.5 and self._beneath(e, b)
 
     def _beneath(self, e: ET.Element, b: Box) -> bool:
         """Does the holder for the contents lie on it, in the same layout or master?"""
@@ -300,6 +300,9 @@ class Page:
         for e, b in self.decor():
             plain = _name(e) == "sp" and not words(e)
             if self._mark(e, b):
+                continue
+            if self.over and _name(e) == "pic" and 0.35 < (b[0] + b[2]) / 2 / W < 0.65 and self._part(b) < 0.5:
+                behind = True
                 continue
             if self._part(b) < (0.5 if plain else 0.8):
                 out += self._panel(e, b) or [b]

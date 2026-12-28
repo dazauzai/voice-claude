@@ -528,7 +528,9 @@ class IntoSlides(Base):
         self.assertEqual([box(slideMaster1=pic(4, 2.5, 5, 3, more)) for more in ('<a:lum bright="70000" contrast="-70000"/>', '<a:alphaModFix amt="20000"/>')], [whole] * 2)  # washed out
         self.assertEqual(box(slideMaster1=pic(4.2, 1.2, 5, 5.2)), whole)  # an emblem that the words of every slide stand on
         self.assertGreater(box(slideLayout4=pic(3.5, 2, 5, 3))[0], 8.5)  # a picture that is what this layout shows: beside it, when there is room
-        self.assertEqual(box(slideLayout4=pic(3.5, 2, 6.3, 4)), whole)  # and else over it
+        self.assertEqual(box(slideLayout4=pic(3.5, 2, 6.3, 4)), whole)  # and else over it, on paper of its own
+        paper = lambda **parts: "</c:chart><c:spPr><a:solidFill>" in parts_of(put(deck(md, **parts), f"{HEADS}图表：柱形图，位置：第 2 页")[0])["ppt/charts/chart1.xml"].decode()
+        self.assertEqual([paper(slideLayout4=pic(3.5, 2, 6.3, 4)), paper(slideLayout4=pic(3.5, 2, 5, 3)), paper(slideMaster1=pic(4.2, 1.2, 5, 5.2))], [True, False, False])
         group = lambda *some: ('<p:grpSp><p:nvGrpSpPr><p:cNvPr id="60" name="g"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="6858000"/><a:chOff x="0" y="0"/><a:chExt cx="12192000" cy="6858000"/></a:xfrm></p:grpSpPr>'
                                f'{"".join(some)}</p:grpSp>')
         self.assertGreater(box(slideMaster1=put_in(group(sp(0, 0, 2.4, 7.5, dark), sp(3, 0, 10.3, 0.1, dark))))[0], 2.4)
