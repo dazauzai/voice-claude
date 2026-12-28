@@ -1751,9 +1751,9 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual((self.sb._engine_for(line.provider), line.engine, session.session_id), ("acp", "acp", "s1"))
         self.assertIn("voiceclaude", session.servers)
         with mock.patch.object(self.sb, "ask_frontend", return_value=switchboard.Answer(True)) as ask:
-            self.assertTrue(session.ask("编辑文件", "a.txt"))
+            self.assertTrue(session.ask("native_write", "编辑文件？", "a.txt", {"kind": "file_change", "changes": [{"path": "a.txt", "kind": "update"}]})[0])
             line.store.set_plan("on")
-            self.assertFalse(session.ask("编辑文件", "b.txt"))
+            self.assertFalse(session.ask("native_write", "编辑文件？", "b.txt", {"kind": "file_change", "changes": [{"path": "b.txt", "kind": "update"}]})[0])
             ask.assert_called_once()
 
     def test_codex_login_picks_the_codex_engine_and_wires_the_gate(self):

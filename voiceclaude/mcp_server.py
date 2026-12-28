@@ -490,7 +490,8 @@ def set_permission(name: str, value: str) -> str:
 def switch_model(model: str = "", thinking: str = "") -> str:
     """切换这条线的模型，或者调它回答前想多深；用户要改哪个就只给哪个。
     model：在 Claude 上是 opus、sonnet 或 fable（用户说"飞五""飞 five""Fable 5""飞宝"都指 fable，
-    直接传用户说的词也行）；在 DeepSeek 上是 flash 或 pro，在 Kimi 上是 k3、pro 或 fast，在 GPT 上是 sol 或 luna。这个工具会自己向用户口头申请
+    直接传用户说的词也行）；在 DeepSeek 上是 flash 或 pro，在 Kimi 上是 k3、pro 或 fast，在 GPT 上是 sol 或 luna，
+    在 Gemini 订阅（Antigravity）上是 neon、carbon、helium、hydrogen、orchestrator-neon 或 orchestrator，在 Gemini API 上是 flash 或 lite。这个工具会自己向用户口头申请
     （fable 还会提醒它慢且贵），用户说"可以"才会切换，所以你不需要先问用户；直接调用，然后把结果告诉用户。
     切换在这一轮回答结束后生效，对话内容会保留。工具说"只能是…"时，把可选的名字告诉用户，不要自己换个名字再调一次。
     thinking：不思考、浅、中、深、很深、最深（每个模型只有其中几档），或者 深一点、浅一点。用户要你以后想得深些、答得快些、开关深度思考时用，不用问，直接改；
@@ -504,6 +505,13 @@ def set_transparent(on: bool) -> str:
     开启会先向用户口头确认，用户说"可以"才开（这一问就是确认，你不用先问）；关闭立即生效。用户的意思是"别老问我、直接做"或"还是每次问我"时调用，
     不必等他说准"通透模式"，然后转述结果。"""
     return call("set_transparent", on=bool(on))
+
+
+@tool
+def set_bypass(on: bool) -> str:
+    """开或关当前对话的 Bypass 模式（仅对当前前台对话生效，切换对话或服务重启后自动关闭）。开着时，普通桌面操作、命令、读取和编辑已有文件免确认直接执行；
+    后台桌面、删除文件和明确设为禁止的操作仍受限制。开启会先由程序向用户确认（你不用先问），关闭立即生效。用户说"调到 Bypass""打开/关掉 Bypass 模式"时直接调用。"""
+    return call("set_bypass", on=bool(on))
 
 
 @tool

@@ -72,6 +72,7 @@ FRONTEND_PATHS = {"get_settings", "list_devices", "set_font_size", "set_micropho
 PHRASES = {"back_to_manager", "scratch", "background_mode", "background_status", "shutdown_daemon", "transparent_on", "transparent_off",
            "forget_allowed", "rewind_last", "usage_status", "money", "progress", "delivery", "memories", "export_chat", "shortcuts", "words", "tasks", *depths.PHRASES}
 TRANSPARENT_QUESTION = "开启通透模式：除了删除、修改或覆盖已有文件，所有操作直接执行，不再询问。设为禁止的仍然禁止。可以吗？"
+BYPASS_QUESTION = "开启当前对话的 Bypass 模式？允许普通桌面操作、命令和编辑已有文件时免确认；后台桌面、删除和明确禁止的操作仍受限制，切换对话或重启后关闭。可以吗？"
 SKILLS_TOO_OLD = "Claude Code 太旧，自带技能集不可用：运行 claude update 升级。"
 TRANSPARENT_PASSED = "通透模式：直接执行。"  # what the model hears: nobody was asked, so never "用户同意了"
 ALLOWED_BEFORE = "用户在这个对话里说过这类都允许：直接执行。"
@@ -279,6 +280,13 @@ class Switchboard:
             if l.provider == pid and l.state not in (DEAD, CLOSED):
                 l.pending_restart = True
 
+    def _provider_models(self, pid: str) -> dict[str, str]:
+        p = accessmod.provider_for(pid, self.cfg)
+        if pid == "antigravity":
+            from . import engine_antigravity
+            return engine_antigravity.available_models(p.models)
+        return dict(p.models)
+
     def _provider_info(self, pid: str) -> dict:
         p = accessmod.provider_for(pid, self.cfg)
         st = self.access if pid == self.provider and pid != "antigravity" else self.provider_status(pid)
@@ -286,6 +294,8 @@ class Switchboard:
         if pid == "antigravity":
             login_state = "logged_in" if st.ok else ("not_installed" if not st.claude else "not_logged_in")
             d["installed"] = bool(st.claude)
+            models = self._provider_models(pid)
+            d["models"], d["model_ids"] = list(models), models
         elif pid == "claude":
             login_state = "logged_in" if st.method == "subscription" else ("not_installed" if not st.claude else "not_logged_in")
         elif pid == "openai":
@@ -429,8 +439,9 @@ class Switchboard:
         if line is None or line.session is None or line.state in (DEAD, CLOSED):
             return {"ok": False, "message": "那条线不在了"}
         p = accessmod.provider_for(line.provider, self.cfg)
-        model = p.models.get(model, model)
-        if model not in p.models.values():
+        models = self._provider_models(line.provider)
+        model = models.get(model, model)
+        if model not in models.values():
             return {"ok": False, "message": f"{p.name}没有 {model} 这个模型"}
         if getattr(line.session, "model", "") != model:
             line.pending_model = model
@@ -482,7 +493,7 @@ class Switchboard:
         why = self._apply_pending(line, tell=False)
         if why:
             return {"ok": False, "message": why}
-        when = "" if not line.in_turn else {"claude": "，这一轮回答结束后生效", "codex": "，下一句起生效"}.get(line.engine, "")
+        when = "" if not line.in_turn else {"claude": "，这一轮回答结束后生效", "codex": "，下一句起生效", "acp": "，下一句起生效"}.get(line.engine, "")
         self._emit_line(line)
         return {"ok": True, "message": f"思考改成「{depths.NAMES[level]}」{least}{when}。"}
 
@@ -751,7 +762,7 @@ class Switchboard:
                 servers[DESKTOP_SERVER] = server_spec(script)
                 prompt = prompts.for_desktop(prompt, script)
             model = line.store.meta()["model"]  # the one chosen for this conversation
-            if model not in accessmod.provider_for(line.provider, self.cfg).models.values():
+            if model not in self._provider_models(line.provider).values():
                 model = None
         st = self.provider_status(line.provider)
         will_be = model or accessmod.provider_for(line.provider, self.cfg).model  # (line.session is still the one before it)
@@ -760,15 +771,11 @@ class Switchboard:
             if not st.ok:
                 raise RuntimeError(st.message)
             line.engine = "acp"
-
-            def approve(title, detail):
-                if self.tasks.alone(line.id) or line.store.plan:
-                    return False
-                return bool(self.ask_frontend(line.id, "antigravity", f"允许 Gemini 执行「{title}」一次吗？", detail, wait=True))
-
             s = AntigravitySession(self.cfg, self._engine_prompt(prompt, line.engine), line.on_session,
-                                   cwd=line.cwd, line_id=line.id, resume=resume, model=will_be, servers=servers,
-                                   ask=approve, looks_only=lambda: bool(line.store.plan), exe=st.claude)
+                                   cwd=line.cwd, line_id=line.id, resume=resume, model=model or "",
+                                   effort=self._effort(line, model=will_be), servers=servers,
+                                   ask=lambda action, question, detail, facts=None, _id=line.id: self.gate(_id, action, question, detail, facts),
+                                   gated=True, looks_only=lambda: bool(line.store.plan), exe=st.claude)
             s.port = self.control_port
             return s
         if st.method == "codex_login":
@@ -911,7 +918,7 @@ class Switchboard:
         self.emit("line", {"line": line.id, "name": line.name, "kind": line.kind, "state": line.state, "busy": line.in_turn,
                            "turn": self._turn_now(line) if line.in_turn and not line.quiet else "",
                            "active": line.id == self.active_id, "unread": len(line.unread()), "provider": line.provider,
-                           "engine": line.engine})
+                           "engine": line.engine, "bypass": self._bypass(line.id)})
 
     def active(self) -> Line | None:
         return self.lines.get(self.active_id)
@@ -2132,7 +2139,24 @@ class Switchboard:
             self.bypass_line = line_id if on else ""
             if line_id in self.lines:
                 self._emit_line(self.lines[line_id])
+            self.emit("bypass", {"line": line_id, "on": bool(on)})
             return {"ok": True, "message": "Bypass 已开启，切换对话时关闭" if on else "Bypass 已关闭"}
+
+    def _set_bypass_from_line(self, line_id: str, on: bool) -> dict:
+        if not line_id or line_id != self.active_id or self.tasks.alone(line_id):
+            return {"ok": False, "message": "只有当前前台对话才能开关 Bypass 模式。"}
+        if on:
+            if self._bypass(line_id):
+                return {"ok": True, "message": "当前对话的 Bypass 模式已经开着。"}
+            ok = bool(self.ask_frontend(line_id, "bypass", BYPASS_QUESTION, service=True))
+            if not ok:
+                return {"ok": False, "message": "用户没有同意，Bypass 没开。不要再问。"}
+            r = self.set_bypass(line_id, True)
+            return {"ok": bool(r.get("ok")), "message": "用户同意了，当前对话的 Bypass 已开启（切换对话后自动关闭）。" if r.get("ok") else str(r.get("message") or "Bypass 没有开启。")}
+        if not self._bypass(line_id):
+            return {"ok": True, "message": "当前对话的 Bypass 模式本来就是关的。"}
+        self.set_bypass(line_id, False)
+        return {"ok": True, "message": "当前对话的 Bypass 已关闭。"}
 
     def _bypass(self, line_id: str) -> bool:
         return bool(line_id and self.active_id == line_id == self.bypass_line and not self.tasks.alone(line_id))
@@ -2181,7 +2205,7 @@ class Switchboard:
         if action in DESKTOP_ACTIONS and line_id != self.active_id:
             return self._background_desktop(line_id, (reach[1] + "：" if reach else "") + question, detail, [action], bool(reach))
         if self._bypass(line_id) and not reach and not where and action in DESKTOP_ACTIONS | {
-                "native_write", "native_shell", "background_job", "ok_use_foreground"}:
+                "native_write", "native_shell", "background_job", "ok_use_foreground", "antigravity_read", "codex_shell", "codex_edit"}:
             danger, _ = risk.classify(action, question, detail, facts)
             if danger is None or (action == "native_write" and danger == risk.OVERWRITE and changes
                                   and all(c.get("kind") == "update" for c in changes)):
@@ -2690,6 +2714,8 @@ class Switchboard:
             return {"ok": True, "message": "", "pid": self.frontend_pid}
         if path == "set_transparent":
             return self._set_transparent_from_line(bool(data.get("on")))
+        if path == "set_bypass":
+            return self._set_bypass_from_line(line_id, bool(data.get("on")))
         if path == "switch_model":
             model, thinking = str(data.get("model") or "").strip(), str(data.get("thinking") or "").strip()
             r = self._switch_model(line_id, model) if model or not thinking else {"ok": True, "message": ""}
@@ -2700,8 +2726,9 @@ class Switchboard:
             return r
         if path == "get_permissions":
             on = "开着（除了删除、修改或覆盖已有文件，“每次问”的也直接做）" if getattr(self.cfg, "transparent", False) else "关着"
+            bp = "开着（仅当前对话，切换即关闭）" if self._bypass(line_id) else "关着"
             return {"ok": True, "message": "；".join(f"{PERMISSION_LABELS[k]}：{PERMISSION_VALUES[v]}"
-                                                    for k, v in self.cfg.permissions.items() if k in PERMISSION_LABELS) + f"。通透模式{on}。"
+                                                    for k, v in self.cfg.permissions.items() if k in PERMISSION_LABELS) + f"。通透模式{on}。当前对话 Bypass {bp}。"
                     + (f"这个对话里用户说过都允许的：{'、'.join(a['name'] for a in line.store.allowed())}。" if (line := self.lines.get(line_id)) and line.store.allowed() else "")}
         if path == "set_permission":
             return self._set_permission(line_id, str(data.get("name", "")).strip().lower(), data.get("value", ""))
@@ -2970,17 +2997,18 @@ class Switchboard:
         return {"ok": True, "message": f"用户同意了。这一轮回答结束后会切换到 {key}，对话内容会保留。"}
 
     def _switch_model_on_provider(self, line: Line, text: str) -> dict:
-        """On a DeepSeek / GPT line the spoken names are that provider's ([providers.<id>] models)."""
+        """On a DeepSeek / GPT / Gemini line the spoken names are that provider's ([providers.<id>] models)."""
         p = accessmod.provider_for(line.provider, self.cfg)
+        models = self._provider_models(line.provider)
         t = str(text).strip().lower().replace(" ", "")
-        model = p.models.get(t) or (t if t in p.models.values() else None)
+        model = models.get(t) or (t if t in models.values() else None)
         # A Claude name said here means "the big / middle / small one" of this vendor (Claude Code's own slot
         # mapping), so the user is asked once with both names instead of the model retrying with another name.
         claude_slot = normalize_model(t)
         if model is None and claude_slot:
             model = {"opus": p.deep_model or p.model, "fable": p.deep_model or p.model, "sonnet": p.model}.get(claude_slot, p.model)
             t = f"{claude_slot}（在{p.name}上就是 {model}）"
-        names = "、".join(p.models) or p.model
+        names = "、".join(models) or p.model
         if model is None:
             return {"ok": False, "message": f"这条线在{p.name}上，模型只能是 {names}；把可选的名字告诉用户，不要自己换个名字再调一次。"}
         if getattr(line.session, "model", "") == model:
@@ -3212,6 +3240,8 @@ class Switchboard:
                 # process start-up time; it is "launch -> first message accepted" (includes the user's own delay).
                 log.info("[%s] first init %.2f s after launch (first message accepted)", line_id, time.time() - started)
             self._save_lines()
+            if line.engine == "acp":
+                self._emit_line(line)
             return
         if kind in ("thought", "text", "tool", "tool_result", "diff"):
             started = self.turn_started.get(line_id)
@@ -3238,7 +3268,7 @@ class Switchboard:
             if line_id == self.active_id:
                 line.mark_read()  # the user was listening
             elif data.get("kind") in ("needs_you", "error") and not task:  # (task_over says it)
-                self.emit("notice", {"text": f"{line.name}{'出错了' if data.get('kind') == 'error' else '问你'}：{data.get('last', '')}"})
+                self.emit("notice", {"text": f"{line.name}{'出错了' if data.get('kind') == 'error' else '问你'}：{data.get('last', '')}", "background_done": True})
             first = getattr(line, "first_turn_after_switch", False)
             line.first_turn_after_switch = False
             # a refusal that is not about the conversation (no balance, a bad key, a rate limit, a busy server) is no

@@ -7,10 +7,45 @@ import subprocess
 import threading
 import time
 
-from . import testing
-from .engine_codex import CodexSession
+from . import depths, testing
+from .engine_codex import CodexSession, OUR_SERVERS
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+_catalog_lock = threading.Lock()
+_discovered_models: dict[str, str] = {}  # spoken/alias -> model_id discovered from live ACP configOptions
+_discovered_thoughts: dict[str, tuple[str, ...]] = {}  # model_id -> supported thought_level values
+
+
+def _alias_for(model_id: str) -> str:
+    low = str(model_id or "").strip().lower()
+    if low == "gemini-pro-orchestrator-neon":
+        return "orchestrator-neon"
+    if low == "gemini-pro-orchestrator":
+        return "orchestrator"
+    for prefix in ("gemini-4-", "gemini-"):
+        if low.startswith(prefix) and len(low) > len(prefix):
+            return low[len(prefix):]
+    return low
+
+
+def available_models(defaults: dict[str, str] | None = None) -> dict[str, str]:
+    """Known Gemini models for Antigravity: configured defaults merged with any live models discovered via ACP."""
+    merged = dict(defaults or {})
+    with _catalog_lock:
+        seen = set(merged.values())
+        for alias, mid in _discovered_models.items():
+            if mid not in seen:
+                key = alias if alias not in merged else mid
+                merged[key] = mid
+                seen.add(mid)
+    return merged
+
+
+def thought_levels(model: str) -> tuple[str, ...] | None:
+    """Thought levels observed from ACP for `model`, or None if not yet observed."""
+    key = str(model or "").strip().lower()
+    with _catalog_lock:
+        return _discovered_thoughts.get(key)
 
 
 def find_agy():
@@ -74,17 +109,103 @@ def gemini_model(session, requested):
         ids.append(current)
     if not ids or (requested and requested not in ids):
         raise RuntimeError("Antigravity 未提供所需的 Gemini 模型，请核对账户可用模型。")
+    if config and not testing.under_test_runner():
+        with _catalog_lock:
+            for mid in ids:
+                _discovered_models[_alias_for(mid)] = mid
     return requested or (current if current in ids else ids[0]), current, bool(config)
+
+
+def thought_option(session):
+    """Parse ACP `thought_level` configOption: (current_value, supported_levels, configurable)."""
+    config = next((c for c in session.get("configOptions", [])
+                   if c.get("id") == "thought_level" or c.get("category") == "thought_level"), {})
+    if not config:
+        return "", (), False
+    found = []
+    for group in config.get("options") or []:
+        for item in group.get("options", [group]):
+            val = str(item.get("value") or "").strip().lower()
+            if val in depths.ORDER and val not in found:
+                found.append(val)
+    ordered = tuple(k for k in depths.ORDER if k in found)
+    return str(config.get("currentValue") or "").strip().lower(), ordered, True
+
+
+def _is_our_mcp(call: dict) -> bool:
+    """Our own MCP servers gate themselves through Switchboard.gate(); never double-prompt at the ACP layer."""
+    raw = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
+    srv = str(raw.get("ServerName") or raw.get("serverName") or raw.get("server") or "").strip().lower()
+    if srv in OUR_SERVERS:
+        return True
+    for field in (call.get("title"), call.get("name")):
+        low = str(field or "").strip().lower()
+        for name in OUR_SERVERS:
+            if low.startswith((f"mcp__{name}__", f"{name}:", f"{name}/", f"{name}.")):
+                return True
+    return False
+
+
+def _call_paths(call: dict) -> list[str]:
+    out = []
+    for loc in call.get("locations") or []:
+        if isinstance(loc, dict) and loc.get("path"):
+            out.append(str(loc["path"]))
+    raw = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
+    for k in ("Path", "path", "file_path", "TargetFile", "AbsolutePath", "DirectoryPath", "SearchPath"):
+        v = raw.get(k)
+        if isinstance(v, str) and v.strip() and v not in out:
+            out.append(v.strip())
+    return out
+
+
+def _classify_tool_call(call: dict, cwd: str) -> tuple[str, str, str, dict]:
+    """Map an ACP session/request_permission toolCall into Switchboard.gate(action, question, detail, facts)."""
+    kind = str(call.get("kind") or "").strip().lower()
+    title = str(call.get("title") or "工具调用").strip()
+    raw = call.get("rawInput") if isinstance(call.get("rawInput"), dict) else {}
+    cmd = str(raw.get("CommandLine") or raw.get("command") or raw.get("cmd") or "").strip()
+    file_paths = _call_paths(call)
+    low_title = title.lower()
+    if not kind or kind == "other":
+        if cmd or low_title.startswith(("run_command", "bash", "shell")):
+            kind = "execute"
+        elif low_title.startswith(("write_file", "edit_file", "replace_file", "multi_replace")):
+            kind = "edit"
+        elif low_title.startswith(("read_file", "list_", "find_", "grep", "search_")):
+            kind = "read"
+    if kind == "execute" or cmd:
+        shown = cmd or title
+        return ("native_shell", f"允许 Gemini 运行命令：{shown[:80]}，可以吗？",
+                cmd or json.dumps(call, ensure_ascii=False)[:8000], {"kind": "shell", "command": cmd, "cwd": cwd})
+    if kind in ("edit", "delete", "move"):
+        ckind = "delete" if kind == "delete" else "move" if kind == "move" else "update"
+        changes = [{"path": p, "kind": ckind} for p in file_paths]
+        verb = "删除" if kind == "delete" else "移动" if kind == "move" else "修改"
+        return ("native_write", f"允许 Gemini {verb}文件（{title[:80]}）吗？",
+                "\n".join(file_paths) or json.dumps(call, ensure_ascii=False)[:8000],
+                {"kind": "delete_files" if kind == "delete" else "file_change", "changes": changes})
+    if kind in ("read", "search", "think", "fetch"):
+        return ("antigravity_read", f"允许 Gemini 查看「{title[:80]}」吗？",
+                "\n".join(file_paths) or json.dumps(call, ensure_ascii=False)[:8000],
+                {"kind": "read", "paths": file_paths})
+    return ("native_shell", f"允许 Gemini 执行「{title[:80]}」吗？",
+            json.dumps(call, ensure_ascii=False)[:8000], {"kind": "antigravity_tool", "title": title})
 
 
 class AntigravitySession(CodexSession):
     """Reuse the stdio transport, pending requests, reader and process lifecycle. All wire messages use ACP."""
 
-    def __init__(self, cfg, system_prompt, on_event, *, model=None, ask=None, **kwargs):
-        super().__init__(cfg, system_prompt, on_event, model=model, **kwargs)
+    def __init__(self, cfg, system_prompt, on_event, *, model=None, effort=None, ask=None, gated=False, **kwargs):
+        super().__init__(cfg, system_prompt, on_event, model=model, effort=effort, **kwargs)
         self.provider, self.model = "antigravity", model or ""
-        self.ask = ask or (lambda title, detail: False)
+        self.ask = ask or (lambda *a: (False, "") if gated else False)
+        self._ask_gated = bool(gated)
         self._initial = True
+        self._thought_levels: tuple[str, ...] = ()
+        self._thought_configurable = False
+        self._applied_effort = ""
+        self._thinking = False
 
     def build_args(self):
         exe = self.exe or find_agy()
@@ -120,11 +241,26 @@ class AntigravitySession(CodexSession):
                 return
             self.session_id = self.session_id or response["sessionId"]
             target, current, configurable = gemini_model(response, self.model)
+            after_model = response
             if target != current:
                 if configurable:
-                    self._request("session/set_config_option", {"sessionId": self.session_id, "configId": "model", "value": target}, 30)
+                    updated = self._request("session/set_config_option", {"sessionId": self.session_id, "configId": "model", "value": target}, 30)
+                    if isinstance(updated, dict) and updated.get("configOptions"):
+                        after_model = updated
                 else:
                     self._request("session/set_model", {"sessionId": self.session_id, "modelId": target}, 30)
+            cur_thought, levels, thought_cfg = thought_option(after_model)
+            self._thought_levels, self._thought_configurable = levels, thought_cfg
+            if thought_cfg and not testing.under_test_runner():
+                with _catalog_lock:
+                    _discovered_thoughts[target.lower()] = levels
+            self._applied_effort = cur_thought
+            if thought_cfg and self.effort:
+                want = depths.nearest(self.effort, levels)
+                if want and want != cur_thought:
+                    self._request("session/set_config_option",
+                                  {"sessionId": self.session_id, "configId": "thought_level", "value": want}, 30)
+                    self._applied_effort = want
             if gen == self.generation:
                 self.model, self._initial = target, True
                 self.on_event("ready", {"session_id": self.session_id})
@@ -150,8 +286,15 @@ class AntigravitySession(CodexSession):
         if gen != self.generation:
             return
         status, reason, error = "ok", "", ""
+        self._thinking = False
         try:
             sid = self.session_id
+            if self._thought_configurable and self.effort:
+                want = depths.nearest(self.effort, self._thought_levels)
+                if want and want != self._applied_effort:
+                    self._request("session/set_config_option",
+                                  {"sessionId": sid, "configId": "thought_level", "value": want}, 30)
+                    self._applied_effort = want
             mode = "plan" if self.looks_only() else "default"
             self._request("session/set_mode", {"sessionId": sid, "modeId": mode}, 30)
             content = [{"type": "text", "text": text}]
@@ -171,6 +314,9 @@ class AntigravitySession(CodexSession):
             status, error = "error", str(err)
         if gen != self.generation:
             return
+        if self._thinking:
+            self._thinking = False
+            self.on_event("thought", {"text": "", "done": True})
         if self.interrupted or reason == "cancelled":
             status, error = "interrupted", ""
         self.turn_active, self.turn_id = False, None
@@ -186,7 +332,15 @@ class AntigravitySession(CodexSession):
             return
         update = p.get("update") or {}
         kind, iid = update.get("sessionUpdate"), str(update.get("toolCallId") or "")
-        if kind == "agent_message_chunk":
+        if kind == "agent_thought_chunk":
+            piece = (update.get("content") or {}).get("text") or ""
+            if piece:
+                self._thinking = True
+                self.on_event("thought", {"text": piece, "done": False})
+        elif kind == "agent_message_chunk":
+            if self._thinking:
+                self._thinking = False
+                self.on_event("thought", {"text": "", "done": True})
             text = (update.get("content") or {}).get("text") or ""
             self.text += text
             self.on_event("text", text)
@@ -220,10 +374,20 @@ class AntigravitySession(CodexSession):
                         and params.get("sessionId") == self.session_id and not self.looks_only())
 
             if active() and opts.get("allow_once"):
-                try:
-                    yes = self.ask(call.get("title") or "工具调用", json.dumps(call, ensure_ascii=False)[:8000])
-                except Exception:
-                    yes = False
+                if self._ask_gated and _is_our_mcp(call):
+                    yes = True
+                elif self._ask_gated:
+                    try:
+                        action, question, detail, facts = _classify_tool_call(call, self.cwd)
+                        ok, _ = self.ask(action, question, detail, facts)
+                        yes = bool(ok)
+                    except Exception:
+                        yes = False
+                else:
+                    try:
+                        yes = self.ask(call.get("title") or "工具调用", json.dumps(call, ensure_ascii=False)[:8000])
+                    except Exception:
+                        yes = False
                 choice = opts.get("allow_once" if yes else "reject_once")
                 if active() and choice:
                     out.update(outcome="selected", optionId=choice)

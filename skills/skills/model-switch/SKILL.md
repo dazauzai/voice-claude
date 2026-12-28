@@ -28,6 +28,8 @@ description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / Ge
 | DeepSeek | API key | 国内直连 | flash / pro |
 | Kimi | API key | 国内直连 | k3 / pro / fast |
 | GPT | Codex 登录过 ChatGPT，或 API key | 要梯子 | sol / luna |
+| Gemini 订阅（Antigravity） | 装了 Antigravity CLI 并登录 Google | 要梯子 | neon / carbon / helium / hydrogen / orchestrator-neon / orchestrator |
+| Gemini（API） | API key | 要梯子 | flash / lite |
 
 念法：「Claude 要装 Claude Code 再登录或填 key、要梯子；DeepSeek 和 Kimi 国内直连、要 key；GPT 要梯子，登录过 ChatGPT 的 Codex 就能用，否则要 key。」国内网络判断见 china-network。
 
@@ -40,6 +42,8 @@ description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / Ge
 | Claude | 浅 / 中 / 深 / 很深 / 最深 |
 | GPT（ChatGPT 订阅） | 浅 / 中 / 深 / 很深 |
 | GPT（API key） | 不能调 |
+| Gemini 订阅（Antigravity） | 浅 / 中 / 深 / 很深（carbon 为 浅 / 中 / 深；orchestrator 不能调） |
+| Gemini（API key） | 不思考 / 浅 / 中 / 深 |
 
 ## 选择
 

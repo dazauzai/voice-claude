@@ -28,9 +28,22 @@ def levels(engine: str, provider: str, model: str, cfg: Config) -> tuple[str, ..
         return ()  # settled in config.toml
     if engine == "codex":
         return ("low", "medium", "high", "xhigh")
+    if engine == "acp":
+        from . import engine_antigravity
+        found = engine_antigravity.thought_levels(model)
+        if found is not None:
+            return found
+        m = (model or "").lower()
+        if "orchestrator" in m:
+            return ()
+        if "carbon" in m:
+            return ("low", "medium", "high")
+        return ("low", "medium", "high", "xhigh")
     if engine == "native":
         if provider == "deepseek":
             return ("off", "low", "high", "max")
+        if provider == "gemini":
+            return ("off", "low", "medium", "high")
         return ("low", "high", "max") if provider == "kimi" and model.lower().startswith("kimi-k3") else ()  # it cannot not think
     return ("low", "medium", "high", "xhigh", "max") if provider == "claude" else ()
 

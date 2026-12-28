@@ -77,6 +77,13 @@ def request_options(provider: str, model: str, effort: str, thinking: bool, cfg:
             out["reasoning_effort"] = level or "low"
         elif m.startswith("kimi-k2.6") and not thinking:
             out["thinking"] = {"type": "disabled"}
+    elif provider == "gemini":
+        if not thinking or effort == "off":
+            out["reasoning_effort"] = "none"
+        elif effort in ("low", "medium", "high"):
+            out["reasoning_effort"] = effort
+        elif level:
+            out["reasoning_effort"] = "high" if level == "max" else level
     over = (getattr(cfg, "providers", None) or {}).get(provider, {}) if cfg is not None else {}
     if isinstance(over.get("extra_body"), dict):
         out.update(over["extra_body"])

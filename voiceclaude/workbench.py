@@ -476,7 +476,11 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         elif kind == "tasks_changed":
             self.bus.publish("tasks", {k: data.get(k) or 0 for k in self.tasks})
             self._chats_dirty = True  # whose conversations are a task's, and which of them you have not looked at
-        elif kind == "notice" and data.get("greeting"):  # where the microphone is: the page shows it
+        elif kind == "bypass":
+            self._chats_dirty = True
+            self.bus.publish("saved")
+            return
+        elif kind == "notice" and (data.get("greeting") or data.get("background_done")):  # where the microphone is / background unread: the sidebar shows it
             return
         elif kind in ("rewound", "rolled_back"):  # the history is shorter now, or its files are as they were
             self.bus.publish("reload", {"line": data.get("line")})
@@ -499,6 +503,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                     self.queued.clear()
         super()._on_line(data)
         if data.get("active"):
+            self._chats_dirty = True
             self._take_up(line, bool(data.get("busy")), str(data.get("turn") or ""))
         elif not data.get("busy"):
             self._send_parked(line)
