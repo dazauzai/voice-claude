@@ -1,6 +1,7 @@
 """Word, Excel, PowerPoint and PDF for every engine: what is in one, a new one, changes to one. (office.py and pdf.py read
 them, office_make.py and office_slides.py make them, with charts from office_charts.py (office_wish.py reads the line that asks for
-one, office_choice.py says what of the table it shows), office_edit.py changes them; nothing here needs Office or WPS on the computer.)"""
+one, office_choice.py says what of the table it shows), office_edit.py changes them; office_add.py puts a chart on a sheet and office_into.py into a
+document or onto a slide that is there already; nothing here needs Office or WPS on the computer.)"""
 from __future__ import annotations
 
 import functools
@@ -63,16 +64,27 @@ def made(path: Path, content: str, told: list[str] | None = None, find: Callable
     ext = path.suffix.lower()
     if ext == ".xlsx":
         return office_make.workbook(content, told)
-    from . import office_charts, office_source
-    files = office_source.Files(path.parent, find)
-
-    def copy(w: office_wish.Wish) -> tuple[office_charts.Chart, bytes]:
-        t, where = files.table(w)
-        return office_charts.copied(t, w, where)
-    data = office_slides.make(content, picture, told, copy) if ext == ".pptx" else office_make.word(content, picture, told, copy)
-    if told and files.read:
-        told.append("图里的数是从 Excel 抄过来的，那份 Excel 以后改了，图不会跟着变")
+    copies = _Copies(path.parent, find)
+    data = office_slides.make(content, picture, told, copies) if ext == ".pptx" else office_make.word(content, picture, told, copies)
+    if told:
+        told += copies.told()
     return data
+
+
+class _Copies:
+    """The charts of lines that name an Excel file (office_charts.Copy)."""
+
+    def __init__(self, folder: Path, find: Callable[[str], Path] | None):
+        from . import office_source
+        self.files = office_source.Files(folder, find)
+
+    def __call__(self, w: office_wish.Wish) -> tuple[Any, bytes]:
+        from . import office_charts
+        t, where = self.files.table(w)
+        return office_charts.copied(t, w, where)
+
+    def told(self) -> list[str]:
+        return ["图里的数是从 Excel 抄过来的，那份 Excel 以后改了，图不会跟着变"] if self.files.read else []
 
 
 def same(a: bytes, b: bytes) -> bool:
@@ -123,9 +135,24 @@ def edited(path: Path, raw: bytes, args: dict[str, Any]) -> bytes:
     old, new = (str(args.get(k) or "") for k in ("old_text", "new_text"))
     asks = lambda s: [x.strip() for x in s.split("\n") if (m := office_make.chart_words(x)) and m.own and office_wish.asks(x, alone=True)]
     if not asks(old) and (line := next(iter(asks(new)), "")):
-        raise ValueError(f"往已有的 Word、PPT 里加图表还做不到，「{line}」只会变成一行字。刚用 write_file 新做的文件，加上这一行整份重写；别的就另做一份带图的新文件，或者只改文字，并告诉用户。")
+        raise ValueError(f"图表不写在 new_text 里，「{line}」在那里只会变成一行字。写在 charts 里：“{line}”，放在哪里写“，位置：…”。")
     return _as_named(path, office_edit.edit_words(raw, old, new,
                                                   every=bool(args.get("replace_all")), track=bool(args.get("track"))))
+
+
+def with_charts(path: Path, raw: bytes, args: dict[str, Any], find: Callable[[str], Path] | None = None) -> tuple[bytes, list[str]]:
+    """A Word or PowerPoint file with these charts put in (args["charts"]), after the change of its words that comes with them, if one does; and what the user should know. ValueError: why not."""
+    from . import office_into
+    what = office.kind(raw)
+    if what == "xlsx":
+        raise ValueError("给 Excel 加图表用 edit_sheet，也是写 charts。")
+    if what not in ("docx", "pptx"):
+        raise ValueError("PDF 加不了图表。请用户给原来的 Word 或 PPT 文件。" if pdf.is_pdf(raw) else "只有 Word、PPT 和 Excel 文件放得了图表。")
+    words = str(args.get("old_text") or "") or str(args.get("new_text") or "")
+    after = edited(path, raw, args) if words else raw
+    notes, copies = left_behind(raw, after) if words else [], _Copies(path.parent, find)
+    after, more = office_into.charts_into(after, args.get("charts"), copies, bool(args.get("track")))
+    return _as_named(path, after), [*notes, *more, *copies.told()]
 
 
 def words(raw: bytes) -> str:

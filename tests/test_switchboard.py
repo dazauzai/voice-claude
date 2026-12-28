@@ -579,6 +579,28 @@ class SwitchboardTests(unittest.TestCase):
         self.assertIn("没有写：「图表：柱形图，文件：销售.xlsx」：没有找到「销售.xlsx」。", r["message"])
         self.assertFalse((Path(line.cwd) / "报告/季报.docx").exists())
 
+    def test_charts_into_word_and_slides_that_are_there_on_a_claude_line(self):
+        """Asked about once, by the name of the chart and its place; what cannot be drawn changes nothing."""
+        from voiceclaude import documents
+        self.projects[0].session_id = ""
+        self.sb.switch_to_project("服务器")
+        line = self.sb.active()
+        self.sb.say(line.id, "配张图")
+        for name, place, ask, told in (("月报.docx", "「费用」后面", "加柱形图「各店客流」", "在「费用」这一节的最后"), ("月报.pptx", "第 2 页", "在第 2 页加柱形图「各店客流」", "在第 2 页"),
+                                       ("周报.pptx", "第 1 页后面新开一页", "新开第 2 页，放柱形图「各店客流」", "新开了第 2 页放图表，后面的页往后顺延")):
+            f, asked = Path(line.cwd) / name, []
+            f.write_bytes(documents.made(f, "## 各店\n\n| 店 | 客流 |\n|---|---|\n| 甲 | 7 |\n| 乙 | 9 |\n\n## 费用\n\n开支不大。\n"))
+            was = f.read_bytes()
+            with mock.patch.object(self.sb, "gate", lambda lid, *a, asked=asked: (asked.append(a[1]), (True, ""))[1]):
+                r = self.sb.control_request(line.id, "edit_document", {"path": name, "charts": "图表：雷达图"})
+                self.assertEqual((r["ok"], f.read_bytes(), asked), (False, was, []))
+                self.assertIn("雷达图还画不了", r["message"])
+                r = self.sb.control_request(line.id, "edit_document", {"path": name, "charts": [f"图表：柱形图，标题：各店客流，位置：{place}"]})
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(asked, [f"要修改 {name}：{ask}，可以吗？"])
+            self.assertIn(told, r["message"])
+            self.assertRegex(documents.text(f), r"图表：柱形图")
+
     def test_moving_files_on_a_claude_line(self):
         """Claude Code's Bash moves files so that nobody knows where they were: our tool server has move_files for it too."""
         self.projects[0].session_id = ""

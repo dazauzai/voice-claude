@@ -619,7 +619,7 @@ def read_document(path: str, start_line: int = 0, end_line: int = 0, pages: str 
 
 @tool
 def write_document(path: str, content: str) -> str:
-    """新建 Word、Excel 或 PPT 文件（path 以 .docx、.xlsx 或 .pptx 结尾），或把已有的整个重写；给已有的 Excel 改格子、加图表用 edit_sheet。Word 的 content 写 Markdown：标题、列表、
+    """新建 Word、Excel 或 PPT 文件（path 以 .docx、.xlsx 或 .pptx 结尾），或把已有的整个重写；给已有的 Word、PPT 加图表用 edit_document，给已有的 Excel 改格子、加图表用 edit_sheet。Word 的 content 写 Markdown：标题、列表、
     表格、加粗、图片都行，版式会排好。Excel 写 Markdown 表格或 CSV，一行“# 名字”开一张新表，= 开头的是公式。PPT 也写 Markdown：# 是封面
     （后面再出现的是章节页），每个 ## 一页，下面写要点、表格、图片，写不下会接着排到下一页；一页里有两三个 ### 就左右并排；“备注：”开头的
     一行是讲稿；最前面写一行“主题：红”选颜色（蓝、红、绿、紫、橙、灰）。用户要图表时，Word、Excel、PPT 里都是在表格下面写一行“图表：柱形图，标题：
@@ -632,11 +632,15 @@ def write_document(path: str, content: str) -> str:
 
 
 @tool
-def edit_document(path: str, old_text: str, new_text: str, replace_all: bool = False, track: bool = False) -> str:
+def edit_document(path: str, old_text: str | None = None, new_text: str | None = None, replace_all: bool = False, track: bool = False, charts: str | list | dict | None = None) -> str:
     """改 Word 或 PPT 里的一段，别处和格式不动：把 old_text 换成 new_text。old_text 照 read_document 给你的写，一字不差，只出现一次；
     可以是一段、几段，或表格的整行（| 甲 | 乙 |）；new_text 多写几行就是加段落、加行。track=true 是用修订标出来（只对 Word），
-    用户可以在 Word 里逐条接受。会自动向用户口头申请，不用先问；被拒绝就不要再试。"""
-    return call("edit_document", path=path, old_text=old_text, new_text=new_text, replace_all=replace_all, track=track)
+    用户可以在 Word 里逐条接受。
+    charts 给已有的 Word、PPT 加图表，一行一张，例如“图表：柱形图，标题：各店销售额”，能画的种类和能写的话同 write_document；只加图时不写 old_text 和 new_text。
+    画的是文件里的表格，有好几张的写明哪张：“，表：第 2 张”；数在一份 Excel 里的写“，文件：费用.xlsx，表：六月”；用户另给的数，在这一行上面写成 Markdown 表格。
+    放在哪里：Word 默认在那张表格下面，或写“，位置：「二、销售情况」后面”“，位置：文末”；PPT 默认在那张表格的页上找空的地方，或写“，位置：第 3 页”“，位置：第 3 页后面新开一页”。
+    会自动向用户口头申请，不用先问；被拒绝就不要再试。"""
+    return call("edit_document", path=path, old_text=old_text, new_text=new_text, replace_all=replace_all, track=track, charts=charts)
 
 
 @tool

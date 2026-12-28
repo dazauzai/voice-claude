@@ -8,7 +8,7 @@ import logging
 import os
 import posixpath
 import re
-from typing import Any
+from typing import Any, Iterable
 from xml.etree import ElementTree as ET
 
 from . import office, office_charts, office_edit
@@ -52,7 +52,7 @@ def lines_of(charts: Any) -> list[str]:
             its += [name if v is True else f"{name}：{said(v)}" for k, v in one.items() if k != kind and v not in (None, "", False, []) for name in [_THEIRS.get(key(k), str(k))]]
             one = "，".join(its)
         first, bare = True, lambda x: re.sub(r"^\s*(?:[-*•]|\d{1,2}[.)、])\s+", "", x).strip().strip("`").strip()
-        for x in (y for x in str(one or "").replace("\r\n", "\n").split("\n") for y in _NEXT.split(bare(x))):
+        for x in (y for x in re.sub(r"[^\S\n]{2,}", " ", str(one or "").replace("\r\n", "\n")).split("\n") for y in _NEXT.split(bare(x))):  # (many spaces in a row took it long)
             x = re.sub(r"^图表\s*\d{1,2}\s*[:：]", "图表：", bare(x))
             if not x or x.lower() in _NO_CHART:
                 continue
@@ -66,6 +66,45 @@ def lines_of(charts: Any) -> list[str]:
 
 # ---------- the file ----------
 
+class Parts:
+    """The parts of a file that is there (self.z, self.pack), for one who puts more of them into it."""
+
+    def counted(self) -> None:
+        types = self.pack.xml("[Content_Types].xml")
+        its = [*types] if types is not None else []
+        self.taken_names = {*self.pack.known, *(office._get(e, "PartName").lstrip("/").lower() for e in its)}  # also those of which only a trace is left
+        self.known_types = {office._get(e, "Extension").lower(): office._get(e, "ContentType") for e in its if office._name(e) == "Default"}
+
+    def free(self, form: str) -> str:
+        """xl/charts/chart{}.xml with the first number that nobody has."""
+        name = next(x for i in range(1, 100_000) if (x := form.format(i)).lower() not in self.taken_names and rels_part(x).lower() not in self.taken_names)
+        self.taken_names.add(name.lower())
+        return name
+
+    def text(self, part: str) -> str:
+        try:
+            return self.z.read(part).decode("utf-8")
+        except UnicodeDecodeError as e:
+            raise office.Unreadable("编码少见，改不了") from e
+
+    def related(self, part: str, kind: str, target: str, so_far: str | None = None) -> tuple[str, str]:
+        """(the id of a new relation of this part, all its relations)"""
+        name = self.pack.real(rels_part(part))
+        text = so_far if so_far is not None else self.text(name) if name in self.pack.names else HEAD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
+        used = {x.lower() for x in re.findall(r"\sId\s*=\s*[\"']([^\"']*)", text)}
+        rid = next(x for i in range(1, 100_000) if (x := f"rId{i}").lower() not in used)
+        prefix = re.search(r"<([\w.-]+:)?Relationships\b", text)[1] or ""
+        path = posixpath.relpath(target, posixpath.dirname(part))
+        return rid, inside(text, f'<{prefix}Relationship Id="{rid}" Type="{REL}/{kind}" Target="{esc(path)}"/>')
+
+    def typed(self, types: list[tuple[str, str]], new: Iterable[str]) -> str:
+        """The list of types with these parts in it. new: all parts that are written."""
+        listed_ = self.text("[Content_Types].xml")
+        prefix = re.search(r"<([\w.-]+:)?Types\b", listed_)[1] or ""
+        types = types + [(n, "application/vnd.openxmlformats-package.relationships+xml") for n in new if "rels" not in self.known_types and n.endswith(".rels") and n not in self.pack.names]
+        return inside(listed_, "".join(f'<{prefix}Override PartName="/{esc(n)}" ContentType="{t}"/>' for n, t in types))
+
+
 class _Drawn:
     """What is new on one sheet."""
 
@@ -73,7 +112,7 @@ class _Drawn:
         self.sheet, self.taken, self.charts = sheet, taken, []
 
 
-class _File(Source):
+class _File(Source, Parts):
     broken = "文件坏了，改不了"
     apart = "先用 cells 把数列到一块（例如 ={}!B2），再写「区域：…」画那一块；或者分成几张图"
 
@@ -86,9 +125,7 @@ class _File(Source):
             raise office.Unreadable("是共享工作簿，加不了图表。请用户先在 Excel 里取消共享")
         self.opened()
         self.name = ""
-        types = self.pack.xml("[Content_Types].xml")
-        self.taken_names = {*self.pack.known, *(office._get(e, "PartName").lstrip("/").lower() for e in (types if types is not None else ()))}  # also those of which only a trace is left
-        self.untyped = not any(office._name(e) == "Default" and office._get(e, "Extension").lower() == "rels" for e in (types if types is not None else ()))
+        self.counted()
         self.new: dict[str, _Drawn] = {}
         self.theme = any(kind == "theme" and part in self.pack.names for kind, part in self.pack.rels(self.pack.main).values())
         self.papers = {}  # 打印区域, of each sheet that has one
@@ -173,18 +210,6 @@ class _File(Source):
 
     # ---------- the parts ----------
 
-    def free(self, form: str) -> str:
-        """xl/charts/chart{}.xml with the first number that nobody has."""
-        name = next(x for i in range(1, 100_000) if (x := form.format(i)).lower() not in self.taken_names and rels_part(x).lower() not in self.taken_names)
-        self.taken_names.add(name.lower())
-        return name
-
-    def text(self, part: str) -> str:
-        try:
-            return self.z.read(part).decode("utf-8")
-        except UnicodeDecodeError as e:
-            raise office.Unreadable("编码少见，改不了") from e
-
     def written(self) -> dict[str, str]:
         """The parts that are new, and those that say more than before."""
         out: dict[str, str] = {}
@@ -199,7 +224,7 @@ class _File(Source):
             if not part:
                 part = self.free(posixpath.join(folder, "drawings/drawing{}.xml"))
                 types.append((part, DRAWING))
-                rid, out[self.pack.real(rels_part(s.part))] = _related(self, s.part, "drawing", part)
+                rid, out[self.pack.real(rels_part(s.part))] = self.related(s.part, "drawing", part)
                 out[s.part] = _with_drawing(self.text(s.part), rid)
             ids, points = [], []
             for p in new.charts:
@@ -210,16 +235,13 @@ class _File(Source):
             own = self.pack.real(rels_part(part))
             rels = out.get(own)
             for name in points:
-                rid, rels = _related(self, part, "chart", name, rels)
+                rid, rels = self.related(part, "chart", name, rels)
                 ids.append(rid)
             out[own] = rels
             top = max([1, *(int(x) for x in re.findall(r"<(?:[\w.-]+:)?cNvPr\b[^>]*?\sid\s*=\s*[\"'](\d{1,9})[\"']", old))])
-            out[part] = _inside(old, "".join(office_charts.anchor(p, top + i, rid, own=True) for i, (p, rid) in enumerate(zip(new.charts, ids), 1))) if old else office_charts.drawing(new.charts)
+            out[part] = inside(old, "".join(office_charts.anchor(p, top + i, rid, own=True) for i, (p, rid) in enumerate(zip(new.charts, ids), 1))) if old else office_charts.drawing(new.charts)
         if types:
-            listed_ = self.text("[Content_Types].xml")
-            prefix = re.search(r"<([\w.-]+:)?Types\b", listed_)[1] or ""
-            types += [(n, "application/vnd.openxmlformats-package.relationships+xml") for n in out if self.untyped and n.endswith(".rels") and n not in self.pack.names]
-            out["[Content_Types].xml"] = _inside(listed_, "".join(f'<{prefix}Override PartName="/{esc(n)}" ContentType="{t}"/>' for n, t in types))
+            out["[Content_Types].xml"] = self.typed(types, out)
         for n, x in out.items():
             if n not in {new.sheet.part for new in self.new.values()}:
                 ET.fromstring(x)
@@ -357,7 +379,7 @@ def _room(s: Sheet, taken: list[Area], t: Area, look: Look, place: str) -> tuple
 rels_part = lambda part: posixpath.join(posixpath.dirname(part), "_rels", posixpath.basename(part) + ".rels")
 
 
-def _inside(xml: str, more: str) -> str:
+def inside(xml: str, more: str) -> str:
     """The part with this at its end, inside the element that holds it all. In ASCII: it may say that it is written in something else than UTF-8."""
     more, rest = more.encode("ascii", "xmlcharrefreplace").decode(), r"(?=(?:\s|<!--(?:(?!-->).)*-->|<\?(?:(?!\?>).)*\?>)*\Z)"
     if m := re.search(r"</[\w:.-]+\s*>" + rest, xml, re.S):
@@ -366,17 +388,6 @@ def _inside(xml: str, more: str) -> str:
     if m is None:
         raise office.Unreadable("文件坏了，改不了")
     return f"{xml[:m.start(2)]}>{more}</{m[1]}>{xml[m.end():]}"
-
-
-def _related(f: _File, part: str, kind: str, target: str, so_far: str | None = None) -> tuple[str, str]:
-    """(the id of a new relation of this part, all its relations)"""
-    name = f.pack.real(rels_part(part))
-    text = so_far if so_far is not None else f.text(name) if name in f.pack.names else HEAD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>'
-    used = {x.lower() for x in re.findall(r"\sId\s*=\s*[\"']([^\"']*)", text)}
-    rid = next(x for i in range(1, 100_000) if (x := f"rId{i}").lower() not in used)
-    prefix = re.search(r"<([\w.-]+:)?Relationships\b", text)[1] or ""
-    path = posixpath.relpath(target, posixpath.dirname(part))
-    return rid, _inside(text, f'<{prefix}Relationship Id="{rid}" Type="{REL}/{kind}" Target="{esc(path)}"/>')
 
 
 _CELLS_END = re.compile(r"</(?:([\w.-]+):)?sheetData\s*>|<(?:([\w.-]+):)?sheetData(?:\s[^<>]*)?/>")

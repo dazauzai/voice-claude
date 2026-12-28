@@ -82,6 +82,11 @@ def _put(xml: str, edits: list[tuple[int, int, str]]) -> str:
     return "".join(out) + xml[at:]
 
 
+def now() -> str:
+    """The time of a change that is marked."""
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
 class _AsItWas(zipfile.ZipInfo):
     """An entry whose name is not ASCII and does not say so: it is written back as it stood there, or what points to it finds nothing."""
     __slots__ = ()
@@ -90,20 +95,21 @@ class _AsItWas(zipfile.ZipInfo):
         return self.filename.encode("cp437"), self.flag_bits & ~0x800
 
 
-def rezipped(data: bytes, changed: dict[str, str | None]) -> bytes:
+def rezipped(data: bytes, changed: dict[str, str | bytes | None]) -> bytes:
     """The same package with some parts replaced (None: left out), and new ones at its end; everything else as it is, in its order."""
     out = io.BytesIO()
+    raw = lambda name: x if isinstance(x := changed[name], bytes) else x.encode("utf-8")
     with zipfile.ZipFile(io.BytesIO(data)) as old, zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as new:
         for info in old.infolist():
             if changed.get(info.filename, "") is None:
                 continue
-            body = changed[info.filename].encode("utf-8") if info.filename in changed else old.read(info)
+            body = raw(info.filename) if info.filename in changed else old.read(info)
             if not info.filename.isascii() and not info.flag_bits & 0x800:
                 info.__class__ = _AsItWas
             new.writestr(info, body)
         there = {*old.namelist()}
         for name in (n for n in changed if n not in there):
-            new.writestr(zipfile.ZipInfo(name), changed[name].encode("utf-8"), zipfile.ZIP_DEFLATED)
+            new.writestr(zipfile.ZipInfo(name), raw(name), zipfile.ZIP_DEFLATED)
     return out.getvalue()
 
 
@@ -218,7 +224,7 @@ class _Words:
         self.edits: list[tuple[int, int, str]] = []
         self.gone: list[_Node] = []  # paragraphs taken out
         self.next_id = max((int(x) for x in re.findall(r"\bw:id=\"(\d{1,9})\"", xml)), default=0) + 1 if track else 0
-        self.when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.when = now()
 
     @staticmethod
     def _dead(n: _Node) -> bool:

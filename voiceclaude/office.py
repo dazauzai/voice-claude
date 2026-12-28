@@ -822,6 +822,7 @@ def _pptx(pack: _Pack) -> str:
         if slide is None:
             continue
         title, body, pictures, its = "", [], 0, pack.rels(part)
+        apart = lambda some: [""] * bool(body and body[-1].startswith("|") and some[0].startswith("|")) + some  # two tables, not one
         twice = {x for e in slide.iter() if _name(e) == "AlternateContent" and any(_name(c) == "chart" for c in e.iter()) for old in _kids(e, "Fallback") for x in old.iter()}
         for shape in slide.iter():
             n = _name(shape)
@@ -839,11 +840,11 @@ def _pptx(pack: _Pack) -> str:
                 elif holder not in ("sldNum", "dt"):
                     body += words
             elif n == "tbl":
-                body += _table([[" ".join(_slide_words(_kid(tc, "txBody"))) for tc in _kids(tr, "tc")] for tr in _kids(shape, "tr")])
+                body += apart(_table([[" ".join(_slide_words(_kid(tc, "txBody"))) for tc in _kids(tr, "tc")] for tr in _kids(shape, "tr")]) or [""])
             elif n == "chart" and _get(shape, "id") in its:
                 chart = its[_get(shape, "id")][1]
                 drawn[chart] = drawn[chart] if chart in drawn else _slide_chart(pack, chart)
-                body += drawn[chart]
+                body += apart(drawn[chart])
         out.append(f"## 第 {i} 页" + (f"：{title}" if title else "") + ("（隐藏的）" if _get(slide, "show") == "0" else ""))
         body += [w for art in pack.related(part, "diagramData") for w in _art_words(art)]
         out += body + ([f"[{pictures} 张图]"] if pictures else [])

@@ -23,7 +23,7 @@ _SAME_TOOL = {"bash": "run_shell", "shell": "run_shell", "powershell": "run_shel
                                "remove_files", "trash_file", "trash_files", "move_to_trash", "recycle"), "delete_files"),
               "webfetch": "web_fetch", "fetch_url": "web_fetch", "websearch": "web_search", "search_web": "web_search"}
 _SAME_ARGUMENT = {"path": ("file_path", "filename", "file", "filepath", "dir", "directory", "folder", "source"), "content": ("text", "contents", "file_text"),
-                  "old_text": ("old_string", "old_str", "old"), "new_text": ("new_string", "new_str", "new"),
+                  "old_text": ("old_string", "old_str", "old"), "new_text": ("new_string", "new_str", "new"), "charts": ("chart",),
                   "command": ("cmd", "script"), "query": ("q", "keyword", "keywords"), "url": ("link", "uri")}
 _TO_DELETE = {"files": ("pattern", "patterns", "glob", "names", "name"), "skip": ("exclude", "excludes", "except", "keep", "ignore"), "dates": ("date",)}
 CUT_SHORT = "写到一半断了：一次写不了这么长，没有执行。分几次做：先把前面一段写进文件，再用 edit_file 一段一段接上。"
@@ -187,7 +187,7 @@ def arguments(raw: str, schema: dict | None, strict: bool = False) -> tuple[dict
         return None, f"参数不是完整的 JSON，没有执行。{where}。把这次调用重写一遍。"
     if not isinstance(args, dict):
         return None, "参数要写成 {\"名字\": 值} 的样子，没有执行。把这次调用重写一遍。"
-    for name in required:
+    for name in [*required, *(n for n in ("old_text", "new_text", "charts") if n in props and n not in required)]:
         if name not in args:
             other = next((a for a in _SAME_ARGUMENT.get(name, ()) if a in args and a not in props), None)
             if other:

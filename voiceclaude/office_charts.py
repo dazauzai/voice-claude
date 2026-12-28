@@ -504,10 +504,11 @@ def sheet_look(c: Chart, themed: bool = False) -> Look:
                 9, across, down)
 
 
-def paper_look(c: Chart) -> Look:
-    """In a document: at most as wide as its text, which is 14.65 cm, and as high as a page; in the letters of the text."""
-    look = sheet_look(c)
-    return dataclasses.replace(look, font='<a:latin typeface="Times New Roman"/><a:ea typeface="宋体"/>', across=min(5.76, look.across), down=min(8.7, look.down))
+def paper_look(c: Chart, wide: float = 5.76, high: float = 8.7, font: str = '<a:latin typeface="Times New Roman"/><a:ea typeface="宋体"/>', themed: bool = False) -> Look:
+    """In a document: at most as wide as its text, which is 14.65 cm, and as high as a page; in the letters of the text. themed: in the colours of the document."""
+    look = sheet_look(c, themed)
+    across = min(wide, look.across)
+    return dataclasses.replace(look, font=font, across=across, down=min(high, look.down if "条形" in c.kind else min(look.down, max(2.2, across * 0.8))))
 
 
 def slide_look(across: float, down: float) -> Look:

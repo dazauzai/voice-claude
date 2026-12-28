@@ -39,6 +39,10 @@ def _tool(name: str, description: str, required: tuple = (), **props: tuple[str,
         "type": "object", "properties": {k: {"type": t, "description": d} for k, (t, d) in props.items()}, "required": list(required)}}}
 
 
+# (mcp_server.py tells the other engines the same)
+CHARTS_INTO = ("给已有的 Word、PPT 加图表，一行一张，例如“图表：柱形图，标题：各店销售额”，能画的种类和能写的话同 write_document。画的是文件里的表格，有好几张的写明哪张：“，表：第 2 张”；"
+               "数在一份 Excel 里的写“，文件：费用.xlsx，表：六月”；用户另给的数，在这一行上面写成 Markdown 表格。放在哪里：Word 默认在那张表格下面，或写“，位置：「二、销售情况」后面”“，位置：文末”；"
+               "PPT 默认在那张表格的页上找空的地方，或写“，位置：第 3 页”“，位置：第 3 页后面新开一页”")
 KNOWN = ("桌面", "文档", "下载")  # paths.known_folders, those that something new is put into by that name too
 # (mcp_server.py tells the other engines the same)
 MOVE_RULES = ("从上到下，一个文件归第一条对得上的。例如 [{\"files\": \"图片\", \"to\": \"图片/{year}-{month}\"}, {\"files\": \"*.pdf\", \"to\": \"资料\"}]，"
@@ -56,16 +60,17 @@ def schemas() -> list[dict[str, Any]]:
               pages=("string", "只对 PDF：看第几页，例如 3 或 5-12，默认从头读到够长为止")),
         _tool("edit_file", "改已有文件里的一段：把 old_text 换成 new_text，别处一个字不动。改已有文件优先用它。Word 和 PPT 也用它改，"
               "原来的格式不变：old_text 照 read_file 给你的写，可以是一段、几段，或表格的整行（| 甲 | 乙 |）；new_text 多写几行就是加段落、加行。"
-              "会先自动问用户，你不用先问；用户不同意就不要再试。", ("path", "old_text", "new_text"),
+              "给已有的 Word、PPT 加图表也用它：写 charts，只加图时不写 old_text 和 new_text。会先自动问用户，你不用先问；用户不同意就不要再试。", ("path",),
               path=path, old_text=("string", "要换掉的原文，和文件里一字不差，并且只出现一次（多带几行上下文）"),
               new_text=("string", "换成的内容"), replace_all=("boolean", "把每一处都换掉，默认只换唯一的一处"),
-              track=("boolean", "只对 Word：用修订标出改动，用户可以在 Word 里逐条接受或拒绝。默认直接改")),
+              track=("boolean", "只对 Word：用修订标出改动，用户可以在 Word 里逐条接受或拒绝。默认直接改"),
+              charts=("string", CHARTS_INTO.replace("write_document", "write_file"))),
         _tool("edit_sheet", "改 Excel 文件里的格子，也能给它加图表；别的格子、公式、样式和原有的图都不动。会先自动问用户。", ("path",), path=path,
               cells=("object", '格子和新内容，例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)", "D1": ""}。不写表名是第一张表；空的是清空；'
                                "数字、日期、百分比照平常写；要当文字的数字前面加 '"),
               charts=("string", "加图表，一行一张，例如“图表：柱形图，标题：各店销售额”。能画的种类和能写的话同 write_file。表它自己找，图放在表格右边，格子改了图跟着变。"
                                 "文件里有好几块数据的，写明画哪块：“，表：一月”“，区域：A3:D8”；还能写“，数据：C列”“，横轴：A列”“，位置：H2”（别的表：汇总!H2）。和 cells 一起给时先改格子再画")),
-        _tool("write_file", "新建一个文件，或把整个文件重写。重写已有文件会先自动问用户。只改一部分用 edit_file，给已有的 Excel 改格子、加图表用 edit_sheet。path 以 .docx 结尾就做成真的 Word 文件，"
+        _tool("write_file", "新建一个文件，或把整个文件重写。重写已有文件会先自动问用户。只改一部分、给已有的 Word 和 PPT 加图表用 edit_file，给已有的 Excel 改格子、加图表用 edit_sheet。path 以 .docx 结尾就做成真的 Word 文件，"
               "content 写 Markdown（标题、列表、表格、加粗、图片都行，版式会排好）；以 .xlsx 结尾做成 Excel，content 写 Markdown 表格或 CSV，"
               "一行“# 名字”开一张新表，= 开头的是公式；以 .pptx 结尾做成 PPT：# 是封面（后面再出现的是章节页），每个 ## 一页，下面写要点、表格、图片，"
               "写不下会接着排到下一页；一页里有两三个 ### 就左右并排；“备注：”开头的一行是讲稿；最前面写一行“主题：红”选颜色（蓝、红、绿、紫、橙、灰）。"
@@ -497,7 +502,13 @@ class Toolbox:
         return True, "\n".join([f"改好了 {p}。", *notes, self._changed(job, p, before, after, True)[:4000]])
 
     def _edit_file(self, job: Job, args: dict) -> tuple:
+        missing = [k for k in ("old_text", "new_text") if args.get(k) is None]
+        if missing and not (args.get("charts") and len(missing) == 2):  # without new_text the old one would be gone
+            return False, f"少了 {'、'.join(missing)}，没有执行。补上再来一次。"
+
         def edited(p: Path, raw: bytes) -> tuple[bytes, list[str]]:
+            if args.get("charts"):
+                return documents.with_charts(p, raw, args, self._path)
             if documents.kind(p):
                 after = documents.edited(p, raw, args)
                 return after, documents.left_behind(raw, after)

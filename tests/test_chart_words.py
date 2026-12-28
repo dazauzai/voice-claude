@@ -253,7 +253,7 @@ class Read(Case):
         """The line would only be words in it."""
         for name in ("a.docx", "a.pptx"):
             data = documents.made(Path(name), f"## 各店\n\n- 甲店最高\n\n{SALES}\n图表：柱形图，标题：各店\n", [])
-            with self.assertRaisesRegex(ValueError, "往已有的 Word、PPT 里加图表还做不到"):
+            with self.assertRaisesRegex(ValueError, "写在 charts 里：“图表：饼图，标题：成本”"):
                 documents.edited(Path(name), data, {"old_text": "甲店最高", "new_text": "甲店最高\n图表：饼图，标题：成本"})
             self.assertIn("甲店最低", office.read(documents.edited(Path(name), data, {"old_text": "甲店最高", "new_text": "甲店最低"})))
 
