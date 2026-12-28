@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator
 
 from . import office_charts, office_wish
-from .office_make import CORE_TYPE, HEAD, INLINE, TOP_RELS, XML_TYPES, Picture, _no_file, bare, chart_words, core, esc, is_table, literal, rels_part, table_at, types_part, whose, width, with_books, zipped
+from .office_make import CORE_TYPE, HEAD, INLINE, TOP_RELS, XML_TYPES, Picture, _no_file, bare, chart_words, core, esc, is_table, rels_part, table_at, types_part, whose, width, with_books, zipped
 
 NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
       'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
@@ -166,8 +166,7 @@ def _drawn(slide: _Slide, copy: office_charts.Copy) -> list[_Slide]:
                     w.title = _titled(bare(slide.blocks[i - 1][1].pop()[2]), w.title)
                 w.under = " ".join([slide.title, *(bare(x) for k, b in slide.blocks[:i] if k == "text" for how, _, x in b if how == "head")])
                 chart, book = copy(w)
-                its_own = literal(chart.own), ["left", *["right"] * len(chart.series)]
-                slide.blocks[i] = "copied", [("chart", (chart, book)), *([("table", its_own)] if w.table else [])]
+                slide.blocks[i] = "copied", [("chart", (chart, book)), *([("table", chart.table())] if w.table else [])]
     asked = {i: b for i, b in asked.items() if slide.blocks[i][0] == "asked"}
     if asked:
         under, over, head = [], [], ""  # the "### " that each table stands under, and each line
@@ -236,7 +235,7 @@ def _drawn(slide: _Slide, copy: office_charts.Copy) -> list[_Slide]:
 
 def _titled(head: str, title: str) -> str:
     """The title of a chart that stands under this heading: both, when each says something."""
-    if re.fullmatch(r"(?:.{0,2}图表?(?:分析|展示|对比)?|.{1,3}形图|折线图|可视化|chart)", head, re.I) and title:
+    if re.fullmatch(r"(?:.{0,2}图表?(?:分析|展示|对比)?|.{1,3}形图|折线图|圆环图|(?:堆积)?面积图|散点图|组合图|柱线图|可视化|chart)", head, re.I) and title:
         return title
     return head if not title or office_wish.alike(title, head) else title if office_wish.alike(head, title) else f"{head}：{title}"
 

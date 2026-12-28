@@ -8,29 +8,46 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .office_make import chart_words
-from .office_wish import _FLAGS, _KEYS, _MORE, KINDS, Cannot, Wish, _kind, _said, begins, wish
+from .office_wish import _FLAGS, _KEYS, _MORE, _OTHER_ONES, KINDS, Cannot, Wish, _kind, _said, begins, drawn_so, on_axis, wish
 
 HOW = "写成「改图：第 3 页的图，换成折线图」；还能写「标题：…」「更新数，表：第 1 张」。不要了写「删图：第 3 页的图」。"
-CAN = f"能改的有种类（{KINDS}）、标题、数"
+CAN = f"能改的有种类（{'、'.join(x for x in KINDS.split('、') if x != '散点图')}）、标题、数"
 
 
 @dataclass
 class Order:
     line: str
     which: str = ""  # 第 3 页的图
-    kind: str = ""  # 堆积: whatever it is, piled up
+    kind: str = ""  # 堆积: whatever it is, piled up; ＋: whatever it is, with some of its series as lines
     perhaps: str = ""  # a kind that stands there alone: what it is to be, or what it is now
     title: str | None = None  # "": without one
     fresh: bool = False  # its numbers are to be taken anew
     gone: bool = False
     bare: bool = False  # what its numbers are in is not to stand behind the title
     less: list[str] = field(default_factory=list)  # these of its series are not to be drawn any more
+    parts: list[tuple[str, str]] = field(default_factory=list)  # 增长率改成折线: (what is to be drawn so, how); one of its series, or the chart is called so. Then kind is only what a chart of that name is to be
+    right: bool = False  # 用右轴: the lines have an axis of their own
+    swap: bool = False  # 柱子和折线换过来
     wish: Wish = field(default_factory=Wish)  # where its numbers come from, as a line 图表：… says it
 
     def numbers(self) -> bool:
         """Is it to have other numbers, or the same ones chosen anew?"""
         w = self.wish
-        return bool(self.fresh or w.file or w.area or w.sheet or w.all or w.by or w.axis or w.each)
+        return bool(self.fresh or w.file or w.area or w.sheet or w.all or w.by or w.axis or w.each or w.up or w.marks or w.unmarked)
+
+    def only_of_dots(self) -> None:
+        """纵轴：客流，标签：城市 mean something for a 散点图 alone. Cannot: the line says nothing else."""
+        w = self.wish
+        w.lost = [*w.lost, *[f"纵轴：{w.up}"] * bool(w.up), *[f"标签：{w.marks or '无'}"] * bool(w.marks or w.unmarked)]
+        w.up, w.marks, w.unmarked = "", "", False
+        self.something()
+
+    def something(self) -> None:
+        """Cannot: the line asks for nothing that can be done."""
+        w = self.wish
+        if not (self.gone or self.kind or self.parts or self.swap or w.second is False or self.perhaps or self.title is not None or self.numbers() or w.only or w.unit or self.bare or self.less):
+            lost = "、".join(f"「{x}」" for x in w.lost)
+            raise Cannot(f"{lost}改不了：{CAN}，或者整张删掉。别的请用户自己在 Office 里改。" if lost else f"没看出要改成什么。{HOW}")
 
 
 _QUOTES = "「“『\"《"
@@ -50,6 +67,9 @@ _PLEASE = re.compile(r"^\s*(?:请|麻烦|帮我|给我|再|并且?|然后|同时
 _EDIT = re.compile(rf"(?:修改|更改|调整|编辑|改动|改)(?:一下)?\s*(?={_REF}|[{_QUOTES}])")  # 修改第 3 页的图，换成折线图
 _TO = r"(?:换成|改成|变成|转成|画成|做成|换为|改为|变为|转为|改用|换用|改画|(?:调整|设置|转换|修改|更改|更换|替换|切换|设)[为成]|变更为|切换到|改作|换作|换|改)"
 _TO_KIND = re.compile(rf"(?P<which>.*?)(?:的?(?:图表)?(?:类型|种类|样式|形式))?\s*(?:也|都|全部?|一律)?\s*{_TO}\s*[:：]?\s*(?:一?[张个])?\s*(?P<kind>[^{_QUOTES}：:]{{1,20}}?)\s*(?:吧|了)?")
+_TO_BOTH = re.compile(rf"(?P<which>[^（()）]{{0,80}}?)\s*{_TO}\s*[:：]?\s*(?P<both>[^（()），,]{{2,12}}[（(][^（()）]{{1,80}}[)）][^（()），,]{{2,12}}[（(][^（()）]{{1,80}}[)）])\s*(?:吧|了)?")  # 换成柱形图（销售额）＋折线图（增长率）
+_USING = re.compile(r"(?P<which>.*(?:图|chart))?\s*(?:采|使)?用\s*(?P<kind>[^，,；;。：:用]{2,12})", re.I)  # 第 3 页的图用折线图
+_SWAP = re.compile(r"(?:交换|互换|对调|调换)(?:一下)?\s*(?:柱[子形状]|折线)图?\s*[和与跟及、]\s*(?:柱[子形状]|折线)图?|(?:柱[子形状]|折线)图?\s*[和与跟及、]\s*(?:柱[子形状]|折线)图?\s*(?:互相|相互)?(?:对?换|对?调|交换|调换|互换|颠倒|反|倒)(?:一下|过来|位置|个?位)*")
 _KEY_KIND = re.compile(r"(?:(?:图表)?(?:类型|种类)|新(?:类型|种类)|kind|type|chart\s?type)\s*[:：=]\s*(?P<kind>.+)", re.I)
 _TO_TITLE = re.compile(r"(?P<which>.*?)的?(?:图表?)?上?的?(?:标题|名字|题目|名称|title)\s*(?:(?:换成|改成|变成|改为|换为|写成|定为|(?:调整|设置|修改|更改|设)[为成]|改|换|叫做?|用|是|为)\s*[:：=]?|[:：=])\s*(?P<title>.+)", re.I)
 _TITLED = re.compile(rf"(?:图表?的?)?(?:标题|名字|题目|名称)\s*(?:(?:(?:是|为|叫做?)|[:：=])?\s*(?P<q>{_QUOTE})|(?:是|为|叫做?)\s*(?P<bare>[^，,；;。:：{_QUOTES}]{{1,40}}?))\s*的\s*(?=(?:那|这)?一?[张个幅]?\s*[^，,；;。:：的{_QUOTES}]{{0,6}}图)")  # 标题是「各店销售额」的图
@@ -76,7 +96,7 @@ _BARE = re.compile(r"(?:标题里?)?(?:不要|去掉|不写|不带)单位|单位
 def _hidden(line: str) -> tuple[str, list[str]]:
     """The line with a sign for each thing that stands in quotes, and those things: a title is no order, whatever it says („「换成新系统以后」，换成折线图")."""
     kept: list[str] = []
-    line = line.replace("**", "")
+    line = re.sub(r"\s{4,}", "   ", line.replace("**", ""))
 
     def said(m: re.Match) -> str:  # 标题：各店销售额（单位：万元）
         kept.append(m[0][1:-1])
@@ -110,6 +130,8 @@ def _new_kind(said: str) -> str:
     said = said.strip(" 的「」“”\"")
     if _PILED.fullmatch(said):
         return "堆积"
+    if said == "柱子":
+        return "柱形图"
     if (found := _kind(said, False)) and found[2] == len(said):
         return found[0]
     w = wish(f"图表：{said}", True) if re.search("图|chart", said, re.I) else None  # says which we can draw, for all others
@@ -128,7 +150,7 @@ def about(line: str) -> bool:
     said = _EDIT.sub("", _names_it(_PLEASE.sub("", line.strip().rstrip("。.！!"))), count=1)
     first, *others = [x for m in _PIECE.finditer(said) if (x := m[0].strip())] or [""]
     to = _TO_KIND.fullmatch(first)
-    acts = to and re.search(r"图|堆[积叠]", to["kind"]) and _ABOUT.search(to["which"]) or (_TO_TITLE.fullmatch(first) or _NO_TITLE.fullmatch(first)) and not _OPTION.fullmatch(first) or _GONE.fullmatch(first) or _FRESH.fullmatch(first) or _FRESH_IT.fullmatch(first)
+    acts = to and re.search(r"图|堆[积叠]|^(?:折线|曲线|柱[子形状])$", to["kind"]) and _ABOUT.search(to["which"]) or (_TO_TITLE.fullmatch(first) or _NO_TITLE.fullmatch(first)) and not _OPTION.fullmatch(first) or _GONE.fullmatch(first) or _FRESH.fullmatch(first) or _FRESH_IT.fullmatch(first)
     title = _TO_TITLE.fullmatch(first)
     if to and not to["which"].strip() and re.search(r"图|堆[积叠]", to["kind"]) and any(map(_ANOTHER.match, others)):  # 换成折线图，第 3 页的图
         return True
@@ -178,6 +200,7 @@ def order(line: str, comes: bool = False) -> Order:
     except Cannot as e:
         raise Cannot(_shown(str(e), kept)) from None
     o.line, o.which, o.title, o.less = line.strip(), _shown(o.which, kept), _shown(o.title, kept), _shown(o.less, kept)
+    o.parts = [(_shown(name, kept), kind) for name, kind in o.parts]
     o.wish = dataclasses.replace(o.wish, **{f.name: _shown(getattr(o.wish, f.name), kept) for f in dataclasses.fields(o.wish)})
     return o
 
@@ -200,10 +223,24 @@ def _order(line: str, comes: bool) -> Order:
         if m[0].strip():
             _read(m[0].strip(), o, which, rest, gone)
     o.gone = o.gone or gone
+    if o.right and not (o.parts or any(re.match("右|次|副", x) for x in rest)):
+        rest.append("右轴：")
     if rest:
         lost = o.wish.lost
-        o.wish = wish("图表：柱形图，" + "，".join(rest), True) or Wish()
+        both = any(re.match(r"柱|折?线|曲线|[左右主次副]|y\d|第[一二]", x, re.I) for x in rest)  # 折线：增长率
+        o.wish = wish(f"图表：{o.kind if '＋' in o.kind else '柱形图＋折线图' if both else '柱形图'}，" + "，".join(rest), True) or Wish()
         w = o.wish
+        if o.right:
+            w.second, w.lost = True, [x for x in w.lost if x != "右轴："]
+        if (w.bars or w.lines or w.second) and not o.parts:  # 折线：增长率
+            if o.kind == "折线图" and not w.bars or o.kind in ("柱形图", "堆积柱形图") and w.bars and not w.lines:
+                its, (one, other) = "、".join(w.lines or w.bars) or "增长率", ("折线", "柱子") if o.kind == "折线图" else ("柱子", "折线")
+                raise Cannot(f"「{its}」画成{one}，别的画成{other}，写「换成柱形图＋折线图，{one}：{its}」；整张都换成{one}、只画它，写「换成{o.kind}，数据：{its}」。")
+            if o.kind in ("", "堆积", "柱形图", "堆积柱形图", "折线图"):
+                o.kind = "堆积柱形图＋折线图" if "堆积" in o.kind else "柱形图＋折线图" if o.kind else "＋"
+            elif "＋" not in o.kind:
+                lost = [*lost, *(f"{x}：{'、'.join(its)}" for x, its in (("柱子", w.bars), ("折线", w.lines)) if its)]
+                w.bars, w.lines, w.second = [], [], None
         if w.title or w.untitled:
             if o.title is not None or sum(bool(re.match(r"(?:图?表?标题|题目|名称|title)\s?[:：=]", x, re.I)) for x in rest) > 1:
                 raise Cannot("一行里写了两个标题。一行只改一张图，分开写。")
@@ -212,8 +249,11 @@ def _order(line: str, comes: bool) -> Order:
         if w.place and not which:  # 改图，位置：第 3 页
             which.append(w.place)
             w.place = ""
-        w.lost = [*lost, *w.lost, *([f"位置：{w.place}"] if w.place else ()), *([f"纵轴：{w.up}"] if w.up else ()), *([] if w.table is None else ["带表格" if w.table else "不带表格"])]
-        w.place, w.up, w.table = "", "", None
+        for x in [x for x in w.lost if (its := wish(f"图表：散点图，{x}", True)) and (its.marks or its.unmarked)]:  # 标签：城市
+            its = wish(f"图表：散点图，{x}", True)
+            w.marks, w.unmarked, w.lost = its.marks, its.unmarked, [y for y in w.lost if y != x]
+        w.lost = [*lost, *w.lost, *([f"位置：{w.place}"] if w.place else ()), *([] if w.table is None else ["带表格" if w.table else "不带表格"])]
+        w.place, w.table = "", None
         o.fresh = o.fresh or bool(w.file or w.area)
     o.fresh = o.fresh or comes and not (o.gone or gone)
     o.which = "，".join(which)
@@ -223,9 +263,7 @@ def _order(line: str, comes: bool) -> Order:
         raise Cannot("又要删，又要改，不知道要哪样。分成两行写。")
     if o.less and (o.wish.only or o.numbers()):
         raise Cannot(f"去掉「{'、'.join(o.less)}」和别的取数写在了一起。只写要留下的：「数据：…」。")
-    if not (o.gone or o.kind or o.perhaps or o.title is not None or o.numbers() or o.wish.only or o.wish.unit or o.bare or o.less):
-        lost = "、".join(f"「{x}」" for x in o.wish.lost)
-        raise Cannot(f"{lost}改不了：{CAN}，或者整张删掉。别的请用户自己在 Office 里改。" if lost else f"没看出要改成什么。{HOW}")
+    o.something()
     return o
 
 
@@ -233,6 +271,25 @@ def _read(piece: str, o: Order, which: list[str], rest: list[str], gone: bool) -
     """One piece of the line, between two commas."""
     before = lambda m: which.append(m["which"].strip()) if m["which"].strip() else None
     x = _PLEASE.sub("", piece).strip() or piece
+    if not (gone or any(re.match("(?:图?表?标题|题目|名称|title)", y, re.I) for y in rest)):
+        if (m := _TO_BOTH.fullmatch(x)) and (w := wish(f"图表：{m['both']}", True)) and w.bars and w.lines:
+            _is(o, w.kind)
+            before(m)
+            rest += [f"柱子：{'、'.join(w.bars)}", f"折线：{'、'.join(w.lines)}"]
+            return
+        if (its := on_axis(x)) and not re.search("[图页]", its[0]):  # 增长率用右轴
+            o.right = o.right or its[1] == "右轴"
+            rest += [f"{its[1]}：{its[0]}"] * bool(its[0])
+            return
+        if (m := _USING.fullmatch(x)) and (m["which"] or "图" in m["kind"]) and (kind := _new_kind(m["kind"])):
+            _is(o, kind)
+            which += [m["which"].strip()] if m["which"] else []
+            return
+        if _SWAP.fullmatch(x):
+            o.swap = True
+            return
+        if (its := drawn_so(x)) and not _TO_TITLE.fullmatch(x) and _of_it(o, which, m["which"] if (m := _TO_KIND.fullmatch(x)) else its[0], "折线图" if its[1] == "折线" else "柱形图"):  # (改为折线图 and 类型改成折线图 name none of them)
+            return
     if not gone and _ANOTHER.match(x) and (rest or o.kind or o.title is not None or o.fresh or o.gone or o.less):
         if which:
             raise Cannot(f"一行只改一张图，「{x[:30]}」那张另起一行写。")
@@ -254,7 +311,7 @@ def _read(piece: str, o: Order, which: list[str], rest: list[str], gone: bool) -
         o.title = ""
         before(m)
     elif _PILED.fullmatch(x):
-        o.kind = "堆积"
+        o.kind = "堆积" + o.kind * (o.kind in _CAN_PILE)
     elif _BARE.fullmatch(x):
         o.bare = True
     elif _OPTION.fullmatch(x):
@@ -267,8 +324,10 @@ def _read(piece: str, o: Order, which: list[str], rest: list[str], gone: bool) -
         o.fresh = True
         before(m)
     elif (m := _TO_KIND.fullmatch(x)) and (m["which"].strip() or re.search(r"图|堆[积叠]", m["kind"]) or not which):
-        _is(o, _known(m["kind"], x, o))
-        before(m)
+        kind = _known(m["kind"], x, o)
+        if not (kind in ("柱形图", "折线图") and _of_it(o, which, m["which"], kind)):
+            _is(o, kind)
+            before(m)
     elif _MORE.fullmatch(x) and which:  # 去掉图例
         o.wish.lost.append(x)
     elif which and (m := _GONE.fullmatch(x)) and (what := (m["a"] or m["b"] or "").strip()) and not re.search(rf"图|^{_REF}|标题", what):  # 去掉「三月」: of its series
@@ -291,7 +350,26 @@ def _acts(x: str) -> bool:
     return any(p.fullmatch(x) for p in (_KEY_KIND, _NO_TITLE, _FRESH, _BARE, _FROM)) or bool((m := _TO_KIND.fullmatch(x)) and re.search("图", m["kind"])) or bool((m := _TO_TITLE.fullmatch(x)) and not m["which"].strip())
 
 
+_CAN_PILE = ("柱形图", "条形图", "面积图", "柱形图＋折线图")
+
+
+def _of_it(o: Order, which: list[str], name: str, kind: str) -> bool:
+    """增长率改成折线: notes down what is to be drawn so, and that the chart has it. False: that is a chart."""
+    of, _, name = m.groups() if (m := re.fullmatch(r"(?:(.*[图页])(里面?|中|上)?的)?(?:其中的?|里面?的)?(.*)", name.strip(), re.S)) else ("", "", name)
+    if not name.strip() or re.search(rf"[图页张幅]|chart|^{_REF}", name, re.I):
+        return False
+    rest = bool(o.parts) and _OTHER_ONES.fullmatch(name.strip())  # 增长率画折线，其他画柱子
+    which += [x.strip() for x in (of, name) if x and not (rest and x is name)]
+    if rest:
+        name = ""
+    o.parts.append((_said(name), kind))
+    o.kind = kind if len({k for _, k in o.parts}) == 1 and o.kind in ("", kind) else ""
+    return True
+
+
 def _is(o: Order, kind: str) -> None:
+    if o.kind == "堆积" and kind in _CAN_PILE:
+        kind, o.kind = "堆积" + kind, ""
     if o.kind not in ("", kind):
         raise Cannot(f"一行里又要换成{o.kind}，又要换成{kind}。一行只改一张图，分开写。")
     o.kind = kind

@@ -283,7 +283,7 @@ class DocumentTests(Case):
     def test_a_chart_that_cannot_be_drawn_writes_nothing(self):
         f = self.made("各店.xlsx", self.SHOPS)
         was = f.read_bytes()
-        for path, line, why in (("各店.xlsx", "图表：圆环图", "没有写：「图表：圆环图」：圆环图还画不了。能画的有柱形图、"), ("新.pptx", "图表：柱形图，数据：利润", "表里没有叫「利润」的列或行"),
+        for path, line, why in (("各店.xlsx", "图表：气泡图", "没有写：「图表：气泡图」：气泡图还画不了。能画的有柱形图、"), ("新.pptx", "图表：柱形图，数据：利润", "表里没有叫「利润」的列或行"),
                                 ("新.docx", "图表：雷达图", "没有写：「各店」下面的「图表：雷达图」：雷达图还画不了")):
             self.turn("画", tools(call("write_file", path=path, content=f"## 各店\n\n{self.SHOPS}\n{line}\n")), says("画不了"))
             self.assertFalse(self.result()["ok"])

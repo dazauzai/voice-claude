@@ -30,6 +30,13 @@ class Wish:
     under: str = ""  # the heading that the line stands under, in a document or on a slide
     near: str = ""  # the unit that only stands above the table: it goes with numbers that can be in it
     all: bool = False  # sums too
+    bars: list[str] = field(default_factory=list)  # 柱形图＋折线图: what the columns show, and what the lines
+    lines: list[str] = field(default_factory=list)
+    second: bool | None = None  # 右轴：增长率: the lines have an axis of their own, whatever they count; 右轴：无: they have none
+    marks: str = ""  # 散点图: the column with the names of the points
+    unmarked: bool = False  # 标签：无
+    marked: list[str] = field(default_factory=list)  # the names that stand at the points of a chart that is there: the column that holds them is taken again
+    trend: bool = False  # and a line through them
     untitled: bool = False  # 标题：无
     table: bool | None = None  # is the table to be seen as well? None: as it is done there: on a slide the chart takes its place, in a document it stands below it
     file: str = ""  # the Excel file that the numbers come from
@@ -95,17 +102,37 @@ def unit_of(name: str) -> str:
 
 # ---------- kinds ----------
 
-_KINDS = (("堆积柱形图", r"堆[积叠][式型]?(?:柱[形状]?(?:统计)?)?图|stacked\s?(?:column|bar)(?:\s?chart)?"),
+_PILE = r"(?:堆[积叠][式型]?的?|stacked\s?)"
+_COLUMN = r"(?:(?:簇状|分组|并列|普通)?柱[形状]?(?:统计)?图?|柱子|条[形状](?:统计)?图?|直方图|(?:column|bar)(?:\s?chart)?)"
+_LINED = r"(?:(?:次(?:要)?(?:坐标)?轴上?的?)?(?:折线(?:统计)?图?|曲线图?|线图?)|line(?:\s?chart)?)"
+_MIXED = r"(?:组合|混合|复合|双轴)"
+_WITH = r"\s?(?:[+＋加&]|配上?|叠加|-|–|—)\s?"
+_BOTH = (rf"(?:双(?:坐标|纵)?[yＹ]?轴的?)?(?:{_PILE}?{_COLUMN}{_WITH}{_LINED}(?:的?{_MIXED}图?)?|{_LINED}{_WITH}{_PILE}?{_COLUMN}(?:的?{_MIXED}图?)?|{_PILE}?{_COLUMN}\s?[和与及、/]?\s?{_LINED}的?{_MIXED}图?"
+         rf"|{_LINED}\s?[和与及、/]?\s?{_PILE}?{_COLUMN}的?{_MIXED}图?|{_PILE}?柱[形状]?图?折?线图|折线柱[形状]图)(?!\s?[+＋])"
+         rf"|(?:双(?:坐标|纵)?[yＹ]?轴|主次(?:坐标)?轴|{_MIXED}){_MIXED}?(?:统计)?图|(?:combo|combination|mixed)(?:\s?chart)?")  # 柱形图＋折线图, 柱线图, 双轴图
+_KINDS = (("柱形图＋折线图", _BOTH), ("堆积柱形图", r"堆[积叠][式型]?(?:柱[形状]?(?:统计)?)?图|stacked\s?(?:column|bar)(?:\s?chart)?"),
           ("堆积条形图", r"堆[积叠][式型]?(?:条[形状]|横条|横向柱[形状]?)(?:统计)?图|横向堆[积叠][式型]?柱[形状]?图"),
           ("条形图", r"(?:簇状)?条[形状](?:统计)?图|横[向条]?(?:柱[形状]?|条[形状]?)?(?:统计)?图"),
           ("柱形图", r"(?:簇状|分组|并列|普通)?柱[形状]?(?:统计)?图|直方图|(?:column|bar)(?:\s?chart)?"),
-          ("折线图", r"(?:多条?|普通)?折线(?:统计)?图|曲线图|线图|趋势图|走势图|line(?:\s?chart)?"), ("饼图", r"[圆扇]?饼[形状]?(?:统计)?图|扇[形面](?:统计)?图|pie(?:\s?chart)?"))
-_SHORT = (("柱形图", "柱[形状]"), ("条形图", "条[形状]"), ("折线图", "折线"), ("饼图", "饼[形状]"))  # right behind the colon only
-KINDS = "柱形图、堆积柱形图、条形图、堆积条形图、折线图、饼图"
-_OTHERS = (r"(?:圆环|环[形状]|环|甜甜圈|(?:百分比)?(?:堆[积叠]的?)?面积|散点|气泡|雷达|蜘蛛网?|组合|混合|双(?:坐标)?轴|柱[状形]?[加和＋+]?折?线|瀑布|漏斗|树状|矩形树|旭日|箱[形型线]|股价|K线|曲面|热力|甘特|桑基|词云|(?:百分比)?堆[积叠]的?折线|复合饼|"
+          ("折线图", r"(?:多条?|普通)?折线(?:统计)?图|曲线图|线图|趋势图|走势图|line(?:\s?chart)?"), ("饼图", r"[圆扇]?饼[形状]?(?:统计)?图|扇[形面](?:统计)?图|pie(?:\s?chart)?"),
+          ("圆环图", r"(?:圆环|环[形状]?|甜甜圈)(?:统计)?图|空心(?:圆|饼)图|(?:doughnut|donut)(?:\s?chart)?"), ("堆积面积图", r"堆[积叠][式型]?的?面积(?:统计)?图|stacked\s?area(?:\s?chart)?"),
+          ("面积图", r"(?:普通)?面积(?:统计)?图|area(?:\s?chart)?"), ("散点图", r"(?:XY\s?)?散[点布](?:分布|统计)?图|XY图|scatter(?:\s?(?:chart|plot))?"))
+_SHORT = (("柱形图", "柱[形状]"), ("条形图", "条[形状]"), ("折线图", "折线"), ("饼图", "饼[形状]"), ("圆环图", "圆环"), ("散点图", "散点"))  # right behind the colon only
+KINDS = "柱形图、堆积柱形图、条形图、堆积条形图、折线图、饼图、圆环图、面积图、堆积面积图、散点图、柱形图＋折线图"
+ROUND = ("饼图", "圆环图")  # one series, whose numbers are the pieces of a whole
+ONWARD = ("折线图", "面积图", "堆积面积图")  # what goes on from place to place
+_OTHERS = (r"(?:百分比(?:堆[积叠][式型]?)?的?面积|气泡|雷达|蜘蛛网?|瀑布|漏斗|树状|矩形树|旭日|箱[形型线]|股价|K线|曲面|热力|甘特|桑基|词云|(?:百分比)?堆[积叠]的?折线|复合饼|"
            r"百分比(?:堆[积叠])?(?:柱[形状]?|条形)?|仪表盘|流程|思维导|组织架构)图|地图|词云")
 _ANY = "|".join(words for _, words in _KINDS)
 _TWO = re.compile(rf"(?:{_ANY}|{_OTHERS})\s?[+＋和与及加、/]\s?(?:{_ANY}|{_OTHERS})", re.I)
+_TWO_AXES = re.compile(r"双(?:坐标|纵)?[yＹ]?轴的?$", re.I)  # 双轴折线图
+_INSIDE = r"((?:[^（()）]|[（(][^（()）]*[)）]){1,80})"
+_EACH = [(re.compile(rf"{a}\s?[（(]\s?{_INSIDE}[)）]\s?(?:[+＋加&和与及、，,]\s?)?{b}\s?[（(]\s?{_INSIDE}[)）]", re.I), way) for a, b, way in (  # 柱形图（销售额）＋折线图（增长率）
+    (rf"{_PILE}?{_COLUMN}", _LINED, 1), (_LINED, rf"{_PILE}?{_COLUMN}", -1))]
+_EACH += [(re.compile(rf"(?!标题|堆[积叠]|簇状|分组|并列|普通|双|组合|柱|条[形状]|折线|曲线)([^，,；;。+＋:：（()）]{{1,40}}?)的?{a}\s?[+＋]\s?(?!柱|条[形状]|折线|曲线|线图)([^，,；;。+＋:：（()）]{{1,40}}?)的?{b}(?=\s?(?:$|[，,；;。]))", re.I), way) for a, b, way in (  # 目标柱形图＋实际折线图
+    (rf"{_PILE}?{_COLUMN}", _LINED, 1), (_LINED, rf"{_PILE}?{_COLUMN}", -1))]
+_EACH += [(re.compile(rf"(?!标题)([^，,；;。+＋:：]{{1,40}}?)(?:都|也)?(?:用|画成?|做成|是|为)\s?{a}\s?[+＋加和与及、，,]\s?([^，,；;。+＋:：]{{1,40}}?)(?:都|也)?(?:用|画成?|做成|是|为)\s?{b}(?=\s?(?:$|[，,；;。]))", re.I), way) for a, b, way in (  # 销售额用柱形图，增长率用折线图
+    (rf"{_PILE}?{_COLUMN}", _LINED, 1), (_LINED, rf"{_PILE}?{_COLUMN}", -1))]
 _PREFIX = re.compile(r"^(?:(?:(?:图表)?类型|种类|type)\s?[:：=]\s?|(?:3D|三维|立体)\s?)", re.I)
 _FLAT = re.compile(r"横着的?|横的|横向的?|水平的?|horizontal\s?", re.I)
 _PILED = re.compile(r"堆[积叠][式型]?的?|stacked\s?", re.I)
@@ -116,20 +143,27 @@ _TALK = re.compile(r"^(?:详见|见(?!习|效|闻|面)|参见|参[照考](?!价|
 # ---------- what stands behind the kind ----------
 
 _KEYS = {**dict.fromkeys(("标题", "图表标题", "图标题", "主标题", "图名", "名称", "题目", "title"), "title"), **dict.fromkeys(("数据", "数据列", "只画", "列", "data"), "only"), **dict.fromkeys(("系列", "数据系列", "图例", "series"), "each"),
-         **dict.fromkeys(("类型", "种类"), "kind"), **dict.fromkeys(("纵轴", "y轴", "y"), "up"), **dict.fromkeys(("横轴", "x轴", "x", "分类", "类别"), "axis"), "单位": "unit",
+         **dict.fromkeys(("类型", "种类"), "kind"), "趋势线": "trend",
+         **dict.fromkeys(("纵轴", "纵坐标", "纵坐标轴", "y轴", "y坐标", "ｙ轴", "y"), "up"), **dict.fromkeys(("横轴", "横坐标", "横坐标轴", "x轴", "x坐标", "ｘ轴", "x", "分类", "类别"), "axis"), "单位": "unit",
+         **dict.fromkeys(("折线", "折线图", "折线数据", "折线系列", "线", "曲线"), "lines"), **dict.fromkeys(("柱形", "柱形图", "柱状", "柱状图", "柱子", "柱", "柱形数据", "柱形系列"), "bars"),
+         **dict.fromkeys(("右轴", "右边的轴", "右侧轴", "右纵轴", "右侧纵轴", "右y轴", "次轴", "次坐标", "次坐标轴", "次要坐标轴", "次纵轴", "副轴", "副坐标轴", "第二纵轴", "第二y轴", "y2", "y2轴"), "right"),
+         **dict.fromkeys(("左轴", "左边的轴", "左侧轴", "左纵轴", "左侧纵轴", "左y轴", "主轴", "主坐标", "主坐标轴", "主要坐标轴", "主纵轴", "第一纵轴", "y1", "y1轴"), "left"),
+         **dict.fromkeys(("标签", "数据标签", "点名", "点的名字", "标注"), "marks"),
          **dict.fromkeys(("表", "工作表", "表名", "工作表名", "表格", "数据表", "哪张表", "sheet", "table"), "sheet"), **dict.fromkeys(("放在", "位置", "起始格子", "position", "anchor"), "place"),
          **dict.fromkeys(("文件", "数据文件", "源文件", "原文件", "excel", "excel文件", "excel 文件", "表格文件", "工作簿", "取自", "来自", "file", "workbook"), "file"),
          **dict.fromkeys(("区域", "范围", "数据区域", "数据范围", "数据源", "单元格", "单元格区域", "格子", "range"), "area"),
-         **dict.fromkeys(("颜色", "配色", "大小", "尺寸", "宽", "宽度", "高", "高度", "样式", "风格", "标签", "数据标签", "字体", "字号", "来源", "数据来源", "说明", "备注", "排序", "顺序", "坐标轴", "网格线",
+         **dict.fromkeys(("颜色", "配色", "大小", "尺寸", "宽", "宽度", "高", "高度", "样式", "风格", "字体", "字号", "来源", "数据来源", "说明", "备注", "排序", "顺序", "坐标轴", "网格线",
                           "横轴标题", "纵轴标题", "x轴标题", "y轴标题", "副标题", "要求", "效果"), "")}
 _FLAGS = (r"按\s?[行列]|[一每]行(?:是|为)?[一]?[组条个]|[一每]列(?:是|为)?[一]?[组条个]|全部?画|堆[积叠]|(?:同时|另外|也)?(?:带|附|留着?|保留)(?:上|着|有)?(?:原来?的?|数据)?表格?"
           r"|(?:不[要带用写加]|没有?|无|去掉)(?:图表?)?标题|不[带要放留附](?:上|着)?(?:原来?的?|数据)?表格?|去掉(?:原来?的?|数据)?表格?|只[要放留]图表?"
           r"|(?:原来?的?|数据)?表格?(?:也|同时)?(?:保留|留着|留下|要|都要)|图表?(?:和|与|加|＋|\+)(?:数据)?表格?(?:都要|都放|都有|都保留|都留着|并排|一起放|同时保留)?")
+_TREND = re.compile(r"(?:并|再|另外|同时)?(?:显示|标出|标上|绘制|画[上出]?|添加|增加|附加|加[上入]?|包?含|带上?|附上?|有|不[要带加画]|不显示|无|没有|去掉|隐藏)?(?:一?条)?(?:线性|直线)?(?:趋势线|回归线|拟合线)")
 _KEY = "|".join(sorted(_KEYS, key=len, reverse=True))
-_OPTION = re.compile(rf"(?:^|[\s，,；;。、（(|])\s?(?:({_KEY})\s?[:：=]|({_FLAGS})(?!\w)|(只)(?:画|要|看|显示)\s?(?=[^\s，,:：]))", re.I)
+_OPTION = re.compile(rf"(?:^|[\s，,；;。、（(|])\s?(?:({_KEY})\s?[:：=]|({_FLAGS}|{_TREND.pattern})(?!\w)|(只)(?:画|要|看|显示)\s?(?=[^\s，,:：]))", re.I)
 _THERE = re.compile(_OPTION.pattern + r"|(?:^|[，,；;|])\s?(?!\$?[A-Za-z]{1,3}\s?[:：]\s?\$?[A-Za-z]{1,3}(?![A-Za-z]))([A-Za-z_][A-Za-z_ ]{0,20}|[\u4e00-\u9fff]{1,6})\s?[:：=]", re.I)  # and what no option is called: x_label：店
 _NONE = re.compile(r"(?:无|没有|不[要带用写加])(?:标题)?|空|none|no", re.I)
 _MORE = re.compile(r"(?:显示|标出|标注|标上|加上?|带上?|附上?|去掉|隐藏|不要|不带|不显示)?(?:每.{1,6}的)?(?:数据|数值|数字|百分比|占比)?(?:标签|图例|网格线?|坐标轴|趋势线|平均线|数值|数字|具体数据)"
+                   r"|图例(?:显示|放|位于)?在?[^，,；;]{0,3}[左右上下顶底][边侧面方部]?|(?:显示|标出|标注|标上|加上?|带上?)(?:百分比|占比|合计|总数|总计)"
                    r"|从.{1,3}[到往].{1,3}(?:排.{0,2})?|(?:按.{0,8})?(?:[升降]序|倒序)(?:排.{0,2})?|按?.{0,8}排[序列]|(?:用|配)?(?:深|浅|暗|亮)?[红橙黄绿青蓝紫灰黑粉棕]色?系?(?:色?调|配色|为主)?|(?:大|小|宽|窄|高|矮)一?[点些]")  # what charts cannot be told
 _BOOK = re.compile(r"(?:\.(?:xls[xmb]?|xlt[xm]?|ett?|csv|tsv))+(?![A-Za-z0-9])", re.I)
 _PARTS = re.compile(r"[，,；;|]|[:：](?![\\/])|(?<![A-Za-z])[:：]|[（(](?![^（）()]*[）)])")  # what may stand before the name of a file that no 文件： leads in; not the colon of a drive, nor a bracket in the name
@@ -137,7 +171,71 @@ _FROM = re.compile(r"^(?:(?:数据?)?(?:根据|按照|从|用|读取?)(?:\s+|(?=
 _AT = re.compile(r"'?[]!！#:：]\s*'?([^!！]+?)'?(?:[!！]\s*([$A-Za-z\d:：\s]+))?")  # !六月!A1:C4, ]六月'!$A$1:$C$4
 _CELLS = re.compile(r"\$?[A-Za-z]{1,3}\$?\d{1,7}(?:\s*[:：]\s*\$?[A-Za-z]{1,3}\$?\d{1,7})?|\$?[A-Za-z]{1,3}\s*[:：]\s*\$?[A-Za-z]{1,3}")
 _FURTHER = re.compile(rf"(?:[*+•-]\s+|\d{{1,2}}[.)、]\s*)?((?:(?:图表)?(?:类型|种类|kind|type)|{_KEY})\s?[:：]\s?(?!来自|来源|取自|截至|\s*$).+|(?:{_FLAGS}))", re.I)
-_REMARKS = re.compile(r"(?:数据)?来源|说明|备注|要求|效果|列|x|y|(?:工作)?表|sheet|(?:数据)?(?:区域|范围)|数据源|单元格|格子|range|放在", re.I)  # these begin a line of words more often than they go on with a chart
+_REMARKS = re.compile(r"(?:数据)?来源|说明|备注|要求|效果|列|x|y|(?:工作)?表(?:格|名)?|数据表|哪张表|sheet|table|(?:数据)?(?:区域|范围)|数据源|单元格(?:区域)?|格子|range|放在|柱[形状]图?|折线图|曲线|[柱线]|点?名字|标[签注]", re.I)  # these begin a line of words more often than they go on with a chart
+
+
+# ---------- what is said in a sentence, and not behind a colon ----------
+
+_HOW = r"(?P<how>折线(?:图|的?形式)?|曲线图?|柱[子形状]图?|柱[形状]的形式)(?:来)?(?:画|表示|显示|呈现|展示|体现)?"
+_THIS_ONE = r"(?:其中|把|将|让)?(?P<name>(?:(?!柱|折线|曲线)[^，,；;：:]){1,60}?)\s*(?:都|也|单独|另外|则|就)?\s*"
+_DO = r"(?:(?:使|采|选|改|换)?用|以|画[成为]?|(?:做|修?改|更?换|更改|变更?|调整|转换|切换|替换|设置?|显示|表示|呈现|展示|绘制)[成为]|当[作成]?|作为?|走|是|为)"
+_DRAWN = re.compile(rf"{_THIS_ONE}{_DO}\s*{_HOW}|(?:用)?(?P<so>折线|曲线|柱[子形状])图?(?:来)?(?:表示|显示|画|呈现|展示|体现|代表|是|为)\s*(?P<what>[^，,；;：:]{{1,60}})", re.I)  # 增长率用折线, 折线表示增长率
+_ENDS_SO = re.compile(rf"{_THIS_ONE}{_HOW}", re.I)  # 组合图，销售额柱形图，增长率折线图
+_SO = re.compile(rf"(?P<name>[^，,；;：:（()）]{{1,40}}?)\s?[:：]\s?{_HOW}", re.I)  # 目标：柱形图，实际：折线图
+_IN_BRACKETS = re.compile(r"\s?([^，,；;：:（()）、]{1,40}?)\s?[（(]\s?用?(折线图?|曲线图?|柱[子形状]图?|条[形状]图?)\s?[)）]\s?[、和与及]?")  # 目标（柱形）、实际（折线）
+_NOBODY = re.compile(r"(?:图表?)?的?(?:类型|种类|样式|形式|格式)?(?:也|都|全部?|一律|统一|整[张个体])?(?:请|要|改|换|设置?|调整|转换|变更|修改|更改|更换|切换|替换|变|转|画|做|作|采|使|选)?[成为用]?")  # 改为折线图, 类型：折线图: that names nothing
+_AXLE = r"(?:轴|刻度|坐标)"
+_STANDS = r"(?:(?:使|采)?用|走|看|在|放置?[在到]?|(?:移|挪|改|画|标|显示|绘制|设置?)[在到为]|位于|置于|对应[到于]?|属于|以|参[照考])"
+_SIDE = rf"(?:图的?)?(?:(?P<side>左|右|主|次|副|第[一二])(?:要|边|侧|面)?的?(?:纵|[yＹ])?(?:坐标)?{_AXLE}|(?P<bare>左|右)[边侧面])(?:上|为准)?"
+_ON = re.compile(rf"(?:其中|把|将|让)?(?P<name>[^，,；;：:]{{0,60}}?)\s*的?(?:数值|(?P<its>{_AXLE}轴?|纵轴))?\s*(?:都|也|单独|另外|则|就)?\s*{_STANDS}\s*{_SIDE}", re.I)  # 增长率放在右轴
+_AXIS_OF = re.compile(rf"{_SIDE}(?:用来)?(?:显示|表示|画|放|是|为|对应|代表|给)\s*(?P<name>[^，,；;：:]{{1,60}})", re.I)  # 右轴是增长率
+_TWICE = re.compile(rf"(?:(?:使|采)?用|带|要|有|加|做成|画成)?(?:(?:左右)?(?:各一个|双|两[个条]?|主次)|右[边侧]?的?|次要?|副|第二)(?:坐标|纵|[yＹ])*{_AXLE}的?", re.I)  # 双坐标轴, 右轴
+_ALL_LINES, _ALL_COLUMNS = (re.compile(rf"(?:{x})(?:部分|数据|系列)?") for x in ("折线图?|曲线图?|线", "柱[子形状]图?|柱"))
+_LIES = re.compile(r"(?P<key>[横纵](?:坐标)?轴|[横纵]坐标|[xyＸＹ](?:轴|坐标)|单位|标题)(?:的?(?:是|为|用|取|显示|放))\s*(?P<a>[^，,；;：:]{1,60})|(?:用|以|把|将)?(?P<b>[^，,；;：:]{1,60}?)(?:作为?|为|当作?|做|是|在|放在?|放到)(?P<along>[横纵](?:坐标)?轴|[横纵]坐标|[xyＸＹ](?:轴|坐标))上?", re.I)  # 横轴是广告费, 以广告费为横轴
+_OTHER_ONES = re.compile(r"(?:其[他它余]|别|剩下|余下|另外)的?(?:[一两二三四五六几]?(?:组|列))?的?(?:都|全都|全部)?")  # 增长率画折线，其他画柱子
+_PIECES = re.compile(r"(?:「[^」]*」|“[^”]*”|《[^》]*》|[^，,；;|。])+")
+
+
+def drawn_so(x: str, both: bool = False) -> tuple[str, str] | None:
+    """增长率用折线: (what is drawn so, 折线 or 柱子). both: there are lines and columns, so 增长率折线图 says it as well."""
+    x = " ".join(x[:200].split())
+    m = _DRAWN.fullmatch(x) or both and _ENDS_SO.fullmatch(x) or _SO.fullmatch(x)
+    its = m.groupdict() if m else {}
+    name = (its.get("name") or its.get("what") or "").strip()
+    if not m or _NOBODY.fullmatch(name) or its.get("name") and _NOBODY.fullmatch(x[:m.start("how")]) or name.lower() in _KEYS or m.re is _SO and re.search("图$|类型|种类|kind|type", name, re.I):
+        return None
+    return name, "折线" if (its["how"] or its["so"])[0] in "折曲" else "柱子"
+
+
+def on_axis(x: str) -> tuple[str, str] | None:
+    """增长率放在右轴, 右轴是增长率: (what, 左轴 or 右轴); "" for what: 用右轴, 双坐标轴."""
+    x = " ".join(x[:200].split())
+    if _TWICE.fullmatch(x):
+        return "", "右轴"
+    if m := _ON.fullmatch(x) or _AXIS_OF.fullmatch(x):
+        its = m.groupdict()
+        if its["side"] or its.get("its"):  # 放在右边 alone may be the place of a legend
+            name, way = m["name"].strip(), "左轴" if (its["side"] or its["bare"]) in ("左", "主", "第一") else "右轴"
+            return "" if (_ALL_LINES if way == "右轴" else _ALL_COLUMNS).fullmatch(name) else name, way  # 折线用右轴
+    return None
+
+
+def _keyed(rest: str, both: bool) -> str:
+    """With what is said in a sentence as an option: 增长率用折线 is 折线：增长率. What nobody understands becomes the title, and that is seen."""
+    def one(m: re.Match) -> str:
+        x = re.sub(r"条[形状](图?)$", r"柱形\1", " ".join(m[0].split())) if len(m[0]) <= 200 else m[0]
+        if len(x) > 80 or re.search(r"[:：]", x) and not _SO.fullmatch(x):
+            return m[0]
+        if (its := _IN_BRACKETS.findall(x)) and (both or len(its) > 1) and not _IN_BRACKETS.sub("", x).strip():
+            return "，".join(f"{'折线' if how[0] in '折曲' else '柱子'}：{name}" for name, how in its)
+        if its := on_axis(x):
+            return f"{its[1]}：{its[0]}" if its[0] or its[1] == "右轴" else ""
+        if its := drawn_so(x, both):
+            return "" if _OTHER_ONES.fullmatch(its[0]) else f"{its[1]}：{its[0]}"
+        if its := _LIES.fullmatch(x):
+            return f"{its['key'] or its['along']}：{(its['a'] or its['b']).strip()}"
+        return m[0]
+    return rest if len(rest) > 2000 else _PIECES.sub(one, rest)
 
 
 def _said(s: str) -> str:
@@ -163,24 +261,28 @@ def _title(said: str, w: Wish) -> str:
     return _said("".join([head, *_without_more([x.rstrip("，,；; ") + "，" * (x[-1:] in "，,；;") for x in parts], w)])) if any(_MORE.fullmatch(x.strip("，,；; ")) for x in parts) else _said(said)
 
 
+_axes = lambda s: re.sub(r"(?<![A-Za-z])([xyＸＹ]\d?) (?=轴|坐标)", r"\1", s, flags=re.I)  # X 轴
+
+
 def _words(m: ChartWords) -> str:
     """What the line says: behind its colon, and in the brackets before it."""
-    s = " ".join((f"{m.inside}，{m.rest}" if m.inside and _kind(m.inside, True) else m.rest).split()).lstrip("，, ")
+    s = _axes(" ".join((f"{m.inside}，{m.rest}" if m.inside and _kind(m.inside, True) else m.rest).split()).lstrip("，, "))
     return _PREFIX.sub("", _PREFIX.sub("", s))
 
 
 def _kind(rest: str, own: bool) -> tuple[str, str, int] | None:
     """(which kind; the words before it, a title: 各店销售额柱形图; where it ends). own: it is a line of ours, and no caption."""
-    if found := next(((name, "", k.end()) for name, words in (*_KINDS, *_SHORT) if (k := re.match(rf"(?:{words})(?!\w)", rest, re.I))), None):
+    if found := next(((name if "＋" not in name or not _PILED.search(k[0]) else f"堆积{name}", "", k.end()) for name, words in (*_KINDS, *_SHORT, *(("面积图", "面积"),) * own) if (k := re.match(rf"(?:{words})(?!\w)", rest, re.I))), None):
         return found
     if own and (k := next(((name, m) for name, words in _KINDS if (m := re.match(rf"([^，,；;。]{{2,{200 if _BOOK.search(rest) else 40}}}?)的?(?:{words})(?=\s?(?:$|[，,；;（()）\]】]))", rest, re.I))), None)):
         name, words, end = k[0], k[1][1], k[1].end()
         if _TALK.search(words.strip()):
             return None
-        flat, piled = _FLAT.search(words), _PILED.search(words)
-        words = _PILED.sub("", _FLAT.sub("", words))
+        both = "＋" in name
+        flat, piled = not both and _FLAT.search(words), _PILED.search(k[1][0] if both else words)
+        words = _PILED.sub("", _FLAT.sub("", words) if flat else words)
         name = name.replace("柱形", "条形") if flat else name
-        return "堆积" + name if piled and name in ("柱形图", "条形图") else name, words, end
+        return "堆积" + name if piled and name in ("柱形图", "条形图", "面积图", "柱形图＋折线图") else name, words, end
     return None
 
 
@@ -255,22 +357,41 @@ def wish(line: str, there: bool = False) -> Wish | None:
     if not m:
         return None
     rest, w = _words(m), Wish()
-    if _TWO.match(rest):
-        raise Cannot("两种图合在一张里还画不了。要两张图就写两行「图表：…」，并告诉用户。")
+    if each := next(((k, way) for x, way in _EACH if (k := x.match(rest))), None):  # 柱形图（销售额）＋折线图（增长率）
+        k, way = each
+        w.kind, (w.bars, w.lines) = "堆积" * bool(_PILED.search(k[0])) + "柱形图＋折线图", (_several(x, w) for x in k.groups()[::way])
+        _options(rest[k.end():], w, "", there)
+        return w
+    found = _kind(rest, m.own)
+    if _TWO.match(rest) and not (found and "＋" in found[0] and not found[1]):
+        raise Cannot("两种图合在一张里，只会画「柱形图＋折线图」。要合在一张里就这样写，要两张图就写两行「图表：…」。")
     if k := re.match(rf"({_OTHERS})(?!\w)", rest, re.I):
         if not m.own and re.match("流程|思维|组织|甘特|地图|词云", k[1]):  # 图：流程图, beside a table: a caption
             return w
         raise Cannot(f"{k[1]}还画不了。能画的有{KINDS}：换一种，或者不画，并告诉用户。")
-    if not (found := _kind(rest, m.own)):
+    if not found:
         return w
     w.kind, before = found[0], found[1]
-    _options(rest[found[2]:], w, before, there)
+    if _TWO_AXES.search(before) and "＋" not in w.kind:
+        raise Cannot(TWO_AXES)
+    behind = rest[found[2]:]
+    if "＋" in w.kind and (k := re.match(r"\s?[（(]\s?([^（()）]{1,30}?)\s?[)）]", behind)) and (re.fullmatch(_BOTH, k[1], re.I) or _TWICE.fullmatch(k[1])):  # 组合图（柱形图+折线图）, 柱形图+折线图（双轴）
+        behind = "，用右轴" * bool(_TWICE.fullmatch(k[1])) + behind[k.end():]
+    _options(behind, w, before, there)
     return w
+
+
+TWO_AXES = "左右各一个刻度的，只会画「柱形图＋折线图」：一组画成柱子，一组画成折线。写「图表：柱形图＋折线图，柱子：销售额，折线：增长率」，或者分成两张图。"
+
+
+def _several(said: str, w: Wish) -> list[str]:
+    """The names in 一月、二月."""
+    return [y for x in _without_more(re.findall(r"「[^」]*」|“[^”]*”|《[^》]*》|[^、,，;；/]+", said), w) if (y := _said(x))]
 
 
 def _options(rest: str, w: Wish, before: str = "", there: bool = False) -> None:
     """What stands behind the kind. before: a title that stands in front of it."""
-    rest = _with_file(rest, w)
+    rest = _keyed(_with_file(rest, w), "＋" in w.kind)
     if _BOOK.search(before):  # 图表：费用.xlsx 的各店销售额柱形图
         before = _with_file(before, w).strip("，, ") or (w.lost.pop() if w.lost else "")
         before = re.sub(r"^(?:来?[画做]成?|的)?(?:一?[张个])?$", "", before)
@@ -284,8 +405,10 @@ def _options(rest: str, w: Wish, before: str = "", there: bool = False) -> None:
         said, key = rest[m.end():after.start() if after else len(rest)], "only" if m[3] else _KEYS.get((m[1] or "").lower(), "")
         if m[2] or key == "kind" and _PILED.fullmatch(_said(said)):  # 堆积, 类型：堆积
             what = re.sub(r"\s", "", m[2] or _said(said))
-            if what[0] == "堆":
-                w.kind, w.lost = ("堆积" + w.kind, w.lost) if w.kind in ("柱形图", "条形图") else (w.kind, w.lost + [what] * (w.kind[:2] != "堆积"))
+            if _TREND.fullmatch(what):
+                w.lost.append(what)
+            elif what[0] == "堆":
+                w.kind, w.lost = ("堆积" + w.kind, w.lost) if w.kind in ("柱形图", "条形图", "面积图", "柱形图＋折线图") else (w.kind, w.lost + [what] * (w.kind[:2] != "堆积"))
             elif "标题" in what:
                 w.untitled, w.title = True, ""
             elif "表" in what or what[0] == "只":
@@ -299,7 +422,24 @@ def _options(rest: str, w: Wish, before: str = "", there: bool = False) -> None:
             if _NONE.fullmatch(w.title):
                 w.untitled, w.title = True, ""
         elif key == "only":
-            w.only += [y for x in _without_more(re.findall(r"「[^」]*」|“[^”]*”|《[^》]*》|[^、,，;；/]+", said), w) if (y := _said(x))]
+            w.only += _several(said, w)
+        elif key in ("bars", "left", "lines", "right"):
+            if key == "right" and _NONE.fullmatch(_said(said)):  # all along one axis
+                w.second = False
+                continue
+            if key in ("left", "right") and is_unit(_said(said)):  # 左轴：万元
+                w.unit, w.second = (_said(said), w.second) if key == "left" else (w.unit, True)
+                continue
+            if key in ("bars", "lines") and re.fullmatch(r"平滑|光滑|圆滑|直线|[实虚]线|是|否|true|false|[\d.]+\s?(?:px|pt|磅)?", _said(said), re.I):  # how the pen goes
+                w.lost.append(f"{m[1]}：{_said(said)}")
+                continue
+            some = w.bars if key in ("bars", "left") else w.lines
+            some += [x for x in _several(said, w) if x not in some]
+            w.second = True if key == "right" else w.second
+        elif key == "trend" and w.kind == "散点图" and re.fullmatch(r"(?:要|是|有|加上?|显示|画|直线|线性|一条|true|yes|1|否|false|0|不[要加画带]?|不显示|无|没有|none|no)", _said(said), re.I):
+            w.trend = re.match("(?:要|是|有|加|显示|画|直|线|一|t|y|1)", _said(said), re.I) is not None
+        elif key == "marks" and w.kind == "散点图":
+            w.marks, w.unmarked = ("", True) if _NONE.fullmatch(_said(said)) else (_said(said), False)
         elif key == "unit" and is_unit(_said(said)):
             w.unit = _said(said)
         elif key in ("axis", "up", "each") or in_file and key in ("sheet", "area") or there and key == "place":
@@ -309,6 +449,31 @@ def _options(rest: str, w: Wish, before: str = "", there: bool = False) -> None:
         elif key != "file":
             w.lost.append(f"{m[1] or m[4]}：{_said(said)}")
     w.remark = w.remark and not w.sheet and not w.area
+    _both(w)
+    if w.kind == "散点图" and (its := [x for x in w.lost if _TREND.fullmatch(x)]):
+        w.trend, w.lost = not re.match("(?:并|再|另外|同时)?(?:不|无|没|去掉|隐藏)", its[-1]), [x for x in w.lost if x not in its]
+
+
+def _both(w: Wish) -> None:
+    """What 折线：增长率 and 柱子：销售额 make of the kind."""
+    if w.bars and w.lines:  # 折线：增长率，柱子：其他
+        w.bars, w.lines = ([x for x in some if not _OTHER_ONES.fullmatch(x)] for some in (w.bars, w.lines))
+    if "＋" in w.kind:
+        return
+    if not (w.bars or w.lines):
+        if w.second and w.kind and w.kind not in ("柱形图", "条形图"):
+            raise Cannot(TWO_AXES)
+        w.kind = "柱形图＋折线图" if w.second and w.kind else w.kind
+        return
+    if w.kind in ("柱形图", "堆积柱形图", "条形图", "堆积条形图") and w.lines or w.kind == "折线图" and w.bars:
+        w.kind = "堆积" * ("堆积" in w.kind) + "柱形图＋折线图"
+    elif w.second and w.kind in ("折线图", "柱形图", "堆积柱形图", "条形图", "堆积条形图"):
+        raise Cannot(TWO_AXES)
+    elif w.kind in ("折线图", "柱形图", "堆积柱形图", "条形图", "堆积条形图") and not (w.bars and w.lines):  # 折线图，折线：增长率
+        w.only, w.bars, w.lines = [*w.only, *(x for x in w.bars + w.lines if x not in w.only)], [], []
+    else:
+        w.lost += [f"{name}：{'、'.join(some)}" for name, some in (("柱子", w.bars), ("折线", w.lines)) if some]
+        w.bars, w.lines = [], []
 
 
 def takes(line: str, table: bool = False) -> bool:
@@ -328,12 +493,15 @@ def takes(line: str, table: bool = False) -> bool:
 def gathered(lines: list[str], i: int) -> tuple[str, int]:
     """The line i; when it is 图表：…, with what the lines right under it add to it (标题：…, 数据：…, 按行). And the line after that."""
     first, j, more = chart_words(lines[i]), i + 1, []
-    key = lambda k: re.split(r"\s?[:：]", m[1])[0].lower() if k < len(lines) and (m := _FURTHER.fullmatch(lines[k].replace("**", "").strip())) else ""
+    clean = lambda k: _axes(lines[k].replace("**", "").strip())
+    key = lambda k: re.split(r"\s?[:：]", m[1])[0].lower() if k < len(lines) and (m := _FURTHER.fullmatch(clean(k))) else ""
+    its = (_kind(_words(first), True) or ("",))[0] if first else ""
+    its_own = re.compile("柱[形状]图?|折线图|曲线|[柱线]" if "＋" in its else "x|y|标[签注]" if its == "散点图" else "(?!)", re.I)  # 组合图, and 柱形图：销售额 under it
     k = j
     while first and key(k) and _KEYS.get(key(k)) != "file":
         k += 1
     in_file = bool(first) and (bool(key(k)) or takes(lines[i], True))  # then 表：六月 and 区域：A1:C4 say where in it
-    while first and j < len(lines) and (m := _FURTHER.fullmatch(lines[j].replace("**", "").strip())) and (not _REMARKS.match(key(j)) or in_file and _KEYS.get(key(j)) in ("sheet", "area")) and (
+    while first and j < len(lines) and (m := _FURTHER.fullmatch(clean(j)) or its == "散点图" and re.fullmatch(f"({_TREND.pattern})", clean(j))) and (not _REMARKS.fullmatch(key(j)) or its_own.fullmatch(key(j)) or in_file and _KEYS.get(key(j)) in ("sheet", "area")) and (
             not chart_words(lines[j]) or not first.rest and more and m[1].startswith(("图表类型", "图表种类"))):
         more.append(m[1])
         j += 1

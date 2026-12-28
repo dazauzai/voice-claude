@@ -152,7 +152,7 @@ class InWord(Case):
         self.assertEqual(order(word("1. 各店：\n   | 店 | 额 |\n   |---|---|\n   | 甲 | 3 |\n2. 完\n")[0]), "-T-")
 
     def test_what_cannot_be_drawn(self):
-        for md, line, why in ((SALES, "图表：圆环图", "圆环图还画不了。能画的有柱形图、"), (SALES, "图表：柱形图，数据：利润", "表里没有叫「利润」的列或行"),
+        for md, line, why in ((SALES, "图表：雷达图", "雷达图还画不了。能画的有柱形图、"), (SALES, "图表：柱形图，数据：利润", "表里没有叫「利润」的列或行"),
                               (table("店 销售额", "甲 =1+2", "乙 =3+4"), "图表：柱形图", "这张图里的数是公式，Word 和 PPT 不会算。把算好的数写进去。")):
             self.cannot(why, f"## 各店\n{md}", line, lambda t: word(t))
             self.cannot(f"「各店」下面的「{line}」：", f"## 各店\n{md}", line, lambda t: word(t))
@@ -165,7 +165,7 @@ class InWord(Case):
 
     def test_only_where_it_was_asked_for(self):
         """What was spoken of in a meeting or a conversation is no order to draw."""
-        text = f"{SALES}\n图表：圆环图，标题：各店\n"
+        text = f"{SALES}\n图表：雷达图，标题：各店\n"
         self.assertEqual(order(office_make.word(text)), "T-")
         self.assertEqual(order(past.made(Path("对话.docx"), text)), "T-")
 

@@ -410,7 +410,7 @@ def word(text: str, picture: Picture | None = None, told: list[str] | None = Non
             d.body[k] = ""
         for k in sorted(drawn):
             chart_, book, tabled = drawn[k]
-            d.body[k] = (d.table(literal(chart_.own), ["left", *["right"] * len(chart_.series)]) if tabled else "") + d.chart(chart_, book)
+            d.body[k] = (d.table(*chart_.table()) if tabled else "") + d.chart(chart_, book)
         told += said
     body = "".join(d.body) or "<w:p/>"
     section = ('<w:sectPr><w:footerReference w:type="default" r:id="rId3"/><w:pgSz w:w="11906" w:h="16838"/>'
@@ -660,21 +660,22 @@ def _book(names: list[str], sheets: list[str], more: dict[str, tuple[str, str]] 
         "xl/styles.xml": styles, **({} if still else {"docProps/core.xml": core(names[0])}), **parts, **{p: x for p, (_, x) in more.items()}}, still)
 
 
-def small_book(rows: list[list[str]], name: str) -> bytes:
-    """The numbers of a chart that stands in another file: the names in the first row and the first column are words. The same rows make the same file."""
-    return _book([name], [_sheet(rows, False, True, typed=lambda r, c: r > 0 and c > 0)], still=True)
+def small_book(rows: list[list[str]], name: str, words: int = 1) -> bytes:
+    """The numbers of a chart that stands in another file: the names in the first row and the first column are words. The same rows make the same file. words: 0 when the first column holds numbers too."""
+    return _book([name], [_sheet(rows, False, True, typed=lambda r, c: r > 0 and c >= words)], still=True)
 
 
-def exact_book(rows: list[list[str | float | None]], looks: tuple[str, str], name: str) -> bytes:
-    """The same for numbers that come from cells of another workbook: as exact as they are there. looks: how the numbers of the first column are written there, and all others."""
-    styles = SHEET_STYLES.replace('<numFmts count="5">', '<numFmts count="7">' + "".join(f'<numFmt numFmtId="{i}" formatCode="{esc(how or "General")}"/>' for i, how in enumerate(looks, 170)))
+def exact_book(rows: list[list[str | float | None]], looks: tuple[str, ...], name: str) -> bytes:
+    """The same for numbers that come from cells of another workbook: as exact as they are there. looks: how the numbers of each column are written there; the last one counts for all that follow."""
+    ids = range(170, 170 + len(looks))
+    styles = SHEET_STYLES.replace('<numFmts count="5">', f'<numFmts count="{5 + len(looks)}">' + "".join(f'<numFmt numFmtId="{i}" formatCode="{esc(how or "General")}"/>' for i, how in zip(ids, looks)))
     like = re.search(r'<xf numFmtId="4" [^>]*>.*?</xf>', styles)[0]
-    styles = styles.replace('<cellXfs count="12">', '<cellXfs count="14">').replace("</cellXfs>", "".join(like.replace('numFmtId="4"', f'numFmtId="{i}"') for i in (170, 171)) + "</cellXfs>")
+    styles = styles.replace('<cellXfs count="12">', f'<cellXfs count="{12 + len(looks)}">').replace("</cellXfs>", "".join(like.replace('numFmtId="4"', f'numFmtId="{i}"') for i in ids) + "</cellXfs>")
     said = lambda v: "" if v is None else v if isinstance(v, str) else repr(v).removesuffix(".0")
 
     def one(ref: str, v: str | float | None, style: int) -> str:
         return f'<c r="{ref}" s="{style}"><v>{said(v)}</v></c>' if isinstance(v, float) else cell(ref, v or "", typed=False)
-    return _book([name], [_sheet([[said(v) for v in r] for r in rows], False, True, one=lambda ref, r, c: one(ref, rows[r][c], 13 if c else 12))], still=True, styles=styles)
+    return _book([name], [_sheet([[said(v) for v in r] for r in rows], False, True, one=lambda ref, r, c: one(ref, rows[r][c], 12 + min(c, len(looks) - 1)))], still=True, styles=styles)
 
 
 def workbook(text: str, told: list[str] | None = None) -> bytes:

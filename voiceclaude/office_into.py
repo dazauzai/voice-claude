@@ -223,7 +223,7 @@ def placed(line: str) -> tuple[str, str, list[str]]:
     if m is None:
         return line, "", lost
     place, end = m[1].strip(), m.end()
-    while (more := _PIECE.match(line, end)) and not re.fullmatch(office_wish._FLAGS, more[1].strip(), re.I) and not re.match("只[画要看]", more[1]):
+    while (more := _PIECE.match(line, end)) and not re.fullmatch(rf"{office_wish._FLAGS}|{office_wish._TREND.pattern}", more[1].strip(), re.I) and not re.match("只[画要看]", more[1]):
         if _SOMEWHERE.search(more[1]):
             place += "，" + more[1].strip()
         else:
@@ -470,7 +470,7 @@ def _side(s: str) -> str | None:
     """前, 后, 头, "" for 下面 and for nothing at all; None: that is something else."""
     if s.strip().lower() in _BESIDE:
         return _BESIDE[s.strip().lower()]
-    m = _SIDE.fullmatch(s)
+    m = _SIDE.fullmatch(" ".join(s.split()))
     return None if m is None else "头" if m[1] else "前" if m[2] else "后" if m[3] else ""
 
 

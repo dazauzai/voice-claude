@@ -19,17 +19,18 @@ from . import office, office_add, office_charts, office_edit, office_into, offic
 from .office import column_name
 from .office_add import rels_part
 from .office_charts import Chart, Look, says_unit
-from .office_choice import listed
+from .office_choice import _found, is_time, listed
 from .office_edit import _attr, _Node
 from .office_into import Rows
 from .office_make import REL, esc, literal
 from .office_order import CAN, Order, order
 from .office_redraw import Drawn, Points
 from .office_tables import Area, Cell, corners, named, within
-from .office_wish import Cannot, Unknown, Wish, alike, bare_name, unit_in, unit_line, unit_of, with_unit
+from .office_wish import ROUND, Cannot, Unknown, Wish, alike, bare_name, unit_in, unit_line, unit_of, with_unit
 
 log = logging.getLogger(__name__)
 
+_PLAIN = {"柱形图", "堆积柱形图", "条形图", "堆积条形图", "折线图", "饼图"}
 _OURS = {"面积图": "折线图", "圆环图": "饼图", "复合饼图": "饼图"}  # how the numbers of others are chosen: as for the kind that is most like them
 
 
@@ -57,8 +58,8 @@ class Shown:
 
 
 _N = rf"[{office_into._DIGITS}]{{1,4}}|\d{{1,3}}"
-_KINDS = (("条形图", r"条形|横条|横向柱形?|横向柱状"), ("柱形图", r"柱形?|柱状|column|bar"), ("折线图", r"折线|曲线|趋势|走势|line"), ("复合饼图", "复合饼"), ("饼图", r"饼形?|饼状|pie"), ("圆环图", r"圆环|环形|环状|doughnut"), ("面积图", "面积|area"),
-          ("散点图", "散点|scatter"), ("气泡图", "气泡"), ("雷达图", "雷达|radar"), ("股价图", "股价"), ("曲面图", "曲面"), ("＋", "组合|混合|双轴"), ("瀑布图", "瀑布"), ("树状图", "树状"), ("旭日图", "旭日"), ("漏斗图", "漏斗"), ("箱形图", "箱[形线]"),
+_KINDS = (("＋", r"柱[形状]?图?\s*[＋+加和]\s*折线|组合|混合|双轴|柱线"), ("条形图", r"条形|横条|横向柱形?|横向柱状"), ("柱形图", r"柱形?|柱状|column|bar"), ("折线图", r"折线|曲线|趋势|走势|line"), ("复合饼图", "复合饼"), ("饼图", r"饼形?|饼状|pie"), ("圆环图", r"圆环|环形|环状|环(?=图)|doughnut|donut"), ("面积图", "面积|area"),
+          ("散点图", "散点|scatter"), ("气泡图", "气泡"), ("雷达图", "雷达|radar"), ("股价图", "股价"), ("曲面图", "曲面"), ("瀑布图", "瀑布"), ("树状图", "树状"), ("旭日图", "旭日"), ("漏斗图", "漏斗"), ("箱形图", "箱[形线]"),
           ("直方图", "直方"), ("地图", "地"))
 _KIND = re.compile(rf"(百分比堆[积叠]|堆[积叠])?[式型]?的?(?:{'|'.join(f'({words})' for _, words in _KINDS)})(?:统计|\s?chart|)(?:图表?|(?<=chart)|(?<=bar)|(?<=line)|(?<=pie))", re.I)
 _NTH = re.compile(rf"(?<!倒数)第\s*({_N})\s*[张个幅]\s*(?=图|chart|堆|百分比|{'|'.join(words for _, words in _KINDS)})|(?:^|(?<=[\s的里上，,]))图表?\s?(\d{{1,2}}(?:[-.–—]\d{{1,2}})?)(?!\d)", re.I)
@@ -70,7 +71,7 @@ _UNDER = re.compile(r"\s*(?:这|那)?(?:一?[节章段部]分?)?\s*的?\s*(?:下
 _BY_IT = re.compile(r"(?P<side>[左右][上下]?|[上下])(?:[边侧面方角]|(?=\s*(?:的|那|这|$)))|底下|(?<!最)(?:[之以]?[前后](?:[面边方侧]|(?=的?(?:那|这)?一?[张个幅页]))|[之以][前后])|旁[边侧]?|隔壁|对面|紧?[接挨]着|(?<!最)[上下]一?[张个幅页]")
 _ON = re.compile(rf"(?<!图)(?:(?:工作)?表|sheet)\s*({office_into._QUOTE})|({office_into._QUOTE})\s*(?:这|那)?一?[张个]?\s*(?:工作)?表", re.I)
 _SIDES = (("左", 0, min), ("右", 0, max), ("上", 1, min), ("下", 1, max))
-_SAYS_NOTHING = re.compile(r"(?:在|的|里面?|[（）()]|上面?|[下后旁底][面边]?|之?下|中|那|这|该|一|唯一|[张个幅页处]|图表?|图形|文件|文档|报告|幻灯片|演示文稿|(?:工作)?表|位置|[。，,；;、：:.＋+]|word|excel|ppt|chart|slide|page|the|on|in|of|at)+", re.I)
+_SAYS_NOTHING = re.compile(r"(?:在|的|里面?|[（）()]|上面?|之?[下后旁底][面边]?|中|那|这|该|唯?一|[张个幅页处]|图形?|文件|文档|报告|幻灯片|演示文稿|(?:工作)?表|位置|[。，,；;、：:.＋+]|word|excel|ppt|chart|slide|page|the|on|in|of|at)+", re.I)  # (nothing in it may be read in two ways: 图表 is 图 and 表)
 _DRAWS = re.compile(r"[（(]画的是(?:[^（）()]|[（(][^（）()]*[）)])*[）)]")  # (the second kind: 金额（元）)
 _AROUND = re.compile(r"^(?:关于|叫做?|名为|标题(?:是|为|叫)?|画着?)|的?(?:那|这)?一?[张个幅]?(?:图表?|图形|\s?chart)?的?$", re.I)
 
@@ -121,11 +122,11 @@ class _Changes:
     def known(self, t: Shown) -> None:
         """Fills in what the chart itself says."""
         try:
-            t.kind, t.title, table, _, _ = office._chart(ET.fromstring(self.text(t.part)))
+            t.kind, t.title, table, _, _ = found = office._chart(ET.fromstring(self.text(t.part)))
             t.names, t.places = table[0][1:] if table else [], [r[0] for r in table[1:]]
             if not t.modern:
                 d = Drawn(self.text(t.part)).data(self.cells(t))
-                t.names, t.places = d.names, d.places
+                t.names, t.places = d.names, d.places or found.points  # (of a 散点图: what its points are called)
         except (*office.BROKEN, Cannot):
             t.kind = t.kind or "图"
 
@@ -242,6 +243,8 @@ class _Changes:
             return " "
         rest = re.sub(r"「([^」]*)」(\s*(?:这|那)?一?(?:[节章段]|部分))?", quoted, text)
         rest, some = self.on_page(rest, some, none)
+        if joined := max((t.kind for t in some if "＋" in t.kind and t.kind in rest), key=len, default=""):
+            some, rest = [t for t in some if t.kind == joined], rest.replace(joined, " ", 1)
         for m in [*_KIND.finditer(rest)]:
             some = self.of_kind(some, next(_KINDS[i][0] for i, x in enumerate(m.groups()[1:]) if x), m[1] or "", none)
             rest = rest.replace(m[0], " ", 1)
@@ -266,7 +269,7 @@ class _Changes:
 
     def of_kind(self, some: list[Shown], kind: str, piled: str, none: Callable[[str], Cannot]) -> list[Shown]:
         want = {"百": "百分比堆积", "堆": "堆积", "": ""}[piled[:1]] + kind
-        its = [t for t in some if t.kind == want] or [t for t in some if (kind in t.kind) and (not piled or "堆积" in t.kind)]
+        its = [t for t in some if t.kind == want or kind == "＋" in t.kind and ("堆积" in t.kind) == bool(piled)] or [t for t in some if (kind in t.kind) and (not piled or "堆积" in t.kind)]
         if not its:
             raise none(f"{'那里' if len(some) < len(self.all) else ''}没有{want if kind != '＋' else '组合图'}")
         return its
@@ -285,6 +288,8 @@ class _Changes:
                         i, left = self.all.index(t) + 1, [y for y in t.names if not alike(said, y)]
                         raise Cannot(f"「{x}」是{t.said()}里的一组数，不是一张图。只去掉它，写「改图：第 {i} 张图，数据：{'、'.join(left[:12]) or '…'}」；整张图都不要，写「删图：第 {i} 张图」。")
                     return its
+        if len(parts := [y.strip() for y in re.split("[、和与及]", x) if y.strip()]) > 1 and (its := [t for t in some if all(any(alike(y, n) for n in t.names) for y in parts)]):  # 成本和利润
+            return its
         raise none(f"没有对得上「{x}」{'下面' if how == 'under' else ''}的图")
 
     def nth(self, some: list[Shown], said: str, called: bool, none: Callable[[str], Cannot]) -> list[Shown]:
@@ -324,19 +329,35 @@ class _Changes:
             raise Cannot(f"{which}是 Office 2016 以后的新种类，存法和别的图不一样，改不了种类、标题和数，只能整张删掉（「删图：…」）。请用户在 {self.main} 里改。")
         if (others := [x for x in self.all if x.part == t.part and x is not t]):
             raise Cannot(f"{which}和{others[0].where}的是同一份图，改一张两张都变，没有动。请用户在 {self.main} 里先复制一份再改。")
+        if "散点图" not in (t.kind, o.kind):
+            o.only_of_dots()
+        can = CAN if t.kind != "散点图" else "能改的有标题、数、横轴、纵轴、标签"
+        self.of_parts(o, t)
+        if o.kind == "＋" and o.wish.second and t.kind in ("折线图", "面积图", "堆积面积图") and not o.parts and not re.search("折线|柱", o.line):  # 右轴：增长率
+            raise self.one_scale(t, o.wish.lines)
+        if o.wish.second is False and not o.kind and "＋" in t.kind:  # 右轴：无
+            o.kind = "＋"
         if o.less:
-            its = [x for x in o.less if not any(alike(x, n) and alike(n, x) for n in t.names)]
-            if its:
-                raise Cannot(f"{which}里没有叫「{its[0]}」的一组数。{CAN}。{'要少画几处，换一块数：「数据：…」或者「区域：…」。' if any(alike(its[0], p) for p in t.places) else ''}")
-            o.wish.only = [n for n in t.names if not any(alike(x, n) and alike(n, x) for x in o.less)]
+            called = lambda x, n: alike(x, n) and alike(n, x)
+            less = {x: [n for n in t.names if called(x, n)] or [n for n in t.names if called(x, bare_name(n))] for x in o.less}  # 成本, of 成本（万元）
+            along = {x: [p for p in t.places if called(x, p)] for x in o.less}
+            if not any(less.values()) and all(along.values()):  # 去掉「三月」
+                o.wish.only = [p for p in t.places if p and not any(p in some for some in along.values())]
+            elif its := [x for x in o.less if not less[x]]:
+                raise Cannot(f"{which}里没有叫「{its[0]}」的一组数：它画的是{listed([n for n in t.names if n]) or '没有名字的一组数'}。{can}。")
+            else:
+                o.wish.only = [n for n in t.names if not any(n in some for some in less.values())]
             if not o.wish.only:
                 raise Cannot(f"都去掉，{which}里就没有数了。整张图不要，写「删图：第 {self.all.index(t) + 1} 张图」。")
         if o.wish.each and not o.wish.only and (its := [x for x in re.split(r"[、/]", o.wish.each) if x.strip()]) and all(any(alike(x, n) for n in t.names) for x in its):  # 系列：一月、二月
             o.wish.only, o.wish.each = its, ""
         xml = was = self.text(t.part)
-        did, notes, same, self.unit = [], [], [], ""
+        did, notes, same, self.unit = [], [], ["本来就只有一个刻度"] * (o.wish.second is False and not o.kind), ""
         kind, only = self.kind(o, t), [str(x) for x in o.wish.only]
-        anew = bool(o.numbers() or rows or only and self.elsewhere(t, only))
+        if only and not o.numbers() and not rows and (less := self.at_places(t, xml, only)):
+            xml, only, o.wish.only = less[0], [], []
+            (did if xml != was else same).append(less[1])
+        before, anew = xml, bool(o.numbers() or rows or (some := [*only, *o.wish.bars, *o.wish.lines]) and self.elsewhere(t, some))
         if anew:
             new, said, more = self.renewed(t, xml, line, o, rows, kind)
             (did if new != xml else same).append(said if new != xml else re.sub(r"^(?:更新了数（(.*)）|改画(.*))$", lambda m: f"画的就是{(m[1] or m[2]).removeprefix('数取自')}，数是一样的", said))
@@ -345,8 +366,13 @@ class _Changes:
             d = office_redraw.fewer(Drawn(xml), only, self.cells(t))
             did.append(f"只画{listed(d.data(self.cells(t)).names)}")
             xml = d.xml
-        if kind and kind != t.kind:
-            xml, more = office_redraw.of_kind(xml, kind, self.look(t, xml), [] if anew else only, self.cells(t))
+        if kind and (kind != t.kind or not anew and (o.wish.bars or o.wish.lines or o.wish.second is not None) and not self.is_so(t, o.wish)):
+            xml, more = office_redraw.of_kind(xml, kind, self.look(t, xml), [] if anew else only, self.cells(t), o.wish)
+        if kind and kind == t.kind and xml != before and not anew:
+            its, now = self.found(t), office._chart(ET.fromstring(xml))
+            did.append("柱子和折线换了" if {*its.lines} != {*now.lines} else "折线的刻度放到右边了" if now.second else "折线和柱子用一个刻度了")
+            notes += more
+        elif kind and kind != t.kind:
             did.append(f"换成了{kind}")
             notes += more
             if only and not anew and (left := Drawn(xml).data(self.cells(t)).names) != t.names:
@@ -364,7 +390,7 @@ class _Changes:
                 notes += more
             notes += ["标题原来跟着一个格子变，现在写死了"] * (linked is not None and bool(title)) + self.titled(t, title)
             xml = new
-        notes += [f"「{x}」没有用上：{CAN}" for x in o.wish.lost]
+        notes += [f"「{x}」没有用上：{can}" for x in o.wish.lost]
         if xml == was or not did:
             raise Same(f"{which}{'，'.join(same) or '已经是这样'}，没有要改的。" + (f"{'；'.join(notes)}。" if notes else ""))
         xml = self.kept(xml)
@@ -373,6 +399,63 @@ class _Changes:
         self.words(t, was, xml)
         self.known(t)
         return "。".join([f"改了{which}：{'，'.join([*did, *same])}", *notes])
+
+    def at_places(self, t: Shown, xml: str, only: list[str]) -> tuple[str, str] | None:
+        """数据：一店、二店, or 去掉「三店」, when all of these stand along its axis: the chart without the others, its numbers as they are, and what is told. None: something else is said, or it cannot be done so."""
+        if any(alike(x, n) for x in only for n in t.names):
+            return None
+        d, places = Drawn(xml), t.places
+        its = [[i for i, p in enumerate(places) if p == x] or _found(x, places) for x in only]
+        keep = sorted({i for some in its for i in some})
+        away = [p or "没有名字的一项" for i, p in enumerate(places) if i not in keep]
+        if not all(its) or not away:
+            return (xml, "画的就是这些") if all(its) else None
+        new = office_redraw.at_places(d, keep, len(places))
+        return new and (new.xml, f"去掉了{listed(away)}" if len(away) < len(keep) else f"只画{listed([places[i] for i in keep])}")
+
+    def is_so(self, t: Shown, w: Wish) -> bool:
+        """Are the lines of this one lines already, and its columns columns?"""
+        its, names = self.found(t), t.names
+        bars, lines = ([names[i] for i in office_redraw._which(names, x)] for x in (w.bars, w.lines))
+        lines = [*lines, *(n for n in its.lines if n not in lines and n not in bars)] if bars and lines else lines or ([n for n in names if n not in bars] if bars else its.lines)
+        return {*lines} == {*its.lines} and w.second in (None, its.second) and not w.only
+
+    def one_scale(self, t: Shown, lines: list[str]) -> Cannot:
+        if other := next((x for x in lines if not any(alike(x, n) for n in t.names)), ""):
+            return Cannot(f"{t.said()}里没有叫「{other}」的一组数：它画的是{listed([n for n in t.names if n]) or '没有名字的一组数'}。要加别的数，写「更新数」和从哪里取：「表：第 1 张」「文件：…」。")
+        its = "、".join(lines) or t.names[-1]
+        return Cannot(f"{t.said()}只有一个刻度。要两个刻度，得一种画成柱子，一种画成折线：「换成柱形图＋折线图，折线：{its}，右轴：{its}」。")
+
+    def of_parts(self, o: Order, t: Shown) -> None:
+        """增长率改成折线: is that one of its series, or what the chart is called?"""
+        drawn = {"柱": [n for n in t.names if n not in self.found(t).lines], "折": [*self.found(t).lines]} if (o.swap or o.parts) and "＋" in t.kind else {}
+        if o.swap:
+            if not drawn:
+                raise Cannot(f"{t.said()}里没有柱子和折线两种，没有可以对调的。一组画成折线，写「折线：…」，别的就画成柱子。")
+            o.kind, o.wish.lines, o.wish.bars, o.wish.second = "＋", drawn["柱"], drawn["折"], self.found(t).second or None
+            return
+        if not o.parts:
+            return
+        names, said, alone = t.names, {}, len(re.split("，", o.which)) == len(o.parts)  # (what is said beside it says which chart)
+        for name, kind in sorted(o.parts, key=lambda x: not x[0]):
+            if not name:  # all others
+                said |= {n: kind for n in names if n not in said}
+                continue
+            its = drawn[name[0]] if drawn and re.fullmatch("柱[子形状]图?|折线图?", name) else [] if len(names) < 2 or alone and alike(name, t.title) and alike(t.title, name) else [n for x in ([name] if any(alike(name, n) for n in names) else re.split("[、和与及]", name)) if x.strip()
+                                                                                            for n in ([n for n in names if n == x.strip()] or [n for n in names if alike(x.strip(), n)] or [""])]
+            if not its or "" in its:
+                if len(o.parts) == 1 and o.kind:
+                    return
+                raise Cannot(f"{t.said()}里没有叫「{name}」的一组数：它画的是{listed([n for n in names if n]) or '没有名字的一组数'}。哪一组画成折线，写「折线：…」，别的就画成柱子。")
+            said |= dict.fromkeys(its, kind)
+        was = self.found(t).lines if "＋" in t.kind else names if t.kind == "折线图" else []
+        lines = [n for n in names if said.get(n, "折线图" if n in was else "") == "折线图"]
+        if o.right and len(lines) == len(names):
+            raise self.one_scale(t, [n for n in names if n in said and len(said) < len(names)])
+        o.kind = "折线图" if len(lines) == len(names) else "＋" if lines else t.kind.partition("＋")[0]
+        if o.kind == "＋":
+            o.wish.lines, o.wish.bars = lines, []
+            o.wish.second = True if o.right else o.wish.second
 
     def entitled(self, o: Order, t: Shown, kind: str) -> tuple[str | None, list[str]]:
         """The title that it gets, None for the one that it has, and what is to be said of that. What its numbers are in goes on standing there: 各店销售额（万元）."""
@@ -388,7 +471,7 @@ class _Changes:
                 raise Cannot(f"标题「{t.title}」里写的是{had}，新的数是{now}，对不上。一起写上「标题：{plain}（{now}）」。")
             return None, []
         its = o.wish.unit or had and (self.unit or had)
-        if not (o.title and its) or unit_in(o.title) or says_unit(o.title, its) or kind == "饼图" != t.kind or o.title == plain and not o.wish.unit:
+        if not (o.title and its) or unit_in(o.title) or says_unit(o.title, its) or kind in ROUND and t.kind not in ROUND or o.title == plain and not o.wish.unit:
             return o.title, []
         return f"{o.title}（{its}）", [f"单位「{its}」留在标题后面，不要就写「不要单位」"] * (not o.wish.unit)
 
@@ -402,10 +485,12 @@ class _Changes:
 
     def kind(self, o: Order, t: Shown) -> str:
         want = o.kind or o.perhaps
+        if want == "＋":
+            return "堆积柱形图＋折线图" if "堆积柱形图" in t.kind else "柱形图＋折线图"
         if want == "堆积":
-            base = next((x for x in ("条形图", "柱形图") if x in t.kind), "")
+            base = next((x for x in ("条形图", "柱形图＋折线图", "柱形图", "面积图") if x in t.kind), "")
             if not base:
-                raise Cannot(f"{t.said()}没有堆积的画法。写「堆积柱形图」或者「堆积条形图」。")
+                raise Cannot(f"{t.said()}没有堆积的画法。写「堆积柱形图」「堆积条形图」或者「堆积面积图」。")
             return "堆积" + base
         return want
 
@@ -447,17 +532,41 @@ class _Changes:
     def wished(self, t: Shown, o: Order, kind: str) -> Wish:
         """The wish for the numbers, as if the chart were to be drawn now."""
         w = dataclasses.replace(o.wish, only=[*o.wish.only], lost=[])
-        base = kind or t.kind.replace("百分比", "")
-        w.kind = base if base in office_order_kinds else _OURS.get(base) or ("堆积柱形图" if "堆积" in base else "柱形图")
-        if w.kind == "饼图" and (len(t.names) > 1 or t.kind not in ("饼图", "圆环图")):  # a ring may have several; and what becomes a pie does not lose all of them but the first without a word: of_kind asks which
+        base, own = kind or t.kind.replace("百分比", ""), office_redraw.ours(self.text(t.part))
+        w.kind = base if base in _PLAIN or kind and kind != "散点图" or (own or base in ("柱形图＋折线图", "堆积柱形图＋折线图")) and not kind else _OURS.get(base) or ("堆积柱形图" if "堆积" in base else "柱形图")
+        if "＋" in w.kind and not kind and w.only and not self.of_places(t, w):  # one of the two may be wanted only
+            left = [x for x in w.only if any(alike(x, y) for y in self.found(t).lines)]
+            w.kind = "折线图" if len(left) == len(w.only) else base if left or w.bars or w.lines else base.partition("＋")[0]
+        if w.kind == "散点图":  # what the line does not say stays: both axes, the line through the points, and what they are called by
+            its = self.found(t)
+            w.axis, w.trend = w.axis or next(iter((its[2] or [[]])[0]), ""), w.trend or its.trend
+            w.only = w.only or [*t.names] * (not w.up and all(t.names))
+            if not w.marks and not w.unmarked:
+                w.marked = [x for x in its.points if x]
+                w.unmarked = not w.marked
+        if w.kind in ROUND and (len(t.names) > 1 or t.kind not in ("饼图", "圆环图")):  # a ring may have several; and what becomes a pie does not lose all of them but the first without a word: of_kind asks which
             w.kind = "柱形图"
         w.untitled = True
         return w
 
+    def of_places(self, t: Shown, w: Wish) -> bool:
+        """数据：1月、2月: these stand along the axis, and all that is drawn stays."""
+        return not any(alike(x, y) for x in w.only for y in t.names) and (any(alike(x, y) for x in w.only for y in t.places) or all(is_time(str(x)) for x in w.only))
+
+    def drawn_as(self, t: Shown, chart: Chart) -> str:
+        """The new numbers come into the chart as it is, and then it becomes another kind. Of ours that is both columns and lines perhaps only one of the two is left."""
+        return chart.kind if "＋" in t.kind and office_redraw.ours(self.text(t.part)) else t.kind
+
+    def found(self, t: Shown) -> office.Drawn:
+        return office._chart(ET.fromstring(self.text(t.part)))
+
     def same_series(self, t: Shown, w: Wish, drawn: Callable[[Wish], tuple], way: str = "") -> tuple[tuple, list[str]]:
         """The chart of the new numbers with the series that it has had, and what else the table holds. drawn: makes it, for a wish; way: 行 when its series are rows now, 列 when they are columns, "": nobody knows."""
-        names = [x for x in t.names if x]
-        free = lambda w: dataclasses.replace(w, only=[*w.only], lost=[])
+        names, held, said = [x for x in t.names if x], {}, []
+        if "＋" in w.kind and "＋" in t.kind and not (w.bars or w.lines):  # what was a line is one again
+            its = self.found(t)
+            held = {"lines": x, "second": w.second if w.second is not None else its.second} if (x := [x for x in its.lines if not w.only or self.of_places(t, w) or any(alike(x, y) for y in w.only)]) else {}
+        free = lambda w: dataclasses.replace(w, only=[*w.only], lost=[], **held)
 
         def anew() -> tuple:
             """The way round that it has now; a new chart would perhaps be turned."""
@@ -466,9 +575,31 @@ class _Changes:
                     its = drawn(dataclasses.replace(free(w), by=by))
                     if way or any(alike(x, s.name) and alike(s.name, x) for s in its[0].series for x in names):
                         return its
-            return drawn(free(w))
-        if w.only or w.all or w.by or w.area or not names or len(names) < len(t.names):
-            return anew(), []
+            if not held:
+                return drawn(free(w))
+            with contextlib.suppress(Unknown):
+                return drawn(free(w))
+            was = held.pop("lines")
+            held.clear()
+            if some := [x for x in was if has(x)]:  # one of its lines is gone
+                held["lines"] = some
+                return drawn(free(w))
+            its = drawn(free(w))
+            if any(s.line and alike(s.name, x) and alike(x, s.name) for s in its[0].series for x in names if x not in was):  # all of them are, and no column takes the place
+                its = drawn(dataclasses.replace(free(w), kind=w.kind.partition("＋")[0], second=None))
+                said.append("没有折线了，都画成柱子")
+            return its
+
+        def has(x: str) -> bool:
+            try:
+                drawn(dataclasses.replace(w, only=[x], bars=[], lines=[], second=None, lost=[]))
+            except Unknown:
+                return False
+            except Cannot:
+                pass
+            return True
+        if w.only or w.all or w.by or w.area or w.bars and w.lines or not names or len(names) < len(t.names):
+            return anew(), said
         for by in ("", "列", "行"):
             try:
                 own = dataclasses.replace(free(w), only=[*names], by=by)
@@ -481,7 +612,7 @@ class _Changes:
                 if not by:
                     raise
         else:
-            return anew(), []
+            return anew(), said
         more: list[str] = []
         for way in (by,) if by else ("列", "行"):  # the same way round as they are found
             with contextlib.suppress(Cannot):
@@ -549,13 +680,12 @@ class _Changes:
         return self.out
 
 
-office_order_kinds = {"柱形图", "堆积柱形图", "条形图", "堆积条形图", "折线图", "饼图"}
-
-
 def described(xml: str) -> str:
     """The chart in words, as office_charts.said has them."""
-    kind, title, table, _, _ = office._chart(ET.fromstring(xml))
-    return office_charts.said(Chart(kind, title, "", [], "", "", [office_charts.Series(x, [], "", "") for x in (table[0][1:] if table else ())], "", False, [], own=table or [[]]))
+    found = office._chart(ET.fromstring(xml))
+    kind, title, table, _, _ = found
+    along = office_charts.Series(table[0][0] if table else "", [], "", "") if kind == "散点图" else None
+    return office_charts.said(Chart(kind, title, "", found.points, "", "", [office_charts.Series(x, [], "", "") for x in (table[0][1:] if table else ())], "", False, [], own=found.table() or [[]], along=along))
 
 
 def _without_relation(rels: str, rid: str) -> str:
@@ -570,14 +700,14 @@ class _WithBook(_Changes):
     def renewed(self, t: Shown, xml: str, line: str, o: Order, rows: Rows | None, kind: str) -> tuple[str, str, list[str]]:
         f, w = self.f, self.wished(t, o, kind)
         book = self.book(t, xml)
-        if not (rows or w.file or w.sheet or w.area):
+        if not (rows or w.file or (w.sheet or w.area) and f.tables):
             i = self.own_table(t)
             w.sheet = f"第 {i + 1} 张"
         near = [x for x in f.tables if x.at == t.page]
         where = f"这份 {self.main} 里"
         f.of_table = False
         (chart, data, its), more = self.same_series(t, w, lambda w: f.chart(line, w, rows, f.tables, near, where))
-        chart.kind, self.unit = t.kind, _unit(chart)
+        chart.kind, self.unit = self.drawn_as(t, chart), _unit(chart)
         if its is not None:
             f.of_table = True
         source = next((x for x in chart.notes if x.startswith("数取自")), "")
@@ -585,19 +715,23 @@ class _WithBook(_Changes):
             source = f"数取自{f'第 {its.at + 1} 页' if its.page else '文件里'}的表格{f'「{its.name}」' if its.name and not its.page else ''}"
         source = re.sub(r"\0(\d+)\0", lambda m: str(int(m[1]) + 1), source) or "数取自这次给的表格"
         notes = [x for x in chart.notes if not x.startswith("数取自")]
-        xml, changed = office_redraw.with_numbers(xml, chart, self.look(t, xml), True, chosen=bool(w.only))
+        xml, changed = office_redraw.with_numbers(xml, chart, self.look(t, xml), True, chosen=bool(w.only or w.bars and w.lines))
         xml, kept = self.keep(t, xml, book, data)
-        return self.with_book(t, xml), f"更新了数（{source}）", [*changed, *more, *notes, *_title_of_old(t, chart, o), *kept]
+        return self.with_book(t, xml), f"更新了数（{source}）", [*changed, *more, *notes, *_title_of_old(t, chart, o, (self.found(t)[2] or [[]])[0] if t.kind == "散点图" else []), *kept]
 
     def own_table(self, t: Shown) -> int:
         """The table of the file that the chart is of: with all its series, and at least half of its names along the axis."""
         if not self.f.tables:
             raise Cannot(f"图里的数是抄过去的，这份 {self.main} 里没有表格可以照着更新。写清楚从哪里取：「文件：费用.xlsx，表：六月」，或者把新的数写成表格放在这一行上面。")
         its = []
+        dots = self.found(t)[2][0][:1] if t.kind == "散点图" else []  # its points stand where they stand, and may have no names
         for i, x in enumerate(self.f.tables):
             rows = literal(x.rows)
             ways = (rows, [list(r) for r in zip(*(r + [""] * (max(map(len, rows)) - len(r)) for r in rows))])
-            if any(way and all(any(alike(n, y) or alike(y, n) for y in way[0][1:] if y) for n in t.names if n) and 2 * sum(p in [r[0] for r in way[1:]] for p in t.places) >= len(t.places) > 0 for way in ways):
+            if dots:
+                if rows and all(any(alike(n, y) or alike(y, n) for y in rows[0]) for n in (*dots, *t.names) if n):
+                    its.append(i)
+            elif any(way and all(any(alike(n, y) or alike(y, n) for y in way[0][1:] if y) for n in t.names if n) and 2 * sum(p in [r[0] for r in way[1:]] for p in t.places) >= len(t.places) > 0 for way in ways):
                 its.append(i)
         near = [i for i in its if self.f.tables[i].at == t.page or self.near(t, self.f.tables[i])]
         its = near if len(its) > 1 and len(near) == 1 else its
@@ -705,8 +839,11 @@ def _unit(chart: Chart) -> str:
     return next((u for x in (*(s.name for s in chart.series), chart.title) if (u := unit_in(x) or unit_line(x))), "")
 
 
-def _title_of_old(t: Shown, chart: Chart, o: Order) -> list[str]:
-    """A title that is the name of a series which is not there any more."""
+def _title_of_old(t: Shown, chart: Chart, o: Order, was: list[str]) -> list[str]:
+    """A title that is the name of a series which is not there any more. was: how its table was headed."""
+    if o.title is None and t.title and chart.along and len(was) == 2:  # 广告费和销售额
+        old, new = (f"{bare_name(x)}和{bare_name(y)}" for x, y in (was, (chart.along.name, chart.series[0].name)))
+        return [f"标题还是「{t.title}」，新的数是「{new}」：要一起改就写「标题：…」"] if alike(old, t.title) and not alike(new, t.title) else []
     if o.title is None and t.title and len(t.names) == 1 and alike(t.names[0], t.title) and not any(alike(s.name, t.title) for s in chart.series):
         return [f"标题还是「{t.title}」，新的数叫「{listed([s.name for s in chart.series])}」：要一起改就写「标题：…」"]
     return []
@@ -1064,15 +1201,17 @@ class _InBook(_Changes):
         d = Drawn(xml)
         if any(True for _ in d.space.all("pivotSource")):
             raise Cannot("这张图的数来自透视表：在 Excel 里刷新透视表，图就跟着变。")
-        if not (w.sheet or w.area or w.only or w.all or w.by or w.axis or w.each):
-            return self.once_more(t, d)
-        refs = [x for s in d.sers for k in ("tx", "cat", "val") if (x := d.points(s.kid(k)).at)]
+        if not (w.sheet or w.area or w.only or w.all or w.by or w.axis or w.each or w.bars or w.lines):
+            return self.once_more(t, d, bool(kind or o.wish.unit or o.bare) or o.title is not None)
+        refs = [x for s in d.sers for k in office_redraw.HELD if (x := d.points(s.kid(k)).at)]
         homes = {self.places(x)[0].name for x in refs if self.places(x)}
         if not w.sheet and "!" not in w.area and len(homes) == 1:
             w.sheet = homes.pop()
         if not w.area and not o.wish.sheet and (a := self.hull(refs)):
-            wide = [x.area for x in self.f.sheet(w.sheet).tables() if within(a, x.area)] if (w.all or w.only) and w.sheet and self.f.sheet(w.sheet) else []  # another choice of the columns of its table
+            wide = [x.area for x in self.f.sheet(w.sheet).tables() if within(a, x.area)] if (w.all or w.only or w.bars or w.lines or w.kind == "散点图") and w.sheet and self.f.sheet(w.sheet) else []  # another choice of the columns of its table
             w.area = named(wide[0] if len(wide) == 1 else a)
+            if (w.bars or w.lines) and not (w.bars and w.lines or w.only or w.all or w.by or w.axis or w.each) and all(t.names):  # and nothing else that stands in the table
+                w.only = [*t.names]
         flat = [len({r for r, _ in x[1]}) == 1 < len(x[1]) for s in d.sers if (ref := d.points(s.kid("val")).at) and (x := self.places(ref))]
         table: list[Any] = []
 
@@ -1083,19 +1222,19 @@ class _InBook(_Changes):
             chart, nothing = office_charts._drawn(its.rows, w, lambda r, c: True, lambda some: office_add._refs(its, some), its)
             return chart, office_add._said_of(its, chart, nothing)
         (chart, told), more = self.same_series(t, w, drawn, "行" if flat and all(flat) else "列" if flat and not any(flat) and len(flat) > 1 else "")
-        chart.kind, self.unit = t.kind, _unit(chart)
-        new, changed = office_redraw.with_numbers(xml, chart, self.look(t, xml), False, self.of_cells, bool(w.only))
+        chart.kind, self.unit = self.drawn_as(t, chart), _unit(chart)
+        new, changed = office_redraw.with_numbers(xml, chart, self.look(t, xml), False, self.of_cells, bool(o.wish.only or w.bars and w.lines))
         now = Drawn(new)
-        area = self.hull([x for s in now.sers for k in ("tx", "cat", "val") if (x := now.points(s.kid(k)).at)]) or table[0].area
-        return new, f"改画表「{table[0].sheet.name}」的 {named(area)}", [*changed, *more, *told, *chart.notes, *_title_of_old(t, chart, o)]
+        area = self.hull([x for s in now.sers for k in office_redraw.HELD if (x := now.points(s.kid(k)).at)]) or table[0].area
+        return new, f"改画表「{table[0].sheet.name}」的 {named(area)}", [*changed, *more, *told, *chart.notes, *_title_of_old(t, chart, o, (self.found(t)[2] or [[]])[0] if t.kind == "散点图" else [])]
 
     def hull(self, refs: list[str]) -> tuple[int, int, int, int] | None:
         at = [x for ref in refs if (its := self.places(ref)) for x in its[1]]
         return (min(r for r, _ in at), min(c for _, c in at), max(r for r, _ in at), max(c for _, c in at)) if at else None
 
-    def once_more(self, t: Shown, d: Drawn) -> tuple[str, str, list[str]]:
-        """更新数: the numbers that the chart keeps, taken anew from its cells; and the rows that came right below them with the same call."""
-        refs = [d.points(s.kid(k)).at for s in d.sers for k in ("tx", "cat", "val")]
+    def once_more(self, t: Shown, d: Drawn, more: bool = False) -> tuple[str, str, list[str]]:
+        """更新数: the numbers that the chart keeps, taken anew from its cells; and the rows that came right below them with the same call. more: something else is to be done as well."""
+        refs = [d.points(s.kid(k)).at for s in d.sers for k in office_redraw.HELD]
         some = [x for x in refs if x]
         if any(self.places(x) is None for x in some or [""]):
             raise Cannot(("这张图画的是另一份文件里的格子，这里更新不了" if any("[" in x for x in some) else "这张图没有写它画的是哪些格子" if not some else "这张图用名称，或者用整列、整行指格子，这里算不出是哪些；Excel 打开时它自己会更新")
@@ -1119,7 +1258,7 @@ class _InBook(_Changes):
         said = f"表「{s.name}」的 {named(end)}" if len(homes) == 1 else f"{listed([f'表「{x}」' for x in homes])}里的格子"
         if unknown:
             notes.append("横轴的名字有两层，这里没有更新，Excel 打开时会自己更新" if unknown == "两层" else "有的格子是公式，算好的结果要等 Excel 打开时才有，图到那时候会自己更新")
-        if xml == d.xml:
+        if xml == d.xml and not more:
             raise Same(f"{t.said()}画的就是{said}，数和格子里的一样，没有要更新的。{'；'.join(notes) or '要换一块格子，写「区域：A1:C8」'}。")
         return xml, f"更新了数（{said}）", notes
 

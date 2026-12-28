@@ -12,19 +12,22 @@ from xml.etree import ElementTree as ET
 
 from . import office, office_charts
 from .office_charts import A, C, Chart, Look, Series
-from .office_choice import listed
+from .office_choice import choose, comparable, listed
 from .office_edit import _attr, _Node, _plain, _put, _tree
 from .office_make import HEAD, REL, esc
-from .office_wish import Cannot, alike
+from .office_tables import corners
+from .office_wish import ROUND, Cannot, Wish, alike
 
 Edits = list[tuple[int, int, str]]
 _OURS = re.compile(re.escape(f'{HEAD}<c:chartSpace xmlns:c="{C}" xmlns:a="{A}" xmlns:r="{REL}"><c:date1904 val="') + r'[01]"/><c:lang val="zh-CN"/><c:roundedCorners val="0"/><c:chart>')  # how office_charts.py begins: LibreOffice does it nearly so
-_OUR_PLOTS = ('<c:axId val="111111111"/><c:axId val="222222222"/>', '<c:firstSliceAng val="0"/></c:pieChart><c:spPr><a:noFill/>')
+_OUR_PLOTS = ('<c:axId val="111111111"/><c:axId val="222222222"/>', '<c:firstSliceAng val="0"/></c:pieChart><c:spPr><a:noFill/>', '<c:holeSize val="58"/></c:doughnutChart><c:spPr><a:noFill/>')
 _ROUND = {"pieChart", "pie3DChart", "doughnutChart", "ofPieChart"}
 _ALONG = {"barChart", "bar3DChart", "lineChart", "line3DChart", "areaChart", "area3DChart"}  # these have names along one axis and numbers along the other
 # what a chart is made of, in the order that the standard gives it
-_GROUP = {"bar": "barDir grouping varyColors ser dLbls gapWidth overlap serLines axId extLst", "line": "grouping varyColors ser dLbls dropLines hiLowLines upDownBars marker smooth axId extLst"}
-_SER = {"bar": "idx order tx spPr invertIfNegative pictureOptions dPt dLbls trendline errBars cat val shape extLst", "line": "idx order tx spPr marker dPt dLbls trendline errBars cat val smooth extLst"}
+_GROUP = {"bar": "barDir grouping varyColors ser dLbls gapWidth overlap serLines axId extLst", "line": "grouping varyColors ser dLbls dropLines hiLowLines upDownBars marker smooth axId extLst",
+          "area": "grouping varyColors ser dLbls dropLines axId extLst"}
+_SER = {"bar": "idx order tx spPr invertIfNegative pictureOptions dPt dLbls trendline errBars cat val shape extLst", "line": "idx order tx spPr marker dPt dLbls trendline errBars cat val smooth extLst",
+        "area": "idx order tx spPr pictureOptions dPt dLbls trendline errBars cat val extLst"}
 _PLACES = {"piled": {"outEnd": "ctr", "t": "ctr", "b": "inBase", "l": "ctr", "r": "ctr", "bestFit": "ctr"}, "bar": {"t": "outEnd", "b": "outEnd", "l": "outEnd", "r": "outEnd", "bestFit": "outEnd"},
            "line": {"outEnd": "t", "inEnd": "t", "inBase": "b", "bestFit": "t"}}  # where the number of a mark may stand: a file with another place is called broken
 
@@ -51,12 +54,16 @@ class Data:
     values: list[list[float | None]]
     values_at: list[str]
     code: str
+    codes: list[str]  # of each series
 
     def low(self) -> float:
         return min((v for s in self.values for v in s if v is not None), default=0)
 
     def high(self) -> float:
         return max((v for s in self.values for v in s if v is not None), default=0)
+
+
+HELD = ("tx", "cat", "val", "xVal", "yVal")  # what of a series stands in cells
 
 
 def ours(xml: str) -> bool:
@@ -157,7 +164,8 @@ class Drawn:
             texts = office._points(ET.fromstring(f'<x xmlns:c="{C}"><c:numLit><c:formatCode>{esc(places.code or "General")}</c:formatCode><c:ptCount val="{len(texts)}"/>'
                                                  + "".join(f'<c:pt idx="{i}"><c:v>{esc(x)}</c:v></c:pt>' for i, x in enumerate(texts)) + "</c:numLit></x>"))[0][:len(texts)] if len(texts) <= office.MAX_PLACES else texts
         return Data([" ".join(x.texts) for x in names], [x.at for x in names], texts, places.at, (places.code or "General") if days else "", days,
-                    [[_float(x.texts[i]) if i < len(x.texts) else None for i in range(max(size, len(texts)))] for x in values], [x.at for x in values], next((x.code for x in values if x.code), ""))
+                    [[_float(x.texts[i]) if i < len(x.texts) else None for i in range(max(size, len(texts)))] for x in values], [x.at for x in values], next((x.code for x in values if x.code), ""),
+                    [x.code for x in values])
 
     def kind(self) -> str:
         return office._chart(ET.fromstring(self.xml))[0]
@@ -227,64 +235,139 @@ def titled(xml: str, title: str) -> str:
 
 # ---------- its kind ----------
 
-def _with_our_pen(d: Drawn, data: Data, kind: str, look: Look, legend: bool = False) -> Drawn:
+def _as_ours(data: Data, kind: str, legend: bool = False) -> Chart:
+    return Chart(kind, "", "", data.places, data.places_at or "x", data.places_code, [Series(n, v, a or "x", b or "x") for n, v, a, b in zip(data.names, data.values, data.names_at, data.values_at)],
+                 data.code or "General", legend, [], days=data.days, may_fall=data.low() < 0)
+
+
+def _with_our_pen(data: Data, kind: str, look: Look, legend: bool = False) -> Drawn:
     """The same numbers as this program would draw them in a new chart, without a title."""
-    c = Chart(kind, "", "", data.places, data.places_at or "x", data.places_code, [Series(n, v, a or "x", b or "x") for n, v, a, b in zip(data.names, data.values, data.names_at, data.values_at)],
-              data.code or "General", legend, [], days=data.days, may_fall=data.low() < 0)
-    return Drawn(office_charts.xml(c, look))
+    return Drawn(office_charts.xml(_as_ours(data, kind, legend), look))
 
 
-def _whole(data: Data) -> None:
-    """Cannot: what no pie can show."""
+def _whole(data: Data, kind: str = "饼图") -> None:
+    """Cannot: what no pie can show, and no ring."""
     known = [v for v in data.values[0] if v is not None] if data.values else []
     if any(v < 0 for v in known):
-        raise Cannot("有负数，饼图画不了。换成柱形图或者条形图。")
+        raise Cannot(f"有负数，{kind}画不了。换成柱形图或者条形图。")
     if known and not any(known):
-        raise Cannot("要画的数都是 0，画不成饼图。")
+        raise Cannot(f"要画的数都是 0，画不成{kind}。")
     if known and "%" in data.code and abs((whole := sum(known) * 100) - 100) > 3:
-        raise Cannot(f"这几个百分比加起来是 {whole:.4g}%，不是一个整体的几份，画成饼图会变成别的百分比。换成条形图。")
+        raise Cannot(f"这几个百分比加起来是 {whole:.4g}%，不是一个整体的几份，画成{kind}会变成别的百分比。换成条形图。")
 
 
-def of_kind(xml: str, kind: str, look: Look, only: list[str] = [], cells: Callable[[str], Points | None] | None = None) -> tuple[str, list[str]]:
-    """The chart as another one of our kinds, and what there is to say of that. only: the names of the series that it is to keep. Cannot: why not. look: how this program would draw it there."""
+def _filled(data: Data, kind: str) -> None:
+    """Cannot: what no area can show."""
+    if len(data.places) < 2:
+        raise Cannot(f"{kind}要有好几处才画得出来，这张图只有一处。换成柱形图。")
+    if holes := [f"{p}的「{name}」" if name else p for name, its in zip(data.names, data.values) for p, v in zip(data.places, its) if v is None]:
+        raise Cannot(f"{listed(holes, 4)}没有数，{kind}画到那里会掉到 0。换成折线图，那里就断开；或者先把数补上。")
+    if "堆积" in kind and len(data.values) > 1 and data.low() < 0:
+        raise Cannot(f"有负数，{kind}叠不起来。换成折线图或柱形图。")
+
+
+def of_kind(xml: str, kind: str, look: Look, only: list[str] = [], cells: Callable[[str], Points | None] | None = None, w: Wish = Wish()) -> tuple[str, list[str]]:
+    """The chart as another one of our kinds, and what there is to say of that. only: the names of the series that it is to keep; w: which of them are columns and which are lines.
+    Cannot: why not. look: how this program would draw it there."""
     d = Drawn(xml)
+    if "＋" in kind and only:
+        only = [*only, *(x for x in (*w.bars, *w.lines) if x not in only)]
     d = fewer(d, only, cells) if only else _only_these(d, {*range(len(d.sers))})
     now, notes = d.kind(), []
     names = {g.name for g in d.groups}
-    if len(d.groups) != 1 or not names <= _ROUND | _ALONG or not d.sers:
+    if "＋" in kind:
+        return _mixed(d, cells, kind, w, d.letters(look), notes), notes
+    if kind == "散点图":
+        its = [x for x in d.data(cells).names if x]
+        raise Cannot(f"换不成散点图：它要两组数，一组横着，一组竖着。照这张图的数另画一张「图表：散点图，横轴：{its[0] if len(its) > 1 else '甲'}，纵轴：{its[1] if len(its) > 1 else '乙'}」，再把这张删掉，写「删图：…」。")
+    if d.ours and len(d.groups) == 2 and names <= _ALONG and sum(k.name == "valAx" for k in d.area.kids) == 2 and not comparable(d.data(cells).names, ["%" in x for x in d.data(cells).codes]):
+        its = d.data(cells).names
+        raise Cannot(f"这张是{now}，左右两个刻度数的不是一种东西，换成{kind}没法比。只画其中一种就可以，写「数据：{its[0]}，换成{kind}」。")
+    if len(d.groups) != 1 and not (d.ours and names <= _ALONG) or not names <= _ROUND | _ALONG or not d.sers:
         raise Cannot(f"这张是{now}，换不成别的种类{'：两种图合在一起，换成一种就分不清了' if len(d.groups) > 1 else ''}。照它的数另画一张「图表：…」，再把它删掉，写「删图：…」。")
-    if not only and (kind == "饼图" or names <= _ROUND):  # a pie shows its first series only: those without numbers would come to light
+    round_ = kind in ROUND
+    if not only and (round_ or names <= _ROUND):  # a pie shows its first series only: those without numbers would come to light
         d = _without_empty(d, d.data(cells))
     g, data = d.groups[0], d.data(cells)
     m = len(d.sers)
-    if kind == "饼图" and m > 1:
-        raise Cannot(f"饼图只能画一组数，这张图有 {m} 组：{listed(data.names)}。写「数据：{data.names[0] or '其中一组'}」选一组，或者换成堆积柱形图。")
-    if kind == "饼图":
-        _whole(data)
+    if round_ and m > 1:
+        raise Cannot(f"{kind}只能画一组数，这张图有 {m} 组：{listed(data.names)}。写「数据：{data.names[0] or '其中一组'}」选一组，或者换成堆积柱形图。")
+    if round_:
+        _whole(data, kind)
+    if "面积" in kind:
+        _filled(data, kind)
     if "堆积" in kind and m == 1:
         notes.append("图里只有一组数，堆不堆积看上去一样")
-    if len(data.places) > 8 and kind == "饼图":
+    if len(data.places) > 8 and round_:
         notes.append(f"有 {len(data.places)} 块，太碎，条形图更清楚")
     look = d.letters(look)
-    if d.ours:
-        return _redrawn(d, data, kind, look), notes
-    if kind == "饼图" and g.name in _ROUND:
-        return _to_pie(d, g), notes
-    if kind == "饼图" or g.name in _ROUND:
-        return _made_anew(d, g, data, kind, look), notes
+    if d.ours or round_ != (g.name in _ROUND):
+        notes += office_charts.crowded(_as_ours(data, kind), look) if kind == "圆环图" else []
+        return (_redrawn if d.ours else _made_anew)(d, data, kind, look), notes
+    if round_:
+        return _among_round(d, g, kind == "圆环图", look), notes
     return _along(d, g, data, kind, notes, d.letters(Look((), "", "", "", "", 0, 0, 0)).ink), notes
+
+
+def _which(names: list[str], said: list[str]) -> list[int]:
+    """Which of the series are called so."""
+    out: list[int] = []
+    for x in said:
+        its = [i for i, n in enumerate(names) if n == x] or [i for i, n in enumerate(names) if alike(x, n)]
+        if len(its) != 1:
+            raise Cannot(f"这张图里{'有好几组都像' if its else '没有'}「{x}」：它画的是{listed([n for n in names if n]) or '没有名字的一组数'}。要加别的数，写「更新数」和从哪里取：「表：第 1 张」「文件：…」。")
+        out += its
+    return out
 
 
 def fewer(d: Drawn, only: list[str], cells: Callable[[str], Points | None] | None = None) -> Drawn:
     """With nothing but these series."""
-    names = d.data(cells).names
-    keep: list[int] = []
-    for x in only:
-        its = [i for i, n in enumerate(names) if n == x] or [i for i, n in enumerate(names) if alike(x, n)]
-        if len(its) != 1:
-            raise Cannot(f"这张图里{'有好几组都像' if its else '没有'}「{x}」：它画的是{listed([n for n in names if n]) or '没有名字的一组数'}。要加别的数，写「更新数」和从哪里取：「表：第 1 张」「文件：…」。")
-        keep += its
-    return _only_these(d, {*keep})
+    return _only_these(d, {*_which(d.data(cells).names, only)})
+
+
+_AREA = re.compile(r"(?:'((?:[^']|'')*)'|([^,(!']+))!(\$?[A-Z]{1,3}\$?\d+(?::\$?[A-Z]{1,3}\$?\d+)?)")
+
+
+def _one_by_one(ref: str) -> tuple[str, list[tuple[int, int]]] | None:
+    """The sheet and each of the cells of 'Sheet1'!$B$2:$B$5, or of several such areas of one sheet. None: something else is named there."""
+    found = [*_AREA.finditer(ref)] if len(ref) <= 20_000 else []
+    areas = [a for m in found if (a := corners(m[3]))]
+    if not found or len(areas) < len(found) or len({m[1] or m[2] for m in found}) > 1 or re.sub(r"[(),\s]", "", _AREA.sub("", ref)) or sum((a[2] - a[0] + 1) * (a[3] - a[1] + 1) for a in areas) > 100_000:
+        return None
+    return found[0][1].replace("''", "'") if found[0][1] else found[0][2].strip(), [(r, c) for a in areas for r in range(a[0], a[2] + 1) for c in range(a[1], a[3] + 1)]
+
+
+def at_places(d: Drawn, keep: list[int], count: int) -> Drawn | None:
+    """With nothing but these of the places along its axis, or of its points: what it shows there stays as it is, and the cells of the others are not taken any more. None: its numbers do not stand cell by cell."""
+    if {g.name for g in d.groups} - _ROUND - _ALONG - {"scatterChart"} or any(True for x in ("datalabelsRange", "pivotSource", "multiLvlStrRef") for _ in d.space.all(x)):
+        return None
+    now: dict[int, int] = {i: k for k, i in enumerate(keep)}
+    edits: Edits = []
+
+    def of_these(n: _Node | None, i: str) -> Edits:
+        """What belongs to one of the places: this is it."""
+        return [] if n is None or not i.isdigit() or now.get(int(i)) == int(i) else [d.set(n, str(now[int(i)]), "idx" if n.name == "pt" else "val")] if int(i) in now else [((n if n.name == "pt" else n.up).start, (n if n.name == "pt" else n.up).end, "")]
+    for s in d.sers:
+        for n in [*(k for k in s.kids if k.name in ("cat", "val", "xVal", "yVal")), *(k for e in s.kids if e.name == "errBars" for k in e.kids if k.name in ("plus", "minus"))]:
+            ref = next((k for k in n.kids if k.name in ("strRef", "numRef", "strLit", "numLit")), None)
+            size = len(d.points(n).texts)
+            if ref is None or n.name in ("plus", "minus") and size == 1:  # (the same for all)
+                continue
+            if ref.name.endswith("Ref"):
+                at = _one_by_one(d.words(ref.kid("f")))
+                if at is None or len(at[1]) != count or size > count:
+                    return None
+                f = ref.kid("f")
+                edits.append((f.inner, f.close, esc(office_charts._cells(at[0], [at[1][i] for i in keep]))))
+            kept = ref if ref.name.endswith("Lit") else next((k for k in ref.kids if k.name.endswith("Cache")), None)
+            for k in kept.kids if kept is not None else ():
+                edits += [d.set(k, str(len(keep)))] if k.name == "ptCount" else of_these(k, _attr(d.xml, k, "idx", "0")) if k.name == "pt" else []
+        for k in [*s.kids, *(k for own in s.kids if own.name == "dLbls" for k in own.kids)]:
+            edits += of_these(k.kid("idx"), d.val(k.kid("idx"))) if k.name in ("dPt", "dLbl") else []
+    legend = d.chart.kid("legend")
+    for k in legend.kids if legend is not None and d.groups[0].name in _ROUND else ():
+        edits += of_these(k.kid("idx"), d.val(k.kid("idx"))) if k.name == "legendEntry" else []
+    return Drawn(_put(d.xml, edits))
 
 
 def _without_empty(d: Drawn, data: Data) -> Drawn:
@@ -320,13 +403,13 @@ def _axes_left(d: Drawn, stay: list[_Node], away: list[_Node]) -> Edits:
     return edits + [(axes[x].start, axes[x].end, "") for x in gone]
 
 
-def _redrawn(d: Drawn, data: Data, kind: str, look: Look) -> str:
-    """One of ours that nobody has touched: as if it had been drawn like this from the beginning. Its title and its paper stay."""
+def _redrawn(d: Drawn, data: Data, kind: str, look: Look, new: Drawn | None = None, order: list[int] | None = None) -> str:
+    """One of ours that nobody has touched: as if it had been drawn like this from the beginning. Its title and its paper stay. new: it is drawn already; order: which of the old series each of its own is."""
     title, old = d.chart.kid("title"), d.chart.kid("legend")
     unsaid = title is not None and bool(data.names[0]) and not alike(data.names[0].partition("（")[0], d.said(title))  # what is counted has to stand somewhere
-    legend = kind != "饼图" and (len(d.sers) > 1 or (unsaid if d.groups[0].name in _ROUND else old is not None))
-    new = _with_our_pen(d, data, kind, look, legend)
-    edits: Edits = [(d.area.start, d.area.end, _with_the_old(new, d, new.area))]
+    legend = kind == "圆环图" or kind != "饼图" and (len(d.sers) > 1 or (unsaid if d.groups[0].name in _ROUND else old is not None))
+    new = new or _with_our_pen(data, kind, look, legend)
+    edits: Edits = [(d.area.start, d.area.end, _with_the_old(new, d, new.area, order))]
     if old is not None:
         edits.append((old.start, old.end, new.raw(new.chart.kid("legend"))))
     elif legend:
@@ -334,21 +417,24 @@ def _redrawn(d: Drawn, data: Data, kind: str, look: Look) -> str:
     return _put(d.xml, edits)
 
 
-def _with_the_old(new: Drawn, d: Drawn, n: _Node) -> str:
+def _with_the_old(new: Drawn, d: Drawn, n: _Node, order: list[int] | None = None) -> str:
     """What office_charts has written, with the names, the places and the numbers of the chart that is there as they stand in it."""
-    edits = [(k.start, k.end, d.raw(s.kid(k.name))) for s, to in zip(d.sers, new.sers) for k in to.kids if k.name in ("tx", "cat", "val")]
+    old = d.sers if order is None else [d.sers[i] for i in order]
+    edits = [(k.start, k.end, d.raw(s.kid(k.name))) for s, to in zip(old, new.sers) for k in to.kids if k.name in ("tx", "cat", "val")]
     text = _put(new.xml, [e for e in edits if n.start <= e[0] and e[1] <= n.end])
     return text[n.start:n.end + len(text) - len(new.xml)]
 
 
-def _made_anew(d: Drawn, g: _Node, data: Data, kind: str, look: Look) -> str:
+def _made_anew(d: Drawn, data: Data, kind: str, look: Look) -> str:
     """Between a pie and one that has axes there is little that both have: what is drawn is written as in a new chart. The title and the letters stay."""
-    new = _with_our_pen(d, data, kind, look)
+    new, g = _with_our_pen(data, kind, look), d.groups[0]
     raw = _with_the_old(new, d, new.groups[0])
     legend, edits = d.chart.kid("legend"), _flat_ground(d)
-    if kind == "饼图":
+    if kind in ROUND:
         if legend is not None:  # that says the names already
             raw = raw.replace('<c:showCatName val="1"/>', '<c:showCatName val="0"/>')
+        elif kind == "圆环图":
+            edits.append((d.area.end, d.area.end, d.fit(new.raw(new.chart.kid("legend")))))
         edits += [(k.start, k.end, "") for k in d.area.kids if k.name in ("catAx", "valAx", "dateAx", "dTable")]
         edits += [(k.start, k.end, "") for k in (legend.kids if legend else ()) if k.name == "legendEntry"]
     else:
@@ -371,11 +457,87 @@ def _flat_ground(d: Drawn) -> Edits:
     return [(k.start, k.end, "") for k in d.chart.kids if k.name in ("view3D", "floor", "sideWall", "backWall")] + [(k.start, k.end, "") for k in d.area.kids if k.name == "serAx"]
 
 
-def _to_pie(d: Drawn, g: _Node) -> str:
-    """A ring, or a pie in three dimensions, as a flat pie: each piece keeps its colour."""
-    keep = [k for k in g.kids if k.name in ("varyColors", "ser", "dLbls", "firstSliceAng", "extLst")]
-    body = "".join(d.raw(k) for k in keep)
-    return _put(d.xml, [*_flat_ground(d), (g.start, g.end, f"<{d.p}pieChart>{body}</{d.p}pieChart>")])
+_AXIS = "axId scaling delete axPos majorGridlines minorGridlines title numFmt majorTickMark minorTickMark tickLblPos spPr txPr crossAx crosses crossesAt "
+_AXES = {"valAx": f"{_AXIS}crossBetween majorUnit minorUnit dispUnits extLst", "catAx": f"{_AXIS}auto lblAlgn lblOffset tickLblSkip tickMarkSkip noMultiLvlLbl extLst",
+         "dateAx": f"{_AXIS}auto lblOffset baseTimeUnit majorUnit majorTimeUnit minorUnit minorTimeUnit extLst"}
+
+
+def _mixed(d: Drawn, cells: Callable[[str], Points | None] | None, kind: str, w: Wish, look: Look, notes: list[str]) -> str:
+    """Some of its series as columns, the others as lines, with an axis of their own at the right when they count something else. w: which are which, when that is said."""
+    data = d.data(cells)
+    names, m = data.names, len(d.sers)
+    if not d.sers or not {g.name for g in d.groups} <= _ALONG or len(d.groups) > 1 and not d.ours:
+        raise Cannot(f"这张是{d.kind()}，换不成{kind}。照它的数另画一张「图表：{kind}，…」，再把它删掉，写「删图：…」。")
+    if m < 2:
+        raise Cannot(f"{kind}要两组数，这张图只有{f'「{names[0]}」' if names[0] else ''}一组。")
+    if "" in names or len({*names}) < m:
+        raise Cannot("这张图里有的组没有名字，或者名字一样，分不清哪一组画成折线。请用户先在 Office 里给它们起名字。")
+    if len(d.groups) > 1 and not (w.bars or w.lines):  # it is one already: they stay what they are
+        w = dataclasses.replace(w, lines=[n for n, s in zip(names, d.sers) if s.up.name.startswith("line")], second=w.second if w.second is not None else sum(k.name == "valAx" for k in d.area.kids) > 1)
+    elif len(d.groups) > 1 and w.bars and w.lines:  # and so does what the line does not name
+        named = {*_which(names, w.bars), *_which(names, w.lines)}
+        w = dataclasses.replace(w, lines=[*w.lines, *(n for i, (n, s) in enumerate(zip(names, d.sers)) if i not in named and s.up.name.startswith("line"))])
+    said = lambda v, code: "" if v is None else f"{v * 100:.15g}%" if "%" in code else f"{v:.15g}"
+    rows = [["", *names], *([f"第 {i + 1} 处", *(said(x[i], code) for x, code in zip(data.values, data.codes))] for i in range(len(data.places)))]
+    its = choose(rows, Wish(kind=kind, only=[*names], bars=[names[i] for i in _which(names, w.bars)], lines=[names[i] for i in _which(names, w.lines)], second=w.second, by="列", all=True))
+    lines = sorted(c - 1 for c in its.lines)
+    order = [*(i for i in range(m) if i not in lines), *lines]
+    c, book = _as_ours(data, kind, True), d.space.kid("externalData") is not None
+    c.series = [dataclasses.replace(c.series[i], line=i in lines) for i in order]
+    c.look = next((data.codes[i] for i in order if i not in lines and data.codes[i]), "") or "General"
+    side = lambda line: office_charts._side([dataclasses.replace(s, name_at="" if book else data.names_at[i]) for s, i in zip(c.series, order) if s.line == line])
+    if its.two:
+        c.may_fall = any(v < 0 for i in order if i not in lines for v in data.values[i] if v is not None)
+        (c.up, c.up_at), c.other = side(False), office_charts.Side(next((data.codes[i] for i in lines if data.codes[i]), "") or "General", False, *side(True))
+    notes.append(f"{listed([names[i] for i in lines])}画成折线{'，刻度在右边' if its.two else ''}，别的画成柱子")
+    new = Drawn(office_charts.xml(c, look))
+    if d.ours:
+        return _redrawn(d, data, kind, look, new, order)
+    ink = d.letters(Look((), "", "", "", "", 0, 0, 0)).ink
+    parts = [Drawn(_along(x, x.groups[0], x.data(cells), way, more, ink)) for some, way, more in (({*order} - {*lines}, kind.partition("＋")[0], notes), ({*lines}, "折线图", [])) for x in [_only_these(d, some)]]
+    a, b = parts
+    ax, count = (next(k for k in a.area.kids if k.name in some) for some in (("catAx", "dateAx"), ("valAx",)))
+    group, edits = b.groups[0], []
+    ids: Edits = []
+    if its.two:
+        free = (str(x) for x in itertools.count(333333333) if str(x) not in d.xml)
+        to = {a.val(ax.kid("axId")): next(free), a.val(count.kid("axId")): next(free)}
+        ids = [b.set(k, to[b.val(k)]) for k in group.kids if k.name == "axId" and b.val(k) in to]
+
+        def axis(n: _Node, **new: str) -> str:
+            pieces = {**{k.name: a.raw(k) for k in n.kids}, "axId": a.one("axId", to[a.val(n.kid("axId"))]), "crossAx": a.one("crossAx", to[a.val(n.kid("crossAx"))]), "majorGridlines": "", "minorGridlines": "", "title": "", "extLst": "", **new}
+            return f"<{a.p}{n.name}>{''.join(pieces.get(x, '') for x in _AXES[n.name].split())}</{a.p}{n.name}>"
+        title = next((k.kid("title") for k in new.area.kids if k.name == "valAx" and new.val(k.kid("axPos")) == "r"), None)
+        plain = f"<{a.p}scaling>{a.one('orientation', 'minMax')}</{a.p}scaling>"
+        beside = axis(count, scaling=plain, delete=a.one("delete", "0"), axPos=a.one("axPos", "r"), title=a.fit(new.raw(title)) if title is not None else "", crosses=a.one("crosses", "max"), crossesAt="", majorUnit="", minorUnit="", dispUnits="",
+                      numFmt=f'<{a.p}numFmt formatCode="{esc(c.other.look)}" sourceLinked="0"/>', tickLblPos=a.one("tickLblPos", "nextTo"))
+        end = max(k.end for k in a.area.kids if k.name.endswith("Ax"))
+        edits.append((end, end, beside + axis(ax, delete=a.one("delete", "1"))))
+    else:
+        edits += _ends(a, count, _reach([data.values[i] for i in lines]), notes, "折线", ("max", "min"))
+    raw = _put(b.xml, ids)[group.start:group.end + sum(len(x) - (q - p) for p, q, x in ids)]
+    edits.append((a.groups[0].end, a.groups[0].end, raw))
+    if a.chart.kid("legend") is None:
+        edits.append((a.area.end, a.area.end, a.fit(new.raw(new.chart.kid("legend")))))
+    return _put(a.xml, edits + _by_itself(a) * its.two)
+
+
+def _among_round(d: Drawn, g: _Node, ring: bool, look: Look) -> str:
+    """A ring, or a pie in three dimensions, as a flat pie, or either as a ring: each piece keeps its colour."""
+    edits, legend = _flat_ground(d), d.chart.kid("legend")
+    keep = [k for k in g.kids if k.name in ("varyColors", "ser", "dLbls", "firstSliceAng") or k.name == "extLst" and not ring]
+    if ring:  # what is written at a piece stands on it, and has no other place there; a name is too long for that
+        shows = any(d.val(k) in ("1", "true") for n in g.all("dLbls") for x in ("showVal", "showPercent") for k in n.all(x))
+        names = [k for n in g.all("dLbls") for k in n.all("showCatName") if d.val(k) in ("1", "true")] if shows else []
+        if legend is None:
+            new = Drawn(office_charts.xml(_as_ours(d.data(), "圆环图"), look))
+            edits.append((d.area.end, d.area.end, d.fit(new.raw(new.chart.kid("legend")))))
+        inner = [(k.start, k.end, "") for k in g.all("dLblPos")] + [d.set(k, "0") for k in names]
+    else:
+        inner = []
+    body = "".join(_put(d.xml, its)[k.start:k.end + sum(len(x) - (b - a) for a, b, x in its)] for k in keep for its in [[e for e in inner if k.start <= e[0] and e[1] <= k.end]])
+    name = "doughnutChart" if ring else "pieChart"
+    return _put(d.xml, [*edits, (g.start, g.end, f"<{d.p}{name}>{body}{d.one('holeSize', '58') if ring else ''}</{d.p}{name}>")])
 
 
 _INSIDE = ("ctr", "inEnd", "inBase")
@@ -389,6 +551,9 @@ def _labels(d: Drawn, n: _Node, how: str, ink: str = "") -> str:
     in_marks = g.name.startswith("area") or g.name.startswith("bar") and d.val(g.kid("grouping")) in ("stacked", "percentStacked")  # when nothing is said of their place
     for own in (n, *(k for k in n.kids if k.name == "dLbl")):
         at = own.kid("dLblPos")
+        if how == "area":  # they stand in it, and have no other place there
+            edits += [(at.start, at.end, "")] if at is not None else []
+            continue
         now = _PLACES[how].get(d.val(at), d.val(at))
         if (d.val(at) in _INSIDE if at is not None else in_marks) and not (how == "piled" or how == "bar" and now in _INSIDE):  # white on a column, and now on the paper
             fill = next((k for x in ("defRPr", "rPr") for r in (own.kid("txPr").all(x) if own.kid("txPr") else ()) for k in r.kids if k.name == "solidFill"), None)
@@ -404,9 +569,9 @@ def _labels(d: Drawn, n: _Node, how: str, ink: str = "") -> str:
 
 def _along(d: Drawn, g: _Node, data: Data, kind: str, notes: list[str], letters: str) -> str:
     """Among columns, bars, lines and areas: the marks change, and what is written at them and around them stays. letters: their colour."""
-    line, flat, piled = kind == "折线图", "条形" in kind, "堆积" in kind
-    to, same, was_flat = "line" if line else "bar", g.name.startswith("line" if line else "bar"), d.val(g.kid("barDir")) == "bar"
-    how = "line" if line else "piled" if piled else "bar"
+    line, area, flat, piled = kind == "折线图", "面积" in kind, "条形" in kind, "堆积" in kind
+    to, was_flat = "line" if line else "area" if area else "bar", d.val(g.kid("barDir")) == "bar"
+    same, how = g.name.startswith(to), to if line or area else "piled" if piled else "bar"
     n, m = len(data.places), len(d.sers)
 
     def put(order: str, pieces: dict[str, list[str]]) -> str:
@@ -414,28 +579,34 @@ def _along(d: Drawn, g: _Node, data: Data, kind: str, notes: list[str], letters:
 
     def series(s: _Node) -> str:
         pieces: dict[str, list[str]] = {}
-        away = {"shape"} if same else {"shape", "dPt", "extLst", "invertIfNegative", "pictureOptions", "marker", "smooth", "spPr"}
+        thin = kind == "面积图" and m > 1  # one lies over the other: they have to let it be seen
+        away = {"shape", "spPr"} if same and thin else {"shape"} if same else {"shape", "dPt", "extLst", "invertIfNegative", "pictureOptions", "marker", "smooth", "spPr"}
         for k in s.kids:
             if k.name == "trendline" and piled:
                 notes.append("堆积图放不了趋势线，去掉了")
             elif k.name in _SER[to].split() and k.name not in away:
                 pieces.setdefault(k.name, []).append(_labels(d, k, how, letters) if k.name == "dLbls" else d.raw(k))
-        if not same:
+        if not same or thin:
             ink = d.colour(s.kid("spPr", "ln")) or d.colour(s.kid("marker", "spPr")) if g.name.startswith("line") else d.colour(s.kid("spPr"))
+            if area and not piled:
+                ink = re.sub(r"<a:alpha\b[^>]*/>", "", ink) or _by_place(s, d)
             fill = f"<a:solidFill>{ink}</a:solidFill>" if ink else ""
             if line:
                 pieces["spPr"] = [d.fit(f'<c:spPr><a:ln w="28575" cap="rnd">{fill}<a:round/></a:ln></c:spPr>')]
                 pieces["marker"] = [d.fit(f'<c:marker><c:symbol val="circle"/><c:size val="6"/>{f"<c:spPr>{fill}</c:spPr>" if fill else ""}</c:marker>' if n <= 24 else '<c:marker><c:symbol val="none"/></c:marker>')]
                 pieces["smooth"] = [d.one("smooth", "0")]
-            else:
+            elif area and ink:
+                edge = f'<a:ln w="19050">{fill}</a:ln>' if thin else ""
+                pieces["spPr"] = [d.fit(f"<c:spPr>{fill if piled else f'<a:solidFill>{office_charts._through(ink, 40 if thin else 55)}</a:solidFill>'}{edge}</c:spPr>")]
+            elif not area:
                 pieces["spPr"] = [d.fit(f"<c:spPr>{fill}</c:spPr>")] if fill else []
                 pieces["invertIfNegative"] = [d.one("invertIfNegative", "0")]
         return d.xml[s.start:s.inner] + put(_SER[to], pieces) + d.xml[s.close:s.end]
-    pieces: dict[str, list[str]] = {"ser": [*map(series, d.sers)], "axId": [d.raw(k) for k in g.kids if k.name == "axId"][:2], "grouping": [d.one("grouping", "stacked" if piled else "standard" if line else "clustered")],
+    pieces: dict[str, list[str]] = {"ser": [*map(series, d.sers)], "axId": [d.raw(k) for k in g.kids if k.name == "axId"][:2], "grouping": [d.one("grouping", "stacked" if piled else "standard" if line or area else "clustered")],
                                     "varyColors": [d.raw(g.kid("varyColors")) if same and g.kid("varyColors") else d.one("varyColors", "0")], "dLbls": [_labels(d, k, how, letters) for k in g.kids if k.name == "dLbls"]}
     if line:
         pieces["marker"] = [d.one("marker", "1")]
-    else:
+    elif not area:
         gap, over = g.kid("gapWidth"), g.kid("overlap")
         pieces["barDir"] = [d.one("barDir", "bar" if flat else "col")]
         pieces["gapWidth"] = [d.raw(gap) if gap is not None else d.one("gapWidth", "100")]
@@ -454,9 +625,12 @@ def _along(d: Drawn, g: _Node, data: Data, kind: str, notes: list[str], letters:
     else:
         edits += _ends(d, count, _reach(data.values, "bar" if piled else ""), notes, "叠起来的数" if piled else "数", both)
     if not line:
-        edits += _from_zero(d, count, data, notes)
-        if (cross := count.kid("crossBetween")) is not None and d.val(cross) != "between":
-            edits.append(d.set(cross, "between"))
+        edits += _from_zero(d, count, data, notes, "面积" if area else "柱子")
+        if (cross := count.kid("crossBetween")) is not None and d.val(cross) != (where := "midCat" if area else "between"):
+            edits.append(d.set(cross, where))
+        elif cross is None and area:
+            end = max(k.end for k in count.kids if k.name in ("crossAx", "crosses", "crossesAt"))
+            edits.append((end, end, d.one("crossBetween", "midCat")))
     look = count.kid("numFmt")
     if share and look is not None and "%" in _attr(d.xml, look, "formatCode") and "%" not in data.code:  # its axis went to 100%
         edits.append((look.start, look.end, f'<{d.p}numFmt formatCode="{esc(data.code or "General")}" sourceLinked="0"/>'))
@@ -519,7 +693,7 @@ def _ends(d: Drawn, count: _Node, now: tuple[float, float], notes: list[str], sa
     return [(k.start, k.end, "") for k in dict.fromkeys(away + [k for k in count.kids if away and k.name in ("majorUnit", "minorUnit")])]
 
 
-def _from_zero(d: Drawn, count: _Node, data: Data, notes: list[str]) -> Edits:
+def _from_zero(d: Drawn, count: _Node, data: Data, notes: list[str], what: str) -> Edits:
     """Columns that do not begin at 0 lie. A line may have begun higher, by hand; or Office would let them, when they are nearly alike."""
     scaling = count.kid("scaling")
     if scaling is None or data.low() < 0 or scaling.kid("logBase") is not None:
@@ -528,7 +702,7 @@ def _from_zero(d: Drawn, count: _Node, data: Data, notes: list[str]) -> Edits:
     if low is not None:
         if (_float(d.val(low)) or 0) <= 0:
             return []
-        notes.append(f"纵轴原来从 {d.val(low)} 开始，改成从 0 开始：柱子要从 0 画起")
+        notes.append(f"纵轴原来从 {d.val(low)} 开始，改成从 0 开始：{what}要从 0 画起")
         return [d.set(low, "0")]
     if data.low() <= 0.75 * data.high() or d.groups[0].name.startswith("bar"):
         return []
@@ -546,9 +720,11 @@ def with_numbers(xml: str, chart: Chart, look: Look, own: bool, cells: Callable[
     d = Drawn(xml)
     if own and any(True for _ in d.space.all("datalabelsRange")):
         raise Cannot("这张图的标签取自它自己那张小表的格子，换了数就对不上。请用户在 Office 里右键点图，选「编辑数据」。")
-    if not d.sers or not {g.name for g in d.groups} <= _ROUND | _ALONG:
+    if not d.sers or not {g.name for g in d.groups} <= _ROUND | _ALONG | ({"scatterChart"} if d.ours else set()):
         raise Cannot(f"这张是{d.kind()}，它的数不是一个名字一个数，换不了。照新的数另画一张「图表：…」，再把它删掉，写「删图：…」。")
     look = d.letters(look)
+    if "＋" in chart.kind and not d.ours:  # only its names and numbers are taken over, by their names
+        chart = dataclasses.replace(chart, kind="柱形图")
     was, now, old = d.data(cells), [s.name for s in chart.series], d.chart.kid("legend")
     new = Drawn(office_charts.xml(dataclasses.replace(chart, legend=chart.kind != "饼图" and (old is not None or len(now) > 1)), look, book="rId1" if own else ""))
     gone = [x for x in was.names if x and x not in now]
@@ -747,7 +923,7 @@ def once_more(d: Drawn, cells: Callable[[str], Points | None]) -> tuple[str, str
     """The chart with what stands in its cells now, and what of it is not known here: "", "公式" that have no result yet, "两层" names."""
     edits, unknown = [], ""
     title = d.chart.kid("title", "tx")
-    for n in [*([title] if title is not None else []), *(k for s in d.sers for k in s.kids if k.name in ("tx", "cat", "val"))]:
+    for n in [*([title] if title is not None else []), *(k for s in d.sers for k in s.kids if k.name in HELD)]:
         ref = next((k for k in n.kids if k.name in ("strRef", "numRef")), None)
         if ref is None or ref.kid("f") is None:
             unknown = unknown or "两层" * (n.kid("multiLvlStrRef") is not None)
@@ -756,7 +932,7 @@ def once_more(d: Drawn, cells: Callable[[str], Points | None]) -> tuple[str, str
         if now is None:
             unknown = "公式"
             continue
-        counts = n.name == "val" or n.name == "cat" and now.numbers
+        counts = n.name in ("val", "yVal") or n.name in ("cat", "xVal") and now.numbers
         same = lambda a, b: a == b or (x := _float(a)) is not None and x == _float(b)
         if was.kept and ref.name == ("numRef" if counts else "strRef") and len(was.texts) == len(now.texts) and all(map(same, was.texts, now.texts)):
             continue

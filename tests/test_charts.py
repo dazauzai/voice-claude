@@ -21,12 +21,12 @@ C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 X = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
 # what may stand in what, in this order (ISO 29500, dml-chart.xsd; only what we write)
 ORDER = {"chartSpace": "date1904 lang roundedCorners chart spPr txPr externalData", "chart": "title autoTitleDeleted plotArea legend plotVisOnly dispBlanksAs", "title": "tx overlay txPr",
-         "plotArea": "layout barChart lineChart pieChart radarChart catAx valAx dTable spPr", "errBars": "errBarType errValType noEndCap plus minus val", "radarChart": "radarStyle varyColors ser axId", "legend": "legendPos overlay txPr", "barChart": "barDir grouping varyColors ser gapWidth overlap axId",
-         "lineChart": "grouping varyColors ser marker axId", "pieChart": "varyColors ser firstSliceAng", "ser": "idx order tx spPr invertIfNegative marker dPt dLbls errBars cat val smooth",
+         "plotArea": "layout barChart catAx dTable spPr", "doughnutChart": "varyColors ser firstSliceAng holeSize", "areaChart": "grouping varyColors ser axId", "scatterChart": "scatterStyle varyColors ser axId", "errBars": "errBarType errValType noEndCap plus minus val", "radarChart": "radarStyle varyColors ser axId", "legend": "legendPos legendEntry layout overlay spPr txPr", "barChart": "barDir grouping varyColors ser gapWidth overlap axId",
+         "lineChart": "grouping varyColors ser marker axId", "pieChart": "varyColors ser firstSliceAng", "ser": "idx order tx spPr invertIfNegative marker dPt dLbls trendline errBars cat val xVal yVal smooth", "trendline": "spPr trendlineType dispRSqr dispEq",
          "marker": "symbol size spPr", "dPt": "idx invertIfNegative bubble3D explosion spPr", "dLbls": "dLbl numFmt spPr txPr dLblPos showLegendKey showVal showCatName showSerName showPercent showBubbleSize separator showLeaderLines",
-         "dLbl": "idx numFmt spPr txPr dLblPos showLegendKey showVal showCatName showSerName showPercent showBubbleSize", "scaling": "logBase orientation max min",
-         "catAx": "axId scaling delete axPos numFmt majorTickMark minorTickMark tickLblPos spPr txPr crossAx crosses auto lblAlgn lblOffset tickLblSkip noMultiLvlLbl",
-         "valAx": "axId scaling delete axPos majorGridlines numFmt majorTickMark minorTickMark tickLblPos spPr txPr crossAx crosses crossBetween majorUnit"}
+         "dLbl": "idx delete tx numFmt spPr txPr dLblPos showLegendKey showVal showCatName showSerName showPercent showBubbleSize", "scaling": "logBase orientation max min",
+         "catAx": "axId scaling delete axPos title numFmt majorTickMark minorTickMark tickLblPos spPr txPr crossAx crosses auto lblAlgn lblOffset tickLblSkip noMultiLvlLbl",
+         "valAx": "axId scaling delete axPos majorGridlines title numFmt majorTickMark minorTickMark tickLblPos spPr txPr crossAx crosses crossBetween majorUnit"}
 
 
 def table(*rows: str) -> str:
@@ -82,12 +82,14 @@ class Case(unittest.TestCase):
                 reached |= {name, *its.values()}
                 self.assertTrue(not owner or set(re.findall(rb'r:(?:id|embed)="(\w+)"', parts[owner])) <= {k.encode() for k in its}, name)
             if "/charts/chart" in name and name.endswith(".xml"):
+                for group in (x for x in ET.fromstring(raw).find(f".//{C}plotArea") if x.tag.endswith("Chart")):
+                    for e in group.iter(C + "dLblPos"):  # another place, and PowerPoint says that the file is damaged
+                        self.assertIn(e.get("val"), {"barChart": "outEnd", "lineChart": "t b", "pieChart": "bestFit outEnd", "scatterChart": "r t l b"}.get(group.tag[len(C):], "").split(), name)
                 for e in ET.fromstring(raw).iter():
-                    if e.tag == C + "dLblPos":  # another place, and PowerPoint says that the file is damaged
-                        kind = next(x.tag[len(C):] for x in ET.fromstring(raw).find(f".//{C}plotArea") if x.tag.endswith("Chart"))
-                        self.assertIn(e.get("val"), {"barChart": "outEnd", "lineChart": "t b", "pieChart": "bestFit outEnd"}[kind].split(), name)
                     if e.tag.startswith(C) and (order := ORDER.get(e.tag[len(C):])):
                         said = [x.tag[len(C):] for x in e]
+                        if e.tag == C + "plotArea":  # any kind of chart, then any kind of axis
+                            said = ["barChart" if x.endswith("Chart") else "catAx" if x.endswith("Ax") else x for x in said]
                         self.assertEqual(said, sorted(said, key=order.split().index), f"{name}: {e.tag[len(C):]}")
             if name.endswith(".xlsx"):
                 self.whole(raw)
@@ -114,10 +116,10 @@ class TheLine(Case):
             self.assertEqual((office_wish.asks(line), office_wish.asks(line, alone=True)), (True, False), line)
 
     def test_kinds_that_are_not_drawn(self):
-        for kind in ("圆环图", "散点图", "面积图", "组合图", "百分比堆积柱形图", "瀑布图", "词云", "地图"):
+        for kind in ("雷达图", "气泡图", "百分比堆积面积图", "复合饼图", "百分比堆积柱形图", "瀑布图", "词云", "地图"):
             self.cannot(f"{kind}还画不了。能画的有柱形图、", SHOPS, f"图表：{kind}")
-        for kind in ("柱形图+折线图", "柱状图和折线图", "折线图、饼图"):
-            self.cannot("合在一张里还画不了", SHOPS, f"图表：{kind}")
+        for kind in ("饼图+折线图", "柱状图和折线图", "折线图、饼图"):  # (with 和 it may as well be two of them)
+            self.cannot("两种图合在一张里，只会画「柱形图＋折线图」。", SHOPS, f"图表：{kind}")
 
     def test_to_which_table_it_belongs(self):
         for order, want in (("tc", [0]), ("tcc", [0, 0]), ("tctc", [0, 1]), ("ct", [0]), ("ctct", [0, 1]), ("cctc", [0, 0, 0]), ("ttc", [1]), ("c", [-1]),
@@ -159,7 +161,7 @@ class WhatIsDrawn(Case):
         md = table("店 销售额 占比", "甲 30 60%", "乙 20 40%")
         self.assertEqual([*one(md)], ["销售额"])
         self.assertEqual(one(md, "图表：柱形图，数据：占比"), {"占比": {"甲": "60%", "乙": "40%"}})
-        self.cannot("一张图只有一个刻度", md, "图表：柱形图，数据：销售额、占比")
+        self.cannot("柱形图只有一个刻度，放不下两种。换成「柱形图＋折线图，折线：占比」，或者分成两张图", md, "图表：柱形图，数据：销售额、占比")
         self.assertEqual([*one(table("店 销售额 增长率", "甲 30 =B2/20-1", "乙 20 =B3/18-1"))], ["销售额"])  # a formula, told by its name
         md = table("项目 一月 二月", "收入 100 120", "成本 60 70", "毛利率 40% 42%")
         self.assertEqual(one(md), {"一月": {"收入": "100", "成本": "60"}, "二月": {"收入": "120", "成本": "70"}})
@@ -187,7 +189,7 @@ class WhatIsDrawn(Case):
         self.assertEqual([*one(SHOPS, "图表：柱形图，数据：二季度")], ["二季度（万元）"])
         self.assertEqual([*one(SHOPS, "图表：柱形图，数据：一季度和二季度")], ["一季度（万元）", "二季度（万元）"])
         self.assertEqual(one(SHOPS, "图表：柱形图，数据：人民路、开发区")["一季度（万元）"], {"人民路": "120.5", "开发区": "64"})
-        self.cannot("没有叫「季度」的", SHOPS, "图表：柱形图，数据：季度")  # which of the two?
+        self.cannot("「季度」对得上好几个：一季度（万元）、二季度（万元）。写全名", SHOPS, "图表：柱形图，数据：季度")  # which of the two?
 
     def test_what_goes_on_in_time_stands_along_the_axis(self):
         md = table("产品 1月 2月 3月", "茶 3 4 7", "水 5 1 6", "酒 2 2 9", "奶 1 8 3")
@@ -658,7 +660,7 @@ class OnASlide(Case):
         page = lambda t: self.make("# 封面\n\n## 各店\n" + t)
         self.cannot("「各店」这一页的「图表：柱形图」：这一页没有表格", "- 一句话\n", make=page)
         self.cannot("公式，Word 和 PPT 不会算", table("店 数", "甲 =1+2", "乙 3"), make=page)
-        self.cannot("圆环图还画不了", SHOPS, "图表：圆环图", make=page)
+        self.cannot("雷达图还画不了", SHOPS, "图表：雷达图", make=page)
 
     def test_an_outline_stays_as_it_is(self):
         data, told = self.make("## 各店\n- 图表：柱状图\n- 图表：各店对比折线图\n\n## 走势\n图表：各月销售额折线图\n")

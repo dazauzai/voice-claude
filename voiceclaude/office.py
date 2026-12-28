@@ -12,7 +12,7 @@ import zipfile
 import zlib
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, BinaryIO, Iterator
+from typing import Any, BinaryIO, Callable, Iterator
 from urllib.parse import unquote
 from xml.etree import ElementTree as ET
 
@@ -470,7 +470,7 @@ _CHARTS = {"bar": "柱形图", "line": "折线图", "pie": "饼图", "ofPie": "�
 MAX_PLACES = 100  # so many rows are told of one chart
 _KIND = rf"(?:百分比堆积|堆积)?(?:条形图|别的图|{'|'.join(_CHARTS.values())})"
 CHART_LINE = re.compile(rf"图表：({_KIND}(?:＋{_KIND})*)(?=，|$)")  # what is read of a chart ends with this line,
-CHART_REMARK = re.compile(r"（(?:\d+ 行以后的|气泡的大小)没有列出）")  # and with one of these
+CHART_REMARK = re.compile(r"（(?:(?:\d+ 行以后的|气泡的大小)没有列出|图上没有标名字的点，名字空着)）")  # and with one of these
 
 
 def _points(e: ET.Element | None, since_1904: bool = False) -> tuple[list[str], str]:
@@ -506,9 +506,39 @@ def _rows(refs: list[str]) -> bool:
     return len({col for cells in at for col, _ in cells}) == 1 < len(at)  # a cell each: one under the other
 
 
-def _chart(root: ET.Element | None) -> tuple[str, str, list[list[str]], list[str], bool]:
+class Drawn(tuple):
+    """What _chart says of a chart, and of the newer kinds a little more."""
+    lines: list[str] = []  # 柱形图＋折线图: the series that are lines
+    second = False  # and have an axis of their own
+    points: list[str] = []  # 散点图: the names that stand at its points
+    trend = False  # and a line through them
+    of: list[str] = []  # and in a sheet the cells of its numbers, along and up, and of the first of these names
+    marks = ""  # ，标签：城市: which column of its sheet they are, when a new chart would take another one
+    unit = ""  # what its numbers are in, when that stands only at an axis
+
+    def table(self) -> list[list[str]]:
+        """Its numbers, with the names of the points in front."""
+        return [["" if not i else x, *r] for i, (x, r) in enumerate(zip(["", *self.points], self[2]))] if self.points else self[2]
+
+
+def _words(e: ET.Element | None) -> str:
+    """What a title says, written there or taken from a cell."""
+    return " ".join("".join(t.text or "" if _name(t) in ("t", "v") else " " * (_name(t) in ("p", "pt", "br")) for t in e.iter()).split()) if e is not None else ""
+
+
+def _at_points(s: ET.Element) -> dict[int, str]:
+    """The names at the points of a series, by the number of the point: written there, taken from a cell each, or from an area of cells, as Excel does it since 2013."""
+    out = {int(_get(_kid(d, "idx"), "val", "0")): x for d in _kids(_kid(s, "dLbls"), "dLbl") if (x := _words(_kid(d, "tx"))) and "[" not in x}
+    area = next((e for e in s.iter() if _name(e) == "dlblRangeCache"), None)
+    return out | {int(_get(p, "idx", "0")): x for p in _kids(area, "pt") if (x := _words(p))}
+
+
+def _chart(root: ET.Element | None) -> Drawn:
     """What a chart shows: its kind; its title; a table of its numbers, every series a column; the cells they come from; are its series rows there?"""
     kinds, names, rows, cells, refs = [], [], {}, [], []
+    plots: list[tuple[str, int, list[str]]] = []  # each kind, with which series it begins, and its axes
+    points: dict[int, str] = {}
+    of: list[str] = []  # 散点图: the cells of what goes along the axis, of what goes up, and of the names at the points
     since_1904 = (since := _kid(root, "date1904")) is not None and _get(since, "val", "1") in ("1", "true")
     for e in root.iter() if root is not None else ():
         n = _name(e)
@@ -516,14 +546,17 @@ def _chart(root: ET.Element | None) -> tuple[str, str, list[list[str]], list[str
             kind_ = _CHARTS.get(n[:-5].removesuffix("3D"), "别的图")
             kind_ = "条形图" if kind_ == "柱形图" and _get(_kid(e, "barDir"), "val") == "bar" else kind_
             kinds.append({"stacked": "堆积", "percentStacked": "百分比堆积"}.get(_get(_kid(e, "grouping"), "val"), "") + kind_)
+            plots.append((kind_, len(names), [_get(x, "val") for x in _kids(e, "axId")]))
             for s in _kids(e, "ser"):
+                points = _at_points(s) if (first_one := kind_ == "散点图" and not names) else {}
                 said = _points(_kid(s, "tx"))[0]
                 names.append(" ".join(said) or "".join(x.text or "" for x in _kids(_kid(s, "tx"), "v")).strip())
                 own = next((x for x in s if _name(x) in ("cat", "xVal")), None)
                 places, at = _points(own, since_1904)
-                values, of = _points(next((x for x in s if _name(x) in ("val", "yVal")), None))
-                cells += [x for x in (at, of) if x and x not in cells]
-                refs += [of] if of else []
+                values, up = _points(next((x for x in s if _name(x) in ("val", "yVal")), None))
+                cells += [x for x in (at, up) if x and x not in cells]
+                refs += [up] if up else []
+                of = [at, up, next((x.text or "" for k in s if _name(k) in ("dLbls", "extLst") for x in k.iter() if _name(x) == "f"), "")] if first_one else of
                 apart = own is not None and _name(own) == "xVal" and [r[0] for _, r in sorted(rows.items())][:len(places)] != places  # points that have an x of their own
                 first = max(rows, default=-1) + 1 if apart else 0
                 for i in range(max(len(places), len(values))):
@@ -532,12 +565,25 @@ def _chart(root: ET.Element | None) -> tuple[str, str, list[list[str]], list[str
                     row += [""] * (len(names) - len(row)) + [values[i] if i < len(values) else ""]
         elif n == "series" and _get(e, "layoutId"):  # the kinds that came with Office 2016
             kinds.append(_CHARTS.get(_get(e, "layoutId"), "别的图"))
-    title = _kid(root, "chart", "title")
-    words = "".join(t.text or "" if _name(t) in ("t", "v") else " " * (_name(t) in ("p", "pt", "br")) for t in title.iter()) if title is not None else ""
-    table = [["", *names], *(r + [""] * (len(names) + 1 - len(r)) for _, r in sorted(rows.items()))] if any(any(r[1:]) for r in rows.values()) else []
+    words = _words(_kid(root, "chart", "title"))
+    axes = {_get(_kid(e, "axId"), "val"): _words(_kid(e, "title")) for e in root.iterfind(".//{*}plotArea/{*}valAx")} if root is not None else {}
+    below = axes.pop(plots[0][2][0], "") if [k for k, *_ in plots] == ["散点图"] and plots[0][2] else ""  # what its numbers along the axis are: that one is named first
+    table = [[below, *names], *(r + [""] * (len(names) + 1 - len(r)) for _, r in sorted(rows.items()))] if any(any(r[1:]) for r in rows.values()) else []
     empty = {i for i, its in enumerate(zip(*table)) if i and not any(its)}  # a series that somebody has left without a name and numbers
     table = [[x for i, x in enumerate(r) if i not in empty] for r in table]
-    return "＋".join(dict.fromkeys(kinds)) or "别的图", " ".join(words.split()), table, cells, _rows(refs)
+    out = Drawn(("＋".join(dict.fromkeys(kinds)) or "别的图", words, table, cells, _rows(refs)))
+    if sorted(k for k, *_ in plots) in (["折线图", "柱形图"], ["折线图", "柱形图", "柱形图"], ["折线图", "折线图", "柱形图"]):
+        ends = [*(n for _, n, _ in plots[1:]), len(names)]
+        out.lines = [x for (k, n, _), end in zip(plots, ends) if k == "折线图" for x in names[n:end] if x]
+        out.second = len({tuple(ids) for *_, ids in plots}) > 1
+    out.trend = [k for k, *_ in plots] == ["散点图"] and any(_name(e) == "trendline" for e in root.iter())
+    if points and len(table) > 1 and len(names) == 1:
+        out.points = [points.get(i, "") for i in range(len(table) - 1)]
+    out.of = of
+    from .office_wish import is_unit, unit_of  # it needs this file
+    units = {x if is_unit(x) else unit_of(x) for x in axes.values() if x} - {""}
+    out.unit = units.pop() if len(units) == 1 and not any(unit_of(x) for x in (words, *names)) else ""
+    return out
 
 
 def charts_and_tables(raw: bytes) -> tuple[dict[str, tuple[str, str, list[list[str]], bytes]], list[list[list[str]]]]:
@@ -581,12 +627,13 @@ def _slide_chart(pack: _Pack, part: str) -> list[str]:
     """As a table with the line under it that would make the chart again."""
     from . import office_choice  # it needs this file
     try:
-        kind_, title, table, _, _ = _chart(pack.xml(part))
-        line = office_choice.again(kind_, title, table)
+        found = _chart(pack.xml(part))
+        kind_, title, table, _, _ = found
+        line = office_choice.again(kind_, title, table, found=found)
     except BROKEN:
         return [NO_CHART]
-    more = [f"（{MAX_PLACES} 行以后的没有列出）"] * (len(table) > MAX_PLACES + 1) + ["（气泡的大小没有列出）"] * ("气泡" in kind_)
-    return [*_table(table[:MAX_PLACES + 1]), line, *more]
+    more = [f"（{MAX_PLACES} 行以后的没有列出）"] * (len(table) > MAX_PLACES + 1) + ["（气泡的大小没有列出）"] * ("气泡" in kind_) + ["（图上没有标名字的点，名字空着）"] * ("" in found.points)
+    return [*_table(found.table()[:MAX_PLACES + 1]), line, *more]
 
 
 def _document_chart(pack: _Pack, part: str, above: list[list[str]]) -> list[str]:
@@ -594,8 +641,8 @@ def _document_chart(pack: _Pack, part: str, above: list[list[str]]) -> list[str]
     from . import office_charts  # it needs this file
     lines = _slide_chart(pack, part)
     if above and lines != [NO_CHART]:
-        kind_, title, table, _, _ = _chart(pack.xml(part))
-        if line := office_charts.again_from(kind_, title, table, above):
+        found = _chart(pack.xml(part))
+        if line := office_charts.again_from(*found[:3], above, found):
             return [line]
     return [f"{x}，不带表格" if x.startswith("图表：") else x for x in lines]
 
@@ -627,7 +674,37 @@ def charts_on(pack: _Pack, part: str) -> Iterator[tuple[ET.Element | None, tuple
                     yield anchor, found
 
 
-def _sheet_charts(pack: _Pack, part: str, sheet: str) -> list[str]:
+_FIRST_CELL = re.compile(r"(?:'((?:[^']|'')*)'|([^,(!']+))!\$?([A-Z]{1,3})\$?(\d+)(?::\$?([A-Z]{1,3})\$?\d+)?")
+
+
+def _by_its_sheet(found: Drawn, grid: Callable[[str], dict[int, dict[int, str]]]) -> None:
+    """Of a 散点图: what stands over the numbers along its axis, when the axis does not say it; and which column its points are called by, when it is not the first that holds words."""
+    from .office_choice import number_of, two_of  # it needs this file
+    along, up, names = [_FIRST_CELL.match(x) for x in found.of] if len(found.of) == 3 else [None] * 3
+    if along is None or up is None or any(m[5] not in (None, m[3]) for m in (along, up)):
+        return
+    rows, top, (x, y) = grid(along[1].replace("''", "'") if along[1] else along[2]), int(along[4]), [column_number(m[3]) for m in (along, up)]
+    word = lambda s: bool(s) and number_of(s) is None
+    head, own = ({c: " ".join(v.split()) for c, v in rows.get(r, {}).items()} for r in (top - 1, top))
+    for i, c in ((0, x), (1, y)):
+        if found[2] and (not i or len(found[2][0]) == 2) and not found[2][0][i] and word(head.get(c, "")):
+            found[2][0][i] = head[c]
+    first, last = min(x, y), max(x, y)
+    while own.get(first - 1):
+        first -= 1
+    while own.get(last + 1):
+        last += 1
+    words = [c for c in range(first, last + 1) if c not in (x, y) and word(own.get(c, ""))]
+    at = column_number(names[3]) if names else -1
+    if not any(found.points):
+        found.marks = "，标签：无" * bool(words)
+        if not found[2] and len(found[3]) == 2 and word(head.get(x, "")) and word(head.get(y, "")):  # a chart that keeps no numbers, as openpyxl writes it
+            found.marks = two_of([head[x], head[y]])[0] + found.marks
+    elif at != next(iter(words), -1) and word(head.get(at, "")):
+        found.marks = f"，标签：{head[at]}"
+
+
+def _sheet_charts(pack: _Pack, part: str, sheet: str, grid: Callable[[str], dict[int, dict[int, str]]] = lambda name: {}) -> list[str]:
     from . import office_choice  # it needs this file
     out = []
     for anchor, found in charts_on(pack, part):
@@ -635,7 +712,9 @@ def _sheet_charts(pack: _Pack, part: str, sheet: str) -> list[str]:
             out.append("[这张表上的图，读不出来]" if anchor is None else NO_CHART)
             continue
         what, title, table, cells, across = found
-        out.append(office_choice.again(what, title, table, named=True, across=across))
+        if what == "散点图":
+            _by_its_sheet(found, grid)
+        out.append(office_choice.again(what, title, table, named=True, across=across, found=found) + ("" if table else found.marks))
         of = "、".join(re.sub(r"\$", "", x).replace("'" + sheet.replace("'", "''") + "'!", "").replace(f"{sheet}!", "") for x in cells)
         at = _kid(anchor, "from")
         where = "".join(x.text or "" for x in _kids(at, "col")), "".join(x.text or "" for x in _kids(at, "row"))
@@ -795,9 +874,15 @@ class _Book:
 
 def _xlsx(pack: _Pack) -> str:
     book, out = _Book(pack), []
+    held: dict[str, list] = {}
+
+    def read(name: str) -> list[tuple[int, list[tuple[int, str, str]]]]:
+        part = next((part for n, part, _ in book.sheets if n == name), "")
+        held[name] = held[name] if name in held else list(book.rows(part)) if "/worksheets/" in "/" + part else []
+        return held[name]
     for name, part, state in book.sheets:
-        rows = list(book.rows(part)) if "/worksheets/" in "/" + part else []
-        charts = _sheet_charts(pack, part, name)
+        rows = read(name)
+        charts = _sheet_charts(pack, part, name, lambda name: {n: {c: value for c, value, _ in cells} for n, cells in read(name)})
         out.append(f"## 表「{name}」" + ("（隐藏的）" if "idden" in state else "") + ("" if rows or charts else "：空的"))
         if not rows:
             out += [*charts, ""]

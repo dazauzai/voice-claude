@@ -167,7 +167,7 @@ class TheLine(unittest.TestCase):
                           ("改图：第 2 页的图，去掉「三月」，数据：一月", "去掉「三月」和别的取数写在了一起"), ("改图：第 2 页的图，去掉图例", "「去掉图例」改不了：能改的有种类")):
             with self.assertRaisesRegex(Cannot, re.escape(why), msg=line):
                 order(line)
-        for line, why in (("改图：第 3 页的图", "没看出要改成什么。写成「改图：第 3 页的图，换成折线图」"), ("改图：第 3 页的图，颜色：红色", "「颜色：红色」改不了：能改的有种类（"), ("改图：第 3 页的图，换成散点图", "散点图还画不了"),
+        for line, why in (("改图：第 3 页的图", "没看出要改成什么。写成「改图：第 3 页的图，换成折线图」"), ("改图：第 3 页的图，颜色：红色", "「颜色：红色」改不了：能改的有种类（"), ("改图：第 3 页的图，换成雷达图", "雷达图还画不了"), ("改图：第 3 页的图，换成折线图，折线：增长率", "写「换成柱形图＋折线图，折线：增长率」；整张都换成折线、只画它，写「换成折线图，数据：增长率」"),
                           ("改图：第 3 页的图，换成折线图，换成饼图", "一行里又要换成折线图，又要换成饼图"), ("删图：第 3 页的图，换成折线图", ""), ("改图：第 3 页的图，换成表格", "没看出要改成什么"), ("改图：第 3 页的图，删掉，标题：X", "又要删，又要改")):
             if why:
                 with self.assertRaises(Cannot) as e:
@@ -209,7 +209,7 @@ class TheLine(unittest.TestCase):
 
     def test_long_lines_do_not_take_long(self):
         t = time.perf_counter()
-        for x in ("把" + "图" * 390 + "换成", "改图：" + "的标题" * 3000, "改图：" + "第 3 页的图换成" * 2000, "改图：" + "「" * 5000, "删" * 5000 + "图", "改图：" + "更新" * 3000, "改图：" + "（画的是" * 2000, "改图：" + "；把第" * 2000):
+        for x in ("把" + "图" * 390 + "换成", "改图：" + "的标题" * 3000, "改图：" + "第 3 页的图换成" * 2000, "改图：" + "「" * 5000, "删" * 5000 + "图", "改图：" + "更新" * 3000, "改图：" + "（画的是" * 2000, "改图：" + "；把第" * 2000, "改图：" + "下" * 27 + "甲", "改图：" + "图表" * 27 + "甲"):
             about(x), apart(x)
             for do in (order, lambda x: change(made("docx"), x)):
                 try:
@@ -299,8 +299,12 @@ class WhichOne(Base):
             for line in ("去掉「三月」", "去掉三月", "系列：一月、二月", "数据：一月、二月"):
                 now, notes = self.one(made(kind), f"改图：第 1 张图，{line}", words=words)
                 self.assertEqual((now[0], [*now[2]], "只画一月、二月" in notes[0]), ("柱形图", ["一月", "二月"], True), (kind, line))
-            self.no("里没有叫「一店」的一组数。能改的有种类", made(kind), "改图：第 1 张图，去掉「一店」")
+            for line, want in (("去掉「一店」", ["二店", "三店"]), ("去掉「二店」", ["一店", "三店"]), ("数据：三店、一店", ["一店", "三店"]), ("去掉一店和三店", ["二店"])):  # a place along the axis: its numbers go, the others are what they were
+                now, notes = self.one(made(kind), f"改图：第 1 张图，{line}", words=words)
+                self.assertEqual((now[0], {k: [*v] for k, v in now[2].items()}, now[2]["一月"].get("三店", "76"), len(notes)), ("柱形图", dict.fromkeys(("一月", "二月", "三月"), want), "76", 1), (kind, line))
+            self.no("里没有叫「四店」的一组数：它画的是一月、二月、三月。能改的有种类", made(kind), "改图：第 1 张图，去掉「四店」")
             self.no("都去掉，", made(kind), "改图：第 1 张图，去掉「一月」、「二月」、「三月」")
+            self.no("都去掉，", made(kind), "改图：第 1 张图，去掉「一店」、「二店」、「三店」")
 
     def test_a_kind_that_is_what_it_is_now_or_what_it_shall_be(self):
         self.assertEqual(self.one(made("pptx"), "改图：第 2 页的图，折线图", words="ppt/slides/slide2.xml")[0][0], "折线图")
@@ -1189,7 +1193,7 @@ class ByTheTools(engine.Case):
         for kind in ("docx", "pptx", "xlsx"):
             f, raw = self.tmp / f"月报.{kind}", made(kind)
             f.write_bytes(raw)
-            for line, why in (("改图：换成折线图", "不知道改哪一张"), ("改图：第 9 张图，换成折线图", "没有第 9 张图"), ("改图：第 1 张图，换成散点图", "散点图还画不了"), ("改图：第 1 张图，换成饼图", "饼图只能画一组数"), ("删图：第 1 张图\n删图：雷达图", "没有雷达图")):
+            for line, why in (("改图：换成折线图", "不知道改哪一张"), ("改图：第 9 张图，换成折线图", "没有第 9 张图"), ("改图：第 1 张图，换成雷达图", "雷达图还画不了"), ("改图：第 1 张图，换成散点图", "换不成散点图"), ("改图：第 1 张图，换成饼图", "饼图只能画一组数"), ("删图：第 1 张图\n删图：雷达图", "没有雷达图")):
                 self.turn("改图", engine.tools(engine.call("edit_sheet" if kind == "xlsx" else "edit_file", path=f.name, charts=line)), engine.says("不行"))
                 self.assertEqual((self.result()["ok"], f.read_bytes(), self.asked), (False, raw, []), line)
                 self.assertIn(why, self.result()["output"])

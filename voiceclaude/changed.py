@@ -1351,12 +1351,13 @@ def _of_slides(raw_old: bytes, raw_new: bytes, veil: _Veil) -> tuple[dict[str, A
 
     def named(line: str, title: str = "") -> str:
         """柱形图「各店」, of the line that would make it."""
-        m = re.match(r"图表：([^，]+)(?:，标题：(.+?))?(?:，(?:按行|按列|全画|数据：.*))*$", line)
+        m = re.match(r"图表：([^，]+)(?:，标题：(.+?))?(?:，(?:按行|按列|全画|加趋势线|(?:数据|横轴|纵轴|柱子|折线|右轴|标签|单位)：.*))*$", line)
         return line if m is None else m[1] + (f"「{_short(m[2] or title, 40)}」" if m[2] or title else "")
 
     def called(lines: list[str]) -> list[str]:
         """The lines that would make the charts, without what only says how the table is read."""
-        return [re.sub(r"(?:，(?:按行|按列|全画|数据：[^：]*))+$", "", x) if office.CHART_LINE.match(x) else x for x in lines]
+        key = "(?:数据|横轴|纵轴|柱子|折线|右轴|标签|单位)："
+        return [re.sub(rf"(?:，(?:按行|按列|全画|加趋势线|{key}(?:(?!，(?:按行|按列|全画|加趋势线|{key}))[^：])*))+$", "", x) if office.CHART_LINE.match(x) else x for x in lines]
 
     def turned(was: list[str], now: list[str]) -> list[str]:
         """The new lines, with the numbers of a chart written the way they were when it shows them the other way round now: rows for columns."""
@@ -1398,8 +1399,12 @@ def _of_slides(raw_old: bytes, raw_new: bytes, veil: _Veil) -> tuple[dict[str, A
         ends, its = (drawn(was), drawn(now)), []
         for (a, b), (c, d) in reversed([*zip(*ends)]) if len(ends[0]) == len(ends[1]) else ():  # what becomes of a chart is told as a whole: 柱形图「甲」 → 折线图「乙」, 折线图「乙」里的数改了
             page, one, two = {"at": f"第 {j + 1} 页", "of": new[j][0]}, named(was[b - 1]), named(now[d - 1])
-            if was[a:b - 1] != now[c:d - 1]:
-                its.insert(0, {**page, "says": f"{two}里的数改了" + _numbers_changed(*([x.split("，") for x in lines] for lines in (was[a:b - 1], now[c:d - 1])))})
+            grids = [[x.split("，") for x in lines] for lines in (was[a:b - 1], now[c:d - 1])]
+            drawn_as = [re.findall("，(柱子|折线|右轴)：([^，]*)", x) for x in (was[b - 1], now[d - 1])]
+            if one == two and (grids[0] != grids[1] and sorted(zip(*grids[0])) == sorted(zip(*grids[1])) or grids[0] == grids[1] and drawn_as[0] != drawn_as[1]):  # the same numbers in another way
+                its.insert(0, {**page, "says": f"{two}的画法改了"})
+            elif grids[0] != grids[1]:
+                its.insert(0, {**page, "says": f"{two}里的数改了" + _numbers_changed(*grids)})
             if one != two:
                 its.insert(0, {**page, "was": one, "now": two})
             now = [*now[:c], *was[a:b], *now[d:]]
@@ -1523,7 +1528,11 @@ def _chart_changed(old: bytes, new: bytes, veil: _Veil, in_book: bool) -> list[d
     names, out = [_called(x, veil) for x in (was, now)], []
     if names[0] != names[1]:
         out.append({"was": names[0], "now": names[1]})
-    if in_book and was[3] != now[3] and not (out and was[4] != now[4]):  # (another kind may want the same cells the other way round)
+    if not out and sorted(zip(*was[2])) == sorted(zip(*now[2])) and sorted(was[3]) == sorted(now[3]) and (was.lines, was.second) != (now.lines, now.second):  # the same numbers in another way
+        out.append({"says": veil.over(f"{names[1]}的画法改了：{'、'.join(now.lines)}画成折线{'，刻度在右边' * now.second}")})
+    elif not out and was[2] == now[2] and was.points != now.points:
+        out.append({"says": f"{names[1]}里点的名字{'改' if now.points else '去掉'}了"})
+    elif in_book and was[3] != now[3] and not (out and was[4] != now[4]):  # (another kind may want the same cells the other way round)
         out.append({"says": f"{names[1]}画的格子变了"})
     elif not in_book and was[2] != now[2]:
         out.append({"says": f"{names[1]}里的数改了" + veil.over(_numbers_changed(*([[r[0], *(f"{float(x):.10g}" if k and re.fullmatch(r"-?[\d.]+(?:[eE][-+]?\d+)?", x) else x for x in r[1:])] for k, r in enumerate(t)] for t in (was[2], now[2]))))})
@@ -1672,8 +1681,8 @@ def _of_a_chart(r: dict[str, str]) -> str:
         return f"删掉{of}{m[1]}"
     if not of and (m := re.fullmatch(r"(?:(在表「.*」里加|在第 \d+ 页加|加)了|(新开)了(第 \d+ 页，放)了)(.*)", says, re.S)):
         return (m[1] or m[2] + m[3]) + m[4]
-    if m := re.fullmatch(rf"({_A_CHART}(?:「.*」)?)(?:(里的数)改了(?:：.*)?|(画的格子)变了)", says, re.S):
-        return f"改{of}{m[1]}{m[2] or m[3]}"
+    if m := re.fullmatch(rf"({_A_CHART}(?:「.*」)?)(?:(里的数|的画法|里点的名字)(?:改|去掉)了(?:：.*)?|(画的格子)变了)", says, re.S):
+        return f"{'去掉' if says.endswith('去掉了') else '改'}{of}{m[1]}{m[2] or m[3]}"
     a, b = (re.fullmatch(rf"({_A_CHART})(?:「(.*)」|，标题：(.*))?", x, re.S) for x in (was, now))
     if says or not a or not b:
         return ""

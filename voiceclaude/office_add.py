@@ -33,9 +33,16 @@ SCREEN = 760  # pixels: a chart that begins further to the right is out of sight
 _THEIRS = {theirs: ours for ours, words in {  # what a model may call it that is used to other tools
     "标题": "title charttitle name caption heading", "横轴": "xaxis x category categories labels xcolumn xcol xfield", "纵轴": "yaxis y value values ycolumn ycolumns ycol yfield", "数据": "data column columns datacolumns fields",
     "区域": "datarange range source datasource cells cellrange area ref", "位置": "location position anchor cell place placement", "表": "sheet sheetname worksheet table tableindex tablenumber", "单位": "unit units", "系列": "series legend",
-    "堆积": "stacked stack", "按行": "byrow byrows", "按列": "bycolumn bycolumns", "全画": "all"}.items() for theirs in words.split()}
+    "柱子": "bar bars columnseries barseries leftaxis primaryaxis y1 y1axis", "折线": "line lines lineseries", "右轴": "rightaxis secondaryaxis secondary y2 y2axis secondaryyaxis", "标签": "labelcolumn pointlabels textcolumn",
+    "趋势线": "trendline trend regression", "堆积": "stacked stack", "按行": "byrow byrows", "按列": "bycolumn bycolumns", "全画": "all"}.items() for theirs in words.split()}
 _NO_CHART = {"null", "none", "false", "无", "没有", "不要", "不画", "[]", "{}"}
 _NEXT = re.compile(r"(?:[；;，,、。]\s*|\s+)(?:\d{1,2}\s*[.)、]\s*)?(?=图表\s*\d{0,2}\s*[:：])")  # two charts in one line
+
+
+def _is_both(line: str) -> bool:
+    with contextlib.suppress(Cannot):
+        return "＋" in ((w := wish(line)) and w.kind or "")
+    return False
 
 
 def lines_of(charts: Any) -> list[str]:
@@ -51,7 +58,8 @@ def lines_of(charts: Any) -> list[str]:
             kind = next((k for k in one if key(k) in ("类型", "种类", "图表", "图表类型", "kind", "type", "charttype", "chart")), None)
             said = lambda v: "、".join(map(str, v)) if isinstance(v, (list, tuple)) else str(v)
             its = [to] * bool(to) + ([f"{'类型：' * bool(to)}{one[kind]}"] if kind is not None and one[kind] else [])
-            its += [name if v is True else f"{name}：{said(v)}" for k, v in one.items() if k != kind and v not in (None, "", False, []) for name in [_THEIRS.get(key(k), str(k))]]
+            along = lambda k: key(k) not in ("labels", "categories", "category") and _THEIRS.get(key(k), str(k)) == "横轴"  # {"x": "广告费", "labels": "城市"}: names of points
+            its += [name if v is True else f"{name}：{said(v)}" for k, v in one.items() if k != kind and v not in (None, "", False, []) for name in ["标签" if key(k) == "labels" and any(map(along, one)) else _THEIRS.get(key(k), str(k))]]
             one = "，".join(its)
         first, bare = True, lambda x: re.sub(r"^\s*(?:[-*•]|\d{1,2}[.)、])\s+", "", x).strip().strip("`").strip()
         for x in (z for x in re.sub(r"[^\S\n]{2,}", " ", str(one or "").replace("\r\n", "\n")).split("\n") for y in _NEXT.split(bare(x)) for z in apart(y)):  # (many spaces in a row took it long)
@@ -60,7 +68,7 @@ def lines_of(charts: Any) -> list[str]:
                 continue
             if about(x):
                 out.append(x)
-            elif first or chart_words(x) or begins(x):
+            elif first or chart_words(x) or begins(x) and not (re.match(r"(?:柱[形状]图?|折线图?|曲线图?)\s?[:：]", x) and _is_both(out[-1])):  # 组合图, and 柱形图：销售额 under it
                 out.append(x if chart_words(x) else f"图表：{x}")
             else:
                 out[-1] += f"，{x}"
@@ -276,8 +284,8 @@ def _said_of(t: Table, chart: Chart, nothing: dict[tuple[int, int], None]) -> li
     if nothing:
         at = [t.where(r, c) for r, c in nothing]
         words = "、".join(dict.fromkeys(f"「{t.rows[r][c]}」" if t.rows[r][c] else "空的" for r, c in nothing))
-        if chart.kind == "折线图":
-            raise Cannot(f"{listed(at, 8)} 里是{words}，不是数，Excel 会画成 0，折线会掉到底。换成柱形图；或者同一次里用 cells 清空这些格子（{json.dumps(dict.fromkeys(at[:8], ''), ensure_ascii=False)}），那里就空着。")
+        if chart.kind == "折线图" or chart.along or any(s.line and s.empty for s in chart.series):
+            raise Cannot(f"{listed(at, 8)} 里是{words}，不是数，Excel 会画成 0，{'点' if chart.along else '折线'}会掉到底。{'' if chart.along else '换成柱形图；或者'}同一次里用 cells 清空这些格子（{json.dumps(dict.fromkeys(at[:8], ''), ensure_ascii=False)}），那里就空着。")
         out.append(f"{listed(at, 8)} 里是{words}，不是数，Excel 会当成 0")
     folded = len({*t.hidden} & s.folded)
     if folded:
