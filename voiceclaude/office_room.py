@@ -67,6 +67,7 @@ class Page:
     high: float
     more: list[Box] = field(default_factory=list)  # charts that have been put there meanwhile
     without: set[int] = field(default_factory=set)  # id() of holders that are used up
+    over: bool = False  # a picture in the middle of what comes with every slide is ground
 
     def __post_init__(self) -> None:
         tree = lambda root: _kid(root, "cSld", "spTree")
@@ -248,7 +249,8 @@ class Page:
         for level, some in enumerate(self.under):
             for e in some if shown and (level == 0 or _get(self.layout, "showMasterSp") not in ("0", "false")) else ():
                 if holder(e) is None:
-                    yield from self.spread(e)
+                    b = self.box(e) if _name(e) == "grpSp" else None
+                    yield from [(e, b)] if b is not None and self._mark(e, b) else self.spread(e)  # an emblem that is drawn
 
     def _panel(self, e: ET.Element, b: Box) -> list[Box]:
         """The edges of an empty card: there is room on it, but nothing is to lie across them."""
@@ -260,9 +262,21 @@ class Page:
         return [(x0, y0, x0, y1), (x1, y0, x1, y1), (x0, y0, x1, y0), (x0, y1, x1, y1)] if bare or fill is not None and self.pale(fill) else []
 
     def _mark(self, e: ET.Element, b: Box) -> bool:
-        """A watermark, a pale logo: large and in the middle of what comes with every slide. All else stands on it."""
+        """Ground: in the middle of what comes with every slide, and all else stands on it. Words across the slide, a picture that is washed out, whatever the holder for the contents lies on there
+        (a pale emblem); any other picture when self.over is set."""
         x, y = (b[0] + b[2]) / 2 / self.wide, (b[1] + b[3]) / 2 / self.high
-        return 0.25 < x < 0.75 and 0.28 < y < 0.78 and b[2] - b[0] > 0.15 * self.wide and b[3] - b[1] > 0.1 * self.high and self._part(b) < 0.8 and (_name(e) == "pic" or bool(words(e)) and not self.seen(e))
+        if not (0.25 < x < 0.75 and 0.28 < y < 0.78 and b[2] - b[0] > 0.15 * self.wide and b[3] - b[1] > 0.1 * self.high and self._part(b) < 0.8):
+            return False
+        if _name(e) == "sp" and (not words(e) or self.seen(e)):
+            return False
+        if _int(_kid(e, "spPr", "xfrm"), "rot", 0) % 5_400_000 if _name(e) == "sp" else any(_name(k) == "lum" and _int(k, "bright", 0) >= 40_000 or _name(k) == "alphaModFix" and _int(k, "amt", 1e5) < 60_000 for k in e.iter()):
+            return True
+        return 0.35 < x < 0.65 and self._part(b) < 0.5 and (_name(e) == "pic" and self.over or self._beneath(e, b))
+
+    def _beneath(self, e: ET.Element, b: Box) -> bool:
+        """Does the holder for the contents lie on it, in the same layout or master?"""
+        some = next((some for some in self.under if any(e is x for x in some)), [])
+        return any(kind(holder(h)) in ("obj", "body") and (c := self.box(h)) is not None and all(min(b[i + 2], c[i + 2]) - max(b[i], c[i]) > 0.7 * (b[i + 2] - b[i]) for i in (0, 1)) for h in some)
 
     def taken(self) -> tuple[list[Box], Box, bool]:
         """(what must not be covered, the part of the slide that there is for a chart at all, is there a picture behind all of it?)"""
@@ -319,6 +333,18 @@ class Page:
     def _on(self, b: Box, side: str, y0: float, y1: float) -> bool:
         x, y, W = (b[0] + b[2]) / 2, ((b[1] + b[3]) / 2 - y0) / (y1 - y0), self.wide
         return {"右": x > 0.55 * W and b[0] > 0.24 * W, "左": x < 0.45 * W and b[2] < 0.76 * W, "下": y > 0.55 and b[1] > y0 + 0.2 * (y1 - y0), "": False}.get(side, y < 0.45 and b[3] < y1 - 0.2 * (y1 - y0))
+
+    def room_for(self, natural: float, side: str = "") -> tuple[ET.Element | None, Box | None]:
+        """(the empty holder that is to be filled, where the chart goes). A picture in the middle of the layout is gone round if that can be done, else it is ground."""
+        for over in (False, True):
+            self.over = over
+            held = self.empty(side)
+            at = None if held else self.place(natural, side)
+            if side and at is not None and not self.on(at, side):  # no room there: then where PowerPoint would put it
+                held = self.empty()
+            if held or at is not None:
+                return held or (None, at)
+        return None, None
 
     def place(self, natural: float, side: str = "") -> Box | None:
         """The best place for a chart. natural: how much wider than high it likes to be; side: 右 左 下 上, where it is to stand if it can."""

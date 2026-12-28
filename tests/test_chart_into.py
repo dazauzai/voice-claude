@@ -201,7 +201,7 @@ class IntoWord(Base):
         self.assertEqual(shown(charts(two)[0])[2], {"人数": want, "面积": {"甲": "30", "乙": "18"}})
         pie, _ = put(doc(), {"type": "饼图", "title": "费用占比", "data": [["房租", 30], ["人工", 52]], "position": "文末"})  # no per cents that lack something
         self.assertEqual(shown(charts(pie)[0])[2], {"数值": {"房租": "30", "人工": "52"}})
-        for asked, why in (({"values": [12, 9]}, "只有数，没有说各是谁的"), ({"labels": ["甲"], "values": [12, 9]}, "有 1 个名字，数却有 2 个，对不上"), ("图表：柱形图，标题：客流，甲店 7，乙店 9，位置：文末", "「甲店 7，乙店 9」是数，写在这一行里画不了。把数写成表格"),
+        for asked, why in (({"rows": [[1, 2, 3], [4, 5, 6]]}, "带来的表格没有列名：第一行「1、2、3」是数"), ({"labels": ["甲", "乙"], "datasets": [{"data": [1, 2]}, {"data": [3, 4]}]}, "有 2 组数，没有写各叫什么"), ({"values": [12, 9]}, "只有数，没有说各是谁的"), ({"labels": ["甲"], "values": [12, 9]}, "有 1 个名字，数却有 2 个，对不上"), ("图表：柱形图，标题：客流，甲店 7，乙店 9，位置：文末", "「甲店 7，乙店 9」是数，写在这一行里画不了。把数写成表格"),
                            ("图表：柱形图，甲店：7，乙店：9，位置：文末", "「甲店：7，乙店：9」是数，写在这一行里画不了")):
             self.no(why, asked if isinstance(asked, str) else {"类型": "柱形图", "标题": "人数", **asked, "位置": "文末"})
 
@@ -481,7 +481,7 @@ class IntoSlides(Base):
     def test_which_slide_in_other_words(self):
         """With its title behind the number, which may have 前 or 后 in it; between two; in English."""
         data = deck(MD.replace("## 说明", "## 售后情况").replace("## 费用", "## 前三季度费用"))
-        for place, page in (("第 5 页：前三季度费用", 5), ("第 5 页（前三季度费用）", 5), ("第 5 页「前三季度费用」", 5), ("当前第 2 页", 2), ("slide 2", 2), ("on slide 2", 2), ("last slide", 5), ("最后一张表格下面", 5), ("第 2 页上", 2), ("第 2 页上面", 2), ("第 2 张幻灯片", 2)):
+        for place, page in (("第 5 页：前三季度费用", 5), ("第 5 页（前三季度费用）", 5), ("第 5 页「前三季度费用」", 5), ("当前第 2 页", 2), ("slide 2", 2), ("on slide 2", 2), ("last slide", 5), ("最后一张表格下面", 5), ("第 3 页最后一张表格下面", 3), ("第 3 页第 1 张表格下面", 3), ("第 2 页上", 2), ("第 2 页上面", 2), ("第 2 张幻灯片", 2)):
             self.assertRegex(put(data, f"{HEADS}图表：柱形图，标题：人数，位置：{place}")[1][0], f"^加了图表，在第 {page} 页", place)
         for place, page in (("第 2 页之后、第 3 页之前", 3), ("第 2 和第 3 页之间", 3), ("第 2 页和第 3 页中间", 3), ("「总体情况」和「各店销售额」之间", 3), ("after slide 2", 3), ("before slide 2", 2), ("第 4 页：售后情况，后面", 5), ("第 4 页「售后情况」后面新开一页", 5)):
             self.assertRegex(put(data, f"{HEADS}图表：柱形图，标题：人数，位置：{place}")[1][0], f"^新开了第 {page} 页放图表", place)
@@ -518,9 +518,23 @@ class IntoSlides(Base):
         dark, white = ('<a:solidFill><a:srgbClr val="%s"/></a:solidFill>' % c for c in ("1F4E79", "FFFFFF"))
         whole = box(slide2=lambda x: x + " ")
         self.assertEqual(box(slideMaster1=put_in(sp(2.2, 3, 9, 1.4, more=' rot="19800000"', words="内部资料 请勿外传"))), whole)
+        straight = put_in(sp(2.2, 3, 9, 1.4, words="对还是错？"))
+        b = box(slideLayout4=straight)  # what the layout says itself
+        self.assertTrue(b[1] > 4.2 or b[3] < 3.4, b)
+        self.assertEqual(box(slideMaster1=straight), whole)  # the master's own holder for the contents lies on it: ground
+        pic = lambda x, y, w, h, more="": put_in(f'<p:pic><p:nvPicPr><p:cNvPr id="80" name="图"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip>{more}</a:blip></p:blipFill><p:spPr><a:xfrm><a:off x="{e(x)}" y="{e(y)}"/><a:ext cx="{e(w)}" cy="{e(h)}"/></a:xfrm></p:spPr></p:pic>')
+        self.assertLess(box(slideMaster1=pic(5.9, 0, 7.43, 7.5))[2], 5.9)  # a photograph over more than half of it
+        self.assertEqual(box(slideMaster1=pic(0, 0, 13.33, 7.5)), whole)  # behind all of it
+        self.assertEqual([box(slideMaster1=pic(4, 2.5, 5, 3, more)) for more in ('<a:lum bright="70000" contrast="-70000"/>', '<a:alphaModFix amt="20000"/>')], [whole] * 2)  # washed out
+        self.assertEqual(box(slideMaster1=pic(4.2, 1.2, 5, 5.2)), whole)  # an emblem that the words of every slide stand on
+        self.assertGreater(box(slideLayout4=pic(3.5, 2, 5, 3))[0], 8.5)  # a picture that is what this layout shows: beside it, when there is room
+        self.assertEqual(box(slideLayout4=pic(3.5, 2, 6.3, 4)), whole)  # and else over it
         group = lambda *some: ('<p:grpSp><p:nvGrpSpPr><p:cNvPr id="60" name="g"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="12192000" cy="6858000"/><a:chOff x="0" y="0"/><a:chExt cx="12192000" cy="6858000"/></a:xfrm></p:grpSpPr>'
                                f'{"".join(some)}</p:grpSp>')
         self.assertGreater(box(slideMaster1=put_in(group(sp(0, 0, 2.4, 7.5, dark), sp(3, 0, 10.3, 0.1, dark))))[0], 2.4)
+        drawn = group(sp(5, 2, 1.5, 3, dark), sp(7, 2, 1.5, 3, dark)).replace('cx="12192000" cy="6858000"', f'cx="{e(4)}" cy="{e(4)}"').replace('x="0" y="0"', f'x="{e(4.7)}" y="{e(1.8)}"')
+        self.assertEqual(box(slideMaster1=put_in(drawn)), whole)  # an emblem of several shapes
+        self.assertNotEqual(box(slideLayout4=put_in(drawn)), whole)
         self.assertEqual(box(slide2=put_in(group(sp(0, 0, 0.5, 0.5, dark), sp(12.8, 7, 0.5, 0.5, dark)))), whole)
         card = box(slide2=put_in(sp(0.6, 1.4, 12.1, 5.5, white)))
         self.assertTrue(0.6 < card[0] and 1.4 < card[1] and card[2] < 12.7 and card[3] < 6.9, card)  # on it, not across its edge
@@ -783,6 +797,22 @@ class Room(unittest.TestCase):
         empty = self.shape(1, 1, 8, 5)
         self.assertEqual([reach(empty.replace("</p:spPr>", style(*x))) for x in ((1, 0), (0, 1), (0, 0))], [(1.0, 1.0, 9.0, 6.0)] * 2 + [()])
         self.assertEqual(reach(empty.replace("</p:spPr>", "<a:noFill/><a:ln><a:noFill/></a:ln>" + style(1, 1))), ())
+
+    def test_members_of_a_group(self):
+        """Each where it is seen: a group has a scale of its own."""
+        e = lambda v: round(v * 914400)
+        group = lambda some, more="", inner=(0, 0, 5, 5): (f'<p:grpSp><p:nvGrpSpPr><p:cNvPr id="9" name="g"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm{more}><a:off x="{e(1)}" y="{e(1)}"/><a:ext cx="{e(5)}" cy="{e(5)}"/>'
+                                                           f'<a:chOff x="{e(inner[0])}" y="{e(inner[1])}"/><a:chExt cx="{e(inner[2])}" cy="{e(inner[3])}"/></a:xfrm></p:grpSpPr>{some}</p:grpSp>')
+
+        def there(xml):
+            page = self.page(xml)
+            return [tuple(round(v, 1) for v in b) for _, b in page.spread(page.its[0])]
+        two = self.shape(0, 0, 1, 1, fill="<a:solidFill/>") + self.shape(4, 4, 1, 1, "甲", fill="<a:solidFill/>")
+        self.assertEqual(there(group(two)), [(1, 1, 2, 2), (5, 5, 6, 6)])
+        self.assertEqual(there(group(two, inner=(0, 0, 10, 10))), [(1, 1, 1.5, 1.5), (3, 3, 3.5, 3.5)])
+        self.assertEqual(there(group(group(two), inner=(1, 1, 10, 10))), [(1, 1, 1.5, 1.5), (3, 3, 3.5, 3.5)])
+        self.assertEqual(there(group(two, more=' rot="5400000"')), [(1, 1, 6, 6)])
+        self.assertEqual(there(group(two.replace('name="x"', 'name="x" hidden="1"', 1))), [(5, 5, 6, 6)])
 
     def test_the_best_place(self):
         """The largest one, or the largest on the side that was asked for."""

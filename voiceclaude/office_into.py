@@ -1071,21 +1071,18 @@ class _Deck(_File):
         return look.across / look.down
 
     def onto(self, s: _Slide, chart: Chart, book: bytes, side: str = "") -> Any:
-        held = s.page.empty(side)
-        at = held[1] if held else s.page.place(self.natural(chart), side)
-        if side and not held and at is not None and not s.page.on(at, side) and (held := s.page.empty()):  # no room there: then where PowerPoint would put it
-            at = held[1]
+        held, at = s.page.room_for(self.natural(chart), side)
         if at is None:
             raise Cannot(f"第 {s.number} 页{f'「{_said(s.title, 20)}」' if s.title else ''}没有空的地方放得下图，原来的内容不动。写「位置：第 {s.number} 页后面新开一页」，图就单独放一页。")
         nodes = _paired(s.root, s.xml)
-        if held:
-            s.page.without.add(id(held[0]))
-            node = nodes[id(held[0])]
+        if held is not None:
+            s.page.without.add(id(held))
+            node = nodes[id(held)]
             start, end = node.start, node.end
         else:
             tree = nodes[id(_kid(s.root, "cSld", "spTree"))]
             start = end = next((k.start for k in tree.kids if k.name == "extLst"), tree.close)
-        s.edits.append((start, end, self.frame(s, chart, book, at, held[0] if held else None)))
+        s.edits.append((start, end, self.frame(s, chart, book, at, held)))
         s.page.more.append(at)
         there, name = bool(side) and s.page.on(at, side), {"左": "左边", "右": "右边", "下": "下面"}.get(side, "上面")
         where, other = name if there else s.page.where(at), f"（{name}没有空的地方）" if side not in ("", "顶") and not there else ""
@@ -1176,7 +1173,7 @@ class _Deck(_File):
                f'<a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>{body}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>')
         self.out[rels_part(part)] = rels_text([("rId1", "slideLayout", "../" + layout.removeprefix(self.folder + "/"))])
         s = self.slide(part, ET.fromstring(xml), 0, layout, xml)
-        return s, s.page.place(self.natural(chart))
+        return s, s.page.room_for(self.natural(chart))[1]
 
     def order(self) -> list[_Slide]:
         return [x for i in range(-1, len(self.slides)) for x in ([self.slides[i]] if i >= 0 else []) + self.after.get(i, [])]
