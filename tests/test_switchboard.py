@@ -602,6 +602,27 @@ class SwitchboardTests(unittest.TestCase):
             self.assertIn(told, r["message"])
             self.assertRegex(documents.text(f), r"图表：柱形图")
 
+    def test_charts_that_are_there_on_a_claude_line(self):
+        """Another kind, another title, gone: the same line as for the native engine, asked about once."""
+        from voiceclaude import documents
+        self.projects[0].session_id = ""
+        self.sb.switch_to_project("服务器")
+        line = self.sb.active()
+        self.sb.say(line.id, "改一下图")
+        for name, tool, said, ask, there in (("月报.docx", "edit_document", ["改图：各店客流，换成条形图，标题：客流"], "柱形图「各店客流」换成条形图「客流」", "条形图"), ("月报.pptx", "edit_document", "把第 1 页的图换成折线图", "第 1 页的柱形图换成折线图", "折线图"),
+                                             ("月报.xlsx", "edit_sheet", {"删图": "各店客流"}, "删掉柱形图「各店客流」", "")):
+            f, asked = Path(line.cwd) / name, []
+            f.write_bytes(documents.made(f, "## 各店\n\n| 店 | 客流 |\n|---|---|\n| 甲 | 7 |\n| 乙 | 9 |\n\n图表：柱形图，标题：各店客流\n", []))
+            was = f.read_bytes()
+            with mock.patch.object(self.sb, "gate", lambda lid, *a, asked=asked: (asked.append(a[1]), (True, ""))[1]):
+                r = self.sb.control_request(line.id, tool, {"path": name, "charts": "改图：第 2 张图，换成折线图"})
+                self.assertEqual((r["ok"], f.read_bytes(), asked), (False, was, []))
+                self.assertIn("没有第 2 张图。文件里有 1 张图：第 1 张图在", r["message"])
+                r = self.sb.control_request(line.id, tool, {"path": name, "charts": said})
+            self.assertTrue(r["ok"], r)
+            self.assertEqual(asked, [f"要修改 {name}：{ask}，可以吗？"])
+            self.assertEqual([k for k in ("柱形图", "条形图", "折线图") if k in documents.text(f)], [there] * bool(there))
+
     def test_words_that_are_json_stay_words(self):
         """[1] is a mark in a paper, not a list; and nothing is nothing."""
         from voiceclaude import mcp_server

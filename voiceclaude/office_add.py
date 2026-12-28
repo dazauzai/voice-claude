@@ -16,6 +16,7 @@ from .office import column_name
 from .office_charts import Chart, Look, Placed
 from .office_choice import listed
 from .office_make import HEAD, REL, chart_words, esc, holds
+from .office_order import about, apart, of_dict
 from .office_source import Source
 from .office_tables import LAST_COLUMN, LAST_ROW, Area, Sheet, Table, anchored, corners, meets, named, table, within
 from .office_wish import KINDS, Cannot, begins, wish
@@ -38,25 +39,28 @@ _NEXT = re.compile(r"(?:[；;，,、。]\s*|\s+)(?:\d{1,2}\s*[.)、]\s*)?(?=图�
 
 
 def lines_of(charts: Any) -> list[str]:
-    """One line 图表：… for each chart, of whatever a model hands over: a text, a list of them, or {"类型": "柱形图", "标题": …}."""
+    """One line 图表：… for each chart, of whatever a model hands over: a text, a list of them, or {"类型": "柱形图", "标题": …}. What is to become of one that is there stays 改图：… or 删图：…"""
     out: list[str] = []
     if isinstance(charts, str) and charts.lstrip()[:1] in ("[", "{"):  # a list, handed on as the text of one
         with contextlib.suppress(ValueError, RecursionError):
             charts = json.loads(charts)
     for one in charts if isinstance(charts, (list, tuple)) else [charts]:
         if isinstance(one, dict):
+            to, one = of_dict(one) or ("", one)
             key = lambda k: re.sub(r"[\s_-]", "", str(k)).lower()
             kind = next((k for k in one if key(k) in ("类型", "种类", "图表", "图表类型", "kind", "type", "charttype", "chart")), None)
             said = lambda v: "、".join(map(str, v)) if isinstance(v, (list, tuple)) else str(v)
-            its = [str(one[kind])] if kind is not None else []
+            its = [to] * bool(to) + ([f"{'类型：' * bool(to)}{one[kind]}"] if kind is not None and one[kind] else [])
             its += [name if v is True else f"{name}：{said(v)}" for k, v in one.items() if k != kind and v not in (None, "", False, []) for name in [_THEIRS.get(key(k), str(k))]]
             one = "，".join(its)
         first, bare = True, lambda x: re.sub(r"^\s*(?:[-*•]|\d{1,2}[.)、])\s+", "", x).strip().strip("`").strip()
-        for x in (y for x in re.sub(r"[^\S\n]{2,}", " ", str(one or "").replace("\r\n", "\n")).split("\n") for y in _NEXT.split(bare(x))):  # (many spaces in a row took it long)
+        for x in (z for x in re.sub(r"[^\S\n]{2,}", " ", str(one or "").replace("\r\n", "\n")).split("\n") for y in _NEXT.split(bare(x)) for z in apart(y)):  # (many spaces in a row took it long)
             x = re.sub(r"^图表\s*\d{1,2}\s*[:：]", "图表：", bare(x))
             if not x or x.lower() in _NO_CHART:
                 continue
-            if first or chart_words(x) or begins(x):
+            if about(x):
+                out.append(x)
+            elif first or chart_words(x) or begins(x):
                 out.append(x if chart_words(x) else f"图表：{x}")
             else:
                 out[-1] += f"，{x}"
@@ -416,9 +420,15 @@ def _itself(said: str, path: str) -> bool:
 def charts_into(data: bytes, charts: Any, before: bytes | None = None, name: str = "") -> tuple[bytes, list[str]]:
     """The workbook with these charts in it, and what has become of each. office.Unreadable, Cannot: why not; then nothing is changed. before: what it was before its cells were changed.
     name: where the file lies."""
-    lines = lines_of(charts)
+    lines, told = lines_of(charts), []
     if not lines:
         raise Cannot("要画什么图？写一行「图表：柱形图，标题：各店销售额」。")
+    if there := [x for x in lines if about(x)]:
+        from . import office_change
+        data, told = office_change.changed(data, [(x, None) for x in there], before=before, name=name, more=before is not None or len(there) < len(lines))
+        lines = [x for x in lines if x not in there]
+        if not lines:
+            return data, told
     try:
         f = _File(data, before)
         f.name = name
@@ -429,7 +439,7 @@ def charts_into(data: bytes, charts: Any, before: bytes | None = None, name: str
                     notes.append(f.add(line))
                 except Cannot as e:
                     raise Cannot(f"「{line.strip()}」：{e}") from None
-            return office_edit.rezipped(data, f.written()), notes
+            return office_edit.rezipped(data, f.written()), told + notes
     except (Cannot, office.Unreadable):
         raise
     except (*office.BROKEN, LookupError, AttributeError, TypeError, RecursionError) as e:

@@ -808,7 +808,7 @@ class ToldTests(unittest.TestCase):
         raw = packed(full())
         new, _ = add(raw, "图表：折线图，表：费用")
         self.assertEqual(changed.text(changed.told("a.xlsx", raw, new)), "加了 1 个图表：\n- 图表：在表「费用」里加了折线图「费用」")
-        self.assertEqual(changed.text(changed.told("a.xlsx", new, raw)), "少了 1 个图表：\n- 图表：原来有 2 个，现在有 1 个")
+        self.assertEqual(changed.text(changed.told("a.xlsx", new, raw)), "少了 1 个图表：\n- 图表：删掉了折线图「费用」")
         key = "sk-0123456789abcdef0123456789"
         self.assertNotIn(key, changed.text(changed.told("a.xlsx", raw, add(raw, f"图表：折线图，表：费用，标题：{key}")[0])))
 

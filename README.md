@@ -77,7 +77,7 @@ DeepSeek 和 Kimi 填上 API key 就能用，国内直连；也能接 Claude 和
 
 还有这些，细节都在[使用手册](docs/guide.md)：
 
-- [Word、Excel、PPT、PDF](docs/guide.md#wordexcelpptpdf)：看合同和扫描件、做表格和图表、出 PPT、改一处不动别处，不用装 Office。
+- [Word、Excel、PPT、PDF](docs/guide.md#wordexcelpptpdf)：看合同和扫描件、做表格、加图表、改图表、出 PPT、改一处不动别处，不用装 Office。
 - [会议纪要](docs/guide.md#会议纪要)：拖进会议的录音，整理出定下来的、要做的、还没定的，每条带录音里的时间，点一下存成 Word。
 - [上网](docs/guide.md#上网)：搜索依次用 Bing 中国、百度、Parallel（国外），不用 key；没搜成会说明原因。
 - [操作桌面](docs/guide.md#桌面控制)：装了 [ok-use](https://github.com/ok-oldking/ok-use) 就在后台操作窗口和浏览器，不占你的鼠标键盘。

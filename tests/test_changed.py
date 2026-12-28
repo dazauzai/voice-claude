@@ -581,7 +581,7 @@ class OtherTests(unittest.TestCase):
         self.assertFalse([r for r in what["rows"] if "---" in str(r)])
         for to, want in (("折线图，标题：各店", "柱形图「各店」 → 折线图「各店」"), ("柱形图，标题：两个半年", "柱形图「各店」 → 柱形图「两个半年」"), ("柱形图，标题：各店，数据：下半年", "柱形图「各店」画的格子变了")):
             self.assertEqual(text(sheet(shops, "柱形图，标题：各店"), sheet(shops, to)), f"改了 1 个图表：\n- 图表：{want}")
-        self.assertEqual(text(sheet(shops, "柱形图"), sheet(shops, "条形图\n图表：饼图")), "改了 1 个图表，加了 1 个图表：\n- 图表：原来有 1 个，现在有 2 个")
+        self.assertEqual(text(sheet(shops, "柱形图"), sheet(shops, "条形图\n图表：饼图")), "改了 1 个图表，加了 1 个图表：\n- 图表：柱形图 → 条形图\n- 图表：在表「Sheet1」里加了饼图「上半年」")
         with zipfile.ZipFile(io.BytesIO(sheet(shops, "柱形图，标题：各店"))) as z:
             parts = {n: z.read(n) for n in z.namelist()}
         for broken in (b"<x", parts["xl/charts/chart1.xml"].replace(b'idx="1"', b'idx="x"')):
@@ -599,11 +599,11 @@ class OtherTests(unittest.TestCase):
         deck = lambda t, k: documents.made(Path("a.pptx"), f"## 各店\n{t}\n图表：{k}\n")
         said = lambda a, b: [x for x in text(a, b, "a.pptx").splitlines()[1:] if "图表：" not in x]
         old = deck(shops, "柱形图，按列")
-        self.assertEqual(said(old, deck(shops, "折线图")), ["- 第 1 页（各店）：柱形图，按列 → 折线图"])
-        self.assertEqual(said(old, deck(shops.replace("| 7 |", "| 8 |"), "折线图")), ["- 第 1 页（各店）：7 → 8", "- 第 1 页（各店）：柱形图，按列 → 折线图"])
-        self.assertEqual(said(old, deck(shops + "| 丙 | 1 | 2 | 3 |\n", "折线图")), ["- 第 1 页（各店）：加的：丙，1，2，3"])
+        self.assertEqual(said(old, deck(shops, "折线图")), ["- 第 1 页（各店）：柱形图 → 折线图"])
+        self.assertEqual(said(old, deck(shops.replace("| 7 |", "| 8 |"), "折线图")), ["- 第 1 页（各店）：7 → 8", "- 第 1 页（各店）：柱形图 → 折线图"])
+        self.assertEqual(said(old, deck(shops + "| 丙 | 1 | 2 | 3 |\n", "折线图")), ["- 第 1 页（各店）：加的：丙，1，2，3", "- 第 1 页（各店）：柱形图 → 折线图"])
         a, b = (documents.made(Path("a.pptx"), f"## 各店\n{shops}\n图表：{k}\n图表：饼图\n") for k in ("柱形图，按列", "折线图"))
-        self.assertEqual(said(a, b), ["- 第 1 页（各店）：柱形图，按列 → 折线图"])
+        self.assertEqual(said(a, b), ["- 第 1 页（各店）：柱形图 → 折线图"])
 
     def test_text_boxes_in_a_table(self):
         def boxes(*words: str) -> dict:

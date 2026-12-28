@@ -1,7 +1,8 @@
 """Word, Excel, PowerPoint and PDF for every engine: what is in one, a new one, changes to one. (office.py and pdf.py read
 them, office_make.py and office_slides.py make them, with charts from office_charts.py (office_wish.py reads the line that asks for
 one, office_choice.py says what of the table it shows), office_edit.py changes them; office_add.py puts a chart on a sheet and office_into.py into a
-document or onto a slide that is there already; nothing here needs Office or WPS on the computer.)"""
+document or onto a slide that is there already, office_change.py changes the charts that a file has (office_order.py reads the line that asks for it); nothing here needs Office or WPS on the
+computer.)"""
 from __future__ import annotations
 
 import functools
@@ -131,7 +132,7 @@ def edited(path: Path, raw: bytes, args: dict[str, Any]) -> bytes:
     if pdf.is_pdf(raw):
         raise ValueError("PDF 改不了。请用户给原来的 Word 文件，或者读出来重新做一份 Word。")
     if office.kind(raw) == "xlsx":
-        raise ValueError("Excel 的格子用 edit_sheet 改。" + "加图表也用它，写 charts。已有的图表改不了：刚用 write_file 新做的文件，改好「图表：」那一行后整份重写；别的请用户在 Excel 里改。" * ("图" in str(args.get("old_text") or "")))
+        raise ValueError("Excel 的格子用 edit_sheet 改。" + "图表也用它，写 charts：「图表：…」是加一张，「改图：第 1 张图，标题：…」是改已有的，「删图：…」是删掉。" * ("图" in str(args.get("old_text") or "")))
     old, new = (str(args.get(k) or "") for k in ("old_text", "new_text"))
     asks = lambda s: [x.strip() for x in s.split("\n") if (m := office_make.chart_words(x)) and m.own and office_wish.asks(x, alone=True)]
     if not asks(old) and (line := next(iter(asks(new)), "")):
@@ -141,21 +142,21 @@ def edited(path: Path, raw: bytes, args: dict[str, Any]) -> bytes:
 
 
 def with_charts(path: Path, raw: bytes, args: dict[str, Any], find: Callable[[str], Path] | None = None) -> tuple[bytes, list[str]]:
-    """A Word or PowerPoint file with these charts put in (args["charts"]), after the change of its words that comes with them, if one does; and what the user should know. ValueError: why not."""
+    """A Word or PowerPoint file with these charts put in or changed (args["charts"]), after the change of its words that comes with them, if one does; and what the user should know.
+    ValueError: why not."""
     from . import office_into
     what = office.kind(raw)
     if what == "xlsx":
-        raise ValueError("给 Excel 加图表用 edit_sheet，也是写 charts。")
+        raise ValueError("Excel 的图表用 edit_sheet 加和改，也是写 charts。")
     if what in ("old", "locked"):
         office.readable(raw)  # says why not, and what can be done
     if what not in ("docx", "pptx"):
         broken = path.suffix.lower() in (".docx", ".docm", ".dotx", ".dotm", ".pptx", ".pptm", ".potx", ".potm", ".ppsx", ".xlsx", ".xlsm")
-        raise ValueError("PDF 加不了图表。请用户给原来的 Word 或 PPT 文件。" if pdf.is_pdf(raw) else "这个文件坏了，或者没有下载完整，打不开。请用户重新要一份。" if broken else "只有 Word、PPT 和 Excel 文件放得了图表。")
+        raise ValueError("PDF 里加不了图表，也改不了。请用户给原来的 Word 或 PPT 文件。" if pdf.is_pdf(raw) else "这个文件坏了，或者没有下载完整，打不开。请用户重新要一份。" if broken else "只有 Word、PPT 和 Excel 文件放得了图表。")
     words = str(args.get("old_text") or "") or str(args.get("new_text") or "")
-    after = edited(path, raw, args) if words else raw
-    notes, copies = left_behind(raw, after) if words else [], _Copies(path.parent, find)
-    after, more = office_into.charts_into(after, args.get("charts"), copies, bool(args.get("track")))
-    return _as_named(path, after), [*notes, *more, *copies.told()]
+    copies = _Copies(path.parent, find)
+    after, notes = office_into.charts_into(edited(path, raw, args) if words else raw, args.get("charts"), copies, bool(args.get("track")), bool(words))
+    return _as_named(path, after), [*(left_behind(raw, after) if words else []), *notes, *copies.told()]
 
 
 def words(raw: bytes) -> str:
@@ -174,14 +175,13 @@ def left_behind(before: bytes, after: bytes) -> list[str]:
         was, now = (office.charts_and_tables(raw) for raw in (before, after))
     except office.BROKEN:
         return []
-    some = [title or what for part, (what, title, table, data) in now[0].items() if was[0].get(part, ("",) * 4)[3] == data
+    some = [f"「{title or what}」" for part, (what, title, table, _) in now[0].items() if part in was[0]
             and any(office.says(t, table) for t in was[1]) and not any(office.says(t, table) for t in now[1])]
-    return [f"{'、'.join(f'「{x}」' for x in some)}这{'张' if len(some) == 1 else '几张'}图画的还是原来的数：图不跟着表格变。刚用 write_file 新做的文件，整份重写一遍就对了；"
-            f"别的请用户在 {'Word' if kind == 'docx' else 'PPT'} 里右键点图，选「编辑数据」。"] if some else []
+    return [f"{'、'.join(some)}这{'张' if len(some) == 1 else '几张'}图画的还是原来的数：图不跟着表格变。要一起改，在 charts 里写{'、'.join(f'「改图：{x}，更新数」' for x in some)}。"] if some else []
 
 
 def with_cells(path: Path, raw: bytes, cells: Any = None, charts: Any = None) -> tuple[bytes, list[str]]:
-    """An Excel file with these cells set and these charts put in, and what the user should know. ValueError: why not."""
+    """An Excel file with these cells set and these charts put in or changed, and what the user should know. ValueError: why not."""
     from . import office_add
     said = office_add.lines_of(charts) if charts else []
     if isinstance(cells, str):  # "B3=1200", one in a line
@@ -194,8 +194,9 @@ def with_cells(path: Path, raw: bytes, cells: Any = None, charts: Any = None) ->
         raise ValueError("CSV 只存文字，放不了图表。照它的内容新做一份 .xlsx，表格下面写「图表：…」，并告诉用户。")
     if not (isinstance(cells, dict) and cells) and (cells or not said):
         raise ValueError('要给 cells，例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)"}；加图表给 charts，例如 "图表：柱形图，标题：各店销售额"。')
-    after, notes = office_edit.edit_cells(raw, {str(k): "" if v is None else v if isinstance(v, str) else f"{v}" for k, v in cells.items()}) if cells else (raw, [])
+    cells = {str(k): "" if v is None else v if isinstance(v, str) else f"{v}" for k, v in (cells or {}).items()}
+    after, notes = office_edit.edit_cells(raw, cells) if cells else (raw, [])
+    more: list[str] = []
     if said:
         after, more = office_add.charts_into(after, said, raw if cells else None, str(path))
-        notes = [*notes, *more]
-    return _as_named(path, after), notes
+    return _as_named(path, after), [*(office_edit.left_out(raw, after, cells) if cells else []), *notes, *more]

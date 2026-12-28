@@ -640,19 +640,22 @@ def edit_document(path: str, old_text: _Words = None, new_text: _Words = None, r
     """改 Word 或 PPT 里的一段，别处和格式不动：把 old_text 换成 new_text。old_text 照 read_document 给你的写，一字不差，只出现一次；
     可以是一段、几段，或表格的整行（| 甲 | 乙 |）；new_text 多写几行就是加段落、加行。track=true 是用修订标出来（只对 Word），
     用户可以在 Word 里逐条接受。
-    charts 给已有的 Word、PPT 加图表，一行一张，例如“图表：柱形图，标题：各店销售额”，能画的种类和能写的话同 write_document；只加图时不写 old_text 和 new_text。
+    charts 给已有的 Word、PPT 加图表，一行一张，例如“图表：柱形图，标题：各店销售额”，能画的种类和能写的话同 write_document；只动图时不写 old_text 和 new_text。
     画的是文件里的表格，有好几张的写明哪张：“，表：第 2 张”；数在一份 Excel 里的写“，文件：费用.xlsx，表：六月”；用户另给的数，在这一行上面写成 Markdown 表格。
     放在哪里：Word 默认在那张表格下面，或写“，位置：「二、销售情况」后面”“，位置：文末”；PPT 默认在那张表格的页上找空的地方，或写“，位置：第 3 页”“，位置：第 3 页后面新开一页”。
+    文件里已有的图也用它改，别处不动：“改图：第 3 页的图，换成折线图”，还能写“，标题：各店上半年”“，更新数，表：第 2 张”（数换成那张表格里的，或“，文件：费用.xlsx，表：六月”）；
+    不要了写“删图：第 3 页的图”。哪张图：写第几页、图的标题，或者“第 2 张图”。
     会自动向用户口头申请，不用先问；被拒绝就不要再试。"""
     return call("edit_document", path=path, old_text=old_text, new_text=new_text, replace_all=replace_all, track=track, charts=charts)
 
 
 @tool
 def edit_sheet(path: str, cells: dict[str, Any] | list | str | None = None, charts: str | list | dict | None = None) -> str:
-    """改 Excel 文件里的格子，也能给它加图表；别的格子、公式、样式和原有的图都不动。cells 例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)", "D1": ""}：不写表名是第一张表，
+    """改 Excel 文件里的格子，也能给它加图表、改里面的图；别的格子、公式、样式和图都不动。cells 例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)", "D1": ""}：不写表名是第一张表，
     空的是清空，数字、日期、百分比照平常写，要当文字的数字前面加 '。charts 一行一张图，例如“图表：柱形图，标题：各店销售额”，能画的种类和能写的话同 write_document；
     表它自己找，图放在表格右边，格子改了图跟着变。文件里有好几块数据的，写明画哪块：“，表：一月”“，区域：A3:D8”；还能写“，数据：C列”“，横轴：A列”“，位置：H2”（别的表：汇总!H2）。
-    两样一起给时先改格子再画。会自动向用户口头申请，不用先问。"""
+    已有的图也用它改：“改图：第 1 张图，换成折线图”，还能写“，标题：上半年”“，区域：A1:D8”（换一块格子画）“，更新数”（把这次新加的行也画进来）；不要了写“删图：第 1 张图”。
+    两样一起给时先改格子再动图。会自动向用户口头申请，不用先问。"""
     return call("edit_sheet", path=path, cells=cells, charts=charts)
 
 

@@ -12,6 +12,10 @@ class Cannot(ValueError):
     """Why this is not drawn, for the model to tell the user."""
 
 
+class Unknown(Cannot):
+    """There is no column and no row with the name that the line has."""
+
+
 @dataclass
 class Wish:
     """What the line asks for."""

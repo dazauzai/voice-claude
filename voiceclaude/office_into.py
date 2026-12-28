@@ -19,6 +19,7 @@ from .office_add import Parts, lines_of, rels_part
 from .office_charts import Chart, Look
 from .office_choice import listed, number_of, speaks_of
 from .office_make import HEAD, esc, is_table, literal, rels_part as rels_text, table_at
+from .office_order import about, wants
 from .office_wish import KINDS, Cannot, Wish, alike, unit_line, wish
 
 log = logging.getLogger(__name__)
@@ -149,10 +150,11 @@ _ITS_OWN = re.compile(r"[，,；;|\s](?:数据)?(?:文件|表格?|工作表|file
 def _matched(some: list[Rows | list[str]]) -> list[tuple[str, Rows | None]]:
     """The lines, each with its table: the one above it, or the one below it when the first line comes before all tables. some: the tables, and what stands between them, as lists of lines."""
     is_lines = lambda x: isinstance(x[0], str)
+    needs_none = lambda line: not wants(line) if about(line) else _ITS_OWN.search(line)
     its: dict[int, Rows] = {}
     if not all(map(is_lines, some)):
         clear = lambda x: (o := [*map(is_lines, x)]) and o[0] != o[-1] and not any(not a and not b for a, b in zip(o, o[1:]))
-        needy = next((x for x in ([x for x in some if not is_lines(x) or not all(map(_ITS_OWN.search, x))], some) if clear(x)), None)  # 表：第 1 张 needs none that comes along
+        needy = next((x for x in ([x for x in some if not is_lines(x) or not all(map(needs_none, x))], some) if clear(x)), None)  # 表：第 1 张 needs none that comes along
         if needy is None:
             raise Cannot("分不清哪张表格是哪张图的。先写一张表格，紧接着写它的那一行「图表：…」，再写下一张。")
         below, now = is_lines(needy[0]), None
@@ -284,6 +286,8 @@ def meant(some: list[Table], w: Wish, line: str, near: list[Table], where: str) 
             its = numbered(m[2]) if (m[1] or "")[:1] == "表" and any(t.number for t in some) else [t for i, t in enumerate(some, 1) if _digits(m[2]) == str(i)]
         elif (m := _NAMED.match(w.sheet.strip())) and numbered(m[1]):  # 表 2 各店面积
             its = numbered(m[1])
+        elif (m := re.fullmatch(rf"第?([\d{_DIGITS}]{{1,4}})页(?:[上里中]面?)?的?(?:那?一?[张个])?(?:表格?)?", said)) and any(t.page for t in some):
+            its = [t for t in some if _digits(m[1]) == str(t.at + 1)]
         else:
             its = [t for t in some if alike(said, t.name)] or [t for t in some if alike(said, t.head)] or [t for t in some if any(alike(said, x) for x in t.rows[0])]
         if len(its) != 1:
@@ -1214,11 +1218,19 @@ class _Deck(_File):
         self.out[part] = office_edit._put(self.shown, edits)
 
 
-def charts_into(data: bytes, charts: Any, copy: office_charts.Copy, track: bool = False) -> tuple[bytes, list[str]]:
-    """The file with these charts in it, and what has become of each. office.Unreadable, Cannot: why not; then nothing is changed. copy: the chart of a line that names an Excel file."""
-    lines = asked(charts)
+def charts_into(data: bytes, charts: Any, copy: office_charts.Copy, track: bool = False, more: bool = False) -> tuple[bytes, list[str]]:
+    """The file with these charts in it, and what has become of each. office.Unreadable, Cannot: why not; then nothing is changed. copy: the chart of a line that names an Excel file.
+    more: its words have been changed as well."""
+    lines, told = asked(charts), []
     if not lines:
         raise Cannot("要画什么图？写一行「图表：柱形图，标题：各店销售额」。")
+    if there := [x for x in lines if about(x[0])]:
+        from . import office_change
+        lines = [x for x in lines if not about(x[0])]
+        its = lambda line, rows: rows if wants(line) or not any(rows is x for _, x in lines) else None  # one table, a chart made of it and another change: is it for that as well?
+        data, told = office_change.changed(data, [(line, its(line, rows)) for line, rows in there], copy, track, more=more or bool(lines))
+        if not lines:
+            return data, told
     try:
         f = (_Deck if office.kind(data) == "pptx" else _Document)(data, copy, track)
         with f.z:
@@ -1230,7 +1242,7 @@ def charts_into(data: bytes, charts: Any, copy: office_charts.Copy, track: bool 
                     raise Cannot(f"「{line.strip()}」：{e}") from None
             after = office_edit.rezipped(data, f.written())
         office.read(after)  # it can still be read
-        return after, [x() if callable(x) else x for x in notes] + ["图里的数抄自文件里的表格，以后改了表格，图不会跟着变"] * f.of_table
+        return after, [*dict.fromkeys([*told, *(x() if callable(x) else x for x in notes)] + ["图里的数抄自文件里的表格，以后改了表格，图不会跟着变"] * f.of_table)]
     except (Cannot, office.Unreadable):
         raise
     except (*office.BROKEN, LookupError, AttributeError, TypeError, RecursionError) as e:

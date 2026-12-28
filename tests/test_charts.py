@@ -21,7 +21,7 @@ C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 X = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
 # what may stand in what, in this order (ISO 29500, dml-chart.xsd; only what we write)
 ORDER = {"chartSpace": "date1904 lang roundedCorners chart spPr txPr externalData", "chart": "title autoTitleDeleted plotArea legend plotVisOnly dispBlanksAs", "title": "tx overlay txPr",
-         "plotArea": "layout barChart lineChart pieChart catAx valAx spPr", "legend": "legendPos overlay txPr", "barChart": "barDir grouping varyColors ser gapWidth overlap axId",
+         "plotArea": "layout barChart lineChart pieChart radarChart catAx valAx spPr", "radarChart": "radarStyle varyColors ser axId", "legend": "legendPos overlay txPr", "barChart": "barDir grouping varyColors ser gapWidth overlap axId",
          "lineChart": "grouping varyColors ser marker axId", "pieChart": "varyColors ser firstSliceAng", "ser": "idx order tx spPr invertIfNegative marker dPt dLbls cat val smooth",
          "marker": "symbol size spPr", "dPt": "idx bubble3D spPr", "dLbls": "dLbl numFmt spPr txPr dLblPos showLegendKey showVal showCatName showSerName showPercent showBubbleSize separator showLeaderLines",
          "dLbl": "idx numFmt spPr txPr dLblPos showLegendKey showVal showCatName showSerName showPercent showBubbleSize", "scaling": "orientation max min",
@@ -819,11 +819,11 @@ class ChangedLater(Case):
         for data, cells, said in ((book, {"B2": "130"}, ""), (book, {"A4": "丙", "B4": "45"}, "新加的第 4 行不在图表「各店销售额」「成本」里"), (book, {"A4": "丙", "A5": "丁"}, "新加的第 4、5 行"), (book, {"D1": "利润", "D2": "50"}, "新加的 D 列不在图表「各店销售额」「成本」里"),
                                   (book, {"A4": "丙", "D1": "利润", "D2": "50"}, "新加的第 4 行和 D 列不在图表「各店销售额」「成本」里"), (book, {"D1": "利润"}, ""), (book, {"D2": "50", "E2": "60"}, "新加的 D、E 列不在图表「各店销售额」「成本」里"), (book, {"A4": ""}, ""), (book, {"D4": "备注"}, ""), (book, {"A9": "备注"}, ""), (book, {"B3": ""}, ""), (book, {"别的!A4": "丙"}, ""), (total, {"B4": "=SUM(B2:B3)"}, ""),
                                   (total, {"A5": "丙"}, "新加的第 5 行不在图表「柱形图」里")):
-            notes = [x for x in office_edit.edit_cells(data, cells)[1] if "图表" in x]
+            notes = office_edit.left_out(data, office_edit.edit_cells(data, cells)[0], cells)
             self.assertTrue(len(notes) == bool(said) and "".join(notes).startswith(said), (cells, notes))
-        self.assertIn("整份重写一遍就有了；别的请用户在 Excel 里右键点图，选「选择数据」", notes[0])
+        self.assertTrue(notes[0].endswith("：图画的还是原来的格子。要画进来，在 charts 里写「改图：第 1 张图，区域：A1:C5」。"), notes)
         plain = {name: x.replace(b"'\xe5\x90\x84\xe5\xba\x97'!", b"\xe5\x90\x84\xe5\xba\x97!") for name, x in parts_of(book).items()}  # as Excel writes a name that needs no marks
-        self.assertIn("第 4 行", "".join(office_edit.edit_cells(packed(plain), {"A4": "丙"})[1]))
+        self.assertIn("第 4 行", "".join(office_edit.left_out(packed(plain), packed(plain), {"A4": "丙"})))
 
     def test_a_chart_that_has_a_sheet_to_itself(self):
         """F11 in Excel. It is read like any other, and what is filled in below its numbers is told too."""
@@ -836,23 +836,23 @@ class ChangedLater(Case):
         parts["xl/_rels/workbook.xml.rels"] = parts["xl/_rels/workbook.xml.rels"].replace("</Relationships>", f'<Relationship Id="rId9" Type="{r}/chartsheet" Target="chartsheets/sheet1.xml"/></Relationships>')
         book = packed({name: x.encode("utf-8") for name, x in parts.items()})
         self.assertIn("## 表「图」\n图表：柱形图，标题：各店销售额，数据：销售额、成本\n（这张图在 E2，用的是 '各店'!A2:A3、'各店'!B2:B3、'各店'!C2:C3）", office.read(book))
-        self.assertIn("新加的第 4 行不在图表「各店销售额」里", "".join(office_edit.edit_cells(book, {"各店!A4": "丙"})[1]))
+        self.assertIn("新加的第 4 行不在图表「各店销售额」里", "".join(office_edit.left_out(book, book, {"各店!A4": "丙"})))
 
     def test_a_chart_that_cannot_be_read_is_in_nobodys_way(self):
         parts = parts_of(office_make.workbook(f"{SALES}图表：柱形图\n"))
         for name in ("xl/charts/chart1.xml", "xl/drawings/drawing1.xml"):
-            data, notes = office_edit.edit_cells(packed({**parts, name: b"<x"}), {"A4": "丙"})
-            self.assertEqual((notes, parts_of(data)[name]), ([], b"<x"))
+            data, notes = office_edit.edit_cells(damaged := packed({**parts, name: b"<x"}), {"A4": "丙"})
+            self.assertEqual((notes, office_edit.left_out(damaged, data, {"A4": "丙"}), parts_of(data)[name]), ([], [], b"<x"))
 
     def test_words_of_a_chart(self):
         """The model wants to change its title the way it changes words."""
         deck, book = office_slides.make(f"## 页\n{SALES}图表：柱形图，标题：三月\n", None), office_make.workbook(f"{SALES}图表：柱形图，标题：三月\n")
-        with self.assertRaisesRegex(ValueError, "刚用 write_file 新做的图表，改好「图表：」那一行后整份重写；别的图表和图请用户自己改"):
+        with self.assertRaisesRegex(ValueError, "图表的标题、种类和数写在 charts 里改，例如「改图：第 1 张图，标题：…」"):
             office_edit.edit_words(deck, "三月", "四月")
         for old, more in (("图表：柱形图", True), ("甲", False)):
             with self.assertRaises(ValueError) as e:
                 documents.edited(Path("a.xlsx"), book, {"old_text": old, "new_text": "乙"})
-            self.assertEqual("加图表也用它，写 charts。已有的图表改不了：刚用 write_file 新做的文件" in str(e.exception), more, old)
+            self.assertEqual("图表也用它，写 charts：「图表：…」是加一张，「改图：第 1 张图，标题：…」是改已有的" in str(e.exception), more, old)
 
 
 if __name__ == "__main__":

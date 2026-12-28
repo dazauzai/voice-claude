@@ -238,16 +238,16 @@ class Read(Case):
         after = documents.edited(Path("a.docx"), data, {"old_text": "| 甲 | 120 | 70 |", "new_text": "| 甲 | 150 | 70 |"})
         notes = documents.left_behind(data, after)
         self.assertIn("| 甲 | 150 | 70 |", office.read(after))
-        self.assertEqual(notes, ["「各店」这张图画的还是原来的数：图不跟着表格变。刚用 write_file 新做的文件，整份重写一遍就对了；别的请用户在 Word 里右键点图，选「编辑数据」。"])
+        self.assertEqual(notes, ["「各店」这张图画的还是原来的数：图不跟着表格变。要一起改，在 charts 里写「改图：「各店」，更新数」。"])
         after = documents.edited(Path("a.docx"), data, {"old_text": "| 甲 | 12 |", "new_text": "| 甲店 | 12 |"})
         notes = documents.left_behind(data, after)
         self.assertIn("「人数」这张图", notes[0])
 
     def test_a_table_changed_below_its_chart(self):
-        for name, how in (("a.docx", "Word"), ("a.pptx", "PPT")):
+        for name in ("a.docx", "a.pptx"):
             data = documents.made(Path(name), f"## 各店\n\n图表：柱形图，标题：各店，带表格\n\n{SALES}\n", [])
             after = documents.edited(Path(name), data, {"old_text": "| 甲 | 120 | 70 |", "new_text": "| 甲 | 150 | 70 |"})
-            self.assertRegex("".join(documents.left_behind(data, after)), rf"这张图画的还是原来的数：.*在 {how} 里右键点图", name)
+            self.assertRegex("".join(documents.left_behind(data, after)), "这张图画的还是原来的数：.*写「改图：「.+」，更新数」", name)
 
     def test_no_new_chart_in_a_file_that_is_there(self):
         """The line would only be words in it."""

@@ -11,7 +11,7 @@ from typing import Any, NamedTuple
 
 from .office import column_name
 from .office_make import holds
-from .office_wish import Cannot, Wish, _same, alike, bare_name, is_unit, unit_of, wish
+from .office_wish import Cannot, Unknown, Wish, _same, alike, bare_name, is_unit, unit_of, wish
 
 MOST = 12  # series in one chart, or pieces of a pie; more are colours that nobody can tell apart
 NEAR = 0.006  # a sum of rounded numbers is off by so much
@@ -434,7 +434,7 @@ class _Choosing:
                 if not a and not b and t.there is not None and _found(name, t.there.unseen):
                     raise Cannot(f"「{name}」这一列是隐藏的，" + ("没有取。" if w.file else "Excel 不画隐藏的格子。") + "请用户先取消隐藏。")
                 if not a and not b:
-                    raise Cannot(f"表里没有叫「{name}」的列或行。列有：{listed([x for i, x in enumerate(head) if i != self.names and x], 12)}；行有：{listed([x for x in self.label if x], 12)}。")
+                    raise Unknown(f"表里没有叫「{name}」的列或行。列有：{listed([x for i, x in enumerate(head) if i != self.names and x], 12)}；行有：{listed([x for x in self.label if x], 12)}。")
                 if a and a[0] != self.names and a[0] not in self.cols:
                     raise Cannot(f"「{head[a[0]]}」这一列里" + (f"{'，' * (t.there is not None)}{self.bad(a[0])}。" if a[0] in self.not_all or a[0] in self.clocks else "没有数，画不了。"))
                 self.picked_cols += a if a and a[0] != self.names else []

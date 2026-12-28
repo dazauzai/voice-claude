@@ -617,13 +617,13 @@ class IntoSlides(Base):
         """A chart by its name and its page, not number by number."""
         for line, says, rows, ask in (("图表：柱形图，表：第 1 张", "加了 1 个图表", ["图表：在第 3 页加了柱形图「各店销售额」"], "在第 3 页加柱形图「各店销售额」"),
                                       ("图表：柱形图，标题：对比，表：第 1 张，位置：第 3 页后面", "加了 1 页，加了 1 个图表", ["图表：新开了第 4 页，放了柱形图「对比」"], "新开第 4 页，放柱形图「对比」"),
-                                      (["图表：柱形图，表：第 1 张", "图表：饼图，表：第 2 张"], "加了 2 个图表", ["图表：在第 3 页加了柱形图「各店销售额」", "图表：在第 5 页加了饼图「金额（元）」"], "加 2 个图表")):
+                                      (["图表：柱形图，表：第 1 张", "图表：饼图，表：第 2 张"], "加了 2 个图表", ["图表：在第 3 页加了柱形图「各店销售额」", "图表：在第 5 页加了饼图「金额（元）」"], "在第 3 页加柱形图「各店销售额」；在第 5 页加饼图「金额（元）」")):
             what = changed.told("a.pptx", deck(), put(deck(), line)[0])
             self.assertEqual((what["says"], [changed.line(r) for r in what["rows"]], changed.brief(what)), (says, rows, ask))
         once = put(deck(), f"{HEADS}图表：柱形图，标题：人数，位置：第 5 页")[0]
         self.assertEqual(changed.text(changed.told("a.pptx", once, put(once, "图表：饼图，标题：费用，表：第 2 张，位置：第 5 页后面")[0])), "加了 1 页，加了 1 个图表：\n- 图表：新开了第 6 页，放了饼图「费用」")
         old, new = (documents.made(Path("a.pptx"), f"## 各店\n{HEADS}图表：柱形图，标题：人数\n{more}") for more in ("", f"\n## 又一页\n先看图\n\n{HEADS}图表：饼图，标题：占比\n"))
-        self.assertEqual(changed.text(changed.told("a.pptx", old, new)), "加了 1 页，加了 1 个图表：\n- 图表：原来有 1 个，现在有 2 个\n- 第 2 页：加的：又一页 先看图 图表：饼图，标题：占比")
+        self.assertEqual(changed.text(changed.told("a.pptx", old, new)), "加了 1 页，加了 1 个图表：\n- 第 2 页：加的：又一页 先看图 图表：饼图，标题：占比")
 
     def test_slides_without_words_are_told_apart(self):
         """One that has nothing but charts: what goes into it is added, nothing is told as gone."""
@@ -650,11 +650,11 @@ class IntoSlides(Base):
         make = lambda *some: documents.made(Path("a.pptx"), md.format("\n".join(some)))
         told = lambda a, b: changed.text(changed.told("a.pptx", a, b)).split("\n")
         one = make(chart.format(135, "销售额", ""))
-        self.assertEqual(told(one, make(chart.format(135, "销售额", "，按行"))), ["改了 1 页，改了 1 个图表：", "- 图表：改了 1 个", "- 第 1 页：图表的行和列对调了"])
+        self.assertEqual(told(one, make(chart.format(135, "销售额", "，按行"))), ["改了 1 页，改了 1 个图表：", "- 第 1 页：图表的行和列对调了"])
         said = told(one, make(chart.format(153, "销售额", "")))
         self.assertEqual((said[0], [x for x in said if "135" in x and "153" in x] != []), ("改了 1 页，改了 1 个图表：", True), said)
         gone = told(one, make("- 东店最好"))
-        self.assertTrue(any("图表：原来有 1 个，现在没有了" in x for x in gone), gone)
+        self.assertIn("- 第 1 页：删掉了柱形图「销售额」", gone)
         again = put(one, f"{HEADS}图表：柱形图，标题：人数，位置：第 2 页")[0]
         self.assertEqual(told(again, put(again, "| 门店 | 一月 | 二月 |\n|---|---|---|\n| 东店 | 120 | 135 |\n| 西店 | 95 | 88 |\n图表：柱形图，标题：销售额，位置：第 1 页后面新开一页")[0]), ["加了 1 页，加了 1 个图表：", "- 图表：新开了第 2 页，放了柱形图「销售额」"])
 
@@ -860,7 +860,7 @@ class ToolTests(engine.Case):
         (self.tmp / "说明.md").write_text("一句话。", "utf-8")
         (self.tmp / "销售.xlsx").write_bytes(book([["店", "销售额"], ["甲", 3], ["乙", 5]]))
         for args, why in (({"charts": "图表：柱形图"}, "没有改 报告.docx：「图表：柱形图」：这份 Word 里有 2 张表格"), ({"charts": "图表：柱形图，表：第 1 张", "old_text": "没有这句", "new_text": "有"}, "没有"),
-                          ({"charts": "图表：柱形图", "path": "说明.md"}, "只有 Word、PPT 和 Excel 文件放得了图表"), ({"charts": "图表：柱形图", "path": "销售.xlsx"}, "给 Excel 加图表用 edit_sheet"),
+                          ({"charts": "图表：柱形图", "path": "说明.md"}, "只有 Word、PPT 和 Excel 文件放得了图表"), ({"charts": "图表：柱形图", "path": "销售.xlsx"}, "Excel 的图表用 edit_sheet 加和改"),
                           ({"old_text": "东店最好。", "new_text": "东店最好。\n图表：柱形图，标题：各店销售额"}, "写在 charts 里")):
             self.turn("加", engine.tools(engine.call("edit_file", **{"path": "报告.docx", **args})), engine.says("不行"))
             self.assertFalse(self.result()["ok"], args)

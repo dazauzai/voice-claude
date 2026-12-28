@@ -14,6 +14,7 @@ from typing import Callable, Iterable, Iterator
 from xml.sax.saxutils import unescape
 
 from . import office
+from .office_choice import only_these
 from .office_make import DATE, MOMENT, PERCENT, PERCENT2, PLAIN, UP_PERCENT, UP_PERCENT2, cell, esc, split_row
 
 AUTHOR = "voice-claude"
@@ -669,7 +670,7 @@ def _nearest(parts: dict[str, _Words], old: str, shown: bool) -> str:
     first = next(x.strip() for x in old.split("\n") if x.strip())
     texts = [p.text.strip() for w in parts.values() for p in w.paragraphs if p.text.strip()]
     near = difflib.get_close_matches(first, texts, 1, 0.5) or [t for t in texts if first[:8] in t][:1]
-    return ("它读得出来，但是在图表、图（SmartArt）、公式或批注里，或者不在同一段、同一格里：刚用 write_file 新做的图表，改好「图表：」那一行后整份重写；别的图表和图请用户自己改（图表是右键点它，选「编辑数据」），"
+    return ("它读得出来，但是在图表、图（SmartArt）、公式或批注里，或者不在同一段、同一格里：图表的标题、种类和数写在 charts 里改，例如「改图：第 1 张图，标题：…」；SmartArt、公式和批注请用户自己改，"
             "别的只写要改的那几个字。" if shown else "") \
         + (f"最像的一段是：{near[0][:200]}" if near else "" if shown else "先用 read_file 看一眼原文，照着写。")
 
@@ -753,23 +754,27 @@ class _Sheet:
         return [(g.start, g.end, f"<{self.pre}f>{esc(shift(formula, at[1] - c0, at[0] - r0))}</{self.pre}f>") for at, g in same if at != (row, col)]
 
 
-def _outside_charts(book: office._Book, todo: dict[str, dict[tuple[int, int], str]]) -> list[str]:
-    """Which charts do not show the rows and columns that are filled right under or beside their numbers: they go on drawing the cells they were made of."""
-    out: dict[str, dict[str, None]] = {}
+def left_out(before: bytes, after: bytes, cells: dict[str, str]) -> list[str]:
+    """Which charts of a workbook do not show the rows and columns that were filled right under or beside their numbers: they go on drawing the cells they were made of. cells: what was changed."""
+    out: dict[str, dict[str, str]] = {}  # 第 7 行 -> the charts, each with the line that takes it in
     was: dict[str, set[tuple[int, int]]] = {}
-    for _, part, _ in book.sheets:
-        for _, found in office.charts_on(book.pack, part):
+    with zipfile.ZipFile(io.BytesIO(before)) as old, zipfile.ZipFile(io.BytesIO(after)) as new_:
+        book, now = office._Book(office._Pack(old)), office._Pack(new_)
+        parts = {n: part for n, part, _ in book.sheets if "/worksheets/" in "/" + part}
+        todo = _by_sheet(cells, parts)
+        charts = [found or ("", "", [[""]], [], False) for _, part, _ in book.sheets for _, found in office.charts_on(now, part)]
+        for i, (kind, title, table, refs, across) in enumerate(charts, 1):
             areas: dict[str, list[tuple[int, int]]] = {}
-            for ref in found[3] if found else ():
-                for quoted, plain, *cells in re.findall(r"(?:'((?:[^']|'')*)'|([^,(!']+))!\$?([A-Z]{1,3})\$?(\d+)(?::\$?([A-Z]{1,3})\$?(\d+))?", ref):
-                    areas.setdefault(quoted.replace("''", "'") or plain, []).extend((int(r), office.column_number(c)) for c, r in (cells[:2], cells[2:]) if c)
+            for ref in refs:
+                for quoted, plain, *corner in re.findall(r"(?:'((?:[^']|'')*)'|([^,(!']+))!\$?([A-Z]{1,3})\$?(\d+)(?::\$?([A-Z]{1,3})\$?(\d+))?", ref):
+                    areas.setdefault(quoted.replace("''", "'") or plain, []).extend((int(r), office.column_number(c)) for c, r in (corner[:2], corner[2:]) if c)
             for name, at in areas.items():
                 some = todo.get(name, {})
                 if not any(some.values()):
                     continue
                 (top, left), (bottom, right) = (tuple(f(x[k] for x in at) for k in (0, 1)) for f in (min, max))
                 if name not in was:
-                    was[name] = {(r, c) for r, line in book.rows(next(p for n, p, _ in book.sheets if n == name)) for c, value, formula in line if value or formula}
+                    was[name] = {(r, c) for r, line in book.rows(parts[name]) for c, value, formula in line if value or formula}
                 new = {k for k, v in some.items() if v and k not in was[name]}
                 rows, cols, r = [], [], bottom + 1
                 while any((r, c) in new or (r, c) in was[name] for c in range(left, right + 1)):  # (over a line of sums, which is not drawn)
@@ -779,9 +784,28 @@ def _outside_charts(book: office._Book, todo: dict[str, dict[tuple[int, int], st
                     cols.append(right + 1 + len(cols))
                 said = "和".join([f"第 {'、'.join(map(str, rows))} 行"] * bool(rows) + [f" {'、'.join(map(office.column_name, cols))} 列"] * bool(cols))
                 if said:
-                    out.setdefault(said, {})[f"「{found[1] or found[0]}」"] = None
+                    called = f"「{title}」" if title and [x[1] for x in charts].count(title) == 1 else f"第 {i} 张图"
+                    top -= any((top - 1, c) in was[name] for c in range(left, right + 1)) and any(table[0][1:])  # with the names above them
+                    area = f"{office.column_name(left)}{top}:{office.column_name(max([right, *cols]))}{max([bottom, *rows])}"
+                    apart = not across and len({c for _, c in at}) < right - left + 1  # other columns lie between those that it shows
+                    only = only_these([*table[0][1:], *(some.get((top, c), "") for c in cols)]) if apart else ""
+                    out.setdefault(said, {})[f"「{title or kind}」"] = f"「改图：{called}，区域：{area}{only}」"
     return ["；".join(f"新加的{said}不在图表{''.join(names)}里" for said, names in out.items())
-            + "：图画的还是原来的格子。刚用 write_file 新做的文件，整份重写一遍就有了；别的请用户在 Excel 里右键点图，选「选择数据」。"] if out else []
+            + f"：图画的还是原来的格子。要画进来，在 charts 里写{'、'.join(way for names in out.values() for way in names.values())}。"] if out else []
+
+
+def _by_sheet(cells: dict[str, str], parts: dict[str, str]) -> dict[str, dict[tuple[int, int], str]]:
+    """{"销售!C4": "5"} as {"销售": {(4, 3): "5"}}. ValueError: there is no such cell. parts: the sheets."""
+    todo: dict[str, dict[tuple[int, int], str]] = {}
+    for ref, value in cells.items():
+        m = _REF.fullmatch(str(ref).strip())
+        if not m or office.column_number(m[2]) >= 16384 or int(m[3]) > 1048576:
+            raise ValueError(f"没有 {ref} 这样的格子：写成 B3，或者 表名!B3。")
+        name = (m[1] or "").strip().strip("'").replace("''", "'") or next(iter(parts))
+        if name not in parts:
+            raise ValueError(f"没有叫「{name}」的表。有：{'、'.join(parts)}。")
+        todo.setdefault(name, {})[int(m[3]), office.column_number(m[2])] = "" if value is None else str(value)
+    return todo
 
 
 def edit_cells(data: bytes, cells: dict[str, str]) -> tuple[bytes, list[str]]:
@@ -793,19 +817,10 @@ def edit_cells(data: bytes, cells: dict[str, str]) -> tuple[bytes, list[str]]:
         parts = {n: part for n, part, _ in book.sheets if "/worksheets/" in "/" + part}
         if not parts:
             raise office.Unreadable("里面没有表格")
-        todo: dict[str, dict[tuple[int, int], str]] = {}
-        for ref, value in cells.items():
-            m = _REF.fullmatch(str(ref).strip())
-            if not m or office.column_number(m[2]) >= 16384 or int(m[3]) > 1048576:
-                raise ValueError(f"没有 {ref} 这样的格子：写成 B3，或者 表名!B3。")
-            name = (m[1] or "").strip().strip("'").replace("''", "'") or next(iter(parts))
-            if name not in parts:
-                raise ValueError(f"没有叫「{name}」的表。有：{'、'.join(parts)}。")
-            todo.setdefault(name, {})[int(m[3]), office.column_number(m[2])] = "" if value is None else str(value)
+        todo = _by_sheet(cells, parts)
         styles_name = next((t for k, t in book.pack.rels(book.pack.main).values() if k == "styles"), "")
         styles = _Styles(_xml(z, styles_name) if styles_name in book.pack.names else "")
         changed: dict[str, str | None] = {}
-        notes = _outside_charts(book, todo)
         for name, some in todo.items():
             changed[parts[name]] = _set_cells(z, book, parts[name], some, styles)
         if styles.added:
@@ -817,7 +832,7 @@ def edit_cells(data: bytes, cells: dict[str, str]) -> tuple[bytes, list[str]]:
             _recalculate(z, book, changed)
     out = rezipped(data, changed)
     office.read(out)
-    return out, notes + ["有公式的格子，数字要等在 Excel 或 WPS 里打开时才重新算。"] * formulas
+    return out, ["有公式的格子，数字要等在 Excel 或 WPS 里打开时才重新算。"] * formulas
 
 
 def _set_cells(z: zipfile.ZipFile, book: office._Book, part: str, some: dict[tuple[int, int], str], styles: "_Styles") -> str:
