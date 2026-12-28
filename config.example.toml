@@ -82,6 +82,11 @@ model = "kimi-k3"
 models = { k3 = "kimi-k3", pro = "kimi-k3.1-pro", fast = "kimi-k3.1-pro-highspeed" }
 # base_url = "https://api.moonshot.ai/anthropic"
 
+[providers.gemini]
+# 在「AI 服务商」页填写 Google AI Studio 的 Gemini API key。可用地区和模型以 Google 为准。
+model = "gemini-3.8-flash"
+models = { flash = "gemini-3.8-flash", lite = "gemini-3.5-flash-lite" }
+
 [providers.openai]
 # 两种接入：装了 Codex 并 codex login（用你的 ChatGPT 订阅，Codex 当引擎，我们不碰令牌）优先；否则填 OpenAI 的 key，直连。
 model = "gpt-6.1-sol"

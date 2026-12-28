@@ -151,6 +151,17 @@ class Case(unittest.TestCase):
 class VoiceTests(Case):
     """Which question has the voice, and for how long."""
 
+    def test_desktop_popup_can_only_answer_the_original_request_once(self):
+        with mock.patch.object(self.w.desktop_notice, "post") as post:
+            self.ask(line="b", action="background_desktop", question="打开记事本？")
+            self.assertEqual(post.call_args.args[0], "ask")
+            self.w._desktop_answer("r1", False)
+            self.w._desktop_answer("r1", True)
+            self.assertEqual(self.answers(), [("r1", False, "", False, [])])
+            post.assert_called_with("close", "r1")
+            self.w._on_daemon("desktop_progress", {"line": "b", "step": 2, "total": 5, "text": "输入"})
+            self.assertEqual(post.call_args.args[0], "progress")
+
     def test_asking_how_far_it_is_refuses_nothing(self):
         self.in_a_turn()
         self.ask()

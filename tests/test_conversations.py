@@ -816,10 +816,15 @@ class PermissionTests(Case):
         self.assertFalse(self.sb._set_permission("", "scroll", "allow")["ok"])  # a model's wish is asked about
         self.assertEqual((self.sb.cfg.permissions["scroll"], len(asked)), ("ask", 1))
 
-    def test_desktop_steps_only_for_the_line_in_front_and_never_what_is_forbidden(self):
+    def test_background_desktop_consent_and_forbidden_actions(self):
         a = self.sb.create_chat()["line"]
         b = self.sb.create_chat()["line"]
+        refused = self.answered(yes=False)
         self.assertFalse(self.sb.desktop_check(a, ["click"])[0])
+        self.assertEqual(refused[-1]["action"], "background_desktop")
+        allowed = self.answered()
+        self.assertTrue(self.sb.desktop_check(a, ["click"])[0])
+        self.assertEqual(len(allowed), 1)
         self.assertTrue(self.sb.desktop_check(b, ["click", "type"])[0])
         self.sb.cfg.permissions["type"] = "deny"
         ok, why = self.sb.desktop_check(b, ["click", "type"])

@@ -7,7 +7,7 @@ import time
 from .money import LOW
 from .usage import asked_words, worth
 
-PROVIDER_NAMES = {"claude": "Claude", "deepseek": "DeepSeek", "kimi": "Kimi", "openai": "GPT"}
+PROVIDER_NAMES = {"claude": "Claude", "deepseek": "DeepSeek", "kimi": "Kimi", "openai": "GPT", "gemini": "Gemini"}
 WINDOW_NAMES = {"five_hour": "5 小时额度", "seven_day": "本周额度", "seven_day_opus": "本周 Opus 额度",
                 "seven_day_sonnet": "本周 Sonnet 额度"}
 WARN_AT = 0.8  # from this share used a window is shown as running out

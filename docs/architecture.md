@@ -13,7 +13,7 @@ window (pythonw -m voiceclaude)             background service (pythonw -m voice
   text-to-speech, hotkeys                      control endpoint (127.0.0.1 HTTP: POST /ask, …)
   client.py ── TCP, one JSON per line ──►       │
                                                 ├─ a conversation or a project: one line each
-                                                │     NativeSession    DeepSeek, Kimi, OpenAI key
+                                                │     NativeSession    DeepSeek, Kimi, Gemini, OpenAI key
                                                 │     claude -p        Claude
                                                 │     codex app-server ChatGPT plan
                                                 ├─ line "manager"  the same engines, or plain rules
@@ -104,7 +104,7 @@ Before any of this, **先出方案** (`plan.py`, kept with the conversation): un
 
 One thing is one question: the native engine's prompt tells the model to call the tool and leave the asking to the gate (`prompts.GATE_ASKS`). Where `native_shell` is `allow` the gate does not ask, so the model is told to ask before something that cannot be undone.
 
-Changing a permission, switching models and switching providers by voice go through the same gate; picked in the window they do not. Lines that are not in front may not touch the desktop.
+Changing a permission, switching models and switching providers by voice go through the same gate; picked in the window they do not. Background conversations require one-time desktop consent even for pre-approved actions. Unattended scheduled runs remain blocked.
 
 What the gate does not cover: Claude Code's and Codex's own shell and file tools (Claude Code's auto mode and Codex's sandbox check those), and a model determined to get around it, which could for example drive the mouse from its shell. See desktop-control.md, "管不到的".
 

@@ -1002,6 +1002,26 @@ class RequestTests(Case):
 
 
 class ConversationTests(Case):
+    def test_draft_files_and_corrections_return_to_their_own_line(self):
+        self.ctrl.attachments = ["example.txt"]
+        self.ctrl._in_box = [("a", "b")]
+        other = self.page("chats/new", {"hasDraft": True})["line"]
+        self.assertNotEqual(other, self.first)
+        self.assertEqual((self.ctrl.attachments, self.ctrl._in_box), ([], []))
+        r = self.page("chats/select", {"line": self.first})
+        self.assertEqual(r["history"]["attachments"][0]["name"], "example.txt")
+        self.assertEqual(self.ctrl._in_box, [("a", "b")])
+
+    def test_bypass_requires_an_explicit_yes(self):
+        with mock.patch.object(self.ctrl, "_ask_ok", return_value=False):
+            self.assertFalse(self.ctrl._change_bypass(True)["ok"])
+        self.assertFalse(self.ctrl.settings({})["bypass"])
+        with mock.patch.object(self.ctrl, "_ask_ok", return_value=True):
+            self.assertTrue(self.ctrl._change_bypass(True)["ok"])
+        self.assertTrue(self.ctrl.settings({})["bypass"])
+        self.assertTrue(self.ctrl._change_bypass(False)["ok"])
+
+
     def test_a_new_one_reuses_the_empty_one(self):
         self.assertEqual(self.page("chats/new", {})["line"], self.first)
         self.say("你好").done()

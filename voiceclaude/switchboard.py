@@ -35,6 +35,7 @@ MODEL_NOTES = {"fable": "Fable 回答慢、额度贵。"}
 # Spoken name -> provider id (who answers). Keys are compared without spaces, lower-case.
 PROVIDER_ALIASES = {"claude": "claude", "克劳德": "claude", "anthropic": "claude", "cloud": "claude",
                     "deepseek": "deepseek", "深度求索": "deepseek", "dipsik": "deepseek", "deepsick": "deepseek",
+                    "gemini": "gemini", "google": "gemini", "谷歌": "gemini", "双子座": "gemini",
                     "kimi": "kimi", "月之暗面": "kimi", "moonshot": "kimi", "kimmy": "kimi", "基米": "kimi",
                     "gpt": "openai", "openai": "openai", "chatgpt": "openai", "open-ai": "openai"}
 
@@ -130,6 +131,7 @@ class Switchboard:
         self.pending: dict[str, dict] = {}  # questions waiting for the user's answer
         self.ask_locks: dict[str, threading.Lock] = {}  # one question of a line at a time ("" = the service's own)
         self.skills_told = False  # SKILLS_TOO_OLD said (once per daemon)
+        self.bypass_line = ""  # foreground only, not persisted
         self.brake_gen = 0  # counts emergency stops: a request queued before one is never asked after it
         self.rewound_backup: dict[str, tuple[list[dict], int]] = {}  # line -> (turns its latest rewind dropped, files restored)
         self.transcript_tail = projects.transcript_tail  # tests replace it
@@ -249,7 +251,7 @@ class Switchboard:
         r = self.test_provider("claude")
         return {**r, "access": self.provider_status("claude").as_dict()}
 
-    # ---------- providers: who answers (Claude / DeepSeek / Kimi / GPT); Claude Code is the engine, except GPT
+    # ---------- providers: who answers (Claude / DeepSeek / Kimi / Gemini / GPT); Claude Code is the engine, except GPT
     # through a ChatGPT plan (Codex) ----------
 
     @staticmethod
@@ -383,7 +385,7 @@ class Switchboard:
         every open line; a line id = that line only."""
         key = normalize_provider(pid) or pid
         if not accessmod.known_provider(key):
-            return {"ok": False, "message": f"厂商只能是 Claude、DeepSeek、Kimi 或 GPT（OpenAI），不认识 {pid}", "default": self.provider}
+            return {"ok": False, "message": f"厂商只能是 Claude、DeepSeek、Kimi、Gemini 或 GPT（OpenAI），不认识 {pid}", "default": self.provider}
         st = self.provider_status(key)
         if not st.ok:
             return {"ok": False, "message": st.message, "default": self.provider, "access": self.access.as_dict()}
@@ -499,7 +501,7 @@ class Switchboard:
         the default and every project line. Always through the spoken gate (permissions: switch_provider)."""
         key = normalize_provider(text)
         if key is None:
-            return {"ok": False, "message": "厂商只能是 Claude、DeepSeek、Kimi 或 GPT（OpenAI）"}
+            return {"ok": False, "message": "厂商只能是 Claude、DeepSeek、Kimi、Gemini 或 GPT（OpenAI）"}
         line = self.lines.get(line_id)
         if line is None or line.session is None:
             return {"ok": False, "message": "那条线不在了"}
@@ -560,6 +562,7 @@ class Switchboard:
             "unread": (len(line.unread()) if line is not None else 0) + (task is not None and task.unseen),
             "active": lid == self.active_id,
             "planning": line is not None and line.store.plan == "on",
+            "bypass": self._bypass(lid),
             "task": task.id if task is not None else "",
             "kind": (line.kind if line is not None else ("manager" if lid == MANAGER else "chat")),
             "updated_at": float(m.get("updated_at") or 0),
@@ -891,7 +894,7 @@ class Switchboard:
     def _not_connected(self) -> str:
         """Why nobody answers yet; on a computer where nothing was ever set up, what to do about it."""
         if self.provider == "claude" and not self.access.claude and not accessmod.api_key():
-            return "还没接入 AI：在「AI 服务商」页填 DeepSeek、Kimi 或 GPT 的 API key，或者登录 Claude、ChatGPT。"
+            return "还没接入 AI：在「AI 服务商」页填 DeepSeek、Kimi、Gemini 或 GPT 的 API key，或者登录 Claude、ChatGPT。"
         return "还没接入：" + self.access.message
 
     def greeting(self) -> str:
@@ -1470,6 +1473,8 @@ class Switchboard:
             if line is None or line.state in (DEAD, CLOSED):
                 return {"ok": False, "message": "那条线不在了"}
             left = self.lines.get(self.active_id) if self.active_id != line_id else None
+            if self.active_id != line_id:
+                self.bypass_line = ""
             self.active_id = line_id
             line.last_used = self.now()
             for l in self.lines.values():
@@ -1893,6 +1898,7 @@ class Switchboard:
         """The emergency brake: every line's turn and tool; the Claude process is killed if it does not stop.
         A line waiting for an approval is mid-turn too: its request is answered no and its turn is stopped."""
         with self.lock:
+            self.bypass_line = ""
             self.brake_gen += 1
         self.tasks.brake()
         busy = [l for l in self.lines.values() if l.in_turn]
@@ -2089,7 +2095,36 @@ class Switchboard:
         """Why this line may not touch the desktop just now; "" = it may."""
         if self.tasks.alone(line_id):
             return task_runs.NOT_HERE
-        return "" if line_id == self.active_id else "这条线不在前台，不能动桌面；等用户接回来再做。"
+        return "" if line_id in self.lines or line_id == self.active_id else "这条线不在前台且已关闭。"
+
+    def set_bypass(self, line_id: str, on: bool) -> dict:
+        """Only the authenticated window calls this, after its confirmation dialog."""
+        with self.lock:
+            if not line_id or line_id != self.active_id or self.tasks.alone(line_id):
+                return {"ok": False, "message": "当前对话已切换或不可用"}
+            self.bypass_line = line_id if on else ""
+            if line_id in self.lines:
+                self._emit_line(self.lines[line_id])
+            return {"ok": True, "message": "Bypass 已开启，切换对话时关闭" if on else "Bypass 已关闭"}
+
+    def _bypass(self, line_id: str) -> bool:
+        return bool(line_id and self.active_id == line_id == self.bypass_line and not self.tasks.alone(line_id))
+
+    def _background_desktop(self, line_id: str, question: str, detail: str, actions: list[str], send=False) -> tuple[bool, str]:
+        generation = self.brake_gen
+        answer = self.ask_frontend(line_id, "background_desktop", question, detail)
+        if not answer:
+            if answer.yes is None:
+                return False, "这条线不在前台，后台申请超时，未执行。不要重复申请。"
+            return False, self._refused(answer)
+        if generation != self.brake_gen or line_id not in self.lines or self._no_desktop(line_id):
+            return False, "申请已失效，没有执行。"
+        checks = actions + (["send_to_session"] if send else [])
+        if (self._looks_only(line_id) and set(actions) - {"screenshot"}) or any(
+                self.cfg.permissions.get(a) == "deny" for a in checks):
+            return False, "权限已经变化，没有执行。"
+        self.emit("desktop_progress", {"line": line_id, "text": question[:120], "step": 1, "total": len(actions)})
+        return True, ""
 
     def gate(self, line_id: str, action: str, question: str, detail: str = "", facts: dict | None = None) -> tuple[bool, str]:
         if self._looks_only(line_id) and action not in ("screenshot", "switch_model", "switch_provider") and (facts or {}).get("kind") != "job_stop":
@@ -2116,6 +2151,14 @@ class Switchboard:
             return False, "用户又说了话，你还没有听到，所以这些文件先没有动。这一轮先到这里，听完再说。"
         deletes = a_list == "delete_files"  # its question says so
         where = where if kind in (risk.AUTOSTART, risk.AWAY) or deletes else ""  # a file goes where that is asked about whatever is set
+        if action in DESKTOP_ACTIONS and line_id != self.active_id:
+            return self._background_desktop(line_id, (reach[1] + "：" if reach else "") + question, detail, [action], bool(reach))
+        if self._bypass(line_id) and not reach and not where and action in DESKTOP_ACTIONS | {
+                "native_write", "native_shell", "background_job", "ok_use_foreground"}:
+            danger, _ = risk.classify(action, question, detail, facts)
+            if danger is None or (action == "native_write" and danger == risk.OVERWRITE and changes
+                                  and all(c.get("kind") == "update" for c in changes)):
+                return True, "当前对话已确认 Bypass。"
         if policy == "allow" and not where:
             log.info("gate %s/%s: allowed by the permissions table", line_id, action)
             return True, ""
@@ -2180,7 +2223,12 @@ class Switchboard:
         if set(kinds) - {"other"} and (why := self._no_desktop(line_id)):
             return False, why
         denied = [PERMISSION_LABELS.get(k, k) for k in kinds if self.cfg.permissions.get(k, "ask") == "deny"]
-        return (False, f"用户把“{'、'.join(denied)}”设成了禁止，没有执行。不要再试，口头说一句就好。") if denied else (True, "")
+        if denied:
+            return False, f"用户把“{'、'.join(denied)}”设成了禁止，没有执行。不要再试，口头说一句就好。"
+        if set(kinds) - {"other"} and line_id != self.active_id:
+            labels = "、".join(PERMISSION_LABELS.get(k, k) for k in kinds)
+            return self._background_desktop(line_id, f"ok-use 要操作桌面（{labels}），可以吗？", "", kinds)
+        return True, ""
 
     def gate_batch(self, line_id: str, question: str, actions: list[str], detail: str,
                    facts: list[dict] | None = None) -> dict:
@@ -2197,6 +2245,15 @@ class Switchboard:
         reaches = any(k in (risk.CLAUDE, risk.SEND) for _, k, _ in risky)  # another Claude: asked like a message
         if reaches and send == "deny":
             return {"ok": False, "message": f"这串步骤里有被用户禁止的动作（{PERMISSION_LABELS['send_to_session']}），没有执行。"}
+        if line_id != self.active_id and any(a in DESKTOP_ACTIONS for a in actions):
+            if table.get("batch") != "allow":
+                return {"ok": False, "per_step": True, "message": "用户要求一步一步问。"}
+            if risky:
+                question = f"{risk.batch_reason(risky)}：{question}"
+            ok, why = self._background_desktop(line_id, question, detail, actions, reaches)
+            return {"ok": ok, "message": why or "用户同意了。"}
+        if self._bypass(line_id) and actions and set(actions) <= DESKTOP_ACTIONS and not risky and table.get("batch") == "allow":
+            return {"ok": True, "message": "当前对话已确认 Bypass。"}
         if reaches and send == "ask":
             question = f"{risk.batch_reason(risky)}：{question}"
         elif actions and all(table.get(a, "ask") == "allow" for a in actions):
@@ -2551,12 +2608,13 @@ class Switchboard:
             action = str(data.get("action", "")).strip()
             detail = str(data.get("detail", ""))
             facts = data.get("facts")
+            extra = {"background": True} if line_id != self.active_id else {}
             gen = self.brake_gen  # with every reply, so a tool doing several steps can see a brake pulled since
             if action == "batch":
                 return {**self.gate_batch(line_id, q, [str(a) for a in data.get("actions", [])], detail,
-                                          facts if isinstance(facts, list) else None), "brake": gen}
+                                          facts if isinstance(facts, list) else None), "brake": gen, **extra}
             ok, why = self.gate(line_id, action, q, detail, facts if isinstance(facts, dict) else None)
-            return {"ok": ok, "message": why or "用户同意了。", "brake": gen}
+            return {"ok": ok, "message": why or "用户同意了。", "brake": gen, **extra}
         if path == "ask_user":
             return self.ask_user(line_id, str(data.get("question") or ""), data.get("options") if isinstance(data.get("options"), list) else [],
                                  bool(data.get("many")))
@@ -2585,6 +2643,11 @@ class Switchboard:
         if path == "update":
             return self._update_tool(line_id, str(data.get("mode") or "now").strip().lower(), str(data.get("path") or "").strip())
         if path == "brake":
+            if (type(data.get("desktop_step")) is int and type(data.get("total")) is int
+                    and 0 < data["desktop_step"] <= data["total"] and data.get("generation") == self.brake_gen):
+                self.emit("desktop_progress", {"line": line_id, "text": str(data.get("what") or "")[:120],
+                                               "step": data["desktop_step"], "total": data.get("total", 1),
+                                               "done": bool(data.get("done"))})
             return {"ok": True, "message": "", "brake": self.brake_gen}
         if path == "point":
             # a desktop step about to land there (screen pixels): shown in the window; the beat is how long the step
@@ -2806,7 +2869,7 @@ class Switchboard:
         network, so a balance or a blocked network shows only when the line is used.)"""
         pid = normalize_provider(text)
         if pid is None:
-            return {"ok": False, "message": f"没有叫 {text} 的厂商（可选：claude、deepseek、kimi、openai）"}
+            return {"ok": False, "message": f"没有叫 {text} 的厂商（可选：claude、deepseek、kimi、openai、gemini）"}
         name = accessmod.vendor(pid, self.cfg)
         st = self.provider_status(pid)
         if st.ok:

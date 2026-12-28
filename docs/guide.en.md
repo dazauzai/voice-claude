@@ -213,7 +213,7 @@ It uses the open-source [ok-use](https://github.com/ok-oldking/ok-use), which re
 uv tool install ok-use
 ```
 
-or `py -m pip install --user ok-use`, then restart voice-claude. Looking, clicking and typing run without a question; commands, ending processes, starting scripts or anything as administrator, buttons that delete or overwrite, and taking the real mouse are asked first. Only the conversation in front may work the desktop.
+or `py -m pip install --user ok-use`, then restart voice-claude. Looking, clicking and typing run without a question; commands, ending processes, starting scripts or anything as administrator, buttons that delete or overwrite, and taking the real mouse are asked first. A background conversation needs one-time approval in a popup. Unattended scheduled tasks cannot operate the desktop.
 
 Without ok-use, or with `[desktop] backend = "legacy"`, voice-claude's own tools take a screenshot, click and type with your mouse and keyboard, and ask before every step; moving the mouse to the top-left corner stops them. `[desktop] enabled = false` turns the feature off. Design notes: [desktop-control.md](desktop-control.md) (in Chinese).
 

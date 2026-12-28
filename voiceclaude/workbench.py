@@ -57,6 +57,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self.bus = EventBus()
         self.window: Any = None  # the pywebview window
         self.problem = ""  # why the service could not be reached
+        self._draft_parts = {}  # attachments and speech corrections by conversation
         self.parked: dict[str, list[str]] = {}  # queued in a conversation you left: sent there when its turn ends
         self.outbox: dict[str, list[dict]] = {}  # per conversation: messages on their way, and those that did not go out
         self.dialogs: dict[str, dict] = {}
@@ -329,7 +330,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self.bus.publish("relay", {"line": self.client.active, "who": label, "text": text})
 
     def _refresh_attach_row(self) -> None:
-        self.bus.publish("attachments", {"files": self._files()})
+        self.bus.publish("attachments", {"line": getattr(self, "turn_line", ""), "files": self._files()})
 
     def _step_aside(self) -> None:
         """The workbench is an ordinary window: nothing to shrink."""
@@ -490,6 +491,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         moved, in_turn = bool(data.get("active")) and old is not None and old != line, False
         if moved:
             with self.lock:
+                self._draft_parts[old] = (self.attachments, self._in_box)
+                self.attachments, self._in_box = self._draft_parts.pop(line, ([], []))
                 in_turn = self.turn_open  # its line event comes after its end
                 if self.queued:  # said to the conversation you are leaving: it still goes there
                     self.parked.setdefault(old, []).extend(self.queued)
@@ -499,6 +502,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             self._take_up(line, bool(data.get("busy")), str(data.get("turn") or ""))
         elif not data.get("busy"):
             self._send_parked(line)
+        if moved:
+            self._refresh_attach_row()
         if moved and not in_turn and not (self.lines.get(old) or {}).get("busy"):
             self._send_parked(old)
 
@@ -606,17 +611,24 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     def take_unsent(self, d: dict) -> dict:
         """改了再发: a message that did not go out goes back into the text box, its files with it. drop: it only goes."""
-        m = self._take_out(str(d.get("line") or ""), str(d.get("turn") or ""))
+        line = str(d.get("line") or "")
+        m = self._take_out(line, str(d.get("turn") or ""))
         if m is None:
             return {"ok": False, "message": "这句不在了"}
         if not d.get("drop"):
             with self.lock:
-                self._files_back(m["files"])
-            self._came_back(m["heard"], m["user"])
+                if line == getattr(self, "turn_line", self.client.active):
+                    self._files_back(m["files"])
+                    self._came_back(m["heard"], m["user"])
+                else:
+                    files, heard = self._draft_parts.setdefault(line, ([], []))
+                    files[:0] = [f for f in m["files"] if f not in files]
+                    if m["heard"]:
+                        heard.append((m["heard"], m["user"]))
         return {"ok": True, "text": m["user"]}
 
     def _to_box(self, text: str) -> None:
-        self.bus.publish("draft", {"text": text})
+        self.bus.publish("draft", {"line": self.client.active, "text": text})
 
     def _still_waiting(self) -> list[str]:
         waiting = super()._still_waiting() + [p for parts in self.parked.values() for p in parts]
@@ -638,12 +650,14 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 return r
         text = text or "看附件。"
         with self.lock:
+            if line and line != (getattr(self, "turn_line", None) or self.client.active):
+                return {"ok": False, "message": "对话正在切换，草稿已保留"}
             self._idle_since = time.monotonic()
             if self.state == RECORDING:
                 return {"ok": False, "message": "正在录音"}
             log.info("you (typed): %s", text)
             asked = self.asks.get(str(d.get("answering") or ""))
-            if asked is not None and (asked.in_words or not self.attachments):
+            if asked is not None and (not asked.line or asked.line == line) and (asked.in_words or not self.attachments):
                 if self._type_answer(asked, self._with_files(text) if asked.in_words else text):
                     return {"ok": True}
             if d.get("anew"):  # nothing of what had come back is in it
@@ -658,6 +672,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         """不发了; back: 拿回来改, its files go back above the text box."""
         text = str(d.get("text") or "")
         with self.lock:
+            if d.get("line") and d["line"] != self.client.active:
+                return {"ok": False, "message": "对话已切换，排队内容未改动"}
             shown = [self._waits_as(q) for q in self.queued] + [HALF_SAID + t for t in self.held]
             if text not in shown:
                 return {"ok": False, "message": "这句已经发出去了"}
@@ -713,7 +729,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             self.speaker.say(said)
             self._note(f"（{said}）")
         if r.get("ok"):
-            self._to_box(str(r.get("text") or text))  # comes back to be changed and sent again
+            self.bus.publish("draft", {"line": r.get("line") or self.client.active, "text": str(r.get("text") or text)})
             self.bus.publish("reload", {"line": r.get("line") or self.client.active})
         self._send_queued()
 
@@ -791,7 +807,10 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             if all(t["id"] != m["id"] for t in turns):  # else it has got there meanwhile
                 i = next((i for i, t in enumerate(turns) if float(t.get("timestamp") or 0) > m["at"]), len(turns))
                 turns.insert(i, {**m, "files": [Path(f).name for f in m["files"]], "timestamp": m["at"], "heard": bool(m["heard"])})
-        return {"ok": True, "line": line, "chat": r.get("chat"), "turns": turns, "seq": seq, "earlier": int(r.get("earlier") or 0),
+        with self.lock:
+            files = self.attachments if line == getattr(self, "turn_line", "") else self._draft_parts.get(line, ([], []))[0]
+            attached = [{"path": f, "name": Path(f).name} for f in files]
+        return {"ok": True, "line": line, "attachments": attached, "chat": r.get("chat"), "turns": turns, "seq": seq, "earlier": int(r.get("earlier") or 0),
                 "todos": r.get("todos") or {}, "spent": usage_view.chat_money(r.get("spent_cny")), "remembered": r.get("remembered") or []}
 
     def state_now(self, d: dict) -> dict:
@@ -818,7 +837,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     def create_chat(self, d: dict) -> dict:
         cwd, provider = str(d.get("cwd") or ""), str(d.get("provider") or "")
-        if not cwd:  # an empty one is already there: use it instead of piling them up
+        if not cwd and not d.get("hasDraft") and not self.attachments:  # an empty one is already there: use it instead of piling them up
             r = self.client.list_chats()
             line = self._front(r)
             now = next((c for c in r.get("chats") or [] if c["line"] == line), None)
@@ -862,6 +881,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             if all(c.get("task") for c in self.client.list_chats().get("chats") or []):
                 self._land()
             self._caught_up()
+            self._draft_parts.pop(line, None)
             self._chats_dirty = True
         return r
 
@@ -919,8 +939,12 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         return self.attach_paths(files) if files else {"ok": False, "message": "剪贴板里没有文件或图片"}
 
     def attach_pick(self, d: dict) -> dict:
+        line = self.client.active
         files = self._file_dialog("OPEN", allow_multiple=True)
-        return self.attach_paths(files) if files else {"ok": True}
+        with self.lock:
+            if line != self.client.active:
+                return {"ok": False, "message": "已切换对话，未附加文件"}
+            return self.attach_paths(files) if files else {"ok": True}
 
     def attach_remove(self, d: dict) -> dict:
         self._remove_attachment(str(d.get("path") or ""))
@@ -966,6 +990,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 "persona": personas.current()[0], "personas": personas.names(),
                 "permissions": [{"id": k, "name": label, "value": (service.get("permissions") or {}).get(k, "ask")}
                                 for k, label in config.PERMISSION_LABELS.items()],
+                "bypass": bool(service.get("bypass")),
                 "transparent": bool(service.get("transparent", self.transparent)),
                 "memory": service.get("memory") or {"on": False, "list": []}, "words": service.get("words") or [],
                 "allowed": [{"what": a["what"], "name": a["name"]} for a in service.get("allowed") or []],
@@ -1080,6 +1105,14 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
 
     def _change_forget(self, value) -> dict:
         return self.client.forget(str(value or ""))
+
+    def _change_bypass(self, value) -> dict:
+        line = self.client.active
+        if value is True and not self._ask_ok("开启当前对话的 Bypass？",
+                "允许普通桌面操作、命令和原生工具编辑已有文件时免确认。后台桌面、删除和明确禁止的操作仍受限制。"
+                "切换对话、紧急停止或后台服务重启后关闭。"):
+            return {"ok": False, "message": "没有开启 Bypass"}
+        return self.client.set_bypass(line, value is True)
 
     def _change_transparent(self, value) -> dict:
         """Turning it on is asked like the spoken 打开通透模式."""

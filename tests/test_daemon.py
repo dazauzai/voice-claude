@@ -331,7 +331,7 @@ class DaemonTests(unittest.TestCase):
         self.assertEqual(self.sb.frontend_pid, os.getpid())  # the window's process: the desktop tools never type into it
         self.assertEqual(self.sb.control_request("manager", "frontend_pid", {})["pid"], os.getpid())
         u = c.usage()  # the usage view's command, end to end
-        self.assertEqual((u["ok"], set(u["limits"])), (True, {"claude", "deepseek", "kimi", "openai"}))
+        self.assertEqual((u["ok"], set(u["limits"])), (True, {"claude", "deepseek", "kimi", "openai", "gemini"}))
         self.assertEqual({l["line"] for l in c.info["lines"]}, {"manager"})
         s = c.status()
         self.assertTrue(s["ok"])
@@ -357,7 +357,7 @@ class DaemonTests(unittest.TestCase):
         c = self.client()
         p = c.list_providers()
         self.assertTrue(p["ok"])
-        self.assertEqual((p["default"], [x["id"] for x in p["providers"]]), ("claude", ["claude", "deepseek", "kimi", "openai"]))
+        self.assertEqual((p["default"], [x["id"] for x in p["providers"]]), ("claude", ["claude", "deepseek", "kimi", "openai", "gemini"]))
         self.assertTrue(p["providers"][0]["ok"] and p["providers"][0]["is_default"])
         self.assertFalse(c.switch_provider("gemini")["ok"])
         self.assertFalse(c.set_provider_key("deepseek", "abc")["ok"])  # bad shape, nothing saved

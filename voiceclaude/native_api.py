@@ -16,6 +16,7 @@ from . import access, native_calls, native_context, testing
 from .config import Config
 
 URLS = {
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions",
     "deepseek": "https://api.deepseek.com/v1/chat/completions",
     "kimi": "https://api.moonshot.cn/v1/chat/completions",
     "openai": "https://api.openai.com/v1/chat/completions",
@@ -57,7 +58,7 @@ def sees_images(provider: str, model: str, cfg: Config | None = None) -> bool:
         return m.startswith("deepseek-flash")
     if provider == "kimi":
         return m.startswith(("kimi-k3", "kimi-k2.6"))
-    return provider == "openai"
+    return provider in ("openai", "gemini")
 
 
 def request_options(provider: str, model: str, effort: str, thinking: bool, cfg: Config | None = None) -> dict[str, Any]:
@@ -249,6 +250,9 @@ def parse_stream(lines: queue.Queue, on_delta: Callable[[str], None], stop: thre
             for tc in delta.get("tool_calls") or []:
                 slot = calls.setdefault(int(tc.get("index") or 0), {"id": "", "type": "function", "function": {"name": "", "arguments": ""}})
                 slot["id"] = str(tc.get("id") or "") or slot["id"]
+                if isinstance(tc.get("extra_content"), dict):
+                    # Gemini requires the opaque thought signature back with the tool call.
+                    slot["extra_content"] = tc["extra_content"]
                 fn = tc.get("function") or {}
                 slot["function"]["name"] += str(fn.get("name") or "")
                 slot["function"]["arguments"] += str(fn.get("arguments") or "")

@@ -94,6 +94,36 @@ class AskingTests(Case):
         self.assertFalse(result()[0])
         self.assertEqual(self.sb.open_questions(), [])
 
+    def test_background_needs_its_own_yes_even_with_allow_and_transparent(self):
+        b = self.sb.create_chat()["line"]
+        self.sb.cfg.permissions.update(click="allow", batch="allow")
+        self.sb.cfg.transparent = True
+        card, done = self.ask(self.sb.gate, self.a, "click", "点一下")
+        self.assertEqual((card["action"], card["always"]), ("background_desktop", ""))
+        self.sb.answer(card["request"], False)
+        self.assertFalse(done()[0])
+        self.assertFalse(self.of("desktop_progress"))
+        card, done = self.ask(self.sb.gate_batch, self.a, "操作", ["click", "type"], "按钮和文字")
+        self.sb.answer(card["request"], True)
+        self.assertTrue(done()["ok"])
+        self.assertEqual(self.of("desktop_progress")[-1]["total"], 2)
+        self.assertEqual(self.sb.active_id, b)
+        self.sb.cfg.permissions["click"] = "deny"
+        self.assertFalse(self.sb.gate(self.a, "click", "禁止")[0])
+
+    def test_bypass_is_local_limited_and_revoked_on_switch(self):
+        self.assertTrue(self.sb.set_bypass(self.a, True)["ok"])
+        self.assertTrue(self.sb.gate(self.a, "screenshot", "截图")[0])
+        self.sb.cfg.permissions["click"] = "deny"
+        self.assertFalse(self.sb.gate(self.a, "click", "点击")[0])
+        card, done = self.ask(self.sb.gate, self.a, "native_write", "删除", "", {"kind": "delete_files"})
+        self.sb.answer(card["request"], False)
+        self.assertFalse(done()[0])
+        self.sb.create_chat()
+        self.assertFalse(self.sb.set_bypass(self.a, True)["ok"])
+        self.sb.select_chat(self.a)
+        self.assertFalse(self.sb._bypass(self.a))
+
     def test_an_answer_counts_once(self):
         card, result = self.ask(self.sb.gate, self.a, "open_app", "打开？")
         self.assertTrue(self.sb.answer(card["request"], False)["ok"])

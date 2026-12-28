@@ -497,7 +497,7 @@ class AccessPage(tk.Frame):
         key = row["entry"].value()
         if not key or self.busy:
             return
-        if row["prefix"] and not key.startswith(row["prefix"]):
+        if row["prefix"] and not key.startswith(tuple(row["prefix"].split(" 或 "))):
             self._result(pid, f"API key 格式不正确，应以 {row['prefix']} 开头", False)
             return
         fn = getattr(self.client, "set_provider_key", None)

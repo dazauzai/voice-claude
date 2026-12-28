@@ -263,6 +263,9 @@ class DaemonClient:
     def choose_model(self, line: str, model: str) -> dict:
         return self._call("choose_model", line=line, model=model)
 
+    def set_bypass(self, line: str, on: bool) -> dict:
+        return self._call("set_bypass", line=line, on=on)
+
     def set_permission(self, name: str, value: str) -> dict:
         """Picked by the user on a settings page: changed without asking again."""
         return self._call("set_permission", name=name, value=value)

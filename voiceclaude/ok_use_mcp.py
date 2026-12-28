@@ -227,8 +227,8 @@ def post_ask(action: str, question: str, detail: str = "", facts: dict | None = 
 
 
 def post_check(kinds: list[str], *, port: str = "", line: str = "") -> tuple[bool, str]:
-    """May this line do these kinds of desktop steps now (in front, none set to 禁止)? Asks the user nothing."""
-    return _post("desktop_check", {"kinds": kinds, "line": line or LINE}, port, timeout=15)
+    """Background desktop calls wait for an explicit, one-use confirmation."""
+    return _post("desktop_check", {"kinds": kinds, "line": line or LINE}, port, timeout=ASK_TIMEOUT)
 
 
 _ELEMENT = re.compile(r'^\s*(e\d+)\s+(\S+)\s+"((?:[^"\\]|\\.)*)"(?:.*?@\[\s*(-?\d+),\s*(-?\d+),\s*(\d+),\s*(\d+)\s*\])?', re.S)

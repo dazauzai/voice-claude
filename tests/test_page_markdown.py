@@ -31,6 +31,26 @@ class MarkdownTests(unittest.TestCase):
     def shapes(self, *texts: str) -> list[str]:
         return self.run_js(f"console.log(JSON.stringify({json.dumps(texts)}.map((t) => MD.nodes(t).map(shape).join(''))));")
 
+    def test_switching_drafts_and_a_delayed_send_failure(self):
+        js = SCRIPT[SCRIPT.index("const drafts = new Map()"):SCRIPT.index("function drawSend()")]
+        result = self.run_js("""
+let hadText = true, anew = false, blank = null;
+const S = {active: 'A', attachments: [1], asks: [{id: 'q'}], answering: 'q'};
+const box = {value: '甲', selectionStart: 1, selectionEnd: 1, setSelectionRange(){}, focus(){}};
+function leaveQuick(){} function drawSend(){} function fitBox(){} function drawFiles(){}
+""" + js + """
+switchDraft('B');
+const empty = [box.value, S.attachments.length, S.answering, anew];
+box.value = '乙';
+switchDraft('A');
+const first = [box.value, S.answering, anew];
+restoreDraft('B', '发送失败');
+const current = box.value;
+switchDraft('B');
+console.log(JSON.stringify([empty, first, current, box.value]));
+""")
+        self.assertEqual(result, [["", 0, "", True], ["甲", "q", False], "甲", "发送失败\n乙"])
+
     def test_what_it_makes_of_things(self):
         want = {
             "# 标题": "h1(标题)", "## 标题 ##  ": "h2(标题)", "## 学 C# 和 F#": "h2(学 C# 和 F#)", "# C# #": "h1(C#)", "## ##": "h2()", "### a # b": "h3(a # b)", "####### x": "p(####### x)", "#标签": "p(#标签)",

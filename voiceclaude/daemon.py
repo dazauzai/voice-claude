@@ -552,6 +552,8 @@ class DaemonServer:
             return sb.switch_provider(str(cmd.get("provider", "")), str(cmd.get("line", "") or ""))
         if name == "choose_model":
             return sb.choose_model(str(cmd.get("line", "") or sb.active_id or ""), str(cmd.get("model", "")))
+        if name == "set_bypass":
+            return sb.set_bypass(str(cmd.get("line", "")), cmd.get("on") is True)
         if name == "set_permission":  # the settings page of a window: the user picked it there
             return sb._set_permission("", str(cmd.get("name", "")), cmd.get("value", ""), chosen=True)
         if name == "set_search_provider":
@@ -566,7 +568,7 @@ class DaemonServer:
             return sb.set_memory(bool(cmd.get("on")))
         if name == "service_settings":  # what the settings page shows of the service's own settings
             line = sb.active()
-            return {"ok": True, "message": "", "permissions": dict(sb.cfg.permissions), "transparent": bool(sb.cfg.transparent),
+            return {"ok": True, "message": "", "permissions": dict(sb.cfg.permissions), "bypass": sb._bypass(sb.active_id), "transparent": bool(sb.cfg.transparent),
                     "allowed": line.store.allowed() if line else [], "allowed_in": line.name if line else "",
                     "search": str((sb.cfg.search or {}).get("provider") or "auto"), "memory": {"on": sb.cfg.memory, "list": memory.load()},
                     "words": words.listing(sb.cfg.replacements)}

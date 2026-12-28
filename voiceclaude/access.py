@@ -31,7 +31,7 @@ log = logging.getLogger(__name__)
 API_KEY_ENV = "ANTHROPIC_API_KEY"
 CREATE_NO_WINDOW = 0x08000000
 METHODS = {"api_key": "API key", "subscription": "Claude 订阅（自己的 Claude Code）", "none": "还没接入",
-           "deepseek_key": "DeepSeek API key", "openai_key": "OpenAI API key"}
+           "gemini_key": "Gemini API key", "deepseek_key": "DeepSeek API key", "openai_key": "OpenAI API key"}
 
 
 @dataclass
@@ -105,7 +105,7 @@ def api_key() -> str:
 # ---------- providers: who answers. Claude Code runs Claude, Codex a ChatGPT plan, our own engine (engine_native.py) the other API keys. ----------
 
 DEEPSEEK_ANTHROPIC_URL = "https://api.deepseek.com/anthropic"
-PROVIDER_ORDER = ("claude", "deepseek", "kimi", "openai")
+PROVIDER_ORDER = ("claude", "deepseek", "kimi", "openai", "gemini")
 CLAUDE_MODELS = {"opus": "opus", "sonnet": "sonnet", "fable": "claude-fable-5-2"}  # spoken name -> Claude Code model
 GATEWAY_MIN_VERSION = "1.106.2"  # LiteLLM; far above the 1.82.7 / 1.82.8 supply-chain incident of March 2026
 
@@ -159,6 +159,10 @@ def _defaults() -> dict[str, Provider]:
                          small_model="kimi-k3.1-pro-highspeed",  # the k2 models are being switched off (December 2026)
                          models={"k3": "kimi-k3", "pro": "kimi-k3.1-pro", "fast": "kimi-k3.1-pro-highspeed"},
                          via="native", url="https://platform.kimi.com/console/api-keys", host="api.moonshot.cn"),
+        "gemini": Provider("gemini", "Gemini（Google）", "gemini_api_key", "AIza 或 AQ.", "在 Google AI Studio 创建 Gemini API key",
+                           model="gemini-3.8-flash", small_model="gemini-3.5-flash-lite",
+                           models={"flash": "gemini-3.8-flash", "lite": "gemini-3.5-flash-lite"},
+                           via="native", url="https://aistudio.google.com/apikey", host="generativelanguage.googleapis.com"),
         "openai": Provider("openai", "GPT（OpenAI）", "openai_api_key", "sk-", "platform.openai.com 申请，sk- 开头",
                            model="gpt-6.1-sol", deep_model="gpt-6.1-sol", small_model="gpt-6-luna",
                            models={"sol": "gpt-6.1-sol", "luna": "gpt-6-luna", "astra": "gpt-6-astra"}, via="native",
@@ -363,13 +367,15 @@ def valid_provider_key(pid: str, key: str) -> bool:
     k = key.strip()
     if pid == "claude":
         return valid_key_shape(k)
+    if pid == "gemini":
+        return k.startswith(("AIza", "AQ.")) and len(k) >= 20 and not any(c.isspace() for c in k)
     return k.startswith("sk-") and len(k) >= 20 and " " not in k
 
 
 def set_provider_key(pid: str, key: str, path: Path | None = None) -> tuple[bool, str]:
     p = _defaults().get(pid)
     if p is None:
-        return False, f"没有叫 {pid} 的厂商（可选：claude、deepseek、kimi、openai）"
+        return False, f"没有叫 {pid} 的厂商（可选：claude、deepseek、kimi、openai、gemini）"
     key = key.strip()
     if not valid_provider_key(pid, key):
         return False, f"{p.name} 的 key 样子不对（应以 {p.key_prefix} 开头，中间没有空格）。"
@@ -618,7 +624,7 @@ def detect_provider(pid: str, command: str = "claude", *, cfg=None, find=find_cl
         st.model = st.model or str(getattr(cfg, "model", "") or "")
         return st
     if not known_provider(pid):
-        return AccessStatus(False, "none", f"没有叫 {pid} 的厂商（可选：claude、deepseek、kimi、openai）", provider=pid)
+        return AccessStatus(False, "none", f"没有叫 {pid} 的厂商（可选：claude、deepseek、kimi、openai、gemini）", provider=pid)
     p = provider_for(pid, cfg)
     key = provider_key(pid) if key is None else key
     claude = find(command) or ""

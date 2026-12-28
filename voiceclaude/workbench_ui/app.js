@@ -700,8 +700,8 @@ class Turn {
   drop() { S.turns = S.turns.filter((t) => t !== this); this.el.remove(); drawHello(); }
   /** 改了再发: the words go back into the box, their files above it. */
   async again() {
-    const r = await api('unsent/take', { line: S.active, turn: this.id });
-    setBox(r.ok ? r.text : this.said, true);
+    const line = S.active, r = await api('unsent/take', { line, turn: this.id });
+    restoreDraft(line, r.ok ? r.text : this.said);
     this.drop();
   }
   /** 改错字: the sentence as it was meant. What was misheard is remembered. */
@@ -782,7 +782,7 @@ function showHistory(h) {
   // what the window itself said since the last answer stays: it is in no history
   const said = line && line === S.shown ? were.slice(were.findLastIndex((e) => e.matches('.turn, .hello')) + 1) : [];
   if (line !== S.shown) {
-    S.answering = ''; // what is in the box was not begun for a question of this conversation
+    // The answer target belongs to the draft restored below.
     $('todos').replaceChildren(); // nor its list opened for the steps of this one
   }
   S.shown = line;
@@ -790,7 +790,10 @@ function showHistory(h) {
   waiting.clear();
   S.historySeq = h ? h.seq || 0 : 0;
   S.remembered = (h && h.remembered) || [];
-  S.active = h ? h.line : S.active;
+  if (h) {
+    switchDraft(h.line);
+    if (h.attachments) { S.attachments = h.attachments; drawFiles(); }
+  }
   feed.replaceChildren();
   if (h && h.earlier) feed.append(el('button.earlier', { onclick: (e) => showEarlier(h.line, e.currentTarget) }, `前面还有 ${h.earlier} 轮`));
   for (const rec of (h && h.turns) || []) {
@@ -1028,12 +1031,12 @@ async function openChat(line) {
 }
 function opened(r) {
   $('app').classList.remove('peek');
-  if (r.history && r.history.ok) { S.active = r.line; showHistory(r.history); }
+  if (r.history && r.history.ok) { showHistory(r.history); }
   else reloadAll();
   $('box').focus();
 }
 async function newChat(extra = {}) {
-  const r = await act('chats/new', extra);
+  const r = await act('chats/new', { ...extra, hasDraft: !!box.value });
   if (r.ok) opened(r);
 }
 async function newInFolder() {
@@ -1051,7 +1054,11 @@ async function removeChat(c) {
     r = await api('chats/delete', { line: c.line, force: true });
   }
   if (!r.ok) toast(r.message || '没有删掉');
-  else reloadAll();
+  else {
+    drafts.delete(c.line);
+    if (c.line === S.active) box.value = '';
+    reloadAll();
+  }
   box.focus();
 }
 /** What this conversation has cost, where the price is known. */
@@ -1061,7 +1068,7 @@ function drawTop() {
   const c = chatHere(), plan = !!(c && c.planning);
   button('plan', 'list', '先出方案', plan ? 'on' : '', plan ? '先出方案：开' : '先出方案：关', plan);
   $('plan').hidden = !c || isManager(c);
-  $('chatTitle').textContent = c ? c.title : '';
+  $('chatTitle').textContent = c ? c.title + (c.bypass ? ' · Bypass' : '') : '';
   $('boardBtn').hidden = $('model').hidden = isManager(c);
   const cwd = $('cwd');
   cwd.hidden = isManager(c) || !(c && c.cwd);
@@ -1102,13 +1109,36 @@ function drawDepth(c) {
   sel.replaceChildren(...some.map(([k, name]) => el('option', { value: k, selected: k === now }, k === 'off' ? name : `思考：${name}`)));
   if (some.length && !some.some(([k]) => k === now)) sel.prepend(el('option', { value: '', selected: true, disabled: true }, '思考深浅'));
 }
-const byVendor = () => { const order = ['deepseek', 'kimi', 'claude', 'openai']; return [...S.providers.providers].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)); };
+const byVendor = () => { const order = ['deepseek', 'kimi', 'claude', 'openai', 'gemini']; return [...S.providers.providers].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)); };
 
 // ---------- the text box ----------
 const box = $('box');
 function fitBox() { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, innerHeight * 0.4) + 'px'; }
 let hadText = false; // before the last change of the box
 let anew = true; // nothing is in it that you had said before: that would be corrected now
+const drafts = new Map();
+function switchDraft(line) {
+  if (line === S.active) return;
+  if (box.value) drafts.set(S.active, { text: box.value, answering: S.answering, anew, blank,
+    start: box.selectionStart, end: box.selectionEnd });
+  else drafts.delete(S.active);
+  const d = drafts.get(line) || {};
+  drafts.delete(line);
+  S.active = line;
+  S.attachments = [];
+  box.value = d.text || '';
+  S.answering = S.asks.some((a) => a.id === d.answering) ? d.answering : '';
+  hadText = !!box.value;
+  anew = d.anew !== false;
+  blank = d.blank || null;
+  box.setSelectionRange(d.start ?? box.value.length, d.end ?? box.value.length);
+  leaveQuick(); fitBox(); drawFiles(); drawSend();
+}
+function restoreDraft(line, text, back = true) {
+  if (line === S.active) return setBox(text, back);
+  const old = drafts.get(line) || {};
+  drafts.set(line, { text: old.text ? text + '\n' + old.text : text, anew: !back && old.anew !== false });
+}
 function setBox(text, back = false) { box.value = box.value.trim() ? `${text}\n${box.value}` : text; hadText = !!box.value; if (back) anew = false; fitBox(); drawSend(); box.focus(); }
 function drawSend() {
   const b = $('send'), empty = !box.value.trim() && !S.attachments.length, stop = empty && S.voice.busy;
@@ -1128,10 +1158,11 @@ async function send(text) {
   if (mine) fillSame();
   const said = mine ? box.value : text, answering = mine ? S.answering : '', fresh = !mine || anew;
   if (mine) { box.value = ''; S.answering = ''; hadText = false; anew = true; fitBox(); drawSend(); } // what you type meanwhile is the next message
-  const r = await act('send', { text: said, line: S.active, answering, anew: fresh });
+  const line = S.active;
+  const r = await act('send', { text: said, line, answering, anew: fresh });
   sending = false;
-  if (r.ok) toEnd();
-  else if (mine) setBox(said, !fresh);
+  if (r.ok && line === S.active) toEnd();
+  else if (!r.ok && mine) restoreDraft(line, said, !fresh);
 }
 box.addEventListener('input', () => {
   if (!box.value) { S.answering = ''; anew = true; } else if (!hadText) S.answering = (frontAsk() || {}).id || ''; // begun while the question was on the page
@@ -1275,7 +1306,7 @@ function drawVoice() {
   $('level').hidden = !lit;
   const q = $('queue');
   q.hidden = !(v.queue || []).length;
-  q.replaceChildren(...(v.queue || []).map((t) => el('div.queued', {}, el('em', {}, '排队'), el('span', { title: t }, t), iconBtn('pen', '拿回来改', async () => { const r = await act('queue/drop', { text: t, back: true }); if (r.ok) setBox(r.text, true); }),
+  q.replaceChildren(...(v.queue || []).map((t) => el('div.queued', {}, el('em', {}, '排队'), el('span', { title: t }, t), iconBtn('pen', '拿回来改', async () => { const line = S.active, r = await act('queue/drop', { line, text: t, back: true }); if (r.ok) restoreDraft(line, r.text); }),
     iconBtn('x', '不发了', () => act('queue/drop', { text: t })))));
   gone(v.gone ? `后台服务断开了：${v.gone}` : '');
   drawSend();
@@ -1617,7 +1648,8 @@ const DRAW = {
     return [row('记住我的习惯和情况', toggle(m.on, 'memory', '记住我的习惯和情况')), m.on && typedIn('', box), ...m.list.map((o) => S.forms.get(o.text) || memoryRow(o))];
   },
   words: () => [typedIn('', () => wordBoxes({ heard: '', means: '' }, '记住')), ...set.words.map((w) => S.forms.get(w.heard) || wordRow(w))],
-  permissions: () => [row('通透模式', toggle(set.transparent, 'transparent', '通透模式'), '只问删除、修改或覆盖已有文件'),
+  permissions: () => [row('Bypass', toggle(set.bypass, 'bypass', 'Bypass'), '仅当前对话，切换即关闭。后台桌面仍需同意'),
+    row('通透模式', toggle(set.transparent, 'transparent', '通透模式'), '只问删除、修改或覆盖已有文件'),
     ...set.allowed.map((a) => row(a.name, el('button.btn', { onclick: () => change('forget_allowed', a.what) }, '收回'), '这个对话里都允许')),
     ...set.permissions.map((p) => row(p.name, seg(p.value, [['ask', '询问'], ['allow', '允许'], ['deny', '禁止']], (v) => change('permission', { id: p.id, value: v }))))],
   search: () => [row('搜索引擎', pick(set.search, set.searches, (v) => change('search', v), '搜索引擎')),
@@ -1680,7 +1712,7 @@ function onEvent(name, d) {
       S.chats = d.chats;
       drawChats();
       drawAsks();
-      if (d.active && d.active !== S.active && !S.opening) { S.active = d.active; reloadHistory(); }
+      if (d.active && d.active !== S.active && !S.opening) { switchDraft(d.active); reloadHistory(); }
       drawTop();
       break;
     case 'providers': S.providers = d; drawTop(); drawHello(); if (S.page === 'access') pageAccess(); break;
@@ -1696,11 +1728,11 @@ function onEvent(name, d) {
       if (question && question.id === d.id) question.end(null);
       for (let i = questions.length - 1; i >= 0; i--) if (questions[i].id === d.id) questions.splice(i, 1);
       break;
-    case 'attachments': S.attachments = d.files; drawFiles(); break;
+    case 'attachments': if (!d.line || d.line === S.active) { S.attachments = d.files; drawFiles(); } break;
     case 'jobs': S.jobs = d.jobs; drawJobs(); break;
     case 'tasks': S.tasks = d; drawTasks(); if (S.page === 'tasks') pageChanged(); break;
     case 'reminders': S.reminders = d.reminders; drawReminders(); break;
-    case 'draft': setBox(d.text, true); break;
+    case 'draft': restoreDraft(d.line || S.active, d.text); break;
     case 'font': setSize(d.size); pageChanged(); break;
     case 'theme': setTheme(d.theme); pageChanged(); break;
     case 'saved': pageChanged(); break;
@@ -1736,6 +1768,7 @@ async function load() {
   const r = await api('state');
   if (r.ok === false) { gone(r.message || '连不上 voice-claude'); setTimeout(reloadAll, 1500); return; }
   gone('');
+  switchDraft(r.active || '');
   Object.assign(S, { ready: r.ready, problem: r.problem, chats: r.chats, providers: r.providers.providers ? r.providers : { providers: [] }, voice: r.voice, keys: r.keys, asks: r.asks,
     attachments: r.attachments, jobs: r.jobs, reminders: r.reminders, tasks: r.tasks, shortcuts: r.shortcuts, active: r.active || '', loaded: true });
   setTheme(r.theme);

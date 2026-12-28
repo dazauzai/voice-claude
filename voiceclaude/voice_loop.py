@@ -1138,6 +1138,10 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
         return self.speaker is not None and not isinstance(self.speaker, Silence) and not self.speaker.quiet
 
     def _on_daemon(self, kind: str, data: dict):
+        if kind == "desktop_progress":
+            name = self.lines.get(data["line"], {}).get("name") or "后台桌面"
+            self.desktop_notice.post("progress", {**data, "name": name, "at": time.monotonic()})
+            return
         if kind == "ask":
             self._on_ask(data)
             return

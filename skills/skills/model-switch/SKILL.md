@@ -1,6 +1,6 @@
 ---
 name: model-switch
-description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / GPT""用 Claude"，说"以后想深一点""别想那么久""打开深度思考"，或问"现在是什么模型""哪家能用"时用。
+description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / Gemini / GPT""用 Claude"，说"以后想深一点""别想那么久""打开深度思考"，或问"现在是什么模型""哪家能用"时用。
 ---
 
 # 换模型、换厂商、调思考深浅
@@ -10,11 +10,11 @@ description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / GP
 | 用户说 | 你敲 |
 |---|---|
 | "切到 Opus / Sonnet / 飞五" | `switch_model` 用户说的词 |
-| "切到 DeepSeek / Kimi / GPT / 用 Claude" | `provider_ready` 那家 → `switch_provider` 那家 |
+| "切到 DeepSeek / Kimi / Gemini / GPT / 用 Claude" | `provider_ready` 那家 → `switch_provider` 那家 |
 | "以后想深一点 / 别想那么久" | `switch_model` 只填 `thinking`：深一点 / 浅一点 |
 | "打开 / 关掉深度思考" | `switch_model` 只填 `thinking`：深 / 不思考 |
 | "现在是什么模型""想得多深" | `get_settings` |
-| "哪家能用" | `provider_ready` 四家各一次 |
+| "哪家能用" | `provider_ready` 五家各一次 |
 
 ## 摊牌
 
@@ -50,9 +50,9 @@ description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / GP
 **换型号**：【你】`switch_model`，参数用用户说的词（"飞五"也认）。工具说"只能是…"就念可选名，不自己猜。
 
 **换厂商**
-1. 【你】`provider_ready` 参数 claude / deepseek / kimi / openai。
+1. 【你】`provider_ready` 参数 claude / deepseek / kimi / openai / gemini。
 2. 能用：【你】`switch_provider`，转述"这一轮结束后生效，对话保留"。
-3. 不能用：【用户】官网注册、充值、建 key（DeepSeek platform.deepseek.com；Kimi platform.kimi.com；OpenAI platform.openai.com）→【用户】设置 → AI 服务商，粘 key，保存 →【你】回到第 1 步。
+3. 不能用：【用户】官网注册、充值、建 key（DeepSeek platform.deepseek.com；Kimi platform.kimi.com；OpenAI platform.openai.com；Gemini aistudio.google.com/apikey）→【用户】设置 → AI 服务商，粘 key，保存 →【你】回到第 1 步。
 
 ## 停下让用户做的
 

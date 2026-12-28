@@ -95,11 +95,19 @@ class AsksMixin:
     SENTENCE_SECONDS = 30  # what has gone on for longer is no sentence of yours but the room: it holds no question up
 
     def _init_asks(self) -> None:
+        from .desktop_notice import DesktopNotice
+        self.desktop_notice = DesktopNotice(self._desktop_answer)
         self.asks: dict[str, Ask] = {}  # every question that waits, oldest first
         self.approval: Ask | None = None  # the one that has the voice
         self._held_up = 0.0  # since when a question waits for the end of your sentence
 
     # ---------- from the service ----------
+
+    def _desktop_answer(self, request: str, yes: bool) -> None:
+        with self.lock:
+            a = self.asks.get(request)
+            if a and a.action == "background_desktop":
+                self._settle(a, yes, via="popup")
 
     def _on_ask(self, data: dict) -> None:
         a = Ask.of(data)
@@ -110,6 +118,8 @@ class AsksMixin:
             a.heard = bool(data.get("again")) and not a.front  # it has waited since before this window: read out when you go there
             self.asks[a.id] = a
             self._asked(a)
+            if a.action == "background_desktop":
+                self.desktop_notice.post("ask", a)
         self._tick_asks()
 
     def _withdraw_ask(self, request: str) -> None:
@@ -252,6 +262,8 @@ class AsksMixin:
         """Lock held."""
         if self.asks.pop(a.id, None) is None:
             return
+        if a.action == "background_desktop":
+            self.desktop_notice.post("close", a.id)
         self._ask_over(a, given)
         if given is not None:
             log.info("ask %r -> %s", a.question, given)

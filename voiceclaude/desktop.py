@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import time
+from contextvars import ContextVar
 import urllib.error
 import urllib.request
 from ctypes import wintypes
@@ -98,6 +99,9 @@ def _request(path: str, payload: dict) -> dict:
         return {"ok": False, "message": f"向用户申请失败（{e}），没有执行。"}
 
 
+_grant = ContextVar("desktop_grant", default=None)
+
+
 def ask(action: str, question: str, detail: str = "", facts: dict | None = None) -> tuple[bool, str]:
     """Ask the user out loud via the running voice-claude. Returns (approved, message for Claude).
     `action` is the permissions-table key (screenshot / click / type / hotkey / scroll / open_app); `facts` are
@@ -106,6 +110,7 @@ def ask(action: str, question: str, detail: str = "", facts: dict | None = None)
     if facts:
         payload["facts"] = facts
     d = _post(payload)
+    _grant.set(d if d.get("background") and d.get("ok") else None)
     return bool(d.get("ok")), str(d.get("message", ""))
 
 
@@ -1334,6 +1339,19 @@ def plan_open_path(path: str) -> Plan | str:
     return Plan("open_app", f"打开{kind} {name}", f"路径：{p}", go, {"kind": "open_path", "path": str(p)}, opened)
 
 
+def _execute_step(plan: Plan, grant: dict | None, index=1, total=1):
+    if not grant or not grant.get("background"):
+        return _guard(plan.go)
+    info = {"desktop_step": index, "total": total, "what": plan.what, "generation": grant.get("brake")}
+    status = _request("brake", info)
+    if not status.get("ok") or status.get("brake") != grant.get("brake"):
+        return NOT_DONE + "后台授权已中止。"
+    result = _guard(plan.go)
+    if index == total or _stops(result):
+        _request("brake", {**info, "done": True})
+    return result
+
+
 def _run(plan: Plan | str, purpose: str = ""):
     """Gate, then do. The only way a Plan's go() is ever called outside run_steps."""
     if isinstance(plan, str):
@@ -1341,7 +1359,7 @@ def _run(plan: Plan | str, purpose: str = ""):
     ok, why = approved(plan.action, plan.what, purpose, plan.detail, plan.facts)
     if not ok:
         return why
-    return _guard(plan.go)
+    return _execute_step(plan, _grant.get())
 
 
 # ---------- the tools ----------
@@ -1448,7 +1466,7 @@ def run_steps(steps: list[dict], purpose: str = "") -> str:
         out = []
         for i, p in enumerate(plans, 1):
             ok, why = approved(p.action, p.what, "", p.detail, p.facts)
-            r = _guard(p.go) if ok else why
+            r = _execute_step(p, _grant.get(), i, len(plans)) if ok else why
             out.append(f"{i}. {r}")
             if not ok or _stops(r):  # a no (the brake answers no too), a refusal, a failure or the fail-safe
                 if i < len(plans):
@@ -1462,7 +1480,7 @@ def run_steps(steps: list[dict], purpose: str = "") -> str:
         if braked(d.get("brake")):
             out.append(f"{i}. {NOT_DONE}用户按了紧急停止，后面的步骤没有做。")
             break
-        r = _guard(p.go)
+        r = _execute_step(p, d, i, len(plans))
         out.append(f"{i}. {r}")
         if _stops(r):
             out.append("后面的步骤没有做。")

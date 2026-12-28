@@ -418,7 +418,7 @@ def tts_ready(engine: str) -> str:
 
 @tool
 def provider_ready(provider: str) -> str:
-    """看一家 AI 厂商现在接没接入（只看，不改）：claude、deepseek、kimi、openai（GPT）。看的是 key 或登录在不在、引擎找不找得到，
+    """看一家 AI 厂商现在接没接入（只看，不改）：claude、deepseek、kimi、gemini、openai（GPT）。看的是 key 或登录在不在、引擎找不找得到，
     不连网、不花钱，所以余额不够或网络不通要真用一次才知道。不会给出 key。"""
     return call("provider_ready", provider=provider)
 
@@ -508,7 +508,7 @@ def set_transparent(on: bool) -> str:
 
 @tool
 def switch_provider(provider: str) -> str:
-    """换一家模型厂商来答这条线：provider 是 claude、deepseek、kimi 或 openai（用户说"切到 DeepSeek""换成 Kimi""用 Claude"都算，
+    """换一家模型厂商来答这条线：provider 是 claude、deepseek、kimi、gemini 或 openai（用户说"切到 DeepSeek""换成 Kimi""用 Claude"都算，
     直接传用户说的词也行）。这个工具会自己向用户口头申请，用户说"可以"才换，所以你不需要先问；直接调用，然后把结果告诉用户。
     换厂商在这一轮回答结束后生效，对话尽量保留；在总机上调用是换默认和所有项目线路。"""
     return call("switch_provider", provider=provider)

@@ -30,6 +30,15 @@ class StreamTests(unittest.TestCase):
             q.put(c if c is None or isinstance(c, (Exception, bytes)) else line(c))
         return api.parse_stream(q, said.append, stop or threading.Event()), said
 
+    def test_gemini_tool_signature_survives_stream_assembly(self):
+        extra = {"google": {"thought_signature": "opaque"}}
+        result, _ = self.parse(delta(tool_calls=[{"index": 0, "id": "c", "function": {"name": "read"},
+                                                  "extra_content": extra}]),
+                               delta("tool_calls", tool_calls=[{"index": 0, "function": {"arguments": "{}"}}]), None)
+        from voiceclaude.engine_native import NativeSession
+        call, _, _ = NativeSession._read_call(result["tool_calls"][0], {"read": {}}, False)
+        self.assertEqual(call["extra_content"], extra)
+
     def test_words_calls_and_usage_are_put_together(self):
         r, said = self.parse(b": keep-alive\n", delta(reasoning_content="想"), delta(content="你"), delta(content="好"),
                              delta(tool_calls=[{"index": 0, "id": "c1", "function": {"name": "read_file", "arguments": ""}}]),

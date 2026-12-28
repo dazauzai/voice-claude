@@ -583,6 +583,8 @@ class NativeSession:
         if not as_it_was:  # vendors refuse a call that is not JSON: of one that cannot be read the model sees what it wrote
             raw = json.dumps(args if args is not None else {"没有读懂的原文": raw[:600]}, ensure_ascii=False)
         call = {"id": str(tc.get("id") or "call_" + uuid.uuid4().hex[:12]), "type": "function", "function": {"name": name, "arguments": raw}}
+        if isinstance(tc.get("extra_content"), dict):
+            call["extra_content"] = tc["extra_content"]
         return call, args, native_calls.CUT_SHORT if wrong and cut_short else wrong
 
     # ---------- a conversation that has grown too long ----------

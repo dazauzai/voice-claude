@@ -105,9 +105,19 @@ class ProviderTests(unittest.TestCase):
     def tearDown(self):
         mock.patch.stopall()
 
+    def test_gemini_has_a_separate_credential_and_endpoint(self):
+        from voiceclaude import native_api, switchboard
+        self.assertEqual(switchboard.normalize_provider("Google"), "gemini")
+        self.assertTrue(access.set_provider_key("gemini", "AIza" + "x" * 35)[0])
+        self.assertFalse(access.valid_provider_key("gemini", self.KEY))
+        self.assertFalse(access.provider_key("openai"))
+        self.assertEqual(access.provider_for("gemini").via, "native")
+        self.assertTrue(native_api.chat_url("gemini").startswith("https://generativelanguage.googleapis.com/"))
+        self.assertTrue(native_api.sees_images("gemini", "gemini-3.8-flash"))
+
     def test_defaults_and_config_overrides(self):
         from voiceclaude import config
-        self.assertEqual(tuple(access.PROVIDER_ORDER), ("claude", "deepseek", "kimi", "openai"))
+        self.assertEqual(tuple(access.PROVIDER_ORDER), ("claude", "deepseek", "kimi", "openai", "gemini"))
         k = access.provider_for("kimi")
         self.assertEqual((k.base_url, k.model, k.small_model, k.host), ("https://api.moonshot.cn/anthropic", "kimi-k3", "kimi-k3.1-pro-highspeed", "api.moonshot.cn"))
         self.assertEqual(k.models["k3"], "kimi-k3")

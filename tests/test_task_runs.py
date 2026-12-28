@@ -466,7 +466,8 @@ class PresenceTests(Case):
 
     def test_a_line_in_the_background_is_no_task(self):
         b = self.sb.create_chat(cwd=str(self.work))["line"]
-        self.assertEqual(self.sb.gate(self.a, "click", "点一下"), (False, "这条线不在前台，不能动桌面；等用户接回来再做。"))
+        self.assertTrue(self.sb.gate(self.a, "click", "点一下")[0])
+        self.assertEqual(self.asked[-1]["action"], "background_desktop")
         self.assertTrue(self.sb.control_request(self.a, "new_chat", {"title": "二"})["ok"])
         self.assertNotEqual(self.sb.active_id, b)
 

@@ -63,6 +63,20 @@ class TextAndAppTests(unittest.TestCase):
             self.assertEqual(desktop.shot_scale(), 1.0)
 
 
+class ProgressTests(unittest.TestCase):
+    def test_step_reports_progress_and_stops_on_a_stale_grant(self):
+        go = mock.Mock(return_value="ok")
+        plan = desktop.Plan("click", "点确定", "", go)
+        grant = {"background": True, "brake": 7}
+        with mock.patch.object(desktop, "_request", return_value={"brake": 7, "ok": True}) as post:
+            self.assertEqual(desktop._execute_step(plan, grant, 2, 2), "ok")
+            self.assertEqual(post.call_args_list[0].args[1]["desktop_step"], 2)
+            self.assertTrue(post.call_args.args[1]["done"])
+            post.return_value = {"brake": 8, "ok": True}
+            self.assertTrue(desktop._execute_step(plan, grant).startswith(desktop.NOT_DONE))
+            go.assert_called_once()
+
+
 class GateTests(unittest.TestCase):
     """The hard rule: nothing happens unless the user said yes."""
 
