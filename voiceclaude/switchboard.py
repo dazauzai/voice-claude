@@ -35,6 +35,7 @@ MODEL_NOTES = {"fable": "Fable 回答慢、额度贵。"}
 # Spoken name -> provider id (who answers). Keys are compared without spaces, lower-case.
 PROVIDER_ALIASES = {"claude": "claude", "克劳德": "claude", "anthropic": "claude", "cloud": "claude",
                     "deepseek": "deepseek", "深度求索": "deepseek", "dipsik": "deepseek", "deepsick": "deepseek",
+                    "antigravity": "antigravity", "agy": "antigravity", "gemini订阅": "antigravity", "谷歌订阅": "antigravity",
                     "gemini": "gemini", "google": "gemini", "谷歌": "gemini", "双子座": "gemini",
                     "kimi": "kimi", "月之暗面": "kimi", "moonshot": "kimi", "kimmy": "kimi", "基米": "kimi",
                     "gpt": "openai", "openai": "openai", "chatgpt": "openai", "open-ai": "openai"}
@@ -258,7 +259,7 @@ class Switchboard:
     def _own_route(st: accessmod.AccessStatus) -> bool:
         """GPT through the user's own Codex login: Codex reaches its own endpoints, so neither our reachability probe
         nor the LiteLLM gateway applies (a signed-in Codex must work on an install without LiteLLM)."""
-        return st.method == "codex_login"
+        return st.method in ("codex_login", "agy_login")
 
     def _ensure_gateway(self, pid: str) -> None:
         """OpenAI-format providers talk through the LiteLLM gateway: have it running before a line starts."""
@@ -280,9 +281,12 @@ class Switchboard:
 
     def _provider_info(self, pid: str) -> dict:
         p = accessmod.provider_for(pid, self.cfg)
-        st = self.access if pid == self.provider else self.provider_status(pid)
+        st = self.access if pid == self.provider and pid != "antigravity" else self.provider_status(pid)
         d = p.as_dict()
-        if pid == "claude":
+        if pid == "antigravity":
+            login_state = "logged_in" if st.ok else ("not_installed" if not st.claude else "not_logged_in")
+            d["installed"] = bool(st.claude)
+        elif pid == "claude":
             login_state = "logged_in" if st.method == "subscription" else ("not_installed" if not st.claude else "not_logged_in")
         elif pid == "openai":
             login_state = "logged_in" if st.method == "codex_login" else accessmod.codex_login_state()[0]
@@ -290,13 +294,16 @@ class Switchboard:
             login_state = ""
         d.update(configured=bool(accessmod.provider_key(pid)), account=st.account, ok=st.ok, message=st.message,
                  is_default=pid == self.provider, model=st.model or d["model"], login_state=login_state,
-                 engine="codex" if st.method == "codex_login" else "native" if p.via == "native" else "claude")
+                 engine="acp" if pid == "antigravity" else "codex" if st.method == "codex_login" else "native" if p.via == "native" else "claude")
         return d
 
     def login_provider(self, pid: str, mode: str = "browser") -> dict:
         """The access page's "登录…" button: run that vendor's own login (we never handle the tokens)."""
         pid = normalize_provider(pid) or pid
-        if pid == "openai":
+        if pid == "antigravity":
+            from . import engine_antigravity
+            r = engine_antigravity.start_login()
+        elif pid == "openai":
             from . import engine_codex
             r = engine_codex.start_login(mode=mode)
         elif pid == "claude":
@@ -748,6 +755,22 @@ class Switchboard:
                 model = None
         st = self.provider_status(line.provider)
         will_be = model or accessmod.provider_for(line.provider, self.cfg).model  # (line.session is still the one before it)
+        if line.provider == "antigravity":
+            from .engine_antigravity import AntigravitySession
+            if not st.ok:
+                raise RuntimeError(st.message)
+            line.engine = "acp"
+
+            def approve(title, detail):
+                if self.tasks.alone(line.id) or line.store.plan:
+                    return False
+                return bool(self.ask_frontend(line.id, "antigravity", f"允许 Gemini 执行「{title}」一次吗？", detail, wait=True))
+
+            s = AntigravitySession(self.cfg, self._engine_prompt(prompt, line.engine), line.on_session,
+                                   cwd=line.cwd, line_id=line.id, resume=resume, model=will_be, servers=servers,
+                                   ask=approve, looks_only=lambda: bool(line.store.plan), exe=st.claude)
+            s.port = self.control_port
+            return s
         if st.method == "codex_login":
             # The user's own Codex (ChatGPT plan) is the engine for this line; its approvals come through our gate.
             line.engine = "codex"
@@ -790,6 +813,8 @@ class Switchboard:
         return s
 
     def _engine_for(self, pid: str) -> str:
+        if pid == "antigravity":
+            return "acp"
         st = self.provider_status(pid)
         if self._own_route(st):
             return "codex"
@@ -894,7 +919,7 @@ class Switchboard:
     def _not_connected(self) -> str:
         """Why nobody answers yet; on a computer where nothing was ever set up, what to do about it."""
         if self.provider == "claude" and not self.access.claude and not accessmod.api_key():
-            return "还没接入 AI：在「AI 服务商」页填 DeepSeek、Kimi、Gemini 或 GPT 的 API key，或者登录 Claude、ChatGPT。"
+            return "还没接入 AI：在「AI 服务商」页填 DeepSeek、Kimi、Gemini 或 GPT 的 API key，或者登录 Claude、ChatGPT、Antigravity。"
         return "还没接入：" + self.access.message
 
     def greeting(self) -> str:
@@ -1593,6 +1618,8 @@ class Switchboard:
     def _rewind(self, line: Line, turn: str | None, steps: int) -> dict:
         if line.in_turn:
             return self._rewind_no("正在回答，先打断再撤回。")
+        if line.engine == "acp":
+            return self._rewind_no("Antigravity 暂不支持撤回对话。")
         if line.engine == "native":
             return self._rewind_native(line, turn, steps)
         log_ = line.turn_log
@@ -2334,7 +2361,7 @@ class Switchboard:
                     if slot["line"] == line_id and slot["step"] == "approve" and not slot["event"].is_set():
                         slot["answer"] = Answer(False, "先别动手，先出方案。")
                         slot["event"].set()
-            if line.engine == "codex":
+            if line.engine in ("codex", "acp"):
                 line.again()  # what a turn of its may do was settled when it began
             self._emit_line(line)
         return {"ok": True, "message": still and still + "。"}
@@ -2355,7 +2382,7 @@ class Switchboard:
             if self.tasks.alone(line_id):
                 return {"ok": True, "message": plan.BY_ITSELF}
             self.set_planning(line_id, True)
-            if line.engine == "codex":  # its next turn is one that only looks; the plan is shown from there
+            if line.engine in ("codex", "acp"):  # its next turn is one that only looks; the plan is shown from there
                 return {"ok": True, "message": "这一轮先到这里，下一轮再交一次。"}
         answer = self.ask_frontend(line_id, "plan", f"{summary}。这样做吗？", text, kind="question", wait=True)
         if not answer or not answer.text:
@@ -2367,7 +2394,7 @@ class Switchboard:
         if words == "go":
             line.store.set_plan("")
             what = "照方案做，用户说的改动算数。步骤多就列成清单，做完一步改一步。会改掉、删掉东西的步骤，程序照常会问。"
-            if line.engine == "codex":
+            if line.engine in ("codex", "acp"):
                 line.goes_on, what = True, "用户同意了。这一轮先到这里，不用说什么，下一轮照方案做。"
         elif words == "drop":
             line.store.set_plan("dropped")
@@ -2869,12 +2896,12 @@ class Switchboard:
         network, so a balance or a blocked network shows only when the line is used.)"""
         pid = normalize_provider(text)
         if pid is None:
-            return {"ok": False, "message": f"没有叫 {text} 的厂商（可选：claude、deepseek、kimi、openai、gemini）"}
+            return {"ok": False, "message": f"没有叫 {text} 的厂商（可选：claude、deepseek、kimi、openai、gemini、antigravity）"}
         name = accessmod.vendor(pid, self.cfg)
         st = self.provider_status(pid)
         if st.ok:
             how = "Claude Code 已登录" if st.method == "subscription" else (
-                "ChatGPT 订阅的 Codex 已登录" if st.method == "codex_login" else "API key 已填")
+                "Antigravity 已登录" if st.method == "agy_login" else "ChatGPT 订阅的 Codex 已登录" if st.method == "codex_login" else "API key 已填")
             return {"ok": True, "message": f"{name}：已接入（{how}）。"}
         why = st.message.replace(st.account, "…") if st.account else st.message
         return {"ok": False, "message": f"{name}：还没接入。{why.removeprefix(f'{name} 还没接入：')}"}
@@ -3395,7 +3422,7 @@ class Switchboard:
         conversation found"): the id is no good here. Forget it, start a new conversation, and hand the waiting words
         to it."""
         s = line.session
-        if s is None or not line.started_resume or line.ready_seen or line.engine in ("codex", "native"):
+        if s is None or not line.started_resume or line.ready_seen or line.engine in ("codex", "native", "acp"):
             return False  # Codex falls back from a failed thread/resume itself: an exit is not that, keep the thread
         if not getattr(s, "resume_failed", False) and line.now() - line.started_at > 10:
             return False  # it ran for a while: some other failure, keep the conversation for the next try

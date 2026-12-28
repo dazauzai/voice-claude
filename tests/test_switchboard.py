@@ -855,7 +855,7 @@ class SwitchboardTests(unittest.TestCase):
         rep = self.sb.usage_report()
         self.assertEqual((rep["today"]["claude"]["turns"], rep["today"]["deepseek"]["turns"], rep["today"]["deepseek"]["cost_usd"]), (1, 1, 0.0))
         self.assertEqual(rep["since_start"]["claude"]["input"], 20000)
-        self.assertEqual(rep["limits"], {"claude": None, "deepseek": None, "kimi": None, "openai": None, "gemini": None})
+        self.assertEqual(rep["limits"], {"claude": None, "deepseek": None, "kimi": None, "openai": None, "gemini": None, "antigravity": None})
         self.assertEqual(rep["last_turn"][line.id]["provider"], "deepseek")
         line.provider = "claude"
         info = {"status": "allowed", "resetsAt": 1792760400, "rateLimitType": "five_hour",
@@ -1241,7 +1241,7 @@ class SwitchboardTests(unittest.TestCase):
         self.assertNotIn(access.mask(key), r["message"])  # whatever a status says, no piece of a key
         self.assertNotIn("wxyz", r["message"])
         r = self.sb.control_request("", "provider_ready", {"provider": "百度"})
-        self.assertEqual((r["ok"], r["message"]), (False, "没有叫 百度 的厂商（可选：claude、deepseek、kimi、openai、gemini）"))
+        self.assertEqual((r["ok"], r["message"]), (False, "没有叫 百度 的厂商（可选：claude、deepseek、kimi、openai、gemini、antigravity）"))
 
     def test_a_line_can_ask_whether_a_reading_engine_has_its_keys(self):
         from voiceclaude import access
@@ -1509,7 +1509,7 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual(atlas.provider, "deepseek")
         self.assertEqual(self.sb.lines[MANAGER].provider, "deepseek")  # the manager follows the default
         p = self.sb.list_providers()
-        self.assertEqual((p["default"], [x["id"] for x in p["providers"]]), ("deepseek", ["claude", "deepseek", "kimi", "openai", "gemini"]))
+        self.assertEqual((p["default"], [x["id"] for x in p["providers"]]), ("deepseek", ["claude", "deepseek", "kimi", "openai", "gemini", "antigravity"]))
         self.assertEqual(switchboard.normalize_provider("月之暗面"), "kimi")
         self.assertEqual(switchboard.normalize_provider("Kimi"), "kimi")
         self.assertTrue(p["providers"][1]["ok"] and p["providers"][1]["is_default"])
@@ -1737,6 +1737,24 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual((line.provider, calls), ("openai", ["openai"] * 4))
         self.sb.shutdown()
         self.assertIn("stop", calls)
+
+    def test_antigravity_uses_its_own_engine_and_explicit_approval(self):
+        from voiceclaude import access
+        from voiceclaude.engine_antigravity import AntigravitySession
+        self.sb.detect_provider = lambda pid, cmd, cfg=None: access.AccessStatus(
+            True, "agy_login", "ok", claude="agy.exe", provider=pid)
+        self.sb.switch_to_project("Atlas")
+        line = self.sb.active()
+        line.provider = "antigravity"
+        session = self.sb._claude_session(line, "s1")
+        self.assertIsInstance(session, AntigravitySession)
+        self.assertEqual((self.sb._engine_for(line.provider), line.engine, session.session_id), ("acp", "acp", "s1"))
+        self.assertIn("voiceclaude", session.servers)
+        with mock.patch.object(self.sb, "ask_frontend", return_value=switchboard.Answer(True)) as ask:
+            self.assertTrue(session.ask("编辑文件", "a.txt"))
+            line.store.set_plan("on")
+            self.assertFalse(session.ask("编辑文件", "b.txt"))
+            ask.assert_called_once()
 
     def test_codex_login_picks_the_codex_engine_and_wires_the_gate(self):
         from voiceclaude import access

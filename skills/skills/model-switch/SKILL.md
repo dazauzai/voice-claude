@@ -50,7 +50,7 @@ description: 用户说"切到 Opus / Sonnet / Fable""换成 DeepSeek / Kimi / Ge
 **换型号**：【你】`switch_model`，参数用用户说的词（"飞五"也认）。工具说"只能是…"就念可选名，不自己猜。
 
 **换厂商**
-1. 【你】`provider_ready` 参数 claude / deepseek / kimi / openai / gemini。
+1. 【你】`provider_ready` 参数 claude / deepseek / kimi / openai / gemini / antigravity。用户说 Gemini 订阅、谷歌订阅时选 antigravity，在 AI 服务商页通过 Antigravity CLI 登录 Google。gemini 单独使用 API key。
 2. 能用：【你】`switch_provider`，转述"这一轮结束后生效，对话保留"。
 3. 不能用：【用户】官网注册、充值、建 key（DeepSeek platform.deepseek.com；Kimi platform.kimi.com；OpenAI platform.openai.com；Gemini aistudio.google.com/apikey）→【用户】设置 → AI 服务商，粘 key，保存 →【你】回到第 1 步。
 

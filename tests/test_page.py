@@ -308,6 +308,71 @@ class WordTests(unittest.TestCase):
         self.assertEqual(r, {"acts": [False, True, False], "box": ["找裴听兰", True], "refused": [True, "写上那句话", "找裴听兰"],
                              "right": ["找裴听澜", "找裴听澜", {"line": "l1", "turn": "t1", "text": "找裴听澜"}]})
 
+    def test_reading_position_is_per_chat_and_follows_the_same_turn(self):
+        r = run("""
+            const a = {line:LINE, turns:[{id:'t1',user:'第一页',assistant:'正文',status:'ok'}]};
+            const b = {line:'l2', turns:[]};
+            showHistory(a);
+            wrap.clientHeight = 200; wrap.scrollHeight = 2100; wrap.scrollTop = 430;
+            const rect = Element.prototype.getBoundingClientRect;
+            let y = 400;
+            Element.prototype.getBoundingClientRect = function () {
+              const top = y - wrap.scrollTop;
+              return this.dataset.turn ? {top, bottom:top+180} : rect.call(this);
+            };
+            showHistory(b); wrap.scrollTop = 750; y = 550;
+            showHistory(a); out.first = wrap.scrollTop;
+            showHistory(b); out.second = wrap.scrollTop;
+            wrap.scrollTop = 1900; showHistory(a); wrap.scrollHeight = 2500;
+            showHistory(b); out.end = stuck;
+            for (let i=0;i<250;i++) { S.shown = 'saved'+i; savePlace(); }
+            out.size = bookmarks.size;
+        """)
+        self.assertEqual(r, {"first": 580, "second": 750, "end": True, "size": 200})
+
+    def test_find_literal_across_chunks_and_cancel_in_a_large_page(self):
+        r = run("""
+            window.NodeFilter = {SHOW_TEXT:4}; window.CSS = {highlights:new Map()};
+            window.Highlight = class {};
+            const str = 'x'.repeat(8191) + '[A]' + 'x'.repeat(10) + '[a]' + 'x'.repeat(2000000);
+            let count = 0, longest = 0;
+            const node = {length:str.length, parent:feed, parentElement:{closest:()=>null, getClientRects:()=>[1]},
+              substringData(i,k){count++; longest=Math.max(longest,k);return str.slice(i,i+k)}};
+            document.createTreeWalker = root => ({currentNode:root, nextNode(){
+              if (this.currentNode===root) return this.currentNode=node; return null; },
+              lastChild(){this.currentNode=node}, previousNode(){return null}});
+            document.createRange = () => ({setStart(){},setEnd(){},getBoundingClientRect:()=>({top:10})});
+            $('settings').hidden = true; findText.select = () => {}; openFind();
+            findText.value = '[a]'; findPage(); out.first=match.start;
+            findPage(); out.second=match.start; findPage(true); out.back=match.start;
+            out.one = CSS.highlights.size;
+            findText.value='absent'; count=0; findPage();
+            out.busy = [findState.textContent, count, longest];
+            showHistory({line:'l2',turns:[]}); await rest(20);
+            out.closed = [findRoot,match,CSS.highlights.size,count];
+        """)
+        self.assertEqual(r, {"first": 8191, "second": 8204, "back": 8191, "one": 1,
+                             "busy": ["查找中", 80, 8197], "closed": [None, None, 0, 80]})
+
+    def test_settings_tab_position_survives_switch_and_close(self):
+        r = run("""
+            answers.settings = {ok:true, words:[]};
+            await openSettings('words'); $('pageBody').scrollTop = 103;
+            await openSettings('access'); out.access = $('pageBody').scrollTop;
+            $('pageBody').scrollTop = 227;
+            await openSettings('words'); out.words = $('pageBody').scrollTop;
+            closeSettings(); await openSettings('access'); out.back = $('pageBody').scrollTop;
+        """)
+        self.assertEqual(r, {"access": 0, "words": 103, "back": 227})
+
+    def test_subscription_has_its_own_login_without_key_input(self):
+        r = run("""
+            S.providers = {providers:[{name:'Gemini 订阅',id:'antigravity',login_state:'not_logged_in'}]};
+            const row = DRAW.access()[0]; out.login = row.textContent.includes('用 Google 登录');
+            out.keys = row.querySelectorAll('input').length;
+        """)
+        self.assertEqual(r, {"login": True, "keys": 0})
+
     def test_draft_follows_history_and_background_returns(self):
         r = run("""
             showHistory({line: LINE, turns: []});

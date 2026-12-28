@@ -117,7 +117,7 @@ class ProviderTests(unittest.TestCase):
 
     def test_defaults_and_config_overrides(self):
         from voiceclaude import config
-        self.assertEqual(tuple(access.PROVIDER_ORDER), ("claude", "deepseek", "kimi", "openai", "gemini"))
+        self.assertEqual(tuple(access.PROVIDER_ORDER), ("claude", "deepseek", "kimi", "openai", "gemini", "antigravity"))
         k = access.provider_for("kimi")
         self.assertEqual((k.base_url, k.model, k.small_model, k.host), ("https://api.moonshot.cn/anthropic", "kimi-k3", "kimi-k3.1-pro-highspeed", "api.moonshot.cn"))
         self.assertEqual(k.models["k3"], "kimi-k3")

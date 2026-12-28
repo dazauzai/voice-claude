@@ -240,7 +240,8 @@ class AccessPage(tk.Frame):
             state = tk.Label(top, text="", font=theme.font("cap"), fg=COLORS["text_secondary"], bg=bg, anchor="e")
             state.pack(side="right")
             keyrow = tk.Frame(self.blocks, bg=bg)
-            keyrow.pack(fill="x", padx=(indent, self.pad), pady=(px(6), 0))
+            if "key" in v.get("methods", ["key"]):
+                keyrow.pack(fill="x", padx=(indent, self.pad), pady=(px(6), 0))
             entry = KeyEntry(keyrow, theme, bg, lambda p=pid: self._paint_buttons(p), lambda p=pid: self._save(p))
             entry.pack(side="left", fill="x", expand=True, ipady=px(5), padx=(0, px(8)))
             save = flat_button(keyrow, theme, "保存", lambda p=pid: self._save(p))
@@ -254,7 +255,7 @@ class AccessPage(tk.Frame):
                 place_button(login, theme, side="left", padx=(0, px(12)))
             url = str(v.get("url") or "")
             if url:
-                LinkLabel(extra, theme, "获取 API key", lambda u=url: webbrowser.open(u), bg).pack(side="left")
+                LinkLabel(extra, theme, "安装 Antigravity CLI" if pid == "antigravity" else "获取 API key", lambda u=url: webbrowser.open(u), bg).pack(side="left")
             if login is not None or url:
                 extra.pack(fill="x", padx=(indent, self.pad), pady=(px(6), 0))
             result = tk.Label(self.blocks, text="", font=theme.font("cap"), fg=COLORS["text_secondary"], bg=bg, anchor="w", justify="left")

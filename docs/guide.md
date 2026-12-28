@@ -38,7 +38,11 @@
 
 **切换对话时**，工作台分别保留各对话的文字、光标、待答问题和附件。未发送的草稿只在当前窗口会话中保存。
 
-**接入 Gemini**，在「设置 → AI 服务商 → Gemini」里填写 [Google AI Studio 的 API key](https://aistudio.google.com/apikey)，保存后点「测试」。默认模型是 Flash，也能选 Flash-Lite。可在 [Google 的地区清单](https://ai.google.dev/gemini-api/docs/available-regions) 核对可用性，切换前确认你愿意把对话和附件交给该服务处理。
+**恢复阅读位置和查找**  工作台在本次打开期间记住最近 200 个对话和各设置页的滚动位置。按 Ctrl+F 在当前页已加载的文字中查找，回车找下一处，Shift+回车找上一处，Esc 关闭。查找词最长 256 个字符。更早的对话需要先点开，跨格式分开的文字可分段查找。
+
+**Gemini 订阅**  安装 [Antigravity CLI](https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli) 后，在「设置 → AI 服务商 → Gemini 订阅」刷新，选择「用 Google 登录」，完成后点「测试」检查连接。通过 [ACP](https://antigravity.google/docs/ide/extensions/acp/) 使用账户可用的 Gemini 模型。额度和工具权限受 CLI 账户及其本地规则影响。程序不会自动切换到 API 计费。选「新对话用它」或在对话顶部切换。暂不支持撤回 Antigravity 会话。
+
+**接入 Gemini API**，在「设置 → AI 服务商 → Gemini」里填写 [Google AI Studio 的 API key](https://aistudio.google.com/apikey)，保存后点「测试」。默认模型是 Flash，也能选 Flash-Lite。可在 [Google 的地区清单](https://ai.google.dev/gemini-api/docs/available-regions) 核对可用性，切换前确认你愿意把对话和附件交给该服务处理。
 
 **下面是输入框。** 回车发送，Shift+回车换行；文件直接拖进来，或者 Ctrl+V。下面一排是附件、[常用语](#常用语)（闪电）、[先出方案](#先出方案)、说话、连续对话、静音和朗读的开关，右边写着它现在在干什么。它正在做事时你发的话会排队：用 DeepSeek、Kimi、OpenAI key 时，它做完手上这一步就看到，听完接着做；用 Claude Code、Codex 时等这一轮做完。箭头变成方块时，点一下是停。
 

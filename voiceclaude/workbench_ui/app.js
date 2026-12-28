@@ -771,13 +771,54 @@ function drawHello() {
   if (S.turns.length || !S.loaded || feed.querySelector('.turn')) return;
   const works = S.providers.providers.some((p) => p.ok), manager = isManager(S.chat);
   const kids = !S.ready ? [el('h2', {}, S.problem ? '后台服务没有启动' : '正在启动…'), S.problem && el('div.bad', {}, S.problem)]
-    : !works ? [el('h2', {}, '先接入一家 AI'), el('button.btn.primary', { onclick: () => openSettings('access') }, '填 API key')]
+    : !works ? [el('h2', {}, '先接入一家 AI'), el('button.btn.primary', { onclick: () => openSettings('access') }, '登录或填 API key')]
       : [el('h2', {}, manager ? '要去哪个项目？' : '说吧'),
         el('div.starts', {}, ...(manager ? [] : S.shortcuts.slice(0, 6).map((s) => el('button.start', { title: s.text, onclick: () => useShortcut(s) }, el('b', {}, s.name), el('small', {}, s.text)))),
           (manager ? MANAGER_STARTS : STARTS.slice(0, Math.max(0, 4 - S.shortcuts.length))).map((s) => el('button.start', { onclick: () => send(s) }, s)))];
   feed.prepend(el('div.hello', {}, kids));
 }
+// Keep small bookmarks, never the old DOM or conversation text.
+const bookmarks = new Map();
+let navigation = 0;
+function savePlace() {
+  if (!S.shown || !wrap.clientHeight) return;
+  const pos = { top: wrap.scrollTop, end: wrap.scrollHeight - wrap.clientHeight - wrap.scrollTop <= 2 };
+  if (!pos.end && wrap.getBoundingClientRect) {
+    const y = wrap.getBoundingClientRect().top, rows = feed.children;
+    let lo = 0, hi = rows.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (rows[mid].getBoundingClientRect().bottom <= y) lo = mid + 1;
+      else hi = mid;
+    }
+    const row = rows[lo];
+    if (row && row.dataset.turn) Object.assign(pos, { id: row.dataset.turn, offset: row.getBoundingClientRect().top - y });
+  }
+  bookmarks.delete(S.shown);
+  bookmarks.set(S.shown, pos);
+  if (bookmarks.size > 200) bookmarks.delete(bookmarks.keys().next().value);
+}
+async function restorePlace(line, version) {
+  const pos = bookmarks.get(line);
+  if (!pos || pos.end || (S.goto && S.goto.line === line)) { toEnd(); return; }
+  stuck = false;
+  const anchor = () => pos.id && Array.prototype.find.call(feed.children, (e) => e.dataset.turn === pos.id);
+  const earlier = feed.querySelector('.earlier');
+  if (pos.id && !anchor() && earlier) {
+    await showEarlier(line, earlier);
+    if (navigation !== version || S.shown !== line) return;
+  }
+  const row = anchor();
+  wrap.scrollTop = row ? wrap.scrollTop + row.getBoundingClientRect().top - wrap.getBoundingClientRect().top - pos.offset : pos.top;
+  stuck = wrap.scrollHeight - wrap.clientHeight - wrap.scrollTop <= 2;
+  $('toEnd').hidden = atEnd();
+}
 function showHistory(h) {
+  savePlace();
+  const version = ++navigation;
+  if (!h || h.line !== S.shown) closeFind(false);
+  else if (findRoot === feed) resetFind();
+  if (window.CSS && CSS.highlights) CSS.highlights.delete('found');
   const line = h ? h.line : '', were = [...feed.children];
   // what the window itself said since the last answer stays: it is in no history
   const said = line && line === S.shown ? were.slice(were.findLastIndex((e) => e.matches('.turn, .hello')) + 1) : [];
@@ -810,8 +851,8 @@ function showHistory(h) {
   drawTop();
   drawChats();
   drawAsks();
-  toEnd();
   $('toEnd').hidden = true;
+  restorePlace(line, version);
   arrive();
 }
 /** At the sentence you looked for, its words marked. */
@@ -871,9 +912,7 @@ function reloadHistory(line) { // several reasons at once: one request
     const want = S.active;
     const h = await api('history?line=' + encodeURIComponent(want));
     if (h.ok && want === S.active) {
-      const was = wrap.scrollTop, stick = following();
       showHistory(h);
-      if (!stick) wrap.scrollTop = was;
     }
   }, 80);
 }
@@ -1055,8 +1094,9 @@ async function removeChat(c) {
   }
   if (!r.ok) toast(r.message || '没有删掉');
   else {
+    bookmarks.delete(c.line);
     drafts.delete(c.line);
-    if (c.line === S.active) box.value = '';
+    if (c.line === S.active) { box.value = ''; S.shown = ''; }
     reloadAll();
   }
   box.focus();
@@ -1109,7 +1149,7 @@ function drawDepth(c) {
   sel.replaceChildren(...some.map(([k, name]) => el('option', { value: k, selected: k === now }, k === 'off' ? name : `思考：${name}`)));
   if (some.length && !some.some(([k]) => k === now)) sel.prepend(el('option', { value: '', selected: true, disabled: true }, '思考深浅'));
 }
-const byVendor = () => { const order = ['deepseek', 'kimi', 'claude', 'openai', 'gemini']; return [...S.providers.providers].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)); };
+const byVendor = () => { const order = ['deepseek', 'kimi', 'claude', 'openai', 'gemini', 'antigravity']; return [...S.providers.providers].sort((a, b) => order.indexOf(a.id) - order.indexOf(b.id)); };
 
 // ---------- the text box ----------
 const box = $('box');
@@ -1449,7 +1489,13 @@ async function serverQuestion(d) {
 // ---------- settings ----------
 const PAGES = { access: 'AI 服务商', look: '外观和通知', listen: '麦克风和断句', aloud: '朗读', wake: '唤醒和值守', persona: '人设', tasks: '定时任务', memory: '记忆', words: '认错的词', permissions: '权限', search: '搜索', usage: '用量', about: '更新和文件' };
 let set = {}; // the last GET /api/settings
+const tabPositions = new Map();
+function saveTab() {
+  if (S.page) tabPositions.set(S.page, $('pageBody').scrollTop);
+  closeFind(false);
+}
 async function openSettings(page) {
+  saveTab();
   S.page = page && PAGES[page] ? page : S.page || 'access';
   $('settings').hidden = false;
   $('tabs').replaceChildren(...Object.entries(PAGES).map(([id, name]) => el('button.tab' + (id === S.page ? '.now' : ''), { onclick: () => openSettings(id) }, name)));
@@ -1460,7 +1506,7 @@ async function openSettings(page) {
   S.forms.clear();
   await drawPage(true);
 }
-function closeSettings() { $('settings').hidden = true; S.page = null; box.focus(); }
+function closeSettings() { saveTab(); $('settings').hidden = true; S.page = null; box.focus(); }
 async function drawPage(fresh) {
   const page = S.page;
   if (!page) return;
@@ -1471,7 +1517,8 @@ async function drawPage(fresh) {
   if (typing && !fresh) return; // not under your fingers
   const kids = await DRAW[page]();
   if (S.page !== page) return;
-  const top = body.scrollTop;
+  const top = fresh ? tabPositions.get(page) || 0 : body.scrollTop;
+  if (findRoot === body) resetFind();
   body.replaceChildren(...kids.filter(Boolean));
   body.scrollTop = top;
   rowsMoved = Date.now();
@@ -1569,12 +1616,39 @@ function taskRow(t) {
 }
 const action = async (name, more = {}) => { const r = await act('action', { name, ...more }); return r; };
 
+let loginRefresh = 0;
+function watchGoogle(tries = 60) {
+  clearTimeout(loginRefresh);
+  if (!tries || S.page !== 'access') return;
+  loginRefresh = setTimeout(async () => {
+    if (S.page !== 'access') return;
+    const r = await api('providers/refresh', {});
+    if (!(r.providers || []).some((p) => p.id === 'antigravity' && p.ok)) watchGoogle(tries - 1);
+  }, 3000);
+}
+
 const DRAW = {
   access() {
     const any = () => S.providers.providers.some((x) => x.ok);
     return byVendor().map((p) => {
       const said = el('small'), say = (r) => { said.textContent = r.message || (r.ok ? '好了' : '没成'); said.className = r.ok ? '' : 'bad-word'; };
       const run = (word, fn) => async (e) => { const b = e.currentTarget, was = b.textContent; b.disabled = true; b.textContent = word; const r = await fn(); if (b.isConnected) { b.disabled = false; b.textContent = was; } if (r) say(r); };
+      if (p.id === 'antigravity') {
+        said.textContent = p.message;
+        const login = async () => {
+          const r = await api('providers/login', { provider: p.id });
+          if (r.ok && r.pending) watchGoogle();
+          return r;
+        };
+        return el('div.set.stack', {}, el('h4', {}, p.name, p.ok && p.is_default && el('span.badge', {}, '新对话用它'),
+          p.ok && el('span.badge.good', {}, '已登录')), el('div.what', {}, said),
+          el('div.how', {},
+            p.login_state === 'not_installed' && el('a.btn', { href: p.url, target: '_blank', rel: 'noopener noreferrer' }, '安装 Antigravity CLI'),
+            p.login_state === 'not_logged_in' && el('button.btn.primary', { onclick: run('等你登录…', login) }, '用 Google 登录'),
+            p.ok && !p.is_default && el('button.btn', { onclick: run('切换中…', () => api('providers/switch', { provider: p.id })) }, '新对话用它'),
+            p.ok && el('button.btn', { onclick: run('测试中…', () => api('providers/test', { provider: p.id })) }, '测试'),
+            el('button.btn.quiet', { onclick: run('刷新中…', () => api('providers/refresh', {})) }, '刷新')));
+      }
       const f = el('input.field', { type: 'password', placeholder: p.configured ? p.account || '已填' : `API key（${p.key_prefix}…）`, 'aria-label': `${p.name} API key`, autocomplete: 'off', spellcheck: false });
       const save = el('button.btn' + (p.configured ? '' : '.primary'), { onclick: run('保存中…', async () => { if (!f.value.trim()) { f.focus(); return null; } const r = await api('providers/key', { provider: p.id, key: f.value.trim(), switch: !any() }); if (r.ok) { f.value = ''; f.blur(); pageChanged(); } return r; }) }, '保存');
       f.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) save.click(); });
@@ -1758,6 +1832,7 @@ function pageAccess() { // from the event itself: asking again here would never 
   const body = $('pageBody'), a = document.activeElement;
   if (body.contains(a) && a.matches('input') && a.value) return;
   const top = body.scrollTop;
+  if (findRoot === body) resetFind();
   body.replaceChildren(...DRAW.access());
   body.scrollTop = top;
 }
@@ -1858,11 +1933,124 @@ $('depth').addEventListener('change', (e) => {
   });
 });
 setInterval(() => S.turns.forEach((t) => t.running && t.tick()), 1000);
+// Incremental literal search: a single cursor, one highlight and bounded slices even for a huge code block.
+let selectionRange = null, findRoot = null, match = null, findTimer = 0, findEpoch = 0, priorFocus = null;
+const findText = $('findText'), findState = $('findState');
+function resetFind() {
+  ++findEpoch;
+  clearTimeout(findTimer);
+  match = null;
+  findState.textContent = '';
+  if (selectionRange) {
+    const sel = getSelection();
+    if (sel.rangeCount && sel.getRangeAt(0) === selectionRange) sel.removeAllRanges();
+    selectionRange = null;
+  }
+  if (window.CSS && CSS.highlights) CSS.highlights.delete('page-match');
+}
+function closeFind(refocus = true) {
+  if (!findRoot) return;
+  resetFind();
+  findRoot = null;
+  $('pageFind').hidden = true;
+  findText.value = '';
+  if (refocus && priorFocus && priorFocus.isConnected) priorFocus.focus({preventScroll: true});
+  priorFocus = null;
+}
+function openFind() {
+  if (!findRoot) {
+    priorFocus = document.activeElement;
+    findRoot = $('settings').hidden ? feed : $('pageBody');
+    $('pageFind').hidden = false;
+  }
+  findText.focus(); findText.select();
+}
+function* searchChunks(root, cursor, backwards) {
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  if (cursor) walker.currentNode = cursor.node;
+  else if (backwards) walker.lastChild();
+  let n = cursor || backwards ? walker.currentNode : walker.nextNode();
+  while (n && n !== root) {
+    const size = n.length;
+    let lo = !backwards && cursor && n === cursor.node ? cursor.end : 0;
+    let hi = backwards && cursor && n === cursor.node ? cursor.start : size;
+    if (size && n.parentElement && !n.parentElement.closest('[hidden],script,style,textarea') && n.parentElement.getClientRects().length) {
+      const limit = hi;
+      while (lo < hi) {
+        const a = backwards ? Math.max(lo, hi - 8192) : lo, b = backwards ? hi : Math.min(hi, lo + 8192);
+        yield { n, a, b, hi: limit };
+        if (backwards) hi = a;
+        else lo = b;
+      }
+    } else yield null;
+    n = backwards ? walker.previousNode() : walker.nextNode();
+  }
+}
+function findPage(backwards = false) {
+  const root = findRoot, q = findText.value.slice(0, 256);
+  const cursor = match && root && root.contains(match.node) && match.q === q ? match : null;
+  resetFind();
+  if (!root || !q) return;
+  const epoch = findEpoch;
+  const pattern = new RegExp(q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'ig');
+  let chunks = searchChunks(root, cursor, backwards), wrapped = false;
+  findState.textContent = '查找中';
+  function scan() {
+    if (epoch !== findEpoch) return;
+    const until = performance.now() + 5;
+    for (let i = 0; i < 80 && performance.now() < until; i++) {
+      const part = chunks.next();
+      if (part.done) {
+        if (cursor && !wrapped) { wrapped = true; chunks = searchChunks(root, null, backwards); continue; }
+        findState.textContent = '未找到';
+        return;
+      }
+      if (!part.value) continue;
+      const { n, a, b, hi } = part.value;
+      if (!root.contains(n)) { resetFind(); return; }
+      if (a >= n.length) continue;
+      const str = n.substringData(a, Math.min(hi, b + q.length - 1) - a);
+      pattern.lastIndex = 0;
+      let hit, index = -1;
+      while ((hit = pattern.exec(str)) && a + hit.index < b) {
+        index = hit.index;
+        if (!backwards) break;
+        pattern.lastIndex = index + 1; // include overlapping suffixes in reverse
+      }
+      if (index < 0) continue;
+      const start = a + index, end = start + q.length;
+      match = { node: n, start, end, q };
+      const range = document.createRange();
+      range.setStart(n, start); range.setEnd(n, end);
+      if (window.Highlight && window.CSS && CSS.highlights) CSS.highlights.set('page-match', new Highlight(range));
+      else { const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range); selectionRange = range; }
+      const pane = root === feed ? wrap : root;
+      if (root === feed) stuck = false;
+      pane.scrollTop += range.getBoundingClientRect().top - pane.getBoundingClientRect().top - pane.clientHeight / 2;
+      findState.textContent = wrapped ? '已循环' : '已找到';
+      return;
+    }
+    findTimer = setTimeout(scan, 0);
+  }
+  scan();
+}
+findText.addEventListener('input', () => {
+  resetFind();
+  findTimer = setTimeout(() => findPage(), 160);
+});
+findText.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); findPage(e.shiftKey); }
+});
+$('findNext').onclick = () => findPage();
+$('findPrev').onclick = () => findPage(true);
+$('findClose').onclick = () => closeFind();
 wrap.addEventListener('scroll', () => { stuck = following(); $('toEnd').hidden = stuck; });
 addEventListener('keydown', (e) => {
   if (e.isComposing) return;
   const mod = e.ctrlKey && !e.altKey && !e.shiftKey, key = e.key.toLowerCase();
+  if (mod && key === 'f' && !question) { e.preventDefault(); openFind(); return; }
   if (e.key === 'Escape') {
+    if (findRoot) { e.preventDefault(); closeFind(); return; }
     if (question) question.end(null);
     else if (!$('settings').hidden) closeSettings();
     else if (!quick.box.hidden) closeQuick();

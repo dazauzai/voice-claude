@@ -30,7 +30,7 @@ log = logging.getLogger(__name__)
 
 API_KEY_ENV = "ANTHROPIC_API_KEY"
 CREATE_NO_WINDOW = 0x08000000
-METHODS = {"api_key": "API key", "subscription": "Claude 订阅（自己的 Claude Code）", "none": "还没接入",
+METHODS = {"agy_login": "Gemini 订阅（Antigravity）", "api_key": "API key", "subscription": "Claude 订阅（自己的 Claude Code）", "none": "还没接入",
            "gemini_key": "Gemini API key", "deepseek_key": "DeepSeek API key", "openai_key": "OpenAI API key"}
 
 
@@ -105,7 +105,7 @@ def api_key() -> str:
 # ---------- providers: who answers. Claude Code runs Claude, Codex a ChatGPT plan, our own engine (engine_native.py) the other API keys. ----------
 
 DEEPSEEK_ANTHROPIC_URL = "https://api.deepseek.com/anthropic"
-PROVIDER_ORDER = ("claude", "deepseek", "kimi", "openai", "gemini")
+PROVIDER_ORDER = ("claude", "deepseek", "kimi", "openai", "gemini", "antigravity")
 CLAUDE_MODELS = {"opus": "opus", "sonnet": "sonnet", "fable": "claude-fable-5-2"}  # spoken name -> Claude Code model
 GATEWAY_MIN_VERSION = "1.106.2"  # LiteLLM; far above the 1.82.7 / 1.82.8 supply-chain incident of March 2026
 
@@ -137,7 +137,7 @@ class Provider:
                 "installed": self.installed, "install_hint": self.install_hint, "key_prefix": self.key_prefix,
                 "url": self.url, "subscription": "login" in self.methods, "methods": list(self.methods),
                 "login_command": self.login_command,
-                "fields": [{"key": "api_key", "label": f"{self.name} API key", "secret": True, "hint": self.key_hint}]}
+                "fields": [{"key": "api_key", "label": f"{self.name} API key", "secret": True, "hint": self.key_hint}] if "key" in self.methods else []}
 
 
 def _defaults() -> dict[str, Provider]:
@@ -159,6 +159,9 @@ def _defaults() -> dict[str, Provider]:
                          small_model="kimi-k3.1-pro-highspeed",  # the k2 models are being switched off (December 2026)
                          models={"k3": "kimi-k3", "pro": "kimi-k3.1-pro", "fast": "kimi-k3.1-pro-highspeed"},
                          via="native", url="https://platform.kimi.com/console/api-keys", host="api.moonshot.cn"),
+        "antigravity": Provider("antigravity", "Gemini 订阅（Antigravity）", "", "", "",
+                                via="acp", methods=("login",), login_command="agy login",
+                                url="https://antigravity.google/docs/getting-started/?app=antigravity&tab=cli"),
         "gemini": Provider("gemini", "Gemini（Google）", "gemini_api_key", "AIza 或 AQ.", "在 Google AI Studio 创建 Gemini API key",
                            model="gemini-3.8-flash", small_model="gemini-3.5-flash-lite",
                            models={"flash": "gemini-3.8-flash", "lite": "gemini-3.5-flash-lite"},
@@ -355,7 +358,7 @@ def provider_key(pid: str, path: Path | None = None) -> str:
     OPENAI_API_KEY variables a user may have on their machine are deliberately NOT read: the keys this program uses
     are the ones the user gave this program."""
     p = _defaults().get(pid)
-    if p is None:
+    if p is None or "key" not in p.methods:
         return ""
     key = str(load_auth(path).get(p.key_name) or "").strip()
     if not key and pid == "claude":
@@ -364,6 +367,8 @@ def provider_key(pid: str, path: Path | None = None) -> str:
 
 
 def valid_provider_key(pid: str, key: str) -> bool:
+    if pid == "antigravity":
+        return False
     k = key.strip()
     if pid == "claude":
         return valid_key_shape(k)
@@ -375,7 +380,9 @@ def valid_provider_key(pid: str, key: str) -> bool:
 def set_provider_key(pid: str, key: str, path: Path | None = None) -> tuple[bool, str]:
     p = _defaults().get(pid)
     if p is None:
-        return False, f"没有叫 {pid} 的厂商（可选：claude、deepseek、kimi、openai、gemini）"
+        return False, f"没有叫 {pid} 的厂商（可选：claude、deepseek、kimi、openai、gemini、antigravity）"
+    if "key" not in p.methods:
+        return False, "请用 Antigravity CLI 登录。"
     key = key.strip()
     if not valid_provider_key(pid, key):
         return False, f"{p.name} 的 key 样子不对（应以 {p.key_prefix} 开头，中间没有空格）。"
@@ -390,6 +397,8 @@ def clear_provider_key(pid: str, path: Path | None = None) -> tuple[bool, str]:
     p = _defaults().get(pid)
     if p is None:
         return False, f"没有叫 {pid} 的厂商"
+    if "key" not in p.methods:
+        return False, "请用 Antigravity CLI 登录。"
     data = load_auth(path)
     data.pop(p.key_name, None)
     save_auth(data, path)
@@ -624,8 +633,13 @@ def detect_provider(pid: str, command: str = "claude", *, cfg=None, find=find_cl
         st.model = st.model or str(getattr(cfg, "model", "") or "")
         return st
     if not known_provider(pid):
-        return AccessStatus(False, "none", f"没有叫 {pid} 的厂商（可选：claude、deepseek、kimi、openai、gemini）", provider=pid)
+        return AccessStatus(False, "none", f"没有叫 {pid} 的厂商（可选：claude、deepseek、kimi、openai、gemini、antigravity）", provider=pid)
     p = provider_for(pid, cfg)
+    if pid == "antigravity":
+        from . import engine_antigravity as ag
+        exe, ok, message = ag.login_status()
+        return AccessStatus(ok, "agy_login" if ok else "none", message, claude=exe, provider=pid,
+                            provider_name=p.name, model=p.model, account="Google 已登录" if ok else "")
     key = provider_key(pid) if key is None else key
     claude = find(command) or ""
     base = dict(claude=claude, provider=pid, provider_name=p.name, model=p.model)
@@ -785,6 +799,9 @@ def test_provider(pid: str, command: str = "claude", *, cfg=None, timeout: float
     st = detect_provider(pid, command, cfg=cfg, find=find)
     if not st.ok or not st.claude:
         return {"ok": False, "message": st.message, "seconds": 0.0}
+    if st.method == "agy_login":
+        from . import engine_antigravity as ag
+        return ag.probe(cfg, st.claude, st.model, timeout)
     if st.method == "codex_login":
         from . import engine_codex
         return engine_codex.quick_probe(cfg if cfg is not None else __import__("voiceclaude.config", fromlist=["x"]).Config(), timeout)

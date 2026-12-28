@@ -39,6 +39,13 @@
       <select class="field depth" id="depth" title="思考深浅" aria-label="思考深浅" hidden></select>
     </header>
 
+    <div id="pageFind" class="page-find" role="search" hidden>
+      <input id="findText" class="field" type="text" maxlength="256" autocomplete="off" placeholder="查找已加载的内容" aria-label="页内查找">
+      <span id="findState" role="status"></span>
+      <button id="findPrev" title="上一个 (Shift+Enter)" aria-label="上一个">↑</button>
+      <button id="findNext" title="下一个 (Enter)" aria-label="下一个">↓</button>
+      <button id="findClose" title="关闭 (Esc)" aria-label="关闭查找">×</button>
+    </div>
     <div class="feed-wrap" id="feedWrap">
       <div class="feed" id="feed" aria-live="polite"></div>
     </div>
