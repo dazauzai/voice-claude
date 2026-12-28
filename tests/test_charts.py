@@ -349,6 +349,10 @@ class InASheet(Case):
             self.assertEqual([shown(*charts(office_make.workbook(f"{unit}\n\n{SALES}图表：柱形图{more}")))[1] for more in ("", "，标题：各店", "，标题：各店（万元）", "，数据：成本", "，单位：元")],
                              ["单位：万元", "各店（万元）", "各店（万元）", "成本（万元）", "单位：元"], unit)
         self.assertEqual(shown(*charts(office_make.workbook(f"单位：市场部\n{SALES}图表：柱形图")))[1], "")
+        many = "| 店 | 销售额 | 客流 | 毛利率 |\n|---|---|---|---|\n| 甲 | 300 | 41 | 12% |\n| 乙 | 500 | 52 | 14% |\n"  # of these only one is in 元
+        for what, title in (("销售额", "销售额（元）"), ("客流", "客流"), ("毛利率", "毛利率"), ("客流，单位：人次", "客流（人次）")):
+            for make in (office_make.workbook, lambda t: office_make.word(t, None, []), lambda t: office_slides.make(t, None)):
+                self.assertEqual(shown(*charts(make(f"## 一\n\n单位：元\n\n{many}\n图表：柱形图，数据：{what}\n")))[1], title)
         self.assertEqual(shown(*charts(office_make.workbook(f"{SHOPS}图表：柱形图，单位：万元，标题：各店")))[1], "各店")  # the names of the series say it already
         self.assertEqual(shown(*charts(office_make.workbook(f"单位：万元\n\n{HEADS}图表：饼图，标题：各店")))[1], "各店")  # its labels are per cents
 

@@ -69,9 +69,10 @@ def schemas() -> list[dict[str, Any]]:
               "content 写 Markdown（标题、列表、表格、加粗、图片都行，版式会排好）；以 .xlsx 结尾做成 Excel，content 写 Markdown 表格或 CSV，"
               "一行“# 名字”开一张新表，= 开头的是公式；以 .pptx 结尾做成 PPT：# 是封面（后面再出现的是章节页），每个 ## 一页，下面写要点、表格、图片，"
               "写不下会接着排到下一页；一页里有两三个 ### 就左右并排；“备注：”开头的一行是讲稿；最前面写一行“主题：红”选颜色（蓝、红、绿、紫、橙、灰）。"
-              "用户要图表时，Excel、PPT 里都是在表格下面写一行“图表：柱形图，标题：各店销售额”，做出来是 Office 自己的图，数能接着改。能画柱形图、堆积柱形图、条形图、堆积条形图、折线图、饼图；"
+              "用户要图表时，Word、Excel、PPT 里都是在表格下面写一行“图表：柱形图，标题：各店销售额”，做出来是 Office 自己的图，数能接着改。能画柱形图、堆积柱形图、条形图、堆积条形图、折线图、饼图；"
               "默认一列数画成一组，合计不画；表头是月份、季度时，折线图一行一组。后面还能写：“，数据：一月、二月”只画这几列或这几行，“，按行”“，按列”换个方向，“，横轴：城市”，“，单位：万元”，“，全画”合计也画。"
-              "PPT 里图会代替那张表，加“，带表格”就都留；图在右边，字在左边。格子里只写数，单位写在表头里。",
+              "PPT 里图会代替那张表，加“，带表格”就都留；图在右边，字在左边。Word 里表格留着，图在它下面；加“，不带表格”只留图。"
+              "数在一份 Excel 或 CSV 里的，做 Word、PPT 时不要抄，写“图表：柱形图，文件：费用.xlsx，表：六月”，程序自己取；一张表里有好几块数据，再写“，区域：A3:D8”。格子里只写数，单位写在表头里。",
               ("path", "content"),
               path=path, content=("string", "文件的完整内容")),
         {"type": "function", "function": {"name": "move_files", "description":
@@ -558,10 +559,9 @@ class Toolbox:
         diff = self._changed(job, p, before, after, True)
         return True, "\n".join([f"重写了 {p}（{doc or f'{len(content)} 字'}）。", *charts, diff[:4000]])
 
-    @staticmethod
-    def _document(p: Path, content: str, told: list[str]) -> bytes:
+    def _document(self, p: Path, content: str, told: list[str]) -> bytes:
         """The Word, Excel or PowerPoint file; told gets what has become of the charts in it. office_wish.Cannot: why one cannot be drawn."""
-        data = documents.made(p, content, told)
+        data = documents.made(p, content, told, self._path)
         told += office_wish.missed(content)
         return data
 

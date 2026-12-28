@@ -316,7 +316,8 @@ class DocumentTests(Case):
         skill = (Path(en.__file__).parent.parent / "skills/skills/office-files/SKILL.md").read_text("utf-8")
         own = next(t["function"]["description"] for t in en.native_tools.schemas() if t["function"]["name"] == "write_file")
         for text in (own, mcp_server.write_document.__doc__ or "", skill):
-            for words in (office_wish.KINDS, "图表：柱形图，标题：各店销售额", "，数据：一月、二月", "，横轴：城市", "，单位：万元", "，按行", "，按列", "，全画", "，带表格"):
+            for words in (office_wish.KINDS, "图表：柱形图，标题：各店销售额", "，数据：一月、二月", "，横轴：城市", "，单位：万元", "，按行", "，按列", "，全画", "，带表格",
+                          "，不带表格", "图表：柱形图，文件：费用.xlsx，表：六月", "，区域：A3:D8"):
                 self.assertIn(words, re.sub(r"\s*\n\s*", "", text))
 
     def test_a_pdf_page_by_page_and_the_words_in_a_picture(self):

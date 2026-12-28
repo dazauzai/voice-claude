@@ -10,9 +10,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .office import _span_of, column_name
-from .office_choice import NOTHING, choose, is_nothing, is_time, listed, only_these
-from .office_make import HEAD, MOMENT, PLAIN, REL, Sheet, bare, esc, holds, small_book, whose, width
-from .office_wish import Cannot, Wish, alike, unit_line, unit_of, wish
+from .office_choice import _NAMES, NOTHING, OWN, choose, is_nothing, is_time, listed, may_be_in, only_these
+from .office_make import HEAD, MOMENT, PLAIN, REL, Sheet, bare, esc, exact_book, holds, small_book, whose, width
+from .office_wish import Cannot, Wish, alike, bare_name, takes, unit_line, unit_of, wish
 
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
 C = "http://schemas.openxmlformats.org/drawingml/2006/chart"
@@ -130,7 +130,7 @@ def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], ce
                 found.append(values[-1])
             elif what == "words":
                 if not (NOTHING.fullmatch(text(at(s, p))) if there is None else is_nothing(there.cells[at(s, p)[0]][at(s, p)[1]])):
-                    raise Cannot(f"「{text(at(s, p))[:20]}」不算数，画不了。格子里只写数，单位写在表头里。")
+                    raise Cannot(f"「{text(at(s, p))[:20]}」不算数，画不了。{f'{OWN}，没有数的格子写「-」' if w.file else '格子里只写数，单位写在表头里'}。")
                 nothing[at(s, p)] = None
         series.append(Series(text(head_at(s)), values, cells([head_at(s)]) if head_at(s) else "", cells([at(s, p) for p in ch.places])))
     percent = units_of(said) == "percent"
@@ -145,17 +145,23 @@ def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], ce
     look = "General" if kinds == {"number"} else "yyyy\\-mm\\-dd" + "\\ hh:mm" * (MOMENT in looks) if kinds == {"day"} else ""
     if there is not None and look and len(looks) == 1:
         look = next(iter(looks)) or look  # as the cells have them: 3月1日
-    title = w.title or ("" if w.untitled else series[0].name if len(series) == 1 else there.title if there is not None else above)
+    fits = lambda unit: all(may_be_in(s.name, percent or bool(ch.share), unit) for s in series)
+    above = there.title if there is not None else above
+    of_all = unit_of(above)
+    above = bare_name(above) if of_all and not fits(of_all) else above
+    given = w.title or (above if w.file and not w.untitled and re.search(r"[^\W\d]", above) else "")  # (2026 年 6 月费用, above a table in another file: nobody sees that here; a mere 2026 says nothing)
+    title = given or ("" if w.untitled else series[0].name if len(series) == 1 else above)
     legend = len(series) > 1 or w.untitled and w.kind != "饼图"  # what is counted has to stand somewhere
     name, _, unit = _brackets(series[0].name).removesuffix("）").partition("（")
-    if w.title and w.kind == "饼图":
+    if given and w.kind == "饼图":
         title += f"（{name}）" if ch.one_of and name and not alike(name, title) else ""
-    elif w.title and not legend and name:  # what is counted, and in what, has to stand somewhere
+    elif given and not legend and name:  # what is counted, and in what, has to stand somewhere
         legend = not alike(name, title)
         title += f"（{unit}）" if unit and not legend and not _says(title, unit) else ""
-    if w.unit and w.kind != "饼图" and not _says(title, w.unit) and not any(unit_of(s.name) for s in series):
-        title = f"{title}（{w.unit}）" if title else f"单位：{w.unit}"
-    notes = ch.notes + ([f"{'、'.join(f'「{x}」' for x in w.lost)}没有用上：能写的有 标题、数据、横轴、单位、按行、按列、全画、带表格"] if w.lost else [])
+    counted = w.unit or next((x for x in (w.near, of_all if w.file else "") if x and fits(x)), "")
+    if counted and w.kind != "饼图" and not _says(title, counted) and not any(unit_of(s.name) for s in series):
+        title = f"{title}（{counted}）" if title else f"单位：{counted}"
+    notes = ch.notes + ([f"{'、'.join(f'「{x}」' for x in w.lost)}没有用上：能写的有 标题、{'文件、表、区域、' * bool(w.file)}数据、横轴、单位、按行、按列、全画、带表格"] if w.lost else [])
     if w.kind == "饼图" and len(ch.places) > 8:
         notes.append(f"有 {len(ch.places)} 块，太碎，换成条形图更清楚")
     elif len(series) > 6:
@@ -215,10 +221,13 @@ def beside(s: Sheet, header: bool, wide: int) -> tuple[list[Placed], set[tuple[i
     for line, t in s.charts:
         try:
             w = wish(line)
+            if w.file and not w.remark:
+                raise Cannot(f"新做的 Excel 里只能画它自己的表。要给「{w.file}」加图，用 edit_sheet 的 charts；要画在这里，先把数写成表格。")
+            w.by_its_table()
             if t < 0:
                 raise Cannot("这张工作表里没有表格，没有数可以画。图表和它的表格写在同一个“# 名字”下面，这一行放在表格下面。")
             first, count = s.tables[t]
-            w.unit = w.unit or next((unit_line(r[0]) for r in reversed(s.rows[max(0, first - 2):first]) if len(r) == 1), "")
+            w.near = next((unit_line(r[0]) for r in reversed(s.rows[max(0, first - 2):first]) if len(r) == 1), "")
             rows = [r + [""] * (len(s.rows[first]) - len(r)) for r in s.rows[first:first + count]]
             chart, nothing = _drawn(rows, w, lambda r, c: not header or r + first > 0, lambda some: _cells(s.name, [(r + first, c) for r, c in some]))
         except Cannot as e:
@@ -274,11 +283,70 @@ def alone(rows: list[list[str]], w: Wish, above: str = "") -> tuple[Chart, bytes
         first.notes.append(f"{_empty(rows, nothing)}，图里空着")
     if any(holds(x)[0] == "formula" for r in first.own[1:] for x in r[1:]):
         raise Cannot("这张图里的数是公式，Word 和 PPT 不会算。把算好的数写进去。")
-    n, own = len(first.places), "Sheet1"
-    for i, s in enumerate(first.series, 1):
-        s.name_at, s.values_at = _cells(own, [(0, i)]), _cells(own, [(r, i) for r in range(1, n + 1)])
-    first.places_at, first.places_look = _cells(own, [(r, 0) for r in range(1, n + 1)]), ""
-    return first, small_book(first.own, own)
+    _in_its_book(first)
+    first.places_look = ""
+    return first, small_book(first.own, OWN_SHEET)
+
+
+OWN_SHEET = "Sheet1"
+
+
+def _in_its_book(c: Chart) -> None:
+    """Where the workbook that goes with it holds what: the names of the rows in the first column, every series in one of its own."""
+    down = range(1, len(c.places) + 1)
+    for i, s in enumerate(c.series, 1):
+        s.name_at, s.values_at = _cells(OWN_SHEET, [(0, i)]), _cells(OWN_SHEET, [(r, i) for r in down])
+    c.places_at, c.title_at = _cells(OWN_SHEET, [(r, 0) for r in down]), ""
+
+
+def _numbers(t: Any) -> tuple[Any, str]:
+    """The table of a file with the numbers that it keeps as words, "1,200" and "30 元", as numbers: Excel would draw them as 0, a copy need not. And the unit of them all, if names are times."""
+    rows, unit = _bare_numbers(t.rows)
+    cells = [[*r] for r in t.cells]
+    for c in range(1, len(rows[0])):
+        held = {r: holds(rows[r][c]) for r in range(1, len(rows)) if (x := t.cells[r][c]) is not None and x.what == "words" and not is_nothing(x)}
+        meant = {r: x for r, x in held.items() if x[0] in ("number", "percent")}
+        others = sum(x is not None and x.what in ("number", "percent") for x in (r[c] for r in t.cells[1:]))
+        if meant and not _NAMES.fullmatch(rows[0][c]) and len(meant) + others > len(held) - len(meant):
+            for r, (what, value, _) in meant.items():
+                cells[r][c] = dataclasses.replace(t.cells[r][c], text=rows[r][c], what=what, value=float(value), code="")
+        elif rows[0][c] != t.rows[0][c]:
+            rows = [r[:c] + old[c:c + 1] + r[c + 1:] for r, old in zip(rows, t.rows)]
+    return dataclasses.replace(t, rows=rows, cells=cells), unit
+
+
+def copied(t: Any, w: Wish, where: str) -> tuple[Chart, bytes]:
+    """The chart of a table in an Excel file (office_tables.Table) for a document or a slide, and the workbook that goes with it: a copy of the numbers, as exact as they are there and each
+    written the way its cell writes it. where: file, sheet and area, in words."""
+    t, unit = _numbers(t)
+    at: list[list[tuple[int, int]]] = []
+
+    def cells(some: list[tuple[int, int]]) -> str:
+        at.append(some)
+        return str(len(at) - 1)
+    held = lambda key: [t.cells[r][c] for r, c in at[int(key)]] if key else []
+    w.unit, w.near = w.unit or unit, t.unit
+    c, nothing = _drawn(t.rows, w, lambda r, c: True, cells, t)
+    unknown = lambda its: any(x is not None and x.formula and x.value is None and x.text == x.formula for x in its)
+    lost = [f"「{s.name}」" if s.name[:1] != "=" else "表头" for s in c.series if unknown(held(s.values_at)) or unknown(held(s.name_at))] + [f"「{c.axis}」" if c.axis else "横轴的名字"] * unknown(held(c.places_at))
+    if lost:
+        raise Cannot(f"{listed(lost)}是公式，「{w.file}」里没有存算好的结果。请用户用 Excel 或 WPS 打开它，保存一次；或者把算好的数写成一张表格，这一行放在它下面。")
+    along = held(c.places_at)
+    if t.sheet.book.since_1904:  # a Mac's: its days are counted from another one
+        c.days = [d + 1462 if d is not None and x is not None and x.what == "day" else d for d, x in zip(c.days, along)]
+    notes = [f"数取自{where}"]
+    if nothing:
+        notes.append(f"{_empty(t.rows, nothing)}，图里空着")
+    folded = len({*t.hidden} & t.sheet.folded)
+    notes += [f"折叠起来的 {folded} 行明细没有画"] if folded else []
+    notes += [f"有 {len(t.hidden) - folded} 行在 Excel 里是隐藏的，没有画"] if len(t.hidden) > folded else []
+    notes += [f"隐藏的列没有画：{listed(t.unseen)}"] if t.unseen else []
+    notes += [f"隔着空行的{'、'.join(t.rest)}没有算进来"] if t.rest else []
+    notes += ["那张表没有表头，图例里只有「系列1」「系列2」"] if not t.head and len(c.series) > 1 else []
+    c.notes = [*notes, *c.notes]
+    _in_its_book(c)
+    days = c.days if c.places_look else c.places
+    return c, exact_book([[c.axis, *(s.name for s in c.series)], *([x, *(s.values[i] for s in c.series)] for i, x in enumerate(days))], (c.places_look, c.look), OWN_SHEET)
 
 
 # ---------- in a document ----------
@@ -306,32 +374,40 @@ def _called(marks: dict[int, tuple[str, Any]], table: int) -> tuple[str, str]:
     return "", unit
 
 
-def in_text(marks: dict[int, tuple[str, Any]], end: int) -> tuple[dict[int, tuple[Chart, bytes]], set[int], list[str]]:
+Copy = Callable[[Wish], tuple[Chart, bytes]]  # the chart of a line that names an Excel file
+
+
+def in_text(marks: dict[int, tuple[str, Any]], end: int, copy: Copy) -> tuple[dict[int, tuple[Chart, bytes, bool]], set[int], list[str]]:
     """The charts of a document. marks: what stands at some of its places: ("head", the words), ("words", the lines), ("table", the rows), ("asked", the line 图表：…); end: how many places it has.
-    Back: the chart at each place and its workbook; the places that are empty now; what has become of each, for the model. A line belongs to a table under the same heading: another one is of
+    Back: the chart at each place, its workbook, and whether its numbers are to stand there as a table; the places that are empty now; what has become of each, for the model. A line belongs to a table under the same heading: another one is of
     something else, and a chart of that would say under this title what is not so."""
-    drawn: dict[int, tuple[Chart, bytes]] = {}
+    drawn: dict[int, tuple[Chart, bytes, bool]] = {}
     gone, told = set(), []
     heads = [i for i in sorted(marks) if marks[i][0] == "head"]
     for start, stop in zip([-1, *heads], [*heads, end]):
         its = {what: [i for i in range(start + 1, stop) if marks.get(i, ("",))[0] == what] for what in ("table", "asked")}
         head = bare(marks[start][1]).strip() if start >= 0 else ""
         ways: dict[int, list[bool | None]] = {}
-        for i, t in zip(its["asked"], whose([None if i in its["table"] else marks[i][1] if i in its["asked"] else "" for i in range(start + 1, stop)])):
+        own = {i for i in its["asked"] if takes(marks[i][1], bool(its["table"]))}  # those that take their numbers from a file
+        belongs = dict(zip((i for i in its["asked"] if i not in own), whose([None if i in its["table"] else marks[i][1] if i in its["asked"] else "" for i in range(start + 1, stop) if i not in own])))
+        for i in its["asked"]:
             line = marks[i][1]
             try:
                 w = wish(line)
-                if t < 0:
-                    raise Cannot(("这一节" if head else "这份文件") + "里没有表格，没有数可以画。把这一行放在它的表格下面；还没有表格，就先把数写成表格。")
-                at = its["table"][t]
-                name, unit = _called(marks, at)
-                w.unit = w.unit or unit
-                chart, book = alone(marks[at][1], w, name)
+                if i in own:
+                    chart, book = copy(w)
+                elif belongs[i] < 0:
+                    raise Cannot(("这一节" if head else "这份文件") + "里没有表格，没有数可以画。把这一行放在它的表格下面；还没有表格，就先把数写成表格；数在 Excel 里的，写「文件：费用.xlsx，表：六月」。")
+                else:
+                    w.by_its_table()
+                    at = its["table"][belongs[i]]
+                    name, w.near = _called(marks, at)
+                    chart, book = alone(marks[at][1], w, name)
+                    ways.setdefault(at, []).append(w.table)
             except Cannot as e:
                 raise Cannot(f"{f'「{head}」下面的' if head else ''}「{line.strip()}」：{e}") from None
             chart.notes += crowded(chart, paper_look(chart))
-            ways.setdefault(at, []).append(w.table)
-            drawn[i] = chart, book
+            drawn[i] = chart, book, i in own and bool(w.table)
             told.append(f"图 {len(drawn)}{f'（「{head}」下面）' if head else ''}：{chart.told()}")
         if ways and (more := crowd(its["table"], [at for at, how in ways.items() for _ in how])):
             told[-1] += f"。{more}"

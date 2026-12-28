@@ -557,6 +557,28 @@ class SwitchboardTests(unittest.TestCase):
         self.assertEqual(asked, ["要修改 销售.xlsx：在表「Sheet1」里加柱形图「各店」，可以吗？"])
         self.assertIn("图表：柱形图，标题：各店", documents.text(f))
 
+    def test_charts_in_word_and_slides_on_a_claude_line(self):
+        """With a table there, and with the numbers taken from an Excel file in the folder that the conversation works in: the same line for Claude Code and Codex as for the native engine."""
+        from voiceclaude import documents
+        self.projects[0].session_id = ""
+        self.sb.switch_to_project("服务器")
+        line = self.sb.active()
+        (Path(line.cwd) / "数").mkdir()
+        (Path(line.cwd) / "数/销售.xlsx").write_bytes(documents.made(Path("销售.xlsx"), "# 五月\n\n| 店 | 销售额 |\n|---|---|\n| 甲 | 2 |\n| 乙 | 4 |\n\n# 六月\n\n| 店 | 销售额 |\n|---|---|\n| 甲 | 3 |\n| 乙 | 5 |\n"))
+        self.sb.say(line.id, "写个月报，配张图")
+        for name in ("月报.docx", "月报.pptx"):
+            r = self.sb.control_request(line.id, "write_document", {"path": f"报告/{name}", "content": "## 一\n\n| 店 | 客流 |\n|---|---|\n| 甲 | 7 |\n| 乙 | 9 |\n\n图表：条形图\n\n## 二\n\n图表：柱形图，文件：数/销售.xlsx，表：六月\n"})
+            self.assertTrue(r["ok"], r)
+            self.assertIn("数取自「销售.xlsx」的表「六月」A1:B3", r["message"])
+            self.assertIn("图里的数是从 Excel 抄过来的，那份 Excel 以后改了，图不会跟着变", r["message"])
+            text = self.sb.control_request(line.id, "read_document", {"path": f"报告/{name}"})["message"]
+            self.assertIn("条形图", text)
+            self.assertRegex(text, r"\| 甲 \| 3 \|[^#]*\| 乙 \| 5 \|[^#]*图表：柱形图")
+        r = self.sb.control_request(line.id, "write_document", {"path": "报告/季报.docx", "content": "图表：柱形图，文件：销售.xlsx\n"})
+        self.assertFalse(r["ok"])
+        self.assertIn("没有写：「图表：柱形图，文件：销售.xlsx」：没有找到「销售.xlsx」。", r["message"])
+        self.assertFalse((Path(line.cwd) / "报告/季报.docx").exists())
+
     def test_moving_files_on_a_claude_line(self):
         """Claude Code's Bash moves files so that nobody knows where they were: our tool server has move_files for it too."""
         self.projects[0].session_id = ""

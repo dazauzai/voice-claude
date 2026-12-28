@@ -99,7 +99,7 @@ def _unworked(formula: str, how: str, code: str) -> Cell:
 
 def _cell(book: office._Book, c: ET.Element) -> Cell | None:
     """What it holds; None when that is nothing."""
-    kind, v, f, style = office._get(c, "t", "n"), office._kid(c, "v"), office._kid(c, "f"), office._get(c, "s", "0")
+    kind, v, f, style = office._get(c, "t", "n"), book.result(c), office._kid(c, "f"), office._get(c, "s", "0")
     formula = "=" + (f.text or "").strip() if f is not None else ""
     how, code = (book.formats[int(style)], book.codes[int(style)]) if style.isdigit() and int(style) < len(book.formats) else ("", "")
     if kind == "n":

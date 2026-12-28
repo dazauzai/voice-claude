@@ -55,18 +55,24 @@ def _binary(source: Path | str | bytes) -> bool:
         return "xl/workbook.bin" in z.namelist()
 
 
-def read(source: Path | str | bytes) -> str:
-    """The whole file as text. Unreadable: with the reason."""
+def readable(source: Path | str | bytes) -> str:
+    """docx, xlsx or pptx. Unreadable: why it can be told from the outside that nothing can be read."""
     what = kind(source)
     if what == "locked":
         raise Unreadable("有密码，打不开。请用户去掉密码再存一份")
     if what == "old":
         new = "" if isinstance(source, bytes) else OLD_TYPES.get(Path(source).suffix.lower(), "")
-        raise Unreadable(f"是旧格式，读不了。请用户用 Word 或 WPS 打开，另存为 {new or '.docx / .xlsx / .pptx'}")
+        raise Unreadable(f"是旧格式，读不了。请用户用 {({'.xlsx': 'Excel', '.pptx': 'PowerPoint'}).get(new, 'Word')} 或 WPS 打开，另存为 {new or '.docx / .xlsx / .pptx'}")
     if not what:
         raise Unreadable("不是完整的 Office 文件")
     if what == "xlsx" and _binary(source):
         raise Unreadable("是二进制工作簿（.xlsb），读不了。请用户在 Excel 里另存为 .xlsx")
+    return what
+
+
+def read(source: Path | str | bytes) -> str:
+    """The whole file as text. Unreadable: with the reason."""
+    what = readable(source)
     try:
         with _file(source) as f, zipfile.ZipFile(f) as z:
             return {"docx": _docx, "xlsx": _xlsx, "pptx": _pptx}[what](_Pack(z))
@@ -655,6 +661,7 @@ class _Book:
     def __init__(self, pack: _Pack):
         self.pack, self.root = pack, pack.xml(pack.main)
         self.since_1904 = _get(_kid(self.root, "workbookPr"), "date1904") in ("1", "true")
+        self.stale = _get(_kid(self.root, "calcPr"), "fullCalcOnLoad") in ("1", "true")  # all is to be worked out anew
         self.strings = ["".join(t.text or "" for r in si for t in ([r] if _name(r) == "t" else _kids(r, "t") if _name(r) == "r" else ()))
                         for root in pack.related(pack.main, "sharedStrings") for si in _kids(root, "si")]
         styles = next(iter(pack.related(pack.main, "styles")), None)
@@ -670,8 +677,13 @@ class _Book:
         rels = pack.rels(pack.main)
         self.sheets = [(_get(s, "name"), rels.get(_get(s, "id"), ("", ""))[1], _get(s, "state")) for s in _kids(_kid(self.root, "sheets"), "sheet")]
 
+    def result(self, c: ET.Element) -> ET.Element | None:
+        """What the cell holds, or what its formula came out as; not the 0 that some programs (XlsxWriter) write beside every formula, since they do not work them out."""
+        v = _kid(c, "v")
+        return None if v is not None and self.stale and (v.text or "").strip() == "0" and _kid(c, "f") is not None and _get(c, "t", "n") == "n" else v
+
     def value(self, c: ET.Element) -> str:
-        kind_, v = _get(c, "t", "n"), _kid(c, "v")
+        kind_, v = _get(c, "t", "n"), self.result(c)
         text = (v.text or "") if v is not None else ""
         if kind_ == "s":
             return self.strings[int(text)] if text.isdigit() and int(text) < len(self.strings) else ""

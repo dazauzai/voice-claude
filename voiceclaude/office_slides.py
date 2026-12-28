@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator
 
 from . import office_charts, office_wish
-from .office_make import CORE_TYPE, HEAD, INLINE, TOP_RELS, XML_TYPES, Picture, bare, chart_words, core, esc, is_table, rels_part, table_at, types_part, whose, width, with_books, zipped
+from .office_make import CORE_TYPE, HEAD, INLINE, TOP_RELS, XML_TYPES, Picture, _no_file, bare, chart_words, core, esc, is_table, rels_part, table_at, types_part, whose, width, with_books, zipped
 
 NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
       'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
@@ -51,7 +51,7 @@ class _Slide:
 _NOTE = re.compile(r"(?:>\s*)?(?:\*\*)?(?:演讲者?)?(?:备注|讲稿|notes?|speaker notes?)(?:\*\*)?\s*[:：]\s*(?:\*\*)?\s*(.*)", re.I)
 
 
-def _slides(text: str) -> list[_Slide]:
+def _slides(text: str, copy: office_charts.Copy) -> list[_Slide]:
     lines = text.split("\n")
     levels = [len(m[1]) for m in (re.match(r"(#{1,6})\s+\S", x) for x in _outside_code(lines)) if m]
     page = 2 if 2 in levels else min(levels, default=1)
@@ -64,7 +64,7 @@ def _slides(text: str) -> list[_Slide]:
         head = re.match(r"(#{1,6})\s+(.+?)\s*#*$", s)
         fence = re.match(r"(`{3,}|~{3,})", s)
         if head and len(head[1]) <= page:
-            kind = "page" if len(head[1]) == page and (page == 2 or out) else "cover" if not out else "part"
+            kind = "page" if len(head[1]) == page and (page == 2 or out) or office_wish.takes(s, True) and office_wish.asks(s) else "cover" if not out else "part"
             asked = _asks_itself(lines, i, page) if kind == "page" else None
             out.append(_Slide(kind, head[2] if asked is None else office_wish.heading(s), [("asked", s)] if asked else []))
             fresh, noting, first = False, False, i
@@ -118,7 +118,7 @@ def _slides(text: str) -> list[_Slide]:
             now.say("quote" if s.startswith(">") else "plain", 0, s.lstrip("> ") if s.startswith(">") else s)
     if page == 1 and out and any(k != "text" or any(_listed(how) for how, _, _ in b) or len(b) > 3 for k, b in out[0].blocks):
         out[0].kind = "page"  # every slide has a "# ", the first one too: no cover
-    return [x for s in out for x in _drawn(s)] or [_Slide("page", "")]
+    return [x for s in out for x in _drawn(s, copy)] or [_Slide("page", "")]
 
 
 def _has_table(lines: list[str], i: int, page: int) -> bool:
@@ -132,6 +132,8 @@ def _has_table(lines: list[str], i: int, page: int) -> bool:
 
 def _asks_itself(lines: list[str], i: int, page: int) -> bool | None:
     """Is the heading of a slide, just before line i, the line for the chart of its table? "## 图表：柱形图，标题：各店销售额"; False when another line under it is, None for any other heading."""
+    if office_wish.takes(lines[i - 1], True) and office_wish.asks(lines[i - 1]):  # its numbers are in an Excel file
+        return True
     if not office_wish.asks(lines[i - 1]) or not _has_table(lines, i, page):
         return None
     end = next((k for k in range(i, len(lines)) if re.match(rf"\s*#{{1,{page}}}\s+\S|\s*(-\s*){{3,}}$", lines[k])), len(lines))
@@ -147,11 +149,22 @@ def _of(slide: _Slide, line: str) -> Iterator[None]:
         raise office_wish.Cannot(f"{f'「{slide.title}」这一页的' if slide.title else ''}「{line}」：{e}") from None
 
 
-def _drawn(slide: _Slide) -> list[_Slide]:
+def _drawn(slide: _Slide, copy: office_charts.Copy) -> list[_Slide]:
     """The slide with its charts in the place of their tables. A cover holds nothing but words: what else stands there gets a slide of its own."""
     asked = {i: b for i, (k, b) in enumerate(slide.blocks) if k == "asked"}
     if not slide.blocks and slide.kind == "page" and office_wish.asks("# " + slide.title, alone=True):  # "## 图表：柱形图", and the table on the slide before
         raise office_wish.Cannot(f"「{slide.title}」是一页的标题，这一页没有表格，没有数可以画。把数写成表格，这一行去掉前面的 #，放在表格下面。")
+    tables = sum(k == "table" for k, _ in slide.blocks)
+    for i, line in asked.items():
+        if office_wish.takes(line, bool(tables)):  # its numbers are in an Excel file: it has nothing to do with the tables here
+            with _of(slide, line):
+                w = office_wish.wish(line)
+                if not w.table and i and slide.blocks[i - 1][0] == "text" and slide.blocks[i - 1][1][-1:] and slide.blocks[i - 1][1][-1][0] == "head":  # a heading right over it is its title
+                    w.title = _titled(bare(slide.blocks[i - 1][1].pop()[2]), w.title)
+                chart, book = copy(w)
+                its_own = chart.own, ["left", *["right"] * len(chart.series)]
+                slide.blocks[i] = "copied", [("chart", (chart, book)), *([("table", its_own)] if w.table else [])]
+    asked = {i: b for i, b in asked.items() if slide.blocks[i][0] == "asked"}
     if asked:
         under, over, head = [], [], ""  # the "### " that each table stands under, and each line
         for k, b in slide.blocks:
@@ -160,11 +173,12 @@ def _drawn(slide: _Slide) -> list[_Slide]:
             over += [head] if k == "asked" else []
         its: dict[int, list[tuple[str, office_wish.Wish]]] = {}
         apart = set()
-        for i, line, own, t in zip(asked, asked.values(), over, whose([None if k == "table" else b if k == "asked" else "" for k, b in slide.blocks])):
+        for i, line, own, t in zip(asked, asked.values(), over, whose([None if k == "table" else b if k == "asked" else "" for k, b in slide.blocks if k != "copied"])):
             with _of(slide, line):
                 w = office_wish.wish(line)
                 if t < 0:
-                    raise office_wish.Cannot("这一页没有表格，没有数可以画。把数写成表格，这一行放在表格下面。")
+                    raise office_wish.Cannot("这一页没有表格，没有数可以画。把数写成表格，这一行放在表格下面；数在 Excel 里的，写「文件：费用.xlsx，表：六月」。")
+                w.by_its_table()
                 its.setdefault(t, []).append((line, w))
                 if own != under[t] and own:  # "### 数据" with the table, "### 图表" with the chart: both are to be seen
                     w.table, w.title = True, _titled(own, w.title)
@@ -175,20 +189,20 @@ def _drawn(slide: _Slide) -> list[_Slide]:
         n = -1
         for i, (k, b) in enumerate(slide.blocks):
             n += k == "table"
-            if k == "text" and b[-1][0] == "head" and i + 1 in apart:  # it has become the title of the chart
+            if k == "text" and b and b[-1][0] == "head" and i + 1 in apart:  # it has become the title of the chart
                 blocks += [(k, b[:-1])] if len(b) > 1 else []
                 continue
             if k != "table" or n not in its:
                 blocks += [(k, b)] if k != "asked" else []
                 continue
             kept = any(w.table for _, w in its[n])
-            unit = office_wish.unit_line(bare(blocks[-1][1][-1][2])) if blocks and blocks[-1][0] == "text" else ""
+            unit = office_wish.unit_line(bare(blocks[-1][1][-1][2])) if blocks and blocks[-1][0] == "text" and blocks[-1][1] else ""
             if unit and not kept:  # 单位：万元 over the table: it goes with the numbers
                 blocks[-1:] = [("text", blocks[-1][1][:-1])] if len(blocks[-1][1]) > 1 else []
-            if right := not kept and bool(blocks) and blocks[-1][0] == "text" and blocks[-1][1][-1][0] == "head":  # a heading over the chart and nothing else is its title
+            if right := not kept and bool(blocks) and blocks[-1][0] == "text" and bool(blocks[-1][1]) and blocks[-1][1][-1][0] == "head":  # a heading over the chart and nothing else is its title
                 blocks[-1:] = [("text", blocks[-1][1][:-1])] if len(blocks[-1][1]) > 1 else []
             for line, w in its[n]:
-                w.unit = w.unit or unit
+                w.near = unit
                 if right:
                     w.title = _titled(under[n], w.title)
                 elif parted and not kept:
@@ -199,6 +213,7 @@ def _drawn(slide: _Slide) -> list[_Slide]:
                 crowd = ""
             blocks += [(k, b)] if kept else []
         slide.blocks = blocks
+    slide.blocks = [x for k, b in slide.blocks for x in (b if k == "copied" else [(k, b)] if b or k != "text" else [])]
     more = [b for b in slide.blocks if b[0] != "text"]
     if slide.kind == "page" or not more:
         return [slide]
@@ -646,15 +661,15 @@ def _notes(words: list[str]) -> str:
         + "</p:txBody></p:sp>") + "</p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:notes>")
 
 
-def make(text: str, picture: Picture | None, told: list[str] | None = None) -> bytes:
-    """told: gets a line for every chart."""
+def make(text: str, picture: Picture | None, told: list[str] | None = None, copy: office_charts.Copy = _no_file) -> bytes:
+    """told: gets a line for every chart. copy: makes one of an Excel file."""
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     before = text[:m.start()] if (m := re.search(r"^#{1,6}\s", text, re.M)) else ""
     theme = re.search(r"^\s*(?:主题|theme)(?:颜色)?\s*[:：]\s*(\S+)", before, re.M | re.I)
     colour = next((c for c in THEMES if theme and c in theme[1]), "蓝")
     if theme or re.match(r"\s*---\n", before):  # (what other makers of slides put there)
         text = text[len(before):]
-    slides = [x for s in _slides(text) for x in (_split(s) if s.kind == "page" else [s])]
+    slides = [x for s in _slides(text, copy) for x in (_split(s) if s.kind == "page" else [s])]
     kind = "application/vnd.openxmlformats-officedocument.presentationml."
     media: dict[str, bytes] = {}
     charts: list[tuple[str, bytes]] = []

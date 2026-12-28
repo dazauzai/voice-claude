@@ -10,7 +10,7 @@ import json
 import re
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from . import native_files, office, office_edit, office_make, office_slides, office_wish, pdf
 
@@ -55,12 +55,23 @@ def as_text(raw: bytes) -> str | None:
         return None
 
 
-def made(path: Path, content: str, told: list[str] | None = None) -> bytes:
+def made(path: Path, content: str, told: list[str] | None = None, find: Callable[[str], Path] | None = None) -> bytes:
     """A new file of the kind its name says (MAKES), from Markdown or tables. Pictures in it are looked for beside it. told: gets a line for every chart that was put in; without it a
-    Word file has none (office_make.word). office_wish.Cannot: one that was asked for cannot be drawn."""
+    Word file has none (office_make.word). find: where the name of an Excel file leads to that a chart takes its numbers from. office_wish.Cannot: a chart that was asked for cannot be drawn."""
     picture = functools.partial(_picture, path.parent)
     ext = path.suffix.lower()
-    return office_make.workbook(content, told) if ext == ".xlsx" else office_slides.make(content, picture, told) if ext == ".pptx" else office_make.word(content, picture, told)
+    if ext == ".xlsx":
+        return office_make.workbook(content, told)
+    from . import office_charts, office_source
+    files = office_source.Files(path.parent, find)
+
+    def copy(w: office_wish.Wish) -> tuple[office_charts.Chart, bytes]:
+        t, where = files.table(w)
+        return office_charts.copied(t, w, where)
+    data = office_slides.make(content, picture, told, copy) if ext == ".pptx" else office_make.word(content, picture, told, copy)
+    if told and files.read:
+        told.append("图里的数是从 Excel 抄过来的，那份 Excel 以后改了，图不会跟着变")
+    return data
 
 
 def same(a: bytes, b: bytes) -> bool:
@@ -139,6 +150,6 @@ def with_cells(path: Path, raw: bytes, cells: Any = None, charts: Any = None) ->
         raise ValueError('要给 cells，例如 {"B3": "1200", "销售!C4": "=SUM(C2:C3)"}；加图表给 charts，例如 "图表：柱形图，标题：各店销售额"。')
     after, notes = office_edit.edit_cells(raw, {str(k): "" if v is None else v if isinstance(v, str) else f"{v}" for k, v in cells.items()}) if cells else (raw, [])
     if said:
-        after, more = office_add.charts_into(after, said, raw if cells else None)
+        after, more = office_add.charts_into(after, said, raw if cells else None, path.name)
         notes = [*notes, *more]
     return _as_named(path, after), notes

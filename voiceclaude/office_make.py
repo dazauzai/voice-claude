@@ -262,7 +262,7 @@ class ChartWords(NamedTuple):
 def chart_words(line: str) -> ChartWords | None:
     if "图" not in line and "chart" not in line.lower():
         return None
-    s = " ".join(re.sub(r"\*\*|__|`", "", line).split())
+    s = " ".join(re.sub(r"\*\*|(?<!\w)__|__(?!\.?\w)|`", "", line).split())
     m = _CHART.fullmatch(re.sub(r"^([*_])(\S.*?)\s?\1$", r"\2", s))  # *图表：柱形图*
     return ChartWords(m[1] or "", m[2] != "图" and not m[3], m[4] or "", m[5]) if m else None
 
@@ -279,8 +279,14 @@ def table_at(lines: list[str], i: int) -> tuple[list[list[str]], list[str], int]
     return rows, aligned, j
 
 
-def word(text: str, picture: Picture | None = None, told: list[str] | None = None) -> bytes:
-    """told: gets a line for every chart that was put in. None: there are none, a line 图表：… is words like any other: in the minutes of a meeting, in a conversation, it was only spoken of."""
+def _no_file(w: Any) -> Any:
+    from . import office_wish  # it needs this file
+    raise office_wish.Cannot("这里不能从 Excel 文件取数。先把数写成表格。")
+
+
+def word(text: str, picture: Picture | None = None, told: list[str] | None = None, copy: Callable[[Any], Any] = _no_file) -> bytes:
+    """told: gets a line for every chart that was put in. None: there are none, a line 图表：… is words like any other: in the minutes of a meeting, in a conversation, it was only spoken of.
+    copy: office_charts.Copy."""
     from . import office_charts, office_wish  # they need this file
     d, lines = _Doc(picture), text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
     marks: dict[int, tuple[str, Any]] = {}  # what stands where in the body, as far as charts have to know it: office_charts.in_text
@@ -339,11 +345,13 @@ def word(text: str, picture: Picture | None = None, told: list[str] | None = Non
             counting = {}
             level, words_ = len(s) - len(s.lstrip("#")), re.sub(r"\s+#+$", "", s.lstrip("#").strip())
             level = level if not titled else level - 1
-            under = _under(lines, after) if chart else []
-            if (again := any(map(office_wish.asks, under))) or any(is_table(under, k) for k in range(len(under))):  # ### 图表：柱形图，标题：各店销售额, and its table
-                words_, later, i = office_wish.heading(chart), "" if again else chart, after - 1
+            under, own = _under(lines, after) if chart else [], bool(chart) and office_wish.takes(chart, True)
+            if (again := any(map(office_wish.asks, under)) and not own) or own or any(is_table(under, k) for k in range(len(under))):  # ### 图表：柱形图，标题：各店销售额, and its table
+                words_, later, i = office_wish.heading(chart), "" if again or own else chart, after - 1
             marks[len(d.body)] = "head", words_
             d.body.append(d.paragraph(words_, "Title" if level == 0 else f"Heading{min(6, level)}"))
+            if own:  # its numbers are in an Excel file
+                ask(chart)
         elif re.fullmatch(r"(-\s*){3,}|(\*\s*){3,}|(_\s*){3,}", s):
             flush()
             d.body.append('<w:p><w:pPr><w:pBdr><w:bottom w:val="single" w:sz="6" w:space="1" w:color="BFBFBF"/></w:pBdr></w:pPr></w:p>')
@@ -385,11 +393,12 @@ def word(text: str, picture: Picture | None = None, told: list[str] | None = Non
     if later:
         ask(later)
     if told is not None:
-        drawn, gone, said = office_charts.in_text(marks, len(d.body))
+        drawn, gone, said = office_charts.in_text(marks, len(d.body), copy)
         for k in gone:
             d.body[k] = ""
         for k in sorted(drawn):
-            d.body[k] = d.chart(*drawn[k])
+            chart_, book, tabled = drawn[k]
+            d.body[k] = (d.table(chart_.own, ["left", *["right"] * len(chart_.series)]) if tabled else "") + d.chart(chart_, book)
         told += said
     body = "".join(d.body) or "<w:p/>"
     section = ('<w:sectPr><w:footerReference w:type="default" r:id="rId3"/><w:pgSz w:w="11906" w:h="16838"/>'
@@ -598,10 +607,10 @@ def _widths(rows: list[list[str]]) -> list[int]:
     return [min(50, max([8] + [max(map(width, r[i].split("\n"))) for r in rows if i < len(r) and not r[i].startswith("=")]) + 2) for i in range(max((len(r) for r in rows), default=0))]
 
 
-def _sheet(rows: list[list[str]], header: bool, front: bool, drawing: str = "", typed: Callable[[int, int], bool] = lambda r, c: True) -> str:
-    """header: the first row is one, bold and always in sight; typed(row, column): may a number be made of these words?"""
-    body = "".join(f'<row r="{i}">' + "".join(cell(f"{column_name(j)}{i}", c, HEADER if header and i == 1 else PLAIN, not (header and i == 1) and typed(i - 1, j)) for j, c in enumerate(r)) + "</row>"
-                   for i, r in enumerate(rows, 1) if r)
+def _sheet(rows: list[list[str]], header: bool, front: bool, drawing: str = "", typed: Callable[[int, int], bool] = lambda r, c: True, one: Callable[[str, int, int], str] | None = None) -> str:
+    """header: the first row is one, bold and always in sight; typed(row, column): may a number be made of these words? one(address, row, column): the cell itself."""
+    one = one or (lambda ref, r, c: cell(ref, rows[r][c], HEADER if header and not r else PLAIN, not (header and not r) and typed(r, c)))
+    body = "".join(f'<row r="{i}">' + "".join(one(f"{column_name(j)}{i}", i - 1, j) for j in range(len(r))) + "</row>" for i, r in enumerate(rows, 1) if r)
     view = '<pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/>' if header else ""
     size = _widths(rows)
     cols = "<cols>" + "".join(f'<col min="{i}" max="{i}" width="{w}" customWidth="1"/>' for i, w in enumerate(size, 1)) + "</cols>" if size else ""
@@ -609,7 +618,7 @@ def _sheet(rows: list[list[str]], header: bool, front: bool, drawing: str = "", 
             f'</sheetView></sheetViews><sheetFormatPr defaultRowHeight="16"/>{cols}<sheetData>{body}</sheetData>{drawing}</worksheet>')
 
 
-def _book(names: list[str], sheets: list[str], more: dict[str, tuple[str, str]] = {}, still: bool = False) -> bytes:
+def _book(names: list[str], sheets: list[str], more: dict[str, tuple[str, str]] = {}, still: bool = False, styles: str = SHEET_STYLES) -> bytes:
     """The file of these sheets, and more: {part: (its type, or "" when it needs none; what is in it)}. still: without the time."""
     kind = "application/vnd.openxmlformats-officedocument.spreadsheetml."
     parts = {f"xl/worksheets/sheet{n}.xml": x for n, x in enumerate(sheets, 1)}
@@ -621,12 +630,24 @@ def _book(names: list[str], sheets: list[str], more: dict[str, tuple[str, str]] 
         "xl/workbook.xml": HEAD + f'<workbook {S_NS}><bookViews><workbookView/></bookViews><sheets>' + "".join(
             f'<sheet name="{esc(name)}" sheetId="{i}" r:id="rId{i}"/>' for i, name in enumerate(names, 1)) + '</sheets><calcPr calcId="0" fullCalcOnLoad="1"/></workbook>',
         "xl/_rels/workbook.xml.rels": rels_part([*((f"rId{i}", "worksheet", f"worksheets/sheet{i}.xml") for i in range(1, len(names) + 1)), (f"rId{len(names) + 1}", "styles", "styles.xml")]),
-        "xl/styles.xml": SHEET_STYLES, **({} if still else {"docProps/core.xml": core(names[0])}), **parts, **{p: x for p, (_, x) in more.items()}}, still)
+        "xl/styles.xml": styles, **({} if still else {"docProps/core.xml": core(names[0])}), **parts, **{p: x for p, (_, x) in more.items()}}, still)
 
 
 def small_book(rows: list[list[str]], name: str) -> bytes:
     """The numbers of a chart that stands in another file: the names in the first row and the first column are words. The same rows make the same file."""
     return _book([name], [_sheet(rows, False, True, typed=lambda r, c: r > 0 and c > 0)], still=True)
+
+
+def exact_book(rows: list[list[str | float | None]], looks: tuple[str, str], name: str) -> bytes:
+    """The same for numbers that come from cells of another workbook: as exact as they are there. looks: how the numbers of the first column are written there, and all others."""
+    styles = SHEET_STYLES.replace('<numFmts count="5">', '<numFmts count="7">' + "".join(f'<numFmt numFmtId="{i}" formatCode="{esc(how or "General")}"/>' for i, how in enumerate(looks, 170)))
+    like = re.search(r'<xf numFmtId="4" [^>]*>.*?</xf>', styles)[0]
+    styles = styles.replace('<cellXfs count="12">', '<cellXfs count="14">').replace("</cellXfs>", "".join(like.replace('numFmtId="4"', f'numFmtId="{i}"') for i in (170, 171)) + "</cellXfs>")
+    said = lambda v: "" if v is None else v if isinstance(v, str) else repr(v).removesuffix(".0")
+
+    def one(ref: str, v: str | float | None, style: int) -> str:
+        return f'<c r="{ref}" s="{style}"><v>{said(v)}</v></c>' if isinstance(v, float) else cell(ref, v or "", typed=False)
+    return _book([name], [_sheet([[said(v) for v in r] for r in rows], False, True, one=lambda ref, r, c: one(ref, rows[r][c], 13 if c else 12))], still=True, styles=styles)
 
 
 def workbook(text: str, told: list[str] | None = None) -> bytes:

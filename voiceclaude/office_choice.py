@@ -101,6 +101,21 @@ def _measure(name: str, kinds: list[str], texts: list[str]) -> _Measure:
     return _Measure(what or ("money" if re.search(r"元$|英镑$", unit) else "count" if re.search(r"[人次家个件台套辆单笔户份张位名]$", unit) else unit), unit)
 
 
+_MONEY = re.compile(r"[十百千万亿]*(?:.{0,2}元|人民币|美金|英镑|港币|rmb|cny|usd|eur|gbp|jpy|hkd|[¥￥$€£])", re.I)
+_NO_MONEY = re.compile(r".*(?:[人次家个件台套辆单笔户份张名票天页]数|(?:门店|员工|职工|客户|用户|会员|学生|商品|产品|订单)数|数量|[销产单货流电水油]量|(?:订单|库存|客流|使?用)量|客流|人次|人员|面积|重量|体积|长度|高度|距离|里程|时长|工时|温度|气温|湿度"
+                       r"|年龄|工龄|司龄|[得失总均评积学满]分|分数|成绩|排名|名次)")
+
+
+def may_be_in(name: str, share: bool, unit: str) -> bool:
+    """Can these numbers be in the unit that stands over their table? 客流 is not in 元, and a rate in none. Not every 数 is a count: 预算数、本年数."""
+    own, what = bare_name(name), _measure(name, ["percent" if share else "number"], [""]).what
+    if unit in ("%", "％") or what in ("percent", "%"):
+        return unit in ("%", "％") and what in ("", "percent", "%")
+    if _MONEY.fullmatch(re.split(r"\s*[/／每]", unit)[0]):
+        return not _NO_MONEY.fullmatch(own)
+    return what not in ("money", "price") or not _scale(unit)[1]
+
+
 def _scale(unit: str) -> tuple[str, str]:
     """万元 -> (万, 元)"""
     m = re.match(r"[十百千万亿]*", unit)
@@ -129,9 +144,11 @@ def is_nothing(cell: Any) -> bool:
 
 
 class _Table:
-    """The cells, each understood once. Rows are counted without the header. there: the table of a file (office_tables.Table), which knows itself what its cells are."""
+    """The cells, each understood once. Rows are counted without the header. there: the table of a file (office_tables.Table), which knows itself what its cells are; copied: the chart does not
+    stand in that file, it only takes the numbers from it."""
 
-    def __init__(self, rows: list[list[str]], there: Any = None):
+    def __init__(self, rows: list[list[str]], there: Any = None, copied: bool = False):
+        self.copied = copied
         clean = lambda r: [" ".join(x.split()) for x in r]
         self.head, self.body, self.there = clean(rows[0]), [clean(r) for r in rows[1:]], there
         held = [[("", "", 0) if NOTHING.fullmatch(x) else holds(x) for x in r] for r in self.body] if there is None else [
@@ -148,10 +165,10 @@ class _Table:
         t, holds_number = self.there, lambda i, k: self.kind[i][k] in ("number", "percent", "formula")
         its = [k for k in range(len(self.head)) if self.kind[r][k] == "words" and any(holds_number(i, k) for i in range(len(self.body)))]
         if any(holds_number(r, k) for k in range(len(self.head))) or t.cells[r + 1][c].counts(True):
-            return _why_there(t.cells[r + 1][c], t.where(r + 1, c))
+            return _why_there(t.cells[r + 1][c], t.where(r + 1, c), self.copied)
         if len(its) < 2:  # nothing else in this row: no number yet, or the heading of a part
-            return _why_there(t.cells[r + 1][c], t.where(r + 1, c)) + "；这一行是小标题或说明的，别清空，用「区域：…」避开它"
-        return f"第 {t.at[r + 1] + 1} 行写着{''.join(f'「{self.body[r][k][:12]}」' for k in its[:4])}，不是数，像是另一块的表头，别清空它。写「区域：…」只画它上面或者下面的那一块"
+            return _why_there(t.cells[r + 1][c], t.where(r + 1, c), self.copied) + ("；这一行是小标题或说明的，用「区域：…」避开它" if self.copied else "；这一行是小标题或说明的，别清空，用「区域：…」避开它")
+        return f"第 {t.at[r + 1] + 1} 行写着{''.join(f'「{self.body[r][k][:12]}」' for k in its[:4])}，不是数，像是另一块的表头{'' if self.copied else '，别清空它'}。写「区域：…」只画它上面或者下面的那一块"
 
     def _total(self, r: int) -> str:
         for x, k in zip(self.body[r], self.kind[r]):
@@ -276,8 +293,10 @@ def _why(word: str) -> str:
     return f"写着「{word[:20]}」，不算数。" + ("单位写在表头里，格子里只写数" if re.search(r"\d", word) else "没有数的格子写「-」")
 
 
-def _why_there(cell: Any, at: str) -> str:
+def _why_there(cell: Any, at: str, copied: bool = False) -> str:
     """The same for a cell of a file: Excel draws words as 0."""
+    if copied:
+        return f"{at} 写着「{cell.text[:20]}」，" + ("是日期，不是数" if cell.what == "day" else f"不算数。要画它，就{OWN}，没有数的格子写「-」")
     word, zero = f"{at} 写着「{cell.text[:20]}」", "Excel 会把它画成 0"
     if cell.what == "day":
         return f"{word}，是日期，不是数"
@@ -286,11 +305,14 @@ def _why_there(cell: Any, at: str) -> str:
     return f"{word}，不算数，{zero}。" + ("先用 cells 改成只写数，单位写进表头" if re.search(r"\d", cell.text) else f'没有数就用 cells 清空它：{json.dumps({at: ""}, ensure_ascii=False)}')
 
 
+OWN = "把要画的数写成一张表格，这一行放在它下面"  # when the cells of the file do not do as they are, and nothing can be written there
+
+
 class _Choosing:
     """One table and one wish, and step by step what is drawn of it."""
 
     def __init__(self, rows: list[list[str]], w: Wish, there: Any = None):
-        self.t, self.w, self.notes, self.gone = _Table(rows, there), w, [], []
+        self.t, self.w, self.notes, self.gone = _Table(rows, there, bool(w.file)), w, [], []
         t = self.t
         if not t.body:
             raise Cannot("这张表只有表头，没有数，画不成图。")
@@ -361,7 +383,7 @@ class _Choosing:
                 (_found(x, head), _found(x, self.label)) for x in ([name] if _found(name, head) or _found(name, self.label) else re.split(r"[和与及]", name))]
             for a, b in some:
                 if not a and not b and t.there is not None and _found(name, t.there.unseen):
-                    raise Cannot(f"「{name}」这一列是隐藏的，Excel 不画隐藏的格子。请用户先取消隐藏。")
+                    raise Cannot(f"「{name}」这一列是隐藏的，" + ("没有取。" if w.file else "Excel 不画隐藏的格子。") + "请用户先取消隐藏。")
                 if not a and not b:
                     raise Cannot(f"表里没有叫「{name}」的列或行。列有：{listed([x for i, x in enumerate(head) if i != self.names and x], 12)}；行有：{listed([x for x in self.label if x], 12)}。")
                 if a and a[0] != self.names and a[0] not in self.cols:
@@ -369,7 +391,7 @@ class _Choosing:
                 self.picked_cols += a if a and a[0] != self.names else []
                 self.picked_rows += b if not a else []
         if t.there is not None and not w.axis and self.names is not None and self.by != "行" and t.there.columns and not t.there.names() and (len(head) == 1 or self.cols):
-            raise Cannot(f"这{'一列' if len(head) == 1 else '几列'}都是数，没有一列是名字，看不出哪个数是谁的。名字在别处的，写「区域：…」把它也包进去；没有就先用 cells 在旁边补一列名字"
+            raise Cannot(f"这{'一列' if len(head) == 1 else '几列'}都是数，没有一列是名字，看不出哪个数是谁的。名字在别处的，写「区域：…」把它也包进去；没有就" + (f"{OWN}，第一列写名字" if w.file else "先用 cells 在旁边补一列名字")
                          + (f"；要拿其中一列当横轴，写「横轴：{head[0] or 'A列'}」。" if len(head) > 1 else "。"))
         if not self.cols:
             why = self.bad(self.not_all[0], "格子里") if self.not_all else ""
@@ -461,11 +483,11 @@ class _Choosing:
             if by is not None:
                 one, other = head[self.names] or "名字", head[by] or "别的列"
                 raise Cannot(f"「{one}」这一列里" + (f"「{twice}」有好几行" if twice else "有空格子") + "，是一行一条记的，画出来是乱的。" + (
-                    f"先另做一张汇总表（一行一个{one}，一列一个{other}），图放在那张表下面" if t.there is None else
+                    f"先另做一张汇总表（一行一个{one}，一列一个{other}），图放在那张表下面" if t.there is None else f"先汇总，{OWN}（一行一个{one}，一列一个{other}）" if w.file else
                     f"先用 cells 在旁边空的地方列一块汇总（一行一个{one}，数用 =SUMIF(…)），同一次里写「区域：…」画那一块") + f"；要一条一根柱子，写「横轴：{other}」。")
             if t.there is not None and twice and not is_time(twice):
                 one = head[self.names] or "名字"
-                raise Cannot(f"「{one}」这一列里「{twice}」有好几行，画出来分不清。先用 cells 在旁边空的地方列一块汇总（一行一个{one}，数用 =SUMIF(…)），同一次里写「区域：…」画那一块；就要一行一根柱子，写「横轴：{one}」。")
+                raise Cannot(f"「{one}」这一列里「{twice}」有好几行，画出来分不清。{f'先汇总，{OWN}（一行一个{one}）' if w.file else f'先用 cells 在旁边空的地方列一块汇总（一行一个{one}，数用 =SUMIF(…)），同一次里写「区域：…」画那一块'}；就要一行一根柱子，写「横轴：{one}」。")
         self.across, self.series, self.places = across, *((rows, cols) if across else (cols, rows))
 
     def name(self, s: int) -> str:
@@ -561,7 +583,7 @@ class _Choosing:
         if w.kind == "饼图" and len(places) > MOST:
             raise Cannot(f"有 {len(places)} 块，画成饼图分不清。换成条形图，或者先把小的合成「其他」。")
         if self.t.there is not None and len(places) > 200 and "折线" not in w.kind and not w.axis and not w.area and not are_times([self.place(p) for p in places]):
-            raise Cannot(f"有 {len(places)} {'列' if self.across else '行'}，一{'列' if self.across else '行'}一根柱子挤成一片。先用 cells 在旁边空的地方列一块汇总（数用 =SUMIF(…)），同一次里写「区域：…」画那一块；或者用「区域：…」只画一部分。")
+            raise Cannot(f"有 {len(places)} {'列' if self.across else '行'}，一{'列' if self.across else '行'}一根柱子挤成一片。{f'先汇总，{OWN}' if w.file else '先用 cells 在旁边空的地方列一块汇总（数用 =SUMIF(…)），同一次里写「区域：…」画那一块'}；或者用「区域：…」只画一部分。")
         if len(series) * len(places) < 2:
             raise Cannot("只有一个数，画不成图，直接写出来就行。" + (f"没有画：{listed(self.gone, 8)}。" if self.gone else ""))
         if self.gone:
