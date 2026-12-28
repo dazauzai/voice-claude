@@ -274,6 +274,16 @@ button.slip-row:hover, .slip-more:hover, button.slip-name:hover { background: va
 .composer { position: relative; background: var(--card); border: 1px solid var(--line-2); border-radius: 16px; padding: .65rem .7rem .55rem; box-shadow: var(--shadow); }
 .composer:focus-within { border-color: var(--accent); }
 .composer textarea { display: block; width: 100%; border: 0; background: none; resize: none; outline: none; max-height: 40vh; padding: .2rem .4rem .45rem; font-size: 1.04rem; line-height: 1.6; }
+.reply-selection { position: fixed; z-index: 44; display: inline-flex; align-items: center; gap: .35rem;
+  padding: .4rem .78rem; border-radius: .75rem; background: var(--card); box-shadow: var(--shadow-2); user-select: none; }
+.reply-selection svg { width: 1rem; height: 1rem; color: var(--accent); }
+.reply-preview, .said .reply-sent { display: flex; align-items: flex-start; gap: .5rem; border-left: 3px solid var(--accent);
+  background: var(--accent-soft); border-radius: .18rem .65rem .65rem .18rem; padding: .45rem .65rem; margin: 0 .3rem .55rem;
+  font-size: .9rem; color: var(--text-2); }
+.reply-content { flex: 1; min-width: 0; }
+.reply-content strong { display: block; font-size: .8rem; font-weight: 600; color: var(--accent); margin-bottom: .2rem; }
+.reply-excerpt { max-height: min(6em, 15vh); overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.said .reply-sent { display: block; margin: 0 0 .45rem; font-size: .92em; }
 .composer textarea::placeholder { color: var(--text-3); }
 .quick { position: absolute; left: 0; right: 0; bottom: calc(100% + .5rem); z-index: 20; max-height: min(25rem, 50vh); overflow-y: auto; padding: .35rem;
   background: var(--card); border: 1px solid var(--line-2); border-radius: 13px; box-shadow: var(--shadow-2); }

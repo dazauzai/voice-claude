@@ -32,9 +32,11 @@ class MarkdownTests(unittest.TestCase):
         return self.run_js(f"console.log(JSON.stringify({json.dumps(texts)}.map((t) => MD.nodes(t).map(shape).join(''))));")
 
     def test_switching_drafts_and_a_delayed_send_failure(self):
-        js = SCRIPT[SCRIPT.index("const drafts = new Map()"):SCRIPT.index("function drawSend()")]
+        js = SCRIPT[SCRIPT.index("const REPLY_LIMIT"):SCRIPT.index("function drawReply(")]
+        js += SCRIPT[SCRIPT.index("const drafts = new Map()"):SCRIPT.index("function drawSend()")]
         result = self.run_js("""
-let hadText = true, anew = false, blank = null;
+let hadText = true, anew = false, blank = null, reply = null;
+function hideReplyButton(){} function drawReply(ref){ reply = ref || null; }
 const S = {active: 'A', attachments: [1], asks: [{id: 'q'}], answering: 'q'};
 const box = {value: '甲', selectionStart: 1, selectionEnd: 1, setSelectionRange(){}, focus(){}};
 function leaveQuick(){} function drawSend(){} function fitBox(){} function drawFiles(){}

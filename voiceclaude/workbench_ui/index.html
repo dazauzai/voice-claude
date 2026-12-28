@@ -59,6 +59,7 @@
       <div class="composer" id="composer">
         <div class="quick" id="quick" role="listbox" aria-label="常用语" hidden></div>
         <div class="files" id="files" hidden></div>
+        <div id="replyPreview" class="reply-preview" role="status" hidden></div>
         <textarea id="box" rows="1" placeholder="发消息" aria-label="发消息"></textarea>
         <div class="tools">
           <button class="icon-btn" id="attach" title="附文件" aria-label="附文件"></button>
@@ -79,6 +80,7 @@
 </div>
 
 <div class="drop" id="drop" hidden>松开附上文件</div>
+<button id="replySelection" class="btn reply-selection" title="引用选中的文字" hidden>回复</button>
 <div class="mask" id="settings" hidden>
   <div class="panel wide" role="dialog" aria-modal="true" aria-label="设置">
     <nav class="tabs" id="tabs"></nav>

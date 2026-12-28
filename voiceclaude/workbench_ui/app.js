@@ -485,8 +485,12 @@ class Turn {
     this.used = el('span.used', {}, rec.used || '');
     this.saidActs = el('div.acts');
     this.acts = el('div.acts');
-    const long = this.said.length > 600 || this.said.split('\n').length > 10;
-    const words = el('div' + (long ? '.cut' : ''), {}, this.said);
+    const quoted = splitReply(this.said);
+    const body = quoted ? quoted.body : this.said;
+    const long = body.length > 600 || body.split('\n').length > 10;
+    const words = el('div' + (long ? '.cut' : ''), {}, quoted ? [
+      el('div.reply-sent', {}, el('span', {}, '引用' + quoted.ref.from), el('div.reply-excerpt', {}, quoted.ref.text)), body
+    ] : this.said);
     const more = long && el('button.act.more-said', { onclick: () => { more.textContent = words.classList.toggle('cut') ? '展开' : '收起'; } }, '展开');
     this.words = words;
     this.el = el('section.turn', {}, this.said || (rec.files || []).length ? el('div.said', {}, this.said && el('div.bubble', {}, words), more,
@@ -814,6 +818,7 @@ async function restorePlace(line, version) {
   $('toEnd').hidden = atEnd();
 }
 function showHistory(h) {
+  hideReplyButton();
   savePlace();
   const version = ++navigation;
   if (!h || h.line !== S.shown) closeFind(false);
@@ -1096,7 +1101,7 @@ async function removeChat(c) {
   else {
     bookmarks.delete(c.line);
     drafts.delete(c.line);
-    if (c.line === S.active) { box.value = ''; S.shown = ''; }
+    if (c.line === S.active) { box.value = ''; drawReply(null); S.shown = ''; }
     reloadAll();
   }
   box.focus();
@@ -1156,16 +1161,106 @@ const box = $('box');
 function fitBox() { box.style.height = 'auto'; box.style.height = Math.min(box.scrollHeight, innerHeight * 0.4) + 'px'; }
 let hadText = false; // before the last change of the box
 let anew = true; // nothing is in it that you had said before: that would be corrected now
+// Keep only plain text with the draft. Never retain the Range or a previous page's DOM.
+const replyButton = $('replySelection'), replyPreview = $('replyPreview');
+let reply = null;
+const REPLY_LIMIT = 8192;
+function replyMessage(ref, body) {
+  return '引用' + ref.from + '\n> ' + ref.text.replaceAll('\n', '\n> ') + '\n\n' + (body.trim() || '看附件。');
+}
+function splitReply(message) {
+  const head = /^引用(助手的回答|我的消息)\n> /.exec(message);
+  if (!head) return null;
+  const end = message.indexOf('\n\n', head[0].length);
+  if (end < 0 || end > 3 * REPLY_LIMIT + head[0].length) return null;
+  const lines = message.slice(head[0].length, end).split('\n');
+  if (lines.slice(1).some((s) => !s.startsWith('> '))) return null;
+  const text = lines.map((s, i) => i ? s.slice(2) : s).join('\n');
+  if (!text || text.length > REPLY_LIMIT) return null;
+  return { ref: { from: head[1], text }, body: message.slice(end + 2) };
+}
+function drawReply(ref) {
+  reply = ref || null;
+  replyPreview.hidden = !reply;
+  replyPreview.replaceChildren();
+  if (reply) {
+    const remove = iconBtn('x', '取消引用', () => { drawReply(null); box.focus(); });
+    replyPreview.append(el('div.reply-content', {}, el('strong', {}, '回复 · ' + ref.from),
+      el('div.reply-excerpt', {}, ref.text)), remove);
+  }
+}
+function hideReplyButton() { replyButton.hidden = true; }
+function replySource(selection) {
+  if (!selection || selection.rangeCount !== 1 || selection.isCollapsed || question || S.page ||
+      !S.shown || S.shown !== S.active || S.opening || selection.getRangeAt(0) === selectionRange) return null;
+  const area = (node) => {
+    const e = node.closest ? node : node.parentElement;
+    if (!e || !feed.contains(e) || e.closest('button, input, textarea, .block-head')) return null;
+    const part = e.closest('.md, .bubble');
+    return part && part.closest('.turn') && (part.matches('.bubble') || part.parentElement.matches('.body')) ? part : null;
+  };
+  const first = area(selection.anchorNode);
+  if (!first || first !== area(selection.focusNode)) return null;
+  return first.matches('.bubble') ? '我的消息' : '助手的回答';
+}
+function offerReply(event) {
+  hideReplyButton();
+  const selection = window.getSelection();
+  if (!replySource(selection)) return;
+  let x = event.clientX, y = event.clientY;
+  if (x === undefined) {
+    const edge = selection.getRangeAt(0).cloneRange();
+    edge.collapse(false);
+    const rect = edge.getBoundingClientRect();
+    x = rect.right; y = rect.top;
+  }
+  replyButton.hidden = false;
+  const w = replyButton.offsetWidth, h = replyButton.offsetHeight;
+  replyButton.style.left = Math.max(6, Math.min(innerWidth - w - 6, x - w / 2)) + 'px';
+  replyButton.style.top = Math.max(6, Math.min(innerHeight - h - 6, y > h + 18 ? y - h - 16 : y + 18)) + 'px';
+}
+replyButton.prepend(svg('back'));
+replyButton.addEventListener('mousedown', (e) => e.preventDefault()); // keep the selection until click
+replyButton.onclick = () => {
+  hideReplyButton();
+  const selection = window.getSelection(), from = replySource(selection);
+  if (!from) return;
+  const range = selection.getRangeAt(0);
+  if (range.startContainer === range.endContainer && range.endOffset - range.startOffset > REPLY_LIMIT) {
+    toast('选中的文字太长，请分段引用。'); return;
+  }
+  const text = selection.toString().replace(/\r\n?/g, '\n');
+  if (text.length > REPLY_LIMIT) { toast('选中的文字太长，请分段引用。'); return; }
+  if (!text.trim()) return;
+  selection.removeAllRanges();
+  drawReply({ from, text });
+  box.focus({ preventScroll: true });
+};
+document.addEventListener('mousedown', (e) => { if (!replyButton.contains(e.target)) hideReplyButton(); });
+document.addEventListener('mouseup', (e) => {
+  if (e.button === 0 && !replyButton.contains(e.target) && feed.contains(e.target)) offerReply(e);
+});
+document.addEventListener('keyup', (e) => {
+  if (e.shiftKey && /^(Arrow|Home|End|Page)/.test(e.key)) offerReply(e);
+});
+document.addEventListener('selectionchange', () => {
+  if (!replyButton.hidden && !replySource(window.getSelection())) hideReplyButton();
+});
+document.addEventListener('scroll', hideReplyButton, true);
+addEventListener('resize', hideReplyButton);
+
 const drafts = new Map();
 function switchDraft(line) {
   if (line === S.active) return;
-  if (box.value) drafts.set(S.active, { text: box.value, answering: S.answering, anew, blank,
+  hideReplyButton();
+  if (box.value || reply) drafts.set(S.active, { text: box.value, reply, answering: S.answering, anew, blank,
     start: box.selectionStart, end: box.selectionEnd });
   else drafts.delete(S.active);
   const d = drafts.get(line) || {};
   drafts.delete(line);
   S.active = line;
   S.attachments = [];
+  drawReply(d.reply);
   box.value = d.text || '';
   S.answering = S.asks.some((a) => a.id === d.answering) ? d.answering : '';
   hadText = !!box.value;
@@ -1175,9 +1270,14 @@ function switchDraft(line) {
   leaveQuick(); fitBox(); drawFiles(); drawSend();
 }
 function restoreDraft(line, text, back = true) {
-  if (line === S.active) return setBox(text, back);
   const old = drafts.get(line) || {};
-  drafts.set(line, { text: old.text ? text + '\n' + old.text : text, anew: !back && old.anew !== false });
+  const quoted = splitReply(text);
+  if (line === S.active) {
+    if (quoted && !reply) { drawReply(quoted.ref); text = quoted.body; }
+    return setBox(text, back);
+  }
+  if (quoted && !old.reply) { old.reply = quoted.ref; text = quoted.body; }
+  drafts.set(line, { ...old, text: old.text ? text + '\n' + old.text : text, anew: !back && old.anew !== false });
 }
 function setBox(text, back = false) { box.value = box.value.trim() ? `${text}\n${box.value}` : text; hadText = !!box.value; if (back) anew = false; fitBox(); drawSend(); box.focus(); }
 function drawSend() {
@@ -1196,7 +1296,11 @@ async function send(text) {
   if (kept) { box.value = ''; useShortcut(kept); return; }
   sending = true;
   if (mine) fillSame();
-  const said = mine ? box.value : text, answering = mine ? S.answering : '', fresh = !mine || anew;
+  const ref = mine && reply;
+  const said = ref ? replyMessage(ref, box.value) : mine ? box.value : text;
+  // A quoted follow-up belongs to the chat, never to a pending approval or a speech correction.
+  const answering = mine && !ref ? S.answering : '', fresh = !mine || !!ref || anew;
+  if (ref) drawReply(null);
   if (mine) { box.value = ''; S.answering = ''; hadText = false; anew = true; fitBox(); drawSend(); } // what you type meanwhile is the next message
   const line = S.active;
   const r = await act('send', { text: said, line, answering, anew: fresh });
@@ -1458,6 +1562,7 @@ function ask(q) {
 }
 function nextQuestion() {
   if (question || !questions.length) return;
+  hideReplyButton();
   question = questions.shift();
   const q = question, back = document.activeElement;
   const tick = q.check ? el('input', { type: 'checkbox' }) : null;
@@ -1495,6 +1600,7 @@ function saveTab() {
   closeFind(false);
 }
 async function openSettings(page) {
+  hideReplyButton();
   saveTab();
   S.page = page && PAGES[page] ? page : S.page || 'access';
   $('settings').hidden = false;
@@ -1958,6 +2064,7 @@ function closeFind(refocus = true) {
   priorFocus = null;
 }
 function openFind() {
+  hideReplyButton();
   if (!findRoot) {
     priorFocus = document.activeElement;
     findRoot = $('settings').hidden ? feed : $('pageBody');
@@ -2050,6 +2157,7 @@ addEventListener('keydown', (e) => {
   const mod = e.ctrlKey && !e.altKey && !e.shiftKey, key = e.key.toLowerCase();
   if (mod && key === 'f' && !question) { e.preventDefault(); openFind(); return; }
   if (e.key === 'Escape') {
+    if (!replyButton.hidden) { hideReplyButton(); e.preventDefault(); return; }
     if (findRoot) { e.preventDefault(); closeFind(); return; }
     if (question) question.end(null);
     else if (!$('settings').hidden) closeSettings();

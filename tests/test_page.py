@@ -308,6 +308,78 @@ class WordTests(unittest.TestCase):
         self.assertEqual(r, {"acts": [False, True, False], "box": ["找裴听兰", True], "refused": [True, "写上那句话", "找裴听兰"],
                              "right": ["找裴听澜", "找裴听澜", {"line": "l1", "turn": "t1", "text": "找裴听澜"}]})
 
+    SELECT = r"""
+        const historyA = {line:LINE,turns:[{id:'t1',user:'上一个问题',assistant:'前半句 **重点**\n\n下半句',status:'ok'}]};
+        showHistory(historyA);
+        window.innerWidth = 600; replyButton.offsetWidth=82; replyButton.offsetHeight=32;
+        const md = feed.querySelector('.md'), bubble = feed.querySelector('.bubble');
+        const pick = (from, to, text) => {
+          const range = {startContainer:from, endContainer:to, startOffset:0, endOffset:text.length};
+          const selection = {anchorNode:from, focusNode:to, rangeCount:1, isCollapsed:false, getRangeAt:()=>range,
+            toString:()=>text, removeAllRanges(){this.isCollapsed=true;}};
+          window.getSelection=()=>selection;
+          offerReply({clientX:599, clientY:7});
+          return !replyButton.hidden;
+        };
+    """
+
+    def test_selection_reply_is_explicit_and_quotes_only_rendered_selection(self):
+        r = run(self.PRESS + self.SELECT + r"""
+            box.value = '这里的意思？'; S.answering = 'approval'; anew = false;
+            const text = '重点\n\n下半句 <img> $&';
+            out.offered = pick(md.querySelector('strong'), md.lastChild, text);
+            out.position = [replyButton.style.left,replyButton.style.top];
+            await replyButton.click();
+            out.draft = [replyPreview.querySelector('.reply-excerpt').textContent,box.value,document.activeElement===box,of('send').length];
+            await send();
+            const payload=of('send')[0][1];
+            out.sent = [payload.text,payload.answering,payload.anew,replyPreview.hidden];
+            showHistory({line:LINE,turns:[{id:'t2',user:payload.text,assistant:'好',status:'ok'}]});
+            out.history = [feed.querySelector('.reply-sent').textContent,feed.querySelectorAll('img').length];
+        """)
+        self.assertTrue(r["offered"])
+        self.assertEqual(r["position"], ["512px", "25px"])
+        self.assertEqual(r["draft"], ["重点\n\n下半句 <img> $&", "这里的意思？", True, 0])
+        self.assertEqual(r["sent"], ["引用助手的回答\n> 重点\n> \n> 下半句 <img> $&\n\n这里的意思？", "", True, True])
+        self.assertEqual(r["history"], ["引用助手的回答重点\n\n下半句 <img> $&", 0])
+
+    def test_selection_reply_follows_empty_draft_and_cancel_preserves_words(self):
+        r = run(self.PRESS + self.SELECT + """
+            pick(bubble,bubble,'上一个问题'); await replyButton.click();
+            await send(); out.empty=of('send').length;
+            showHistory({line:'l2',turns:[]}); out.other=[replyPreview.hidden,box.value];
+            box.value='乙'; showHistory(historyA); out.back=[reply.from,reply.text,box.value];
+            box.value='甲'; await replyPreview.querySelector('button').click();
+            out.cancel=[replyPreview.hidden,box.value];
+            await send(); out.sent=of('send')[0][1].text;
+            showHistory({line:'l2',turns:[]}); out.second=box.value;
+        """)
+        self.assertEqual(r, {"empty": 0, "other": [True, ""], "back": ["我的消息", "上一个问题", ""],
+                             "cancel": [True, "甲"], "sent": "甲", "second": "乙"})
+
+    def test_failed_quote_returns_to_its_original_chat(self):
+        r = run(self.PRESS + self.SELECT + """
+            pick(md,md,'重点'); await replyButton.click(); box.value='展开说说';
+            let finish; answers.send=()=>new Promise((resolve)=>{finish=resolve});
+            const pending=send(); await rest();
+            showHistory({line:'l2',turns:[]}); box.value='另一条';
+            finish({ok:false}); await pending;
+            out.other=[box.value,replyPreview.hidden];
+            showHistory(historyA); out.restored=[reply.text,box.value];
+            answers.send={ok:true}; await send(); out.again=of('send')[1][1].text;
+        """)
+        self.assertEqual(r, {"other": ["另一条", True], "restored": ["重点", "展开说说"],
+                             "again": "引用助手的回答\n> 重点\n\n展开说说"})
+
+    def test_quote_rejects_controls_cross_messages_stale_and_oversize_selection(self):
+        r = run(self.PRESS + self.SELECT + """
+            out.invalid=[pick(bubble,md,'跨消息'),pick(box,box,'草稿'),pick(md,replyButton,'按钮')];
+            pick(md,md,'x'.repeat(9000)); await replyButton.click(); out.big=reply;
+            pick(md,md,'重点'); showHistory({line:'l2',turns:[]}); await replyButton.click();
+            out.stale=[replyButton.hidden,reply];
+        """)
+        self.assertEqual(r, {"invalid": [False, False, False], "big": None, "stale": [True, None]})
+
     def test_reading_position_is_per_chat_and_follows_the_same_turn(self):
         r = run("""
             const a = {line:LINE, turns:[{id:'t1',user:'第一页',assistant:'正文',status:'ok'}]};
