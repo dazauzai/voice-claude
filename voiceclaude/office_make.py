@@ -8,7 +8,7 @@ import re
 import zipfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import Callable, NamedTuple
+from typing import Any, Callable, NamedTuple
 from xml.sax.saxutils import escape as _escape
 
 from .office import column_name, column_number
@@ -46,6 +46,13 @@ def rels_part(items: list[tuple[str, str, str]]) -> str:
     return HEAD + '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + "".join(
         f'<Relationship Id="{i}" Type="{t if t.startswith("http") else REL + "/" + t}" Target="{esc(target)}"'
         + (' TargetMode="External"' if t == "hyperlink" else "") + "/>" for i, t, target in items) + "</Relationships>"
+
+
+def with_books(folder: str, charts: list[tuple[str, bytes]]) -> dict[str, str | bytes]:
+    """The parts of a document or of slides that hold its charts, each with its workbook."""
+    return {name: x for i, (xml, book) in enumerate(charts, 1) for name, x in (
+        (f"{folder}/charts/chart{i}.xml", xml), (f"{folder}/embeddings/Microsoft_Excel_Worksheet{i}.xlsx", book),
+        (f"{folder}/charts/_rels/chart{i}.xml.rels", rels_part([("rId1", "package", f"../embeddings/Microsoft_Excel_Worksheet{i}.xlsx")])))}
 
 
 def types_part(defaults: dict[str, str], parts: dict[str, str]) -> str:
@@ -129,6 +136,7 @@ class _Doc:
         self.picture, self.body, self.starts = picture, [], []
         self.rels: list[tuple[str, str, str]] = []
         self.media: dict[str, bytes] = {}
+        self.charts: list[tuple[str, bytes]] = []  # each with its workbook
 
     def rel(self, what: str, target: str) -> str:
         self.rels.append((f"rId{len(self.rels) + 10}", what, target))
@@ -172,7 +180,7 @@ class _Doc:
         data, ext, w, h = found
         name = f"media/image{len(self.media) + 1}.{ext}"
         self.media["word/" + name] = data
-        rid, n = self.rel("image", name), len(self.media)
+        rid, n = self.rel("image", name), len(self.media) + len(self.charts)
         cx = min(int(w * 9525), 5274310)  # 96 dots to the inch, at most the width of the text (14.65 cm)
         cy = int(cx * h / max(1, w))
         if cy > 8000000:
@@ -183,6 +191,17 @@ class _Doc:
                 f'<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="{n}" name="{esc(name[6:])}"/><pic:cNvPicPr/></pic:nvPicPr>'
                 f'<pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
                 '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>')
+
+    def chart(self, chart: Any, book: bytes) -> str:
+        """A paragraph with a chart (office_charts.Chart) and nothing else."""
+        from . import office_charts  # it needs this file
+        look = office_charts.paper_look(chart)
+        self.charts.append((office_charts.xml(chart, look, book="rId1"), book))
+        rid, n = self.rel("chart", f"charts/chart{len(self.charts)}.xml"), len(self.media) + len(self.charts)
+        return ('<w:p><w:pPr><w:pStyle w:val="Normal"/><w:spacing w:before="120" w:after="120" w:line="240" w:lineRule="auto"/><w:jc w:val="center"/></w:pPr><w:r><w:drawing>'
+                '<wp:inline xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0">'
+                f'<wp:extent cx="{round(look.across * 914400)}" cy="{round(look.down * 914400)}"/><wp:docPr id="{n}" name="图表 {n}" descr="{esc(office_charts.said(chart))}"/><wp:cNvGraphicFramePr/>'
+                f"{office_charts.frame(rid)}</wp:inline></w:drawing></w:r></w:p>")
 
     def paragraph(self, text: str, style: str = "BodyText", ppr: str = "") -> str:
         if re.fullmatch(r"\s*!\[[^\]]*\]\([^)]+\)\s*", text):
@@ -260,15 +279,29 @@ def table_at(lines: list[str], i: int) -> tuple[list[list[str]], list[str], int]
     return rows, aligned, j
 
 
-def word(text: str, picture: Picture | None = None) -> bytes:
+def word(text: str, picture: Picture | None = None, told: list[str] | None = None) -> bytes:
+    """told: gets a line for every chart that was put in. None: there are none, a line 图表：… is words like any other: in the minutes of a meeting, in a conversation, it was only spoken of."""
+    from . import office_charts, office_wish  # they need this file
     d, lines = _Doc(picture), text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    marks: dict[int, tuple[str, Any]] = {}  # what stands where in the body, as far as charts have to know it: office_charts.in_text
+    at, later = office_wish.at_tables(lines) if told is not None else [], ""  # later: a chart that a heading asks for, until its table comes
     heads = [m for m in (re.match(r"(#{1,6})\s+(.+?)\s*#*$", x) for x in lines) if m]
     titled = bool(heads) and len(heads[0][1]) == 1 and sum(len(m[1]) == 1 for m in heads) == 1  # the only "# " is the title
     title = heads[0][2] if heads else ""
     i, words, counting = 0, [], {}
 
+    def asked(i: int) -> tuple[str, int]:
+        """The line i, when it asks for a chart, and the line after all that belongs to it."""
+        line, after = office_wish.gathered(lines, i) if told is not None and chart_words(lines[i]) else ("", i)
+        return (line.strip(), after) if line and office_wish.asks(line, alone=not at[i]) else ("", i)
+
+    def ask(line: str) -> None:
+        marks[len(d.body)] = "asked", line
+        d.body.append("")
+
     def flush() -> None:
         if words:
+            marks[len(d.body)] = "words", [*words]
             joined = words[0]
             for w in words[1:]:  # a line that goes on: a space only between two Latin words
                 joined += ("\n" if joined.endswith("  ") else " " if joined[-1:].isascii() and w[:1].isascii() else "") + w
@@ -279,12 +312,18 @@ def word(text: str, picture: Picture | None = None) -> bytes:
         s = line.strip()
         fence = re.match(r"\s*(`{3,}|~{3,})", line)
         item = re.match(r"(\s*)([-*+]|\d{1,4}[.)、])\s+(.*)", line)
+        chart, after = asked(i) if not fence else ("", i)
         if fence:
             flush()
             i += 1
             while i < len(lines) and not lines[i].strip().startswith(fence[1]):
                 d.body.append(f'<w:p><w:pPr><w:pStyle w:val="CodeText"/></w:pPr>{d.run(lines[i])}</w:p>')
                 i += 1
+        elif chart and s[0] != "#":
+            flush()
+            ask(chart)
+            i = after
+            continue
         elif not s:
             flush()
             if i + 1 < len(lines) and not re.match(r"\s*([-*+]|\d{1,4}[.)、])\s+|\s{2,}\S", lines[i + 1]):
@@ -294,9 +333,16 @@ def word(text: str, picture: Picture | None = None) -> bytes:
             d.body.append('<w:p><w:r><w:br w:type="page"/></w:r></w:p>')
         elif re.match(r"#{1,6}\s+\S", s):
             flush()
+            if later:  # what looked like its table was none: it is told so
+                ask(later)
+                later = ""
             counting = {}
             level, words_ = len(s) - len(s.lstrip("#")), re.sub(r"\s+#+$", "", s.lstrip("#").strip())
             level = level if not titled else level - 1
+            under = _under(lines, after) if chart else []
+            if (again := any(map(office_wish.asks, under))) or any(is_table(under, k) for k in range(len(under))):  # ### 图表：柱形图，标题：各店销售额, and its table
+                words_, later, i = office_wish.heading(chart), "" if again else chart, after - 1
+            marks[len(d.body)] = "head", words_
             d.body.append(d.paragraph(words_, "Title" if level == 0 else f"Heading{min(6, level)}"))
         elif re.fullmatch(r"(-\s*){3,}|(\*\s*){3,}|(_\s*){3,}", s):
             flush()
@@ -304,7 +350,11 @@ def word(text: str, picture: Picture | None = None) -> bytes:
         elif is_table(lines, i):
             flush()
             rows, aligned, i = table_at(lines, i)
+            marks[len(d.body)] = "table", rows
             d.body.append(d.table(rows, aligned))
+            if later:
+                ask(later)
+                later = ""
             continue
         elif s.startswith(">"):
             flush()
@@ -314,7 +364,7 @@ def word(text: str, picture: Picture | None = None) -> bytes:
             level, more = min(5, len(item[1].expandtabs(4)) // 2), item[3]
             if len(item[1].expandtabs(4)) == 3:
                 level = 1
-            while i + 1 < len(lines) and re.match(r"\s{2,}\S", lines[i + 1]) and not re.match(r"\s*([-*+]|\d{1,4}[.)、])\s+|\s*(`{3}|~{3})", lines[i + 1]):
+            while i + 1 < len(lines) and re.match(r"\s{2,}\S", lines[i + 1]) and not re.match(r"\s*([-*+]|\d{1,4}[.)、])\s+|\s*(`{3}|~{3})", lines[i + 1]) and not is_table(lines, i + 1) and not asked(i + 1)[0]:
                 i += 1
                 more += "\n" + lines[i].strip()
             if item[2] in "-*+":
@@ -332,6 +382,15 @@ def word(text: str, picture: Picture | None = None) -> bytes:
             words.append(line.strip() + ("  " if line.endswith("  ") else ""))
         i += 1
     flush()
+    if later:
+        ask(later)
+    if told is not None:
+        drawn, gone, said = office_charts.in_text(marks, len(d.body))
+        for k in gone:
+            d.body[k] = ""
+        for k in sorted(drawn):
+            d.body[k] = d.chart(*drawn[k])
+        told += said
     body = "".join(d.body) or "<w:p/>"
     section = ('<w:sectPr><w:footerReference w:type="default" r:id="rId3"/><w:pgSz w:w="11906" w:h="16838"/>'
                '<w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800" w:header="851" w:footer="992" w:gutter="0"/></w:sectPr>')
@@ -339,15 +398,16 @@ def word(text: str, picture: Picture | None = None) -> bytes:
                    for t in ("begin", "PAGE", "separate")) + '<w:r><w:t>1</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r>'
     kind = "application/vnd.openxmlformats-officedocument.wordprocessingml."
     return zipped({
-        "[Content_Types].xml": types_part({**XML_TYPES, "png": "image/png", "jpeg": "image/jpeg", "gif": "image/gif"},
+        "[Content_Types].xml": types_part({**XML_TYPES, "png": "image/png", "jpeg": "image/jpeg", "gif": "image/gif", **({"xlsx": office_charts.BOOK_TYPE} if d.charts else {})},
                                       {"word/document.xml": kind + "document.main+xml", "word/styles.xml": kind + "styles+xml",
-                                       "word/numbering.xml": kind + "numbering+xml", "word/footer1.xml": kind + "footer+xml", "docProps/core.xml": CORE_TYPE}),
+                                       "word/numbering.xml": kind + "numbering+xml", "word/footer1.xml": kind + "footer+xml", "docProps/core.xml": CORE_TYPE,
+                                       **{f"word/charts/chart{n}.xml": office_charts.TYPE for n in range(1, len(d.charts) + 1)}}),
         "_rels/.rels": rels_part([(i, t, target or "word/document.xml") for i, t, target in TOP_RELS]),
         "word/document.xml": HEAD + f"<w:document {W}><w:body>{body}{section}</w:body></w:document>",
         "word/_rels/document.xml.rels": rels_part([("rId1", "styles", "styles.xml"), ("rId2", "numbering", "numbering.xml"), ("rId3", "footer", "footer1.xml"), *d.rels]),
         "word/styles.xml": STYLES, "word/numbering.xml": _numbering(d.starts),
         "word/footer1.xml": HEAD + f'<w:ftr {W}><w:p><w:pPr><w:pStyle w:val="Footer"/></w:pPr>{page}</w:p></w:ftr>',
-        "docProps/core.xml": core(title), **d.media})
+        "docProps/core.xml": core(title), **d.media, **with_books("word", d.charts)})
 
 
 # ---------- tables to Excel ----------

@@ -12,7 +12,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-from . import native_files, office, office_edit, office_make, office_slides, pdf
+from . import native_files, office, office_edit, office_make, office_slides, office_wish, pdf
 
 NAMES = {"docx": "Word", "xlsx": "Excel", "pptx": "PPT", "pdf": "PDF"}
 SUFFIXES = office.TYPES | set(office.OLD_TYPES) | {".pdf"}
@@ -56,11 +56,11 @@ def as_text(raw: bytes) -> str | None:
 
 
 def made(path: Path, content: str, told: list[str] | None = None) -> bytes:
-    """A new file of the kind its name says (MAKES), from Markdown or tables. Pictures in it are looked for beside it. told: gets a line for every chart that was put in.
-    office_wish.Cannot: one that was asked for cannot be drawn."""
+    """A new file of the kind its name says (MAKES), from Markdown or tables. Pictures in it are looked for beside it. told: gets a line for every chart that was put in; without it a
+    Word file has none (office_make.word). office_wish.Cannot: one that was asked for cannot be drawn."""
     picture = functools.partial(_picture, path.parent)
     ext = path.suffix.lower()
-    return office_make.workbook(content, told) if ext == ".xlsx" else office_slides.make(content, picture, told) if ext == ".pptx" else office_make.word(content, picture)
+    return office_make.workbook(content, told) if ext == ".xlsx" else office_slides.make(content, picture, told) if ext == ".pptx" else office_make.word(content, picture, told)
 
 
 def same(a: bytes, b: bytes) -> bool:
@@ -110,6 +110,17 @@ def edited(path: Path, raw: bytes, args: dict[str, Any]) -> bytes:
         raise ValueError("Excel 的格子用 edit_sheet 改。" + "加图表也用它，写 charts。已有的图表改不了：刚用 write_file 新做的文件，改好「图表：」那一行后整份重写；别的请用户在 Excel 里改。" * ("图" in str(args.get("old_text") or "")))
     return _as_named(path, office_edit.edit_words(raw, str(args.get("old_text") or ""), str(args.get("new_text") or ""),
                                                   every=bool(args.get("replace_all")), track=bool(args.get("track"))))
+
+
+def left_behind(before: bytes, after: bytes) -> list[str]:
+    """What to say of the charts in a Word file that showed the numbers of the table above them until that was changed: they have numbers of their own."""
+    if b"word/charts/" not in after or office.kind(after) != "docx":
+        return []
+    was, now = ([x for x in office.read(raw).split("\n") if x.startswith("图表：")] for raw in (before, after))
+    own = "，不带表格"
+    some = [w.title or w.kind for a, b in zip(was, now) if b.endswith(own) and not a.endswith(own) and (w := office_wish.wish(a))] if len(was) == len(now) else []
+    return [f"{'、'.join(f'「{x}」' for x in some)}这{'张' if len(some) == 1 else '几张'}图画的还是原来的数：图不跟着表格变。刚用 write_file 新做的文件，整份重写一遍就对了；"
+            "别的请用户在 Word 里右键点图，选「编辑数据」。"] if some else []
 
 
 def with_cells(path: Path, raw: bytes, cells: Any = None, charts: Any = None) -> tuple[bytes, list[str]]:

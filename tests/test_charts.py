@@ -653,7 +653,7 @@ class OnASlide(Case):
     def test_what_cannot_be_drawn(self):
         page = lambda t: self.make("# 封面\n\n## 各店\n" + t)
         self.cannot("「各店」这一页的「图表：柱形图」：这一页没有表格", "- 一句话\n", make=page)
-        self.cannot("公式，PPT 不会算", table("店 数", "甲 =1+2", "乙 3"), make=page)
+        self.cannot("公式，Word 和 PPT 不会算", table("店 数", "甲 =1+2", "乙 3"), make=page)
         self.cannot("圆环图还画不了", SHOPS, "图表：圆环图", make=page)
 
     def test_an_outline_stays_as_it_is(self):

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from typing import Any, Iterator
 
 from . import office_charts, office_wish
-from .office_make import CORE_TYPE, HEAD, INLINE, TOP_RELS, XML_TYPES, Picture, bare, chart_words, core, esc, is_table, rels_part, table_at, types_part, whose, width, zipped
+from .office_make import CORE_TYPE, HEAD, INLINE, TOP_RELS, XML_TYPES, Picture, bare, chart_words, core, esc, is_table, rels_part, table_at, types_part, whose, width, with_books, zipped
 
 NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
       'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
@@ -682,10 +682,8 @@ def make(text: str, picture: Picture | None, told: list[str] | None = None) -> b
             parts[f"ppt/notesSlides/_rels/notesSlide{i}.xml.rels"] = rels_part([("rId1", "notesMaster", "../notesMasters/notesMaster1.xml"), ("rId2", "slide", f"../slides/slide{i}.xml")])
             types[f"ppt/notesSlides/notesSlide{i}.xml"] = kind + "notesSlide+xml"
         parts[f"ppt/slides/_rels/slide{i}.xml.rels"] = rels_part(own)
-    for i, (xml, book) in enumerate(charts, 1):
-        parts |= {f"ppt/charts/chart{i}.xml": xml, f"ppt/embeddings/Microsoft_Excel_Worksheet{i}.xlsx": book,
-                  f"ppt/charts/_rels/chart{i}.xml.rels": rels_part([("rId1", "package", f"../embeddings/Microsoft_Excel_Worksheet{i}.xlsx")])}
-        types[f"ppt/charts/chart{i}.xml"] = office_charts.TYPE
+    parts |= with_books("ppt", charts)
+    types |= {f"ppt/charts/chart{i}.xml": office_charts.TYPE for i in range(1, len(charts) + 1)}
     rels = [("rId1", "slideMaster", "slideMasters/slideMaster1.xml"), ("rId2", "theme", "theme/theme1.xml"), *((f"rId{i + 10}", "slide", f"slides/slide{i}.xml") for i in range(1, len(slides) + 1))]
     if noted:
         rels.append(("rId3", "notesMaster", "notesMasters/notesMaster1.xml"))

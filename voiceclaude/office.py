@@ -265,6 +265,8 @@ class _Docx:
         self.numbers = _Numbers(next(iter(pack.related(part, "numbering")), None))
         self.notes: list[str] = []
         self.revised = False
+        self.drawn: list[str] = []  # the charts of the paragraph that is being read: their parts
+        self.above: list[list[str]] = []  # the last table since the last heading
         self.comments = {_get(c, "id"): c for root in pack.related(part, "comments") for c in root}
         self.footnotes = {("footnote" if _name(n) == "footnote" else "endnote", _get(n, "id")): n
                           for k in ("footnotes", "endnotes") for root in pack.related(part, k) for n in root}
@@ -300,9 +302,12 @@ class _Docx:
             elif n == "sym":
                 out.append(_symbol(_get(c, "font"), _get(c, "char")))
             elif n in ("drawing", "pict", "object"):
+                boxed = {id(e) for b in _boxes(c) for e in b.iter()}  # (a chart in a text box is named among its words)
+                charts = [self.rels[x][1] for e in c.iter() if _name(e) == "chart" and id(e) not in boxed and (x := _get(e, "id")) in self.rels]
+                self.drawn += charts
                 art = [self.pack.xml(self.rels.get(_get(e, "dm"), ("", ""))[1]) for e in c.iter() if _name(e) == "relIds"]
-                words = " ".join(filter(None, (*(" ".join(self.blocks(b)).strip() for b in _boxes(c)), *(w for x in art for w in _art_words(x)))))
-                out.append(f"[{words}]" if words else "[图]")
+                words = " ".join(filter(None, (*(" ".join(self.blocks(b, inside=True)).strip() for b in _boxes(c)), *(w for x in art for w in _art_words(x)))))
+                out.append(f"[{words}]" if words else "" if charts else "[图]")
             elif n == "AlternateContent":
                 pick = _kid(c, "Choice")
                 out.append(self.inline(pick if pick is not None else c))
@@ -366,16 +371,25 @@ class _Docx:
         return out
 
     def blocks(self, e: ET.Element, inside: bool = False) -> list[str]:
-        """Its paragraphs and tables. inside: in a cell of another table."""
+        """Its paragraphs and tables. inside: in a cell of a table, in a text box."""
         out: list[str] = []
         for c in e:
             n = _name(c)
             if n == "p":
+                before, self.drawn = self.drawn, []
                 line = self.paragraph(c)
-                if line.strip() or _kid(c, "pPr", "rPr", "del") is None:  # (a paragraph taken out, in a file with revisions)
+                charts, self.drawn = self.drawn, before
+                if not inside and line.startswith("#") and self.level(c):
+                    self.above = []
+                line += "".join(_chart_named(self.pack, x) for x in charts) if inside else ""
+                if line.strip() or not charts and _kid(c, "pPr", "rPr", "del") is None:  # (a paragraph taken out, in a file with revisions)
                     out.append(line)
+                if charts and not inside:
+                    out += ["", *(x for part in charts for x in _document_chart(self.pack, part, self.above)), ""]
             elif n == "tbl":
-                out += ["；".join("，".join(filter(None, r)) for r in self.rows(c))] if inside else [""] + _table(self.rows(c)) + [""]
+                rows = self.rows(c)
+                self.above = self.above if inside else rows
+                out += ["；".join("，".join(filter(None, r)) for r in rows)] if inside else [""] + _table(rows) + [""]
             elif n in ("sdt", "sdtContent", "customXml", "ins", "moveTo", "smartTag"):
                 out += self.blocks(c, inside)
         return out
@@ -525,6 +539,26 @@ def _slide_chart(pack: _Pack, part: str) -> list[str]:
         return [NO_CHART]
     more = [f"（{MAX_PLACES} 行以后的没有列出）"] * (len(table) > MAX_PLACES + 1) + ["（气泡的大小没有列出）"] * ("气泡" in kind_)
     return [*_table(table[:MAX_PLACES + 1]), line, *more]
+
+
+def _document_chart(pack: _Pack, part: str, above: list[list[str]]) -> list[str]:
+    """In a document: only the line, under a table that says its numbers (above: its rows)."""
+    from . import office_charts  # it needs this file
+    lines = _slide_chart(pack, part)
+    if above and lines != [NO_CHART]:
+        kind_, title, table, _, _ = _chart(pack.xml(part))
+        if line := office_charts.again_from(kind_, title, table, above):
+            return [line]
+    return [f"{x}，不带表格" if x.startswith("图表：") else x for x in lines]
+
+
+def _chart_named(pack: _Pack, part: str) -> str:
+    """In a cell of a table: [柱形图「各店」]."""
+    try:
+        kind_, title, *_ = _chart(pack.xml(part))
+    except BROKEN:
+        return NO_CHART
+    return f"[{kind_}{f'「{title}」' if title else ''}]"
 
 
 def charts_on(pack: _Pack, part: str) -> Iterator[tuple[ET.Element | None, tuple | None]]:

@@ -581,11 +581,16 @@ def choose(rows: list[list[str]], w: Wish, there: Any = None) -> Choice:
     return c.choice()
 
 
+def only_these(names: list[str]) -> str:
+    """，数据：A、B"""
+    return "，数据：" + "、".join(f"「{x}」" if re.search("[、,，;；/]", x) else x for x in names if x)
+
+
 def again(kind: str, title: str, table: list[list[str]], named: bool = False, across: bool = False) -> str:
     """The line that makes the chart of this table again, in which every series is a column: with 按列, 全画 or the names, when the table alone would be drawn otherwise.
     named: always with the names, for the file has more in its table; across: there the series are rows."""
     names, rows = table[0][1:] if table else [], len(table) - 1
-    only = "，数据：" + "、".join(f"「{x}」" if re.search("[、,，;；/]", x) else x for x in [*names, *(table[1][:1] if rows == 1 else [])] if x) if any(names) else ""
+    only = only_these([*names, *(table[1][:1] if rows == 1 else [])]) if any(names) else ""
     line = f"图表：{kind}" + (f"，标题：{title}" if title else "") + only * named
     turned, way = [list(x) for x in zip(*table)] if across else table, "，按行" if across else "，按列"
     for more in (*([] if across and len(names) == 1 else [""]), way, "，全画", way + "，全画", *([] if named else [only])):

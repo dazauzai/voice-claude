@@ -24,7 +24,8 @@ class Wish:
     by: str = ""  # 行: every row is a series, 列: every column, "": as the table looks
     unit: str = ""
     all: bool = False  # sums too
-    table: bool = False  # on a slide: the table stays
+    untitled: bool = False  # 标题：无
+    table: bool | None = None  # is the table to be seen as well? None: as it is done there: on a slide the chart takes its place, in a document it stands below it
     sheet: str = ""  # in a file that is there already: on which sheet, which of its cells are the table, and where the chart is to stand
     area: str = ""
     place: str = ""
@@ -94,10 +95,12 @@ _KEYS = {**dict.fromkeys(("标题", "图表标题", "图标题", "主标题", "�
          **dict.fromkeys(("颜色", "配色", "大小", "尺寸", "宽", "宽度", "高", "高度", "样式", "风格", "标签", "数据标签", "字体", "字号", "来源", "数据来源", "说明", "备注", "排序", "顺序", "坐标轴", "网格线",
                           "横轴标题", "纵轴标题", "x轴标题", "y轴标题", "副标题", "要求", "效果"), "")}
 _FLAGS = (r"按\s?[行列]|[一每]行(?:是|为)?[一]?[组条个]|[一每]列(?:是|为)?[一]?[组条个]|全部?画|堆[积叠]|(?:同时|另外|也)?(?:带|附|留着?|保留)(?:上|着|有)?(?:原来?的?|数据)?表格?"
+          r"|(?:不[要带用写加]|没有?|无|去掉)(?:图表?)?标题|不[带要放留附](?:上|着)?(?:原来?的?|数据)?表格?|去掉(?:原来?的?|数据)?表格?|只[要放留]图表?"
           r"|(?:原来?的?|数据)?表格?(?:也|同时)?(?:保留|留着|留下|要|都要)|图表?(?:和|与|加|＋|\+)(?:数据)?表格?(?:都要|都放|都有|都保留|都留着|并排|一起放|同时保留)?")
 _KEY = "|".join(sorted(_KEYS, key=len, reverse=True))
 _OPTION = re.compile(rf"(?:^|[\s，,；;。、（(|])\s?(?:({_KEY})\s?[:：=]|({_FLAGS})(?!\w)|(只)(?:画|要|看|显示)\s?(?=[^\s，,:：]))", re.I)
 _THERE = re.compile(_OPTION.pattern + r"|(?:^|[，,；;|])\s?([A-Za-z_][A-Za-z_ ]{0,20}|[\u4e00-\u9fff]{1,6})\s?[:：=]", re.I)  # and what no option is called: x_label：店
+_NONE = re.compile(r"(?:无|没有|不[要带用写加])(?:标题)?|空|none|no", re.I)
 _MORE = re.compile(r"(?:显示|标出|标注|标上|加上?|带上?|附上?|去掉|隐藏|不要|不带|不显示)?(?:每.{1,6}的)?(?:数据|数值|数字|百分比|占比)?(?:标签|图例|网格线?|坐标轴|趋势线|平均线|数值|数字|具体数据)"
                    r"|从.{1,3}[到往].{1,3}(?:排.{0,2})?|(?:按.{0,8})?(?:[升降]序|倒序)(?:排.{0,2})?|按?.{0,8}排[序列]|(?:用|配)?(?:深|浅|暗|亮)?[红橙黄绿青蓝紫灰黑粉棕]色?系?(?:色?调|配色|为主)?|(?:大|小|宽|窄|高|矮)一?[点些]")  # what charts cannot be told
 _FURTHER = re.compile(rf"(?:[*+•-]\s+|\d{{1,2}}[.)、]\s*)?((?:(?:图表)?(?:类型|种类|kind|type)|{_KEY})\s?[:：]\s?(?!来自|来源|取自|截至|\s*$).+|(?:{_FLAGS}))", re.I)
@@ -176,14 +179,18 @@ def wish(line: str, there: bool = False) -> Wish | None:
             what = re.sub(r"\s", "", m[2] or _said(said))
             if what[0] == "堆":
                 w.kind, w.lost = ("堆积" + w.kind, w.lost) if w.kind in ("柱形图", "条形图") else (w.kind, w.lost + [what] * (w.kind[:2] != "堆积"))
-            elif "表" in what:
-                w.table = True
+            elif "标题" in what:
+                w.untitled, w.title = True, ""
+            elif "表" in what or what[0] == "只":
+                w.table = what[0] not in "不去只"
             elif what[0] == "全":
                 w.all = True
             else:
                 w.by = "行" if "行" in what else "列"
         elif key == "title":
             w.title = _title(said, w)
+            if _NONE.fullmatch(w.title):
+                w.untitled, w.title = True, ""
         elif key == "only":
             w.only += [y for x in _without_more(re.findall(r"「[^」]*」|“[^”]*”|《[^》]*》|[^、,，;；/]+", said), w) if (y := _said(x))]
         elif key == "unit" and is_unit(_said(said)):
@@ -230,7 +237,7 @@ def heading(line: str) -> str:
     return w.title or w.kind if w else ""
 
 
-def _at_tables(lines: list[str]) -> list[bool]:
+def at_tables(lines: list[str]) -> list[bool]:
     """For every line: does a table stand right above or below it, with nothing but lines of charts between?"""
     own, k = [False] * len(lines), 0
     while k < len(lines):
@@ -259,7 +266,7 @@ def missed(text: str) -> list[str]:
     if "图" not in text and "chart" not in text.lower():
         return []
     lines, out = text.replace("\r\n", "\n").split("\n"), []
-    at = _at_tables(lines)
+    at = at_tables(lines)
     drawn = [at[i] and asks(gathered(lines, i)[0]) for i in range(len(lines))]
     for i, x in enumerate(lines):
         if not at[i] or drawn[i] or "|" in x:
@@ -274,13 +281,3 @@ def missed(text: str) -> list[str]:
         elif m and _words(m) and not asks(gathered(lines, i)[0]):
             out.append(f"「{x.strip()}」没看出要画哪种图，当成文字写进去了。能画的有{KINDS}")
     return out
-
-
-def at_table(text: str) -> str:
-    """The first line that asks for a chart of the table beside it."""
-    if "图" not in text and "chart" not in text.lower():
-        return ""
-    lines = text.replace("\r\n", "\n").split("\n")
-    some = [i for i in range(len(lines)) if asks(gathered(lines, i)[0])]
-    at = _at_tables(lines) if some else []
-    return next((lines[i].strip() for i in some if at[i]), "")

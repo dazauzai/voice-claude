@@ -1,6 +1,6 @@
 """Charts in the files that we make: a line "图表：柱形图" at a table (office_wish.py) becomes a chart of Office's own, not a picture, so the user can go on with it in Excel, PowerPoint
 or WPS: its numbers, its kind, its colours. What of the table is drawn, office_choice.py decides; here the chart is written down the way Office keeps it. Where it stands is up to
-office_make.py (beside its table in a sheet) and office_slides.py (on a slide, with a small workbook of its own that holds the numbers)."""
+office_make.py (beside its table in a sheet, below it in a document) and office_slides.py (on a slide). A document and a slide have a small workbook with it that holds the numbers."""
 from __future__ import annotations
 
 import dataclasses
@@ -10,8 +10,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from .office import _span_of, column_name
-from .office_choice import NOTHING, choose, is_nothing, is_time, listed
-from .office_make import HEAD, MOMENT, PLAIN, REL, Sheet, bare, esc, holds, small_book, width
+from .office_choice import NOTHING, choose, is_nothing, is_time, listed, only_these
+from .office_make import HEAD, MOMENT, PLAIN, REL, Sheet, bare, esc, holds, small_book, whose, width
 from .office_wish import Cannot, Wish, alike, unit_line, unit_of, wish
 
 A = "http://schemas.openxmlformats.org/drawingml/2006/main"
@@ -96,9 +96,10 @@ def _says(title: str, unit: str) -> bool:
     return bool(re.search(rf"[（：:]\s*{re.escape(unit)}|{re.escape(unit)}$", _brackets(title), re.I))
 
 
-def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], cells: Callable[[list[tuple[int, int]]], str], there: Any = None) -> tuple[Chart, dict[tuple[int, int], None]]:
+def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], cells: Callable[[list[tuple[int, int]]], str], there: Any = None,
+           above: str = "") -> tuple[Chart, dict[tuple[int, int], None]]:
     """The chart of a table, and those cells of numbers in it that hold a word for nothing (-, 无): Excel would draw them as 0. Rows are counted with the header.
-    there: the same table as it stands in a file (office_tables.Table)."""
+    there: the same table as it stands in a file (office_tables.Table); above: what the table is called, for a chart of several series that nobody gave a title."""
     ch = choose(rows, w, there)
     text = lambda rc: " ".join(rows[rc[0]][rc[1]].split()) if rc else ""
 
@@ -144,7 +145,8 @@ def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], ce
     look = "General" if kinds == {"number"} else "yyyy\\-mm\\-dd" + "\\ hh:mm" * (MOMENT in looks) if kinds == {"day"} else ""
     if there is not None and look and len(looks) == 1:
         look = next(iter(looks)) or look  # as the cells have them: 3月1日
-    title, legend = w.title or (series[0].name if len(series) == 1 else there.title if there is not None else ""), len(series) > 1
+    title = w.title or ("" if w.untitled else series[0].name if len(series) == 1 else there.title if there is not None else above)
+    legend = len(series) > 1 or w.untitled and w.kind != "饼图"  # what is counted has to stand somewhere
     name, _, unit = _brackets(series[0].name).removesuffix("）").partition("（")
     if w.title and w.kind == "饼图":
         title += f"（{name}）" if ch.one_of and name and not alike(name, title) else ""
@@ -264,19 +266,98 @@ def _bare_numbers(rows: list[list[str]]) -> tuple[list[list[str]], str]:
             *([m[1] if c in units and (m := _WITH_UNIT.fullmatch(x)) else x for c, x in enumerate(r)] for r in rows[1:])], one
 
 
-def alone(rows: list[list[str]], w: Wish) -> tuple[Chart, bytes]:
-    """The chart of a table for a file that has no sheets, and the workbook that goes with it: what is drawn, every series a column."""
+def alone(rows: list[list[str]], w: Wish, above: str = "") -> tuple[Chart, bytes]:
+    """The chart of a table for a file that has no sheets, and the workbook that goes with it: what is drawn, every series a column. above: what the table is called."""
     rows, unit = _bare_numbers([[" ".join(bare(re.sub(r"<br\s*/?>", " ", x)).split()) for x in r] for r in rows])
-    first, nothing = _drawn(rows, dataclasses.replace(w, unit=w.unit or unit), lambda r, c: False, lambda some: "")
+    first, nothing = _drawn(rows, dataclasses.replace(w, unit=w.unit or unit), lambda r, c: False, lambda some: "", above=above)
     if nothing:
         first.notes.append(f"{_empty(rows, nothing)}，图里空着")
     if any(holds(x)[0] == "formula" for r in first.own[1:] for x in r[1:]):
-        raise Cannot("这张图里的数是公式，PPT 不会算。把算好的数写进去。")
+        raise Cannot("这张图里的数是公式，Word 和 PPT 不会算。把算好的数写进去。")
     n, own = len(first.places), "Sheet1"
     for i, s in enumerate(first.series, 1):
         s.name_at, s.values_at = _cells(own, [(0, i)]), _cells(own, [(r, i) for r in range(1, n + 1)])
     first.places_at, first.places_look = _cells(own, [(r, 0) for r in range(1, n + 1)]), ""
     return first, small_book(first.own, own)
+
+
+# ---------- in a document ----------
+
+_NUMBER = re.compile(r"^(?:第[一二三四五六七八九十\d]{1,3}(?:[章节篇]|部分)|[（(][一二三四五六七八九十\d]{1,3}[)）]|[一二三四五六七八九十]{1,3}[、.．]|\d{1,2}(?:\.\d{1,2})+[、.．]?(?=\s)|\d{1,2}[)）、.．](?!\d))\s*")
+_CAPTION = re.compile(r"表\s*[\d一二三四五六七八九十]{1,3}(?:\s?[-.–—]\s?\d{1,2})*(?:\s*[:：、.．]\s*|\s+)([^。；;！？]{2,40})")  # 表 1-2：各店的收支
+_SAYS_NOTHING = re.compile(r"附?(?:原始)?(?:数据|明细|附[表件录]|表格?|图表?|图示|可视化|概况|总体|内容|正文)(?:分析|展示|对比|如下|一览|汇总|情况)?")
+
+
+def _called(marks: dict[int, tuple[str, Any]], table: int) -> tuple[str, str]:
+    """(what the table at this place of a document is called, by the line right above it or the heading that it begins; 万元, when 单位：万元 stands there)"""
+    unit, above = "", table - 1
+    while marks.get(above, ("",))[0] == "asked":  # a line 图表：… right above its table
+        above -= 1
+    for i in (above, above - 1):
+        what, words = marks.get(i, ("", ""))
+        if what == "head":
+            title = _NUMBER.sub("", bare(words)).strip()
+            return "" if _SAYS_NOTHING.fullmatch(title) else title[:40], unit
+        line = bare(words[-1]).strip() if what == "words" else ""
+        if not unit and (unit := unit_line(line)):
+            line = bare(words[-2]).strip() if len(words) > 1 else ""
+        if line or not unit:
+            return m[1].strip() if (m := _CAPTION.fullmatch(line)) else "", unit
+    return "", unit
+
+
+def in_text(marks: dict[int, tuple[str, Any]], end: int) -> tuple[dict[int, tuple[Chart, bytes]], set[int], list[str]]:
+    """The charts of a document. marks: what stands at some of its places: ("head", the words), ("words", the lines), ("table", the rows), ("asked", the line 图表：…); end: how many places it has.
+    Back: the chart at each place and its workbook; the places that are empty now; what has become of each, for the model. A line belongs to a table under the same heading: another one is of
+    something else, and a chart of that would say under this title what is not so."""
+    drawn: dict[int, tuple[Chart, bytes]] = {}
+    gone, told = set(), []
+    heads = [i for i in sorted(marks) if marks[i][0] == "head"]
+    for start, stop in zip([-1, *heads], [*heads, end]):
+        its = {what: [i for i in range(start + 1, stop) if marks.get(i, ("",))[0] == what] for what in ("table", "asked")}
+        head = bare(marks[start][1]).strip() if start >= 0 else ""
+        ways: dict[int, list[bool | None]] = {}
+        for i, t in zip(its["asked"], whose([None if i in its["table"] else marks[i][1] if i in its["asked"] else "" for i in range(start + 1, stop)])):
+            line = marks[i][1]
+            try:
+                w = wish(line)
+                if t < 0:
+                    raise Cannot(("这一节" if head else "这份文件") + "里没有表格，没有数可以画。把这一行放在它的表格下面；还没有表格，就先把数写成表格。")
+                at = its["table"][t]
+                name, unit = _called(marks, at)
+                w.unit = w.unit or unit
+                chart, book = alone(marks[at][1], w, name)
+            except Cannot as e:
+                raise Cannot(f"{f'「{head}」下面的' if head else ''}「{line.strip()}」：{e}") from None
+            chart.notes += crowded(chart, paper_look(chart))
+            ways.setdefault(at, []).append(w.table)
+            drawn[i] = chart, book
+            told.append(f"图 {len(drawn)}{f'（「{head}」下面）' if head else ''}：{chart.told()}")
+        if ways and (more := crowd(its["table"], [at for at, how in ways.items() for _ in how])):
+            told[-1] += f"。{more}"
+        for at in (at for at, how in ways.items() if False in how and True not in how):
+            over = max((i for i in range(at) if marks.get(i, ("",))[0] != "asked"), default=-1)
+            gone |= {at} | {i for i in [over] if marks.get(i, ("",))[0] == "words" and len(marks[i][1]) == 1 and unit_line(bare(marks[i][1][0]))}
+    return drawn, gone, told
+
+
+def again_from(kind: str, title: str, table: list[list[str]], rows: list[list[str]]) -> str:
+    """The line that makes this chart (table: its numbers, every series a column) of these rows, a table that stands above it in a document. "": they do not say the same."""
+    number = lambda x: (float(x[:-1]) / 100 if x.endswith("%") else float(x)) if re.fullmatch(r"-?[\d.]+(?:e[-+]?\d+)?%?", x) else None
+    near = lambda a, b: a is b is None or None not in (a, b) and math.isclose(a, b, rel_tol=1e-9, abs_tol=1e-12)
+    names, places = table[0][1:] if table else [], [r[0] for r in table[1:]]
+    values = [[number(r[i]) for r in table[1:]] for i in range(1, len(names) + 1)]
+    for only in ("", "，全画", only_these(names)) if names else ():
+        for way in ("", "，按列", "，按行", *(() if title else ("，标题：无", "，按列，标题：无", "，按行，标题：无"))):
+            line = f"图表：{kind}" + (f"，标题：{title}" if title else "") + only + way
+            try:
+                c, _ = alone(rows, wish(line) or Wish())
+            except Cannot:
+                continue
+            if c.kind == kind and c.title == title and [s.name for s in c.series] == names and c.places[:len(places)] == places and (len(c.places) == len(places) or len(places) > 100) \
+                    and all(near(a, b) for s, its in zip(c.series, values) for a, b in zip(s.values, its)):
+                return line
+    return ""
 
 
 # ---------- how Office keeps it ----------
@@ -320,6 +401,12 @@ def sheet_look(c: Chart, themed: bool = False) -> Look:
         return Look(tuple(_of_theme(f"accent{i}") for i in range(1, 7)), of_ink(65), of_ink(15), _of_theme("bg1"), "", 9, across, down)
     return Look(tuple(map(_hex, ("2F6DB5", "E07B39", "2C9FC9", "B0418B", "3F9C78", "B3261E"))), _hex("595959"), _hex("D9D9D9"), _hex("FFFFFF"), '<a:latin typeface="等线"/><a:ea typeface="等线"/>',
                 9, across, down)
+
+
+def paper_look(c: Chart) -> Look:
+    """In a document: at most as wide as its text, which is 14.65 cm, and as high as a page; in the letters of the text."""
+    look = sheet_look(c)
+    return dataclasses.replace(look, font='<a:latin typeface="Times New Roman"/><a:ea typeface="宋体"/>', across=min(5.76, look.across), down=min(8.7, look.down))
 
 
 def slide_look(across: float, down: float) -> Look:

@@ -498,7 +498,8 @@ class Toolbox:
     def _edit_file(self, job: Job, args: dict) -> tuple:
         def edited(p: Path, raw: bytes) -> tuple[bytes, list[str]]:
             if documents.kind(p):
-                return documents.edited(p, raw, args), []
+                after = documents.edited(p, raw, args)
+                return after, documents.left_behind(raw, after)
             old = native_files.read_text(p)
             return old.encode(native_files.replaced(old, str(args.get("old_text") or ""), str(args.get("new_text") or ""),
                                                     every=bool(args.get("replace_all")))), []
@@ -560,10 +561,8 @@ class Toolbox:
     @staticmethod
     def _document(p: Path, content: str, told: list[str]) -> bytes:
         """The Word, Excel or PowerPoint file; told gets what has become of the charts in it. office_wish.Cannot: why one cannot be drawn."""
-        if p.suffix.lower() == ".docx" and (line := office_wish.at_table(content)):
-            raise office_wish.Cannot(f"Word 里还放不了图表（「{line}」）。能放图表的是 Excel 和 PPT：换成其中一种，或者去掉这一行只放表格，并告诉用户。")
         data = documents.made(p, content, told)
-        told += office_wish.missed(content) if p.suffix.lower() != ".docx" else []
+        told += office_wish.missed(content)
         return data
 
     # ---------- commands, the web ----------

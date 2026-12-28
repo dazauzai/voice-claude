@@ -17,7 +17,7 @@ def said(line: str) -> str:
         return f"cannot: {str(e).partition('。')[0]}"
     if not w or not w.kind:
         return "words" if w else "no"
-    some = [(k, getattr(w, k)) for k in ("title", "only", "axis", "up", "each", "by", "unit", "all", "table", "lost")]
+    some = [(k, getattr(w, k)) for k in ("title", "untitled", "only", "axis", "up", "each", "by", "unit", "all", "table", "lost")]
     return " ".join([w.kind, *(f"{k}={'、'.join(v) if isinstance(v, list) else v}" for k, v in some if v)])
 
 
@@ -88,6 +88,14 @@ class TheLine(Case):
                  ("图表：柱形图", "数据：来自财务部", "1: 柱形图"), ("图表：柱形图", "说明：都涨了", "1: 柱形图"), ("图表：柱形图", "标题要短", "1: 柱形图"), ("说一句", "标题：各店", "1: no"), ("图表：", "标题：走势", "图表：饼图", "2: words"),
                  ("图表：柱形图", "标题：甲", "图表类型：饼图", "2: 柱形图 title=甲"))
 
+    def test_no_title(self):
+        self.all(said, ("图表：柱形图，标题：无", "柱形图 untitled=True"), ("图表：柱形图，不要标题", "柱形图 untitled=True"), ("图表：饼图，无标题，全画", "饼图 untitled=True all=True"), ("图表：柱形图，标题：无锡各店", "柱形图 title=无锡各店"),
+                 ("图表：柱形图，标题：（无）", "柱形图 untitled=True"), ("图表：柱形图，不要标题，不要表格", "柱形图 untitled=True"), ("图表：柱形图，标题：没有退货的店", "柱形图 title=没有退货的店"))
+
+    def test_with_the_table_or_without(self):
+        for words, want in (("带表格", True), ("附上原表", True), ("图和表都要", True), ("保留表格", True), ("不带表格", False), ("不要表格", False), ("只要图", False), ("去掉原表", False), ("只放图表", False), ("不附表", False), ("只要图例", None), ("按行", None)):
+            self.assertIs(office_wish.wish(f"图表：柱形图，{words}").table, want, words)
+
     def test_which_lines_are_told_of(self):
         """A model has written what it takes for a chart, and there is none."""
         t = "\n| 店 | 数 |\n|---|---|\n| 甲 | 3 |\n"
@@ -98,9 +106,12 @@ class TheLine(Case):
             self.assertEqual(office_wish.missed(text), want, text)
 
     def test_at_a_table(self):
+        def first(text: str) -> str:
+            lines = text.replace("\r\n", "\n").split("\n")
+            return next((x.strip() for i, (x, at) in enumerate(zip(lines, office_wish.at_tables(lines))) if at and office_wish.asks(office_wish.gathered(lines, i)[0])), "")
         t = "| 店 | 数 |\n|---|---|\n| 甲 | 3 |\n"
         for text, want in ((t + "\n图表：柱形图", "图表：柱形图"), ("- 图表：饼图\n" + t, "- 图表：饼图"), (t + "图表：\n类型：折线图", "图表："), (t + "图表：柱形图\r\n图表：饼图", "图表：柱形图"), (t + "chart: pie", "chart: pie"), (t + "\n字\n图表：柱形图", ""), ("图表：柱形图", ""), (t + "图表：随便", ""), (t, "")):
-            self.assertEqual(office_wish.at_table(text), want, text)
+            self.assertEqual(first(text), want, text)
 
     def test_the_name_of_a_sheet_that_is_a_chart(self):
         self.all(office_wish.heading, ("# 图表：柱形图，标题：各店", "各店"), ("## 图表：柱形图", "柱形图"), ("## 图表：圆环图", "图表"), ("## 各店", ""), ("图表：见下页", ""))
@@ -113,7 +124,7 @@ class TheLine(Case):
     def test_no_line_takes_long(self):
         began = time.perf_counter()
         for some in ("　" * 40000 + "x", "图表：" + " " * 40000 + "柱形图（", "图表：柱形图，" + "标题：" * 20000, "图表：柱形图，标题：" + "，从高到低" * 8000, "图表：" + "堆积的" * 13000 + "柱形图", "图表：柱形图，数据：" + "「" * 40000, "- " * 20000 + "图表：柱形图"):
-            said(some), office_wish.unit_of(some), office_wish.missed(some), office_wish.at_table(f"{some}\n| 店 | 数 |\n|---|---|\n| 甲 | 3 |")
+            said(some), office_wish.unit_of(some), office_wish.missed(f"{some}\n| 店 | 数 |\n|---|---|\n| 甲 | 3 |")
         self.assertLess(time.perf_counter() - began, 20)
 
 

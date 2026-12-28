@@ -284,13 +284,27 @@ class DocumentTests(Case):
         f = self.made("各店.xlsx", self.SHOPS)
         was = f.read_bytes()
         for path, line, why in (("各店.xlsx", "图表：圆环图", "没有写：「图表：圆环图」：圆环图还画不了。能画的有柱形图、"), ("新.pptx", "图表：柱形图，数据：利润", "表里没有叫「利润」的列或行"),
-                                ("新.docx", "图表：柱形图", "没有写：Word 里还放不了图表（「图表：柱形图」）")):
+                                ("新.docx", "图表：雷达图", "没有写：「各店」下面的「图表：雷达图」：雷达图还画不了")):
             self.turn("画", tools(call("write_file", path=path, content=f"## 各店\n\n{self.SHOPS}\n{line}\n")), says("画不了"))
             self.assertFalse(self.result()["ok"])
             self.assertIn(why, self.result()["output"])
         self.assertEqual((self.asked, f.read_bytes(), sorted(p.name for p in self.tmp.iterdir()), self.store.turns[-1]["diffs"]), ([], was, ["各店.xlsx"], []))
-        self.turn("写", tools(call("write_file", path="说明.docx", content="# 说明\n\n- 图表：柱形图放在第 3 页\n\n图表：柱形图\n")), says("好了"))  # words, with no table by them
+        self.turn("写", tools(call("write_file", path="说明.docx", content="# 说明\n\n- 图表：柱形图放在第 3 页\n\n图表：柱形图\n")), says("不行"))
+        self.assertIn("「说明」下面的「图表：柱形图」：这一节里没有表格", self.result()["output"])
+        self.turn("写", tools(call("write_file", path="说明.docx", content="# 说明\n\n- 图表：柱形图放在第 3 页\n")), says("好了"))  # words, with no table by them
         self.assertTrue(self.result()["ok"])
+
+    def test_a_chart_in_a_word_file(self):
+        self.turn("写", tools(call("write_file", path="报告.docx", content=f"# 三月\n\n## 各店\n\n{self.SHOPS}\n图表：柱形图，标题：各店\n\n## 占比\n\n{self.SHOPS}\n饼图：各店占比\n")), says("好了"))
+        self.assertIn("（Word 文件）。\n图 1（「各店」下面）：柱形图「各店」，横轴是店：甲、乙；画的是销售额（万元）。没有画：占比（百分比，和别的不是一个刻度）", self.result()["output"])
+        self.assertIn("「饼图：各店占比」当成文字写进去了", self.result()["output"])
+        text = documents.text(self.tmp / "报告.docx")
+        self.assertIn("| 乙 | 20 | 40% |\n\n图表：柱形图，标题：各店\n", text)
+        self.turn("改", tools(call("edit_file", path="报告.docx", old_text="| 甲 | 30 | 60% |", new_text="| 甲 | 35 | 60% |", replace_all=True)), says("好了"))
+        self.assertIn("「各店」这张图画的还是原来的数：图不跟着表格变。", self.result()["output"])
+        self.turn("重写", tools(call("write_file", path="报告.docx", content=text.replace("30", "35"))), says("好了"))
+        self.assertIn("柱形图「各店」里的数改了", self.result()["output"])
+        self.assertEqual(documents.text(self.tmp / "报告.docx"), text.replace("30", "35"))
 
     def test_a_kind_that_is_not_known_is_told(self):
         self.turn("画", tools(call("write_file", path="各店.xlsx", content=self.SHOPS + "\n图表：好看一点的")), says("好了"))
