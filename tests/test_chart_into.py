@@ -115,6 +115,10 @@ class IntoWord(Base):
         self.assertEqual(shown(root), ("柱形图", "各店销售额（万元）", {"一月": {"东店": "120", "西店": "95"}, "二月": {"东店": "135", "西店": "88"}}))
         self.assertEqual(changed.text(changed.told("报告.docx", doc(), new)), "加了 1 个图表：\n- 图表：加了柱形图「各店销售额（万元）」")
 
+    def test_headings_by_the_name_of_their_style(self):
+        """Some programs leave out the level that belongs to it."""
+        self.assertEqual([x for x in office.read(doc()).split("\n") if x.startswith("#")], ["# 一季度报告", "# 一、销售情况", "## （一）东店", "# 二、费用情况", "# 三、下一步"])
+
     def test_where_it_goes(self):
         for place, before, after in (("「一、销售情况」后面", "三月做了促销。", "二、费用情况"), ("「一、销售情况」下面", "东店最好。", "（一）东店"), ("一、销售情况", "东店最好。", "（一）东店"), ("销售情况这一节的末尾", "三月做了促销。", "二、费用情况"),
                                      ("第一节后面", "三月做了促销。", "二、费用情况"), ("在第三部分", "开一家新店。", ""), ("「二、费用情况」前面", "三月做了促销。", "二、费用情况"), ("文末", "开一家新店。", ""), ("文档的最后面", "开一家新店。", ""),
@@ -136,11 +140,16 @@ class IntoWord(Base):
     def test_which_table(self):
         two = doc()
         for line, want in (("图表：饼图，标题：费用占比", "金额（元）"), ("图表：柱形图，数据：一月", "一月"), ("图表：柱形图，表：第二张", "金额（元）"), ("图表：柱形图，表：2", "金额（元）"), ("图表：柱形图，表：表 1", "一月"), ("图表：柱形图，表：各店销售额", "一月"),
-                           ("图表：柱形图，表：费用情况", "金额（元）"), ("图表：柱形图，位置：「二、费用情况」后面", "金额（元）"), ("图表：柱形图，位置：「主要是人工」后面", "金额（元）"), ("图表：柱形图，标题：各个项目花了多少", "金额（元）")):
+                           ("图表：柱形图，表：费用情况", "金额（元）"), ("图表：柱形图，表：项目", "金额（元）"), ("图表：柱形图，表：二月", "一月"), ("图表：柱形图，位置：「二、费用情况」后面", "金额（元）"), ("图表：柱形图，位置：「主要是人工」后面", "金额（元）"), ("图表：柱形图，标题：各个项目花了多少", "金额（元）")):
             self.assertIn(want, "".join(shown(charts(put(two, line)[0])[0])[2]) , line)
         self.no("这份 Word 里有 2 张表格，不知道画哪一张：第 1 张「各店销售额」（门店、一月、二月）；第 2 张在「二、费用情况」下面（项目、金额（元））。在「图表：…」后面写清楚，例如「，表：第 1 张」。", "图表：柱形图")
         self.no("没有叫「工资」的表格。这份 Word 里有：第 1 张「各店销售额」", "图表：柱形图，表：工资")
         self.no("这份 Word 里没有带数的表格", "图表：柱形图", doc(p("一句话。"), tbl([["姓名", "电话"], ["甲", "无"]])))
+
+    def test_too_much_is_told(self):
+        many = "| 店 | 数 |\n|---|---|\n" + "".join(f"| 第 {i} 家分店 | {i} |\n" for i in range(1, 91))
+        for data in (doc(), deck()):
+            self.assertIn("有 90 根柱子，挤在一起看不清", put(data, f"{many}图表：柱形图，位置：{'文末' if b'word/document' in data else '第 3 页后面新开一页'}")[1][0])
 
     def test_a_table_as_people_make_them(self):
         """A title over all of it, two rows of names, empty rows, a unit beside the title."""
@@ -228,6 +237,12 @@ class IntoWord(Base):
         self.beside("线上最多。", "二、支出", "图表：饼图，位置：「一、收入」后面", data)
         self.beside("| 人工 | 52,000 |", "三、下月", "图表：饼图，位置：第二部分后面", data)
         self.beside("支出少了，其中：", "| 项目 | 金额（元） |", "图表：饼图，位置：「支出少了，其中：」后面，标题：支出", data)
+
+    def test_the_number_of_a_heading(self):
+        """第二节 is the one that has this number, not the second one there is."""
+        body = (head("前言"), p("甲"), head("一、销售情况"), tbl(SHOPS), head("二、费用情况"), p("主要是人工。"), head("三、下一步"), p("乙"))
+        self.beside("主要是人工。", "三、下一步", "图表：柱形图，位置：第二节后面", doc(*body))
+        self.beside("| 合计 | 215 | 223 |", "费用情况", "图表：柱形图，位置：第二节后面", doc(*(re.sub("[一二三]、", "", x) for x in body)))
 
     def test_the_table_of_contents_is_none_of_it(self):
         data = doc(p("一、销售情况\t2", ppr='<w:pStyle w:val="TOC1"/>'), p("二、费用情况\t3", ppr='<w:pStyle w:val="TOC1"/>'), *BODY)
@@ -371,6 +386,7 @@ class IntoSlides(Base):
         self.only_put_in(deck(), new)
         self.assertEqual([office._chart(x)[1] for x in charts(new)], [""])  # the slide has the title already
         self.assertIn('type="titleOnly"', parts_of(new)[re.sub(r".*?(slideLayout\d+\.xml).*", r"ppt/slideLayouts/\1", parts_of(new)["ppt/slides/_rels/slide6.xml.rels"].decode(), flags=re.S)].decode())
+        self.assertIn('<Override PartName="/ppt/slides/slide6.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>', parts_of(new)["[Content_Types].xml"].decode())
 
     def test_several_at_once(self):
         """The numbers of the pages are those that the file had before; what is told has the ones that they have then."""
@@ -393,6 +409,8 @@ class IntoSlides(Base):
         self.assertNotIn("内容", "".join(e.find(f".//{P_}cNvPr").get("name") for e in shapes if e.tag == P_ + "sp"))
         new, _ = put(layout(deck(slide5=hold("<a:r><a:t>有字</a:t></a:r>"))), f"{HEADS}图表：柱形图，位置：第 5 页")
         self.assertIn("有字", office.read(new))
+        new, _ = put(layout(deck(slide5=lambda x: hold()(x).replace('<p:ph idx="1"/>', '<p:ph type="pic" idx="1"/>'))), f"{HEADS}图表：柱形图，位置：第 5 页")  # one for a picture stays what it is
+        self.assertEqual([e.find(f".//{P_}ph").attrib for e in boxes(new, 5)[1] if e.tag == P_ + "sp" and e.find(f".//{P_}ph") is not None and e.find(f".//{P_}ph").get("type") == "pic"], [{"type": "pic", "idx": "1"}])
 
     def test_its_title(self):
         """Not twice on one slide."""
@@ -411,6 +429,44 @@ class IntoSlides(Base):
         self.assertEqual(changed.text(changed.told("a.pptx", once, put(once, "图表：饼图，标题：费用，表：第 2 张，位置：第 5 页后面")[0])), "加了 1 页，加了 1 个图表：\n- 图表：新开了第 6 页，放了饼图「费用」")
         old, new = (documents.made(Path("a.pptx"), f"## 各店\n{HEADS}图表：柱形图，标题：人数\n{more}") for more in ("", f"\n## 又一页\n先看图\n\n{HEADS}图表：饼图，标题：占比\n"))
         self.assertEqual(changed.text(changed.told("a.pptx", old, new)), "加了 1 页，加了 1 个图表：\n- 图表：原来有 1 个，现在有 2 个\n- 第 2 页：加的：又一页 先看图 图表：饼图，标题：占比")
+
+    def test_other_changes_of_charts_are_told(self):
+        md = "## 各店\n{}\n## 说明\n- 甲\n- 乙\n"
+        chart = "| 门店 | 一月 | 二月 |\n|---|---|---|\n| 东店 | 120 | {} |\n| 西店 | 95 | 88 |\n图表：柱形图，标题：{}{}\n"
+        make = lambda *some: documents.made(Path("a.pptx"), md.format("\n".join(some)))
+        told = lambda a, b: changed.text(changed.told("a.pptx", a, b)).split("\n")
+        one = make(chart.format(135, "销售额", ""))
+        self.assertEqual(told(one, make(chart.format(135, "销售额", "，按行"))), ["改了 1 页，改了 1 个图表：", "- 图表：改了 1 个", "- 第 1 页：图表的行和列对调了"])
+        said = told(one, make(chart.format(153, "销售额", "")))
+        self.assertEqual((said[0], [x for x in said if "135" in x and "153" in x] != []), ("改了 1 页，改了 1 个图表：", True), said)
+        gone = told(one, make("- 东店最好"))
+        self.assertTrue(any("图表：原来有 1 个，现在没有了" in x for x in gone), gone)
+        again = put(one, f"{HEADS}图表：柱形图，标题：人数，位置：第 2 页")[0]
+        self.assertEqual(told(again, put(again, "| 门店 | 一月 | 二月 |\n|---|---|---|\n| 东店 | 120 | 135 |\n| 西店 | 95 | 88 |\n图表：柱形图，标题：销售额，位置：第 1 页后面新开一页")[0]), ["加了 1 页，加了 1 个图表：", "- 图表：新开了第 2 页，放了柱形图「销售额」"])
+
+    def test_a_slide_as_large_as_a_wall(self):
+        """The letters are as large in proportion."""
+        letters = lambda data: max(int(x) for x in re.findall(r'\bsz="(\d+)"', parts_of(put(data, "图表：柱形图，标题：对比，表：第 1 张，位置：第 3 页后面")[0])["ppt/charts/chart1.xml"].decode()))
+        size = re.search(r'<p:sldSz cx="(\d+)" cy="(\d+)"', parts_of(deck())["ppt/presentation.xml"].decode())
+        wall = deck(presentation=lambda x: x.replace(size[0], f'<p:sldSz cx="{3 * int(size[1])}" cy="{3 * int(size[2])}"'))
+        self.assertAlmostEqual(letters(wall) / letters(deck()), 3, delta=0.5)
+
+    def test_the_layout_of_a_new_slide(self):
+        """One for a title and a chart, by its type or by its name; another when it has no room."""
+        its = parts_of(deck())
+        names = sorted(re.findall(r"ppt/slideLayouts/(slideLayout\d+)\.xml(?:\n|$)", "\n".join(its)), key=lambda x: int(x[11:]))
+        root = {n: its[f"ppt/slideLayouts/{n}.xml"].decode() for n in names}
+        only = next(n for n in names if 'type="titleOnly"' in root[n])
+        said = lambda **parts: re.search(r"slideLayout\d+", parts_of(put(deck(**parts), "图表：柱形图，表：第 1 张，位置：第 3 页后面")[0])["ppt/slides/_rels/slide6.xml.rels"].decode())[0]
+        bare = lambda name: lambda x: re.sub(r'<p:cSld name="[^"]*"', f'<p:cSld name="{name}"', re.sub(r'(<p:sldLayout\b[^>]*?) type="\w+"', r"\1", x))
+        self.assertEqual(said(), only)
+        self.assertEqual(said(**{n: bare("仅标题" if n == only else f"版式 {i}") for i, n in enumerate(names)}), only)  # as other programs write them
+        full = "".join(f'<p:sp><p:nvSpPr><p:cNvPr id="{x}" name="x"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="{x}" y="900000"/><a:ext cx="5000000" cy="5000000"/></a:xfrm><a:solidFill/></p:spPr></p:sp>' for x in (900000, 6000000)) + "</p:spTree>"
+        self.assertNotIn(said(**{only: lambda x: x.replace("</p:spTree>", full)}), (only, names[0]))
+        self.no("也没有空的地方放得下图", "图表：柱形图，表：第 1 张，位置：第 3 页后面", deck(**{n: lambda x: x.replace("</p:spTree>", full) for n in names}))
+
+    def test_a_file_without_a_slide(self):
+        self.no("一页也没有", f"{HEADS}图表：柱形图，位置：最后新开一页", deck(presentation=lambda x: re.sub(r"<p:sldIdLst>.*?</p:sldIdLst>", "", x)))
 
     def test_two_tables_are_read_as_two(self):
         self.assertIn("| 合计 | 215 | 223 |\n\n|  | 一月 | 二月 |", office.read(put(deck(), "图表：柱形图，表：第 1 张")[0]))
@@ -436,6 +492,10 @@ class IntoSlides(Base):
         data = deck(presentation=lambda x: x.replace("</p:presentation>", more + "</p:presentation>"))
         xml = parts_of(put(data, "图表：柱形图，表：第 1 张，位置：第 3 页后面")[0])["ppt/presentation.xml"].decode()
         self.assertIn('<p14:sldId id="258"/><p14:sldId id="261"/></p14:sldIdLst>', xml)
+        for place, first in (("第 1 页后面新开一页", "256 261 257"), ("第 1 页前面新开一页", "261 256 257")):
+            xml = parts_of(put(data, f"图表：柱形图，表：第 1 张，位置：{place}")[0])["ppt/presentation.xml"].decode()
+            self.assertEqual([re.findall(rf'<{k}:sldId id="(\d+)"', xml)[:3] for k in ("p", "p14")], [first.split()] * 2, place)
+        xml = parts_of(put(data, "图表：柱形图，表：第 1 张，位置：第 3 页后面")[0])["ppt/presentation.xml"].decode()
         self.assertRegex(xml, r'<p:sldId id="258" r:id="rId13"/><p:sldId id="261" r:id="rId\d+"/><p:sldId id="259"')
 
     def test_the_feet_go_with_it(self):
@@ -443,6 +503,10 @@ class IntoSlides(Base):
         new, _ = put(deck(), "图表：柱形图，表：第 1 张，位置：第 3 页后面")
         _, shapes = boxes(new, 6)
         self.assertEqual([office_room.kind(office_room.holder(e)) for e in office_room.shapes(ET.fromstring(parts_of(new)["ppt/slides/slide6.xml"]).find(f"{P_}cSld/{P_}spTree"))], ["title", "sldNum", ""])
+        number = lambda data: re.findall(r'type="slidenum">.*?<a:t>([^<]*)', parts_of(data)["ppt/slides/slide6.xml"].decode())
+        self.assertEqual(number(new), ["4"])  # that of its own page
+        self.assertEqual(number(put(deck(), ["图表：柱形图，表：第 1 张，位置：最后新开一页", f"{HEADS}图表：柱形图，位置：第 2 页后面新开一页"])[0]), ["7"])
+        self.assertEqual(number(put(deck(presentation=lambda x: x.replace("<p:presentation ", '<p:presentation firstSlideNum="0" ')), "图表：柱形图，表：第 1 张，位置：第 3 页后面")[0]), ["3"])
 
     def test_files_that_stay_as_they_are(self):
         self.no("设了修改密码", "图表：柱形图", deck(presentation=lambda x: x.replace("</p:presentation>", '<p:modifyVerifier algorithmName="SHA-512"/></p:presentation>')))
@@ -477,6 +541,14 @@ class Room(unittest.TestCase):
         ps = "".join(f'<a:p><a:r><a:rPr sz="{size}"/><a:t>{t}</a:t></a:r></a:p>' for t in words.split("\n"))
         return (f'<p:sp><p:nvSpPr><p:cNvPr id="3" name="x"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm{f" rot={chr(34)}{rot}{chr(34)}" if rot else ""}><a:off x="{e(x)}" y="{e(y)}"/><a:ext cx="{e(w)}" cy="{e(h)}"/></a:xfrm>{fill}</p:spPr>'
                 f"<p:txBody><a:bodyPr {body}/>{ps}</p:txBody></p:sp>")
+
+    def test_what_the_layout_brings_along(self):
+        """Its own things, those of the master, and neither when the slide or the layout hides them."""
+        ns = f'xmlns:p="{P_[1:-1]}" xmlns:a="{A_[1:-1]}"'
+        page = lambda own="", its="": office_room.Page(*(ET.fromstring(f"<p:{k} {ns}{more}><p:cSld><p:spTree>{shape}</p:spTree></p:cSld></p:{k}>") for k, more, shape in (
+            ("sld", own, ""), ("sldLayout", its, self.shape(1, 6, 2, 1, "甲", fill="<a:solidFill/>")), ("sldMaster", "", self.shape(5, 6, 2, 1, "乙", fill="<a:solidFill/>")))), 10, 7.5)
+        there = lambda p: [round(b[0]) for _, b in p.decor()]
+        self.assertEqual([there(page()), there(page(its=' showMasterSp="0"')), there(page(own=' showMasterSp="0"'))], [[1, 5], [1], []])
 
     def test_words_reach_as_far_as_they_do(self):
         def reach(*a, **k) -> tuple[float, ...]:

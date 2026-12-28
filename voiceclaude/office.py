@@ -344,7 +344,8 @@ class _Docx:
         outline = _get(_kid(own, "outlineLvl"), "val") or _get(self.style(sid, "outlineLvl"), "val")
         if outline.isdigit():
             return int(outline) + 1 if int(outline) < 9 else 0
-        return int(_get(_kid(self.styles.get(sid), "name"), "val").lower() == "title")
+        name = re.fullmatch(r"title|(?:heading|标题)\s?([1-9])", _get(_kid(self.styles.get(sid), "name"), "val").strip().lower())  # (some programs name the style and leave out its level)
+        return int(name[1] or 1) if name else 0
 
     def numbered(self, p: ET.Element) -> tuple[str, int]:
         """Which numbering (or bullets) the paragraph belongs to, and how deep; ("", 0): none."""

@@ -533,6 +533,9 @@ class _Slide:
 _NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
        'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
 _PAGE = re.compile(rf"(?:(?:倒数)?第\s*([\d{_DIGITS}]{{1,4}})\s*(?:页|张(?!\s*(?:表|数据)))|\bP\s?(\d{{1,3}})\b|\bslide\s*(\d{{1,3}})\b|^\s*(\d{{1,3}})\s*页?\s*$)(?:\s*(?:幻灯片|PPT))?", re.I)
+_LAYOUTS = tuple((k, re.compile(words, re.I)) for k, words in (("titleOnly", r"仅标题|只有标题|title\s*only"), ("obj", r"标题(?:和|与)内容|title\s*(?:and|&|\+)\s*content"),
+                                                                ("title", r"标题幻灯片|封面|title\s*slide|cover"), ("secHead", r"节标题|章节|过渡|section|divider"), ("title", r"封底|结束|致谢|closing|thank")))  # those without a type have a name
+_PAGE_NUMBER = re.compile(r"(<a:fld\b[^>]*\stype\s*=\s*[\"']slidenum[\"'][^>]*>(?:(?!</a:fld).)*?<a:t>)[^<]*<", re.S)  # what is shown until the program has counted again
 _LAST = re.compile(r"(?:最后|末尾?)\s*(?:的)?一?(?:页|张)|最末页")
 _COVER = re.compile(r"封面|首页|标题页")
 _FRESH = re.compile(r"(?:新|另|单独|再)(?:开|建|加|增|起|做|放)*(?:一)?(?:页|张)|(?:加|插入?|新增)一?(?:页|张)|新的一?(?:页|张)")
@@ -689,18 +692,20 @@ class _Deck(_File):
 
     # ---------- a slide more ----------
 
-    def layout(self, like: _Slide) -> str:
-        """For a slide with a title and a chart: one of the same master."""
+    def layouts(self, like: _Slide) -> list[str]:
+        """For a slide with a title and a chart: those of the same master, the best one first."""
         own = next((t for k, t in self.pack.rels(like.part).values() if k == "slideLayout"), "")
         master = next((t for k, t in self.pack.rels(own).values() if k == "slideMaster"), "")
         some = [t for k, t in self.pack.rels(master).values() if k == "slideLayout" and t in self.pack.names]
-        some.sort(key=lambda t: int(x[1]) if (x := re.search(r"(\d+)\.xml$", t)) else 0)
-        what = {t: _get(self.pack.xml(t), "type") for t in some}
-        titled = [t for t in some if any(office_room.kind(office_room.holder(e)) == "title" for e in office_room.shapes(_kid(self.pack.xml(t), "cSld", "spTree")))]
-        for fits in ("titleOnly", "obj", "chart", "tx"):
-            if its := [t for t in titled if what[t] == fits]:
-                return own if own in its else its[0]
-        return next((t for t in [own, *titled, *some] if what.get(t) not in ("title", "secHead")), own)
+
+        def key(t: str) -> tuple[int, bool, int]:
+            root = self.pack.xml(t)
+            name = _get(_kid(root, "cSld"), "name", "")
+            what = _get(root, "type") or next((k for k, words in _LAYOUTS if words.search(name)), "")
+            titled = any(office_room.kind(office_room.holder(e)) == "title" for e in office_room.shapes(_kid(root, "cSld", "spTree")))
+            fits = ("titleOnly", "obj", "chart", "tx")
+            return (7 if what in ("title", "secHead") else fits.index(what) if titled and what in fits else 4 if t == own else 5 if titled else 6), t != own, int(x[1]) if (x := re.search(r"(\d+)\.xml$", t)) else 0
+        return sorted(some, key=key) or [own]
 
     def on_a_new_one(self, chart: Chart, book: bytes, n: int, before: bool) -> Any:
         if not self.slides:
@@ -708,7 +713,19 @@ class _Deck(_File):
         like = self.slides[max(0, n)]
         if n == 0 and not before and len(self.slides) > 1:  # after a cover: it is to look like what follows
             like = self.slides[1]
-        layout, part = self.layout(like), self.free(self.folder + "/slides/slide{}.xml")
+        part = self.free(self.folder + "/slides/slide{}.xml")
+        s, at = next((x for layout in self.layouts(like) if (x := self.fresh(part, like, layout, chart))[1] is not None), (None, None))
+        if s is None:
+            raise Cannot("照这份 PPT 的版式新开一页，也没有空的地方放得下图。请用户自己加一页空白的，再说放在那一页。")
+        tree = _paired(s.root, s.xml)[id(_kid(s.root, "cSld", "spTree"))]
+        s.edits.append((tree.close, tree.close, self.frame(s, chart, book, at)))
+        self.types.append((part, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"))
+        self.after.setdefault(n - before, []).append(s)
+        moved = n - before + 1 < len(self.slides)
+        return lambda: f"新开了第 {self.now(s)} 页放图表{'，后面的页往后顺延' if moved else ''}：{chart.told()}。"
+
+    def fresh(self, part: str, like: _Slide, layout: str, chart: Chart) -> tuple[_Slide, office_room.Box | None]:
+        """A slide in this layout with the title of the chart, and where on it the chart has room."""
         tree = _kid(self.pack.xml(layout), "cSld", "spTree")
         holder = next((e for e in office_room.shapes(tree) if office_room.kind(office_room.holder(e)) == "title"), None)
         titled, shapes = bool(chart.title) and holder is not None, []
@@ -728,16 +745,7 @@ class _Deck(_File):
                f'<a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>{body}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>')
         self.out[rels_part(part)] = rels_text([("rId1", "slideLayout", "../" + layout.removeprefix(self.folder + "/"))])
         s = self.slide(part, ET.fromstring(xml), 0, layout, xml)
-        at = s.page.place(self.natural(chart))
-        if at is None:
-            raise Cannot("照这份 PPT 的版式新开一页，也没有空的地方放得下图。请用户自己加一页空白的，再说放在那一页。")
-        tree_ = _paired(s.root, s.xml)[id(_kid(s.root, "cSld", "spTree"))]
-        s.edits.append((tree_.close, tree_.close, self.frame(s, chart, book, at)))
-        s.page.more.append(at)
-        self.types.append((part, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"))
-        self.after.setdefault(n - before, []).append(s)
-        moved = n - before + 1 < len(self.slides)
-        return lambda: f"新开了第 {self.now(s)} 页放图表{'，后面的页往后顺延' if moved else ''}：{chart.told()}。"
+        return s, s.page.place(self.natural(chart))
 
     def order(self) -> list[_Slide]:
         return [x for i in range(-1, len(self.slides)) for x in ([self.slides[i]] if i >= 0 else []) + self.after.get(i, [])]
@@ -746,9 +754,12 @@ class _Deck(_File):
         return next(i for i, x in enumerate(self.order(), 1) if x is s)
 
     def written(self) -> dict[str, str | bytes]:
-        for s in self.order():
+        first = int(_get(self.show, "firstSlideNum", "1"))
+        for i, s in enumerate(self.order()):
             if s.edits:
                 self.out[s.part] = office_edit._put(s.xml, s.edits)
+            if s.new:  # its own number, not that of the slide it was made like
+                self.out[s.part] = _PAGE_NUMBER.sub(rf"\g<1>{first + i}<", self.out[s.part])
         if self.after:
             self.listed()
         return super().written()

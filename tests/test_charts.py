@@ -74,7 +74,7 @@ class Case(unittest.TestCase):
         ends, names = ({e.get(k).lstrip("/") for e in types if e.get(k)} for k in ("Extension", "PartName"))
         reached = {"[Content_Types].xml"}
         for name, raw in parts.items():
-            self.assertTrue(name == "[Content_Types].xml" or name in names or name.rsplit(".", 1)[-1] in ends, name)
+            self.assertTrue(name == "[Content_Types].xml" or name in names or name.rsplit(".", 1)[-1] in ends - {"xml"}, name)  # (.xml alone does not say what it is)
             if name.endswith(".rels"):
                 folder = posixpath.dirname(posixpath.dirname(name))
                 owner = posixpath.join(folder, posixpath.basename(name)[:-5]) if posixpath.basename(name) != ".rels" else ""

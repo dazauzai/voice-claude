@@ -552,13 +552,14 @@ class ShownTests(unittest.TestCase):
     def test_what_changed_in_a_document_is_shown_in_words(self):
         with tempfile.TemporaryDirectory() as t:
             store, f = session_store.SessionStore("d", path=Path(t) / "d.json"), Path(t, "合同.docx")
-            new = office_edit.edit_words(contract(), "租期一年", "租期两年")
+            old = contract()  # (made once: the time is in it)
+            new = office_edit.edit_words(old, "租期一年", "租期两年")
             f.write_bytes(new)
             turn = store.begin_turn("改")
-            rec = store.record_file_diff(turn["id"], str(f), contract(), new, existed=True)
+            rec = store.record_file_diff(turn["id"], str(f), old, new, existed=True)
             self.assertIn("-第二条 租期一年。\n+第二条 租期两年。", rec["diff"])
             self.assertTrue(store.rollback_turn()["ok"])
-            self.assertEqual(f.read_bytes(), contract())
+            self.assertEqual(f.read_bytes(), old)
 
 
 if __name__ == "__main__":
