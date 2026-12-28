@@ -609,7 +609,7 @@ class SwitchboardTests(unittest.TestCase):
         self.sb.switch_to_project("服务器")
         line = self.sb.active()
         self.sb.say(line.id, "改一下图")
-        for name, tool, said, ask, there in (("月报.docx", "edit_document", ["改图：各店客流，换成条形图，标题：客流"], "柱形图「各店客流」换成条形图「客流」", "条形图"), ("月报.pptx", "edit_document", "把第 1 页的图换成折线图", "第 1 页的柱形图换成折线图", "折线图"),
+        for name, tool, said, ask, there in (("月报.docx", "edit_document", ["改图：各店客流，换成条形图，标题：客流"], "柱形图「各店客流」换成条形图「客流」", "条形图"), ("月报.pptx", "edit_document", "把第 1 页的图换成折线图", "第 1 页的柱形图「各店客流」换成折线图", "折线图"),
                                              ("月报.xlsx", "edit_sheet", {"删图": "各店客流"}, "删掉柱形图「各店客流」", "")):
             f, asked = Path(line.cwd) / name, []
             f.write_bytes(documents.made(f, "## 各店\n\n| 店 | 客流 |\n|---|---|\n| 甲 | 7 |\n| 乙 | 9 |\n\n图表：柱形图，标题：各店客流\n", []))

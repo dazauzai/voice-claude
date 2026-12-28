@@ -1306,6 +1306,19 @@ def _matched_tables(old: list[Grid], new: list[Grid]) -> _Match:
     return m._replace(pairs={i: j for i, j in m.pairs.items() if i not in others}, came=sorted([*m.came, *others.values()]), gone=sorted([*m.gone, *others]), moved=[i for i in m.moved if i not in others])
 
 
+def _numbers_changed(was: list[list[str]], now: list[list[str]]) -> str:
+    """Which numbers of a chart, when they are few: ：一店 一月 120 → 220；加的：四店. The names of its series stand in the first row, those along the axis in the first column."""
+    if any(not t or {*map(len, t)} != {len(t[0])} or len({r[0] for r in t}) < len(t) or len({*t[0]}) < len(t[0]) for t in (was, now)):
+        return ""
+    old, new = ({(r[0], h): x for r in t[1:] for h, x in zip(t[0][1:], r[1:])} for t in (was, now))
+    its = [f"{p} {h}".strip() + f" {x or '空'} → {new[p, h] or '空'}" for (p, h), x in old.items() if new.get((p, h), x) != x]
+    said, names = ["、".join(its)] * (0 < len(its) <= 3), [[*(r[0] for r in t[1:]), *t[0][1:]] for t in (was, now)]
+    for what, some, others in (("加的", *names[::-1]), ("去掉的", *names)):
+        if left := [_short(x, 12) for x in some if x and x not in others]:
+            said.append(f"{what}：{'、'.join(left[:4])}{f' 等 {len(left)} 个' if len(left) > 4 else ''}")
+    return "：" + "；".join(said) if said else ""
+
+
 def _of_slides(raw_old: bytes, raw_new: bytes, veil: _Veil) -> tuple[dict[str, Any], float]:
     def pages(raw: bytes) -> tuple[list[tuple[str, list[str], bool]], str]:
         """(its title, its lines, is it hidden) of each, and what stands at the foot of all"""
@@ -1382,9 +1395,18 @@ def _of_slides(raw_old: bytes, raw_new: bytes, veil: _Veil) -> tuple[dict[str, A
                     was = was[:a] + was[b:]
                     charts.insert(0, (j, {"at": f"第 {j + 1} 页", "of": "", "says": f"删掉了{named(its[-1], old[i][0])}"}, 0))
         same, now = now, turned(was, now)
-        if was != now:
+        ends, its = (drawn(was), drawn(now)), []
+        for (a, b), (c, d) in reversed([*zip(*ends)]) if len(ends[0]) == len(ends[1]) else ():  # what becomes of a chart is told as a whole: 柱形图「甲」 → 折线图「乙」, 折线图「乙」里的数改了
+            page, one, two = {"at": f"第 {j + 1} 页", "of": new[j][0]}, named(was[b - 1]), named(now[d - 1])
+            if was[a:b - 1] != now[c:d - 1]:
+                its.insert(0, {**page, "says": f"{two}里的数改了" + _numbers_changed(*([x.split("，") for x in lines] for lines in (was[a:b - 1], now[c:d - 1])))})
+            if one != two:
+                its.insert(0, {**page, "was": one, "now": two})
+            now = [*now[:c], *was[a:b], *now[d:]]
+        rows += [(j, r, 1) for r in its]
+        if its or was != now:
             some, n, _ = _lines_changed([(x, old[i][0]) for x in called(was)], [(x, new[j][0]) for x in called(now)], lambda _, j=j: f"第 {j + 1} 页")
-            changed, places = changed + 1, places + n["places"] + n["came"] + n["gone"] + n["moved"]
+            changed, places = changed + 1, places + len(its) + n["places"] + n["came"] + n["gone"] + n["moved"]
             rows += [(j, r, k) for r, k in some]
         elif was != same:
             changed, places = changed + 1, places + 1
@@ -1454,10 +1476,10 @@ def _things(raw: bytes) -> tuple[dict[str, collections.Counter], dict[Hashable, 
 
 def _marked_as_deleted(z: zipfile.ZipFile) -> set[str]:
     """The charts of a document that only wait for somebody to accept that they are gone."""
-    if "word/document.xml" not in z.namelist() or not re.search(rb"<w:(?:del|moveFrom)\s", z.read("word/document.xml")):
-        return set()
     try:
         pack = office._Pack(z)
+        if not pack.main.startswith("word/") or not re.search(rb"<(?:\w+:)?(?:del|moveFrom)\s", z.read(pack.main)):
+            return set()
         rels = pack.rels(pack.main)
         return {rels[office._get(c, "id")][1] for d in pack.xml(pack.main).iter() if office._name(d) in ("del", "moveFrom") for c in d.iter() if office._name(c) == "chart" and office._get(c, "id") in rels}
     except office.BROKEN:
@@ -1488,20 +1510,24 @@ def _of_charts(off: collections.Counter, on: collections.Counter, old: dict[Hash
     added = _charts_added(raw, came, veil) if came and not came[0][0].startswith("ppt/") else []
     if len(added) != len(came) and not came[0][0].startswith("ppt/"):
         return None
-    return ([{"at": "图表", **_chart_changed(before[i][1], after[j][1], veil, after[j][0].startswith("xl/"))} for i, j in sorted(pairs.items())]
+    return ([{"at": "图表", **r} for i, j in sorted(pairs.items()) for r in _chart_changed(before[i][1], after[j][1], veil, after[j][0].startswith("xl/"))]
             + [{"at": "图表", "says": f"删掉了{_called(read[0][i], veil)}"} for i in gone] + added), len(pairs), len(gone), len(came)
 
 
-def _chart_changed(old: bytes, new: bytes, veil: _Veil, in_book: bool) -> dict[str, str]:
-    """柱形图「各店」 → 折线图「各店」"""
+def _chart_changed(old: bytes, new: bytes, veil: _Veil, in_book: bool) -> list[dict[str, str]]:
+    """柱形图「各店」 → 折线图「各店」, and 折线图「各店」里的数改了"""
     try:
         was, now = (office._chart(ET.fromstring(x)) for x in (old, new))
     except office.BROKEN:
-        return {"says": "改了 1 个"}
-    names = [_called(x, veil) for x in (was, now)]
+        return [{"says": "改了 1 个"}]
+    names, out = [_called(x, veil) for x in (was, now)], []
     if names[0] != names[1]:
-        return {"was": names[0], "now": names[1]}
-    return {"says": f"{names[1]}画的格子变了" if in_book and was[3] != now[3] else f"{names[1]}里的数改了" if not in_book and was[2] != now[2] else "改了 1 个"}
+        out.append({"was": names[0], "now": names[1]})
+    if in_book and was[3] != now[3] and not (out and was[4] != now[4]):  # (another kind may want the same cells the other way round)
+        out.append({"says": f"{names[1]}画的格子变了"})
+    elif not in_book and was[2] != now[2]:
+        out.append({"says": f"{names[1]}里的数改了" + veil.over(_numbers_changed(*([[r[0], *(f"{float(x):.10g}" if k and re.fullmatch(r"-?[\d.]+(?:[eE][-+]?\d+)?", x) else x for x in r[1:])] for k, r in enumerate(t)] for t in (was[2], now[2]))))})
+    return out or [{"says": "改了 1 个"}]
 
 
 def _charts_added(raw: bytes, some: list[tuple[str, bytes]], veil: _Veil) -> list[dict[str, str]]:
@@ -1520,6 +1546,17 @@ def _charts_added(raw: bytes, some: list[tuple[str, bytes]], veil: _Veil) -> lis
         return [{"at": "图表", "says": f"在表「{_short(veil.over(on[part]), 30)}」里加了{_called(office._chart(ET.fromstring(data)), veil)}"} for part, data in some]
     except office.BROKEN:
         return []
+
+
+def _charts_moved(before: bytes, after: bytes, veil: _Veil) -> list[dict[str, str]]:
+    """The charts that are as they were, but stand somewhere else: taken away, and drawn again there."""
+    from . import office_change  # it needs much that is not needed otherwise
+    was, now = ({} for _ in range(2))
+    for its, raw in ((was, before), (now, after)):
+        for t in office_change.found(raw):
+            its.setdefault((t.kind, t.title), []).append(t.where)
+    return [{"at": "图表", "says": f"{_called(k, veil)}换了地方：原来在{_short(veil.over(was[k][0]), 40)}，现在在{_short(veil.over(now[k][0]), 40)}"}
+            for k in was if len(was[k]) == 1 == len(now.get(k, ())) and was[k] != now[k]]
 
 
 def _beside(before: bytes, after: bytes, what: dict[str, Any], veil: _Veil) -> dict[str, Any]:
@@ -1542,6 +1579,8 @@ def _beside(before: bytes, after: bytes, what: dict[str, Any], veil: _Veil) -> d
         elif other or gone or came:
             was = old[name].total()
             rows.append({"at": name, "says": (f"原来{f'有 {was} {unit}' if was else '没有'}，现在{f'有 {n} {unit}' if n else '没有了'}" if was != n else f"{'换' if name == '图片' else '改'}了 {other} {unit}") if unit else says[-1]})
+    if not says and not what["rows"] and new["图表"] and (rows := _charts_moved(before, after, veil)):
+        says = [f"{len(rows)} 个图表换了地方"]
     if not says:
         return what
     kept = what["rows"][:MOST - len(rows)]
@@ -1610,8 +1649,11 @@ def to_be(what: dict[str, Any]) -> dict[str, Any]:
 def brief(what: dict[str, Any]) -> str:
     """In a few words, to be asked about: B2 从 120 改成 150; 删掉饼图「费用」; or how much it is."""
     rows = [] if what.get("more") else what.get("rows") or []
-    if 0 < len(rows) <= 3 and all(its := [_of_a_chart(r) for r in rows]) and len(words := "；".join(its)) <= 80:
-        return words
+    charts = [x for r in rows if (x := _of_a_chart(r))]
+    if 0 < len(charts) <= 3:  # which ones, and how much else
+        rest = re.sub(r"(?:，|^)(?:改|加|少) \d+ 个图表", "", to_be(what).get("says", "")).strip("，") if len(charts) < len(rows) else ""
+        if (rest or len(charts) == len(rows)) and len(words := "；".join([rest] * bool(rest) + charts)) <= 100:
+            return words
     if len(rows) == 1 and len(words := _heard({**rows[0], "of": ""}).replace("，", " ", 1)) <= 80:
         return words
     return to_be(what).get("says", "")
@@ -1630,8 +1672,8 @@ def _of_a_chart(r: dict[str, str]) -> str:
         return f"删掉{of}{m[1]}"
     if not of and (m := re.fullmatch(r"(?:(在表「.*」里加|在第 \d+ 页加|加)了|(新开)了(第 \d+ 页，放)了)(.*)", says, re.S)):
         return (m[1] or m[2] + m[3]) + m[4]
-    if not of and (m := re.fullmatch(r"(.+)(?:(里的数)改了|(画的格子)变了)", says, re.S)):
-        return f"改{m[1]}{m[2] or m[3]}"
+    if m := re.fullmatch(rf"({_A_CHART}(?:「.*」)?)(?:(里的数)改了(?:：.*)?|(画的格子)变了)", says, re.S):
+        return f"改{of}{m[1]}{m[2] or m[3]}"
     a, b = (re.fullmatch(rf"({_A_CHART})(?:「(.*)」|，标题：(.*))?", x, re.S) for x in (was, now))
     if says or not a or not b:
         return ""

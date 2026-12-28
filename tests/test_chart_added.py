@@ -799,7 +799,7 @@ class ToolTests(engine.Case):
         f.write_bytes(book(SHOPS))
         self.turn("改", engine.tools(engine.call("edit_sheet", path="销售.xlsx", cells={"B2": "130"}, charts=["图表：柱形图，数据：销售额", "图表：饼图，数据：成本"])), engine.says("好了"))
         self.assertTrue(self.result()["ok"], self.result()["output"])
-        self.assertEqual([x[1] for x in self.asked], ["要修改 销售.xlsx：动 1 格，加 2 个图表，可以吗？"])
+        self.assertEqual([x[1] for x in self.asked], ["要修改 销售.xlsx：动 1 格；在表「销售」里加柱形图「销售额」；在表「销售」里加饼图「成本」，可以吗？"])
         self.assertIn("动了 1 格，加了 2 个图表：\n- 图表：在表「销售」里加了柱形图「销售额」\n- 图表：在表「销售」里加了饼图「成本」\n- B2", self.result()["output"])
 
 

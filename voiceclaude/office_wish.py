@@ -81,10 +81,15 @@ def with_unit(title: str) -> str:
     return f"{m[1]}（{m[2] or m[3]}）" if m and is_unit(m[2] or m[3]) else title
 
 
-def unit_of(name: str) -> str:
-    """销售额（万元） -> 万元; "" when what stands in brackets there is no unit."""
+def unit_in(name: str) -> str:
+    """销售额（单位：万元） -> 万元, as it is written there; "" when what stands in brackets there is no unit."""
     m = _BRACKET.search(name)
-    said = re.sub(r"\s", "", m[1]).lower() if m and is_unit(m[1]) else ""
+    return m[1] if m and is_unit(m[1]) else ""
+
+
+def unit_of(name: str) -> str:
+    """The same, to be compared: 万元, and 元 for RMB."""
+    said = re.sub(r"\s", "", unit_in(name)).lower()
     return _SAME_UNIT.get(said, said)
 
 

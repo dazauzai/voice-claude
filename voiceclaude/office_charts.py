@@ -92,7 +92,7 @@ _STOCK = re.compile(r"(?:sheet|table|data|工作表|表格?|数据)?\s*[（(]?\d
 _brackets = lambda s: re.sub(r"[()]", lambda m: "（）"["()".index(m[0])], s)
 
 
-def _says(title: str, unit: str) -> bool:
+def says_unit(title: str, unit: str) -> bool:
     """Is the unit in the title already? 元旦销售额 does not say 元."""
     return bool(re.search(rf"[（：:]\s*{re.escape(unit)}|{re.escape(unit)}$", _brackets(title), re.I))
 
@@ -160,9 +160,9 @@ def _drawn(rows: list[list[str]], w: Wish, typed: Callable[[int, int], bool], ce
         title += f"（{name}）" if ch.one_of and name and not alike(name, title) else ""
     elif given and not legend and name:  # what is counted, and in what, has to stand somewhere
         legend = not alike(name, title)
-        title += f"（{unit}）" if unit and not legend and not _says(title, unit) else ""
+        title += f"（{unit}）" if unit and not legend and not says_unit(title, unit) else ""
     counted = w.unit or next((x for x in (w.near, of_all if w.file else "") if x and fits(x)), "")
-    if counted and w.kind != "饼图" and not _says(title, counted) and not any(unit_of(s.name) for s in series):
+    if counted and w.kind != "饼图" and not says_unit(title, counted) and not any(unit_of(s.name) for s in series):
         title = f"{title}（{counted}）" if title else f"单位：{counted}"
     notes = ch.notes + ([f"{'、'.join(f'「{x}」' for x in w.lost)}没有用上：能写的有 标题、{'文件、表、区域、' * bool(w.file)}数据、横轴、单位、按行、按列、全画、带表格"] if w.lost else [])
     if w.kind == "饼图" and len(ch.places) > 8:

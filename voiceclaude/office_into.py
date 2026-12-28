@@ -19,7 +19,7 @@ from .office_add import Parts, lines_of, rels_part
 from .office_charts import Chart, Look
 from .office_choice import listed, number_of, speaks_of
 from .office_make import HEAD, esc, is_table, literal, rels_part as rels_text, table_at
-from .office_order import about, wants
+from .office_order import about, order, wants
 from .office_wish import KINDS, Cannot, Wish, alike, unit_line, wish
 
 log = logging.getLogger(__name__)
@@ -163,7 +163,15 @@ def _matched(some: list[Rows | list[str]]) -> list[tuple[str, Rows | None]]:
                 its[id(x)] = now
             else:
                 now = x
-    return [(line, its.get(id(x))) for x in some if is_lines(x) for line in x]
+    return [y for x in some if is_lines(x) for y in _shared(x, its.get(id(x)))]
+
+
+def _shared(lines: list[str], rows: Rows | None) -> list[tuple[str, Rows | None]]:
+    """The lines under one table: it is for those that draw a new chart or ask for new numbers, and not for one that only wants another title."""
+    others = [x for x in lines if about(x) and not order(x).gone and not wants(x)] if rows is not None and len(lines) > 1 and any(map(about, lines)) else []
+    if len(others) > 1 and len(others) == len([x for x in lines if not about(x) or not order(x).gone]):
+        raise Cannot(f"上面那张表格是给哪张图的，说不清：在「{others[0].strip()}」还是「{others[1].strip()}」里写上「更新数」。")
+    return [(x, None if x in others and any(y not in others and (not about(y) or not order(y).gone) for y in lines) else rows) for x in lines]
 
 
 def asked(charts: Any) -> list[tuple[str, Rows | None]]:
@@ -903,7 +911,7 @@ class _Slide:
 
 _NS = ('xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
        'xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"')
-_PAGE = re.compile(rf"(?:(?:倒数)?第\s*([\d{_DIGITS}]{{1,4}})\s*(?:页|张(?!\s*(?:表|数据|图|照)))|\bP\s?(\d{{1,3}})\b|\b(?:slide|page)\s*(\d{{1,3}})\b|^\s*(\d{{1,3}})\s*页?\s*$)(?:\s*(?:幻灯片|PPT))?", re.I)
+_PAGE = re.compile(rf"(?:(?:倒数)?第\s*([\d{_DIGITS}]{{1,4}})\s*(?:页|张(?!\s*(?:表|数据|图|照)))|(?<![A-Za-z\d])P\s?(\d{{1,3}})(?![A-Za-z\d])|(?<![A-Za-z\d])(?:slide|page)\s*(\d{{1,3}})(?![A-Za-z\d])|^\s*(\d{{1,3}})\s*页?\s*$)(?:\s*(?:幻灯片|PPT))?", re.I)
 _LAYOUTS = tuple((k, re.compile(words, re.I)) for k, words in (("titleOnly", r"仅标题|只有标题|(?:title|heading)\s*only"), ("obj", r"标题(?:和|与)内容|title\s*(?:and|&|\+)\s*content"),
                                                                 ("title", r"标题幻灯片|封面|title\s*slide|cover"), ("secHead", r"节标题|章节|过渡|section|divider"), ("title", r"封底|结束|致谢|closing|thank")))  # those without a type have a name
 _PAGE_NUMBER = re.compile(r"(<a:fld\b[^>]*\stype\s*=\s*[\"']slidenum[\"'][^>]*>(?:(?!</a:fld).)*?<a:t>)[^<]*<", re.S)  # what is shown until the program has counted again
@@ -1218,9 +1226,9 @@ class _Deck(_File):
         self.out[part] = office_edit._put(self.shown, edits)
 
 
-def charts_into(data: bytes, charts: Any, copy: office_charts.Copy, track: bool = False, more: bool = False) -> tuple[bytes, list[str]]:
+def charts_into(data: bytes, charts: Any, copy: office_charts.Copy, track: bool = False, before: bytes | None = None) -> tuple[bytes, list[str]]:
     """The file with these charts in it, and what has become of each. office.Unreadable, Cannot: why not; then nothing is changed. copy: the chart of a line that names an Excel file.
-    more: its words have been changed as well."""
+    before: the file as it was, when its words have been changed as well."""
     lines, told = asked(charts), []
     if not lines:
         raise Cannot("要画什么图？写一行「图表：柱形图，标题：各店销售额」。")
@@ -1228,7 +1236,7 @@ def charts_into(data: bytes, charts: Any, copy: office_charts.Copy, track: bool 
         from . import office_change
         lines = [x for x in lines if not about(x[0])]
         its = lambda line, rows: rows if wants(line) or not any(rows is x for _, x in lines) else None  # one table, a chart made of it and another change: is it for that as well?
-        data, told = office_change.changed(data, [(line, its(line, rows)) for line, rows in there], copy, track, more=more or bool(lines))
+        data, told = office_change.changed(data, [(line, its(line, rows)) for line, rows in there], copy, track, before, more=before is not None or bool(lines))
         if not lines:
             return data, told
     try:

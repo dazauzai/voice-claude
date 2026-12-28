@@ -63,6 +63,8 @@ def made(path: Path, content: str, told: list[str] | None = None, find: Callable
     Word file has none (office_make.word). find: where the name of an Excel file leads to that a chart takes its numbers from. office_wish.Cannot: a chart that was asked for cannot be drawn."""
     picture = functools.partial(_picture, path.parent)
     ext = path.suffix.lower()
+    if told is not None and (line := _ordered(content)):
+        raise office_wish.Cannot(f"「{line}」说的是文件里已有的图，新做的文件里还没有图。改已有的那份文件，把这一行写在 charts 里；新文件里要一张图，写「图表：柱形图，标题：…」。")
     if ext == ".xlsx":
         return office_make.workbook(content, told)
     copies = _Copies(path.parent, find)
@@ -70,6 +72,12 @@ def made(path: Path, content: str, told: list[str] | None = None, find: Callable
     if told:
         told += copies.told()
     return data
+
+
+def _ordered(text: str) -> str:
+    """The first line of it that says what is to become of a chart, 改图：…"""
+    from .office_order import orders
+    return next((x.strip() for x in text.split("\n") if "图" in x[:12] and orders(x)), "")
 
 
 class _Copies:
@@ -137,6 +145,8 @@ def edited(path: Path, raw: bytes, args: dict[str, Any]) -> bytes:
     asks = lambda s: [x.strip() for x in s.split("\n") if (m := office_make.chart_words(x)) and m.own and office_wish.asks(x, alone=True)]
     if not asks(old) and (line := next(iter(asks(new)), "")):
         raise ValueError(f"图表不写在 new_text 里，「{line}」在那里只会变成一行字。写在 charts 里：“{line}”，放在哪里写“，位置：…”。")
+    if line := _ordered(new):
+        raise ValueError(f"改图不写在 new_text 里，「{line}」在那里只会变成一行字。写在 charts 里：“{line}”。")
     return _as_named(path, office_edit.edit_words(raw, old, new,
                                                   every=bool(args.get("replace_all")), track=bool(args.get("track"))))
 
@@ -155,7 +165,7 @@ def with_charts(path: Path, raw: bytes, args: dict[str, Any], find: Callable[[st
         raise ValueError("PDF 里加不了图表，也改不了。请用户给原来的 Word 或 PPT 文件。" if pdf.is_pdf(raw) else "这个文件坏了，或者没有下载完整，打不开。请用户重新要一份。" if broken else "只有 Word、PPT 和 Excel 文件放得了图表。")
     words = str(args.get("old_text") or "") or str(args.get("new_text") or "")
     copies = _Copies(path.parent, find)
-    after, notes = office_into.charts_into(edited(path, raw, args) if words else raw, args.get("charts"), copies, bool(args.get("track")), bool(words))
+    after, notes = office_into.charts_into(edited(path, raw, args) if words else raw, args.get("charts"), copies, bool(args.get("track")), raw if words else None)
     return _as_named(path, after), [*(left_behind(raw, after) if words else []), *notes, *copies.told()]
 
 
@@ -175,9 +185,14 @@ def left_behind(before: bytes, after: bytes) -> list[str]:
         was, now = (office.charts_and_tables(raw) for raw in (before, after))
     except office.BROKEN:
         return []
-    some = [f"「{title or what}」" for part, (what, title, table, _) in now[0].items() if part in was[0]
+    some = [(part, title, what) for part, (what, title, table, _) in now[0].items() if part in was[0]
             and any(office.says(t, table) for t in was[1]) and not any(office.says(t, table) for t in now[1])]
-    return [f"{'、'.join(some)}这{'张' if len(some) == 1 else '几张'}图画的还是原来的数：图不跟着表格变。要一起改，在 charts 里写{'、'.join(f'「改图：{x}，更新数」' for x in some)}。"] if some else []
+    if not some:
+        return []
+    from . import office_change
+    titles, numbers = [title for _, title, *_ in now[0].values()], {t.part: i for i, t in enumerate(office_change.found(after), 1)}
+    ways = [f"「改图：{f'第 {numbers[part]} 张图' if part in numbers and (not title or titles.count(title) > 1) else f'「{title or what}」'}，更新数」" for part, title, what in some]
+    return [f"{'、'.join(f'「{title or what}」' for _, title, what in some)}这{'张' if len(some) == 1 else '几张'}图画的还是原来的数：图不跟着表格变。要一起改，在 charts 里写{'、'.join(ways)}。"]
 
 
 def with_cells(path: Path, raw: bytes, cells: Any = None, charts: Any = None) -> tuple[bytes, list[str]]:

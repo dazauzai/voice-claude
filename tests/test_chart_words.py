@@ -247,7 +247,11 @@ class Read(Case):
         for name in ("a.docx", "a.pptx"):
             data = documents.made(Path(name), f"## 各店\n\n图表：柱形图，标题：各店，带表格\n\n{SALES}\n", [])
             after = documents.edited(Path(name), data, {"old_text": "| 甲 | 120 | 70 |", "new_text": "| 甲 | 150 | 70 |"})
-            self.assertRegex("".join(documents.left_behind(data, after)), "这张图画的还是原来的数：.*写「改图：「.+」，更新数」", name)
+            way = "「各店」" if name == "a.docx" else "第 1 张图"  # (on a slide the title of the page is that of its chart)
+            self.assertRegex("".join(documents.left_behind(data, after)), f"这张图画的还是原来的数：.*写「改图：{way}，更新数」", name)
+            now, notes = documents.with_charts(Path(name), after, {"charts": f"改图：{way}，更新数"})  # and that does it
+            self.assertRegex("".join(notes), "更新了数（数取自(文件里|第 1 页)的表格）", name)
+            self.assertEqual(documents.left_behind(after, now), [], name)
 
     def test_no_new_chart_in_a_file_that_is_there(self):
         """The line would only be words in it."""

@@ -754,15 +754,18 @@ class _Sheet:
         return [(g.start, g.end, f"<{self.pre}f>{esc(shift(formula, at[1] - c0, at[0] - r0))}</{self.pre}f>") for at, g in same if at != (row, col)]
 
 
+SUMS = re.compile(r"合\s*计|总\s*计|小\s*计|共\s*计|平均|累计|total|sum|average", re.I)
+
+
 def left_out(before: bytes, after: bytes, cells: dict[str, str]) -> list[str]:
     """Which charts of a workbook do not show the rows and columns that were filled right under or beside their numbers: they go on drawing the cells they were made of. cells: what was changed."""
     out: dict[str, dict[str, str]] = {}  # 第 7 行 -> the charts, each with the line that takes it in
-    was: dict[str, set[tuple[int, int]]] = {}
+    was: dict[str, dict[tuple[int, int], str]] = {}
     with zipfile.ZipFile(io.BytesIO(before)) as old, zipfile.ZipFile(io.BytesIO(after)) as new_:
         book, now = office._Book(office._Pack(old)), office._Pack(new_)
         parts = {n: part for n, part, _ in book.sheets if "/worksheets/" in "/" + part}
         todo = _by_sheet(cells, parts)
-        charts = [found or ("", "", [[""]], [], False) for _, part, _ in book.sheets for _, found in office.charts_on(now, part)]
+        charts = [found or ("", "", [], [], False) for _, part, _ in book.sheets for _, found in office.charts_on(now, part)]
         for i, (kind, title, table, refs, across) in enumerate(charts, 1):
             areas: dict[str, list[tuple[int, int]]] = {}
             for ref in refs:
@@ -774,24 +777,32 @@ def left_out(before: bytes, after: bytes, cells: dict[str, str]) -> list[str]:
                     continue
                 (top, left), (bottom, right) = (tuple(f(x[k] for x in at) for k in (0, 1)) for f in (min, max))
                 if name not in was:
-                    was[name] = {(r, c) for r, line in book.rows(parts[name]) for c, value, formula in line if value or formula}
+                    was[name] = {(r, c): value for r, line in book.rows(parts[name]) for c, value, formula in line if value or formula}
                 new = {k for k, v in some.items() if v and k not in was[name]}
-                rows, cols, r = [], [], bottom + 1
-                while any((r, c) in new or (r, c) in was[name] for c in range(left, right + 1)):  # (over a line of sums, which is not drawn)
-                    rows += [r] if any((r, c) in new for c in range(left, right + 1)) else []
+                rows, cols, r, own = [], [], bottom + 1, range(left, right + 1)
+                is_sum = lambda *at: any(SUMS.search(some.get(x) or was[name].get(x, "")) for x in at)  # which is not drawn
+                while any((r, c) in new or (r, c) in was[name] for c in own):  # (over a line of sums that was there)
+                    rows += [r] if any((r, c) in new for c in own) and not is_sum((r, left - 1), (r, left)) else []
                     r += 1
-                while any((r, right + 1 + len(cols)) in new for r in range(top, bottom + 1)):
-                    cols.append(right + 1 + len(cols))
+                lines = [r for r in range(top, bottom + 1) if not any((r, c) in new for c in own)]  # that it has shown before: a row that is new, and drawn by now, does not make its other columns new
+                while any((r, c := right + 1 + len(cols)) in new for r in lines) and not is_sum((top - 1, c), (top, c)):
+                    cols.append(c)
                 said = "和".join([f"第 {'、'.join(map(str, rows))} 行"] * bool(rows) + [f" {'、'.join(map(office.column_name, cols))} 列"] * bool(cols))
                 if said:
-                    called = f"「{title}」" if title and [x[1] for x in charts].count(title) == 1 else f"第 {i} 张图"
-                    top -= any((top - 1, c) in was[name] for c in range(left, right + 1)) and any(table[0][1:])  # with the names above them
+                    alone = [x[1] or x[0] for x in charts].count(title or kind) == 1
+                    called = f"「{title}」" if title and alone else f"第 {i} 张图"
+                    names, above = table[0][1:] if table else [], [was[name].get((top - 1, c), "") for c in sorted({c for _, c in at})[not across:]]
+                    if not any(names) and not any(re.fullmatch(r"[-+]?[\d.,]+%?", x) for x in above):  # a chart of openpyxl keeps no names: they stand in the cells
+                        names = above
+                    top -= any(names) and any(above)  # with the names above them
                     area = f"{office.column_name(left)}{top}:{office.column_name(max([right, *cols]))}{max([bottom, *rows])}"
                     apart = not across and len({c for _, c in at}) < right - left + 1  # other columns lie between those that it shows
-                    only = only_these([*table[0][1:], *(some.get((top, c), "") for c in cols)]) if apart else ""
-                    out.setdefault(said, {})[f"「{title or kind}」"] = f"「改图：{called}，区域：{area}{only}」"
-    return ["；".join(f"新加的{said}不在图表{''.join(names)}里" for said, names in out.items())
-            + f"：图画的还是原来的格子。要画进来，在 charts 里写{'、'.join(way for names in out.values() for way in names.values())}。"] if out else []
+                    only = only_these([*names, *(some.get((top, c), "") for c in cols)]) if apart else ""
+                    out.setdefault(said, {})[f"「{title or kind}」" + f"（第 {i} 张）" * (not alone)] = f"「改图：{called}，区域：{area}{only}」" * (len(areas) == 1)  # (nor does one area hold what lies on two sheets)
+    its = [x for names in out.values() for x in names.items()]
+    ways, by_hand = [way for _, way in its if way], [name for name, way in its if not way]
+    how = [f"在 charts 里写{'、'.join(ways)}"] * bool(ways) + [f"{''.join(by_hand) if ways else ''}请用户在 Excel 里右键点图，用「选择数据」加上"] * bool(by_hand)
+    return ["；".join(f"新加的{said}不在图表{''.join(names)}里" for said, names in out.items()) + f"：图画的还是原来的格子。要画进来，{'；'.join(how)}。"] if out else []
 
 
 def _by_sheet(cells: dict[str, str], parts: dict[str, str]) -> dict[str, dict[tuple[int, int], str]]:

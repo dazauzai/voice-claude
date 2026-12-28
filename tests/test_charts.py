@@ -21,12 +21,12 @@ C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
 X = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
 # what may stand in what, in this order (ISO 29500, dml-chart.xsd; only what we write)
 ORDER = {"chartSpace": "date1904 lang roundedCorners chart spPr txPr externalData", "chart": "title autoTitleDeleted plotArea legend plotVisOnly dispBlanksAs", "title": "tx overlay txPr",
-         "plotArea": "layout barChart lineChart pieChart radarChart catAx valAx spPr", "radarChart": "radarStyle varyColors ser axId", "legend": "legendPos overlay txPr", "barChart": "barDir grouping varyColors ser gapWidth overlap axId",
-         "lineChart": "grouping varyColors ser marker axId", "pieChart": "varyColors ser firstSliceAng", "ser": "idx order tx spPr invertIfNegative marker dPt dLbls cat val smooth",
-         "marker": "symbol size spPr", "dPt": "idx bubble3D spPr", "dLbls": "dLbl numFmt spPr txPr dLblPos showLegendKey showVal showCatName showSerName showPercent showBubbleSize separator showLeaderLines",
-         "dLbl": "idx numFmt spPr txPr dLblPos showLegendKey showVal showCatName showSerName showPercent showBubbleSize", "scaling": "orientation max min",
+         "plotArea": "layout barChart lineChart pieChart radarChart catAx valAx dTable spPr", "errBars": "errBarType errValType noEndCap plus minus val", "radarChart": "radarStyle varyColors ser axId", "legend": "legendPos overlay txPr", "barChart": "barDir grouping varyColors ser gapWidth overlap axId",
+         "lineChart": "grouping varyColors ser marker axId", "pieChart": "varyColors ser firstSliceAng", "ser": "idx order tx spPr invertIfNegative marker dPt dLbls errBars cat val smooth",
+         "marker": "symbol size spPr", "dPt": "idx invertIfNegative bubble3D explosion spPr", "dLbls": "dLbl numFmt spPr txPr dLblPos showLegendKey showVal showCatName showSerName showPercent showBubbleSize separator showLeaderLines",
+         "dLbl": "idx numFmt spPr txPr dLblPos showLegendKey showVal showCatName showSerName showPercent showBubbleSize", "scaling": "logBase orientation max min",
          "catAx": "axId scaling delete axPos numFmt majorTickMark minorTickMark tickLblPos spPr txPr crossAx crosses auto lblAlgn lblOffset tickLblSkip noMultiLvlLbl",
-         "valAx": "axId scaling delete axPos majorGridlines numFmt majorTickMark minorTickMark tickLblPos spPr txPr crossAx crosses crossBetween"}
+         "valAx": "axId scaling delete axPos majorGridlines numFmt majorTickMark minorTickMark tickLblPos spPr txPr crossAx crosses crossBetween majorUnit"}
 
 
 def table(*rows: str) -> str:
