@@ -7,6 +7,7 @@ import itertools
 import os
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -400,6 +401,17 @@ class WordsTests(unittest.TestCase):
             self.assertEqual((text.choice(t, options), text.choice(t, options, True)), ([], many), t)
         for t in ("第五个", "一个都不要", "不要蓝色", "随便", "我想要黄色", "选一个你觉得好的", "绿色那个，字再大一点，然后标题改成季度总结"):
             self.assertEqual((text.choice(t, options), text.choice(t, options, True)), ([], []), t)
+
+    def test_a_long_row_of_the_same_takes_no_time(self):
+        """嗯嗯嗯嗯… is what a recogniser makes of a hum. It took 1.6 s for 24 of them, and twice as long for each one more."""
+        begun = time.perf_counter()
+        for n in (28, 60, 400):
+            self.assertIsNot(text.list_answer("嗯" * n + "怎么", deletes=True), True)
+            self.assertEqual(text.goes_back("嗯" * n + "怎么"), "嗯" * n + "怎么")
+            self.assertEqual(text.goes_back("嗯" * n + "放回去吧"), "可以")
+            for row in ("选项" * n, "1" * n, "12，" * n):
+                self.assertEqual(text.choice(row + "怎么", ["红色", "蓝色"]), [])
+        self.assertLess(time.perf_counter() - begun, 2)
 
 
 if __name__ == "__main__":
