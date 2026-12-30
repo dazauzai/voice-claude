@@ -521,3 +521,77 @@ class ACPTests(unittest.TestCase):
         with mock.patch.object(s, "restart") as mr:
             s.rewind_to()
         mr.assert_called_once_with(fresh=True)
+
+    def test_cancel_pending_provider_clears_pending_model_and_codex_edit_bypass_and_refresh_cache(self):
+        import tempfile
+        from pathlib import Path
+        tmp = Path(tempfile.mkdtemp())
+        for name in ("HOME_DIR", "MANAGER_DIR", "MANAGER_LOG_DIR", "SCRATCH_DIR", "JOBS_DIR", "LINES_DIR"):
+            mock.patch.object(paths, name, tmp / name.lower()).start()
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(paths, "LINES_FILE", tmp / "lines.json").start()
+        mock.patch.object(paths, "USAGE_FILE", tmp / "usage.json").start()
+        mock.patch.object(paths, "PROJECTS_FILE", tmp / "projects.toml").start()
+        mock.patch.object(paths, "AUTH_FILE", tmp / "auth.json").start()
+        mock.patch.object(switchboard, "config_save", lambda *a, **k: None).start()
+
+        cfg = config.Config()
+        j = jobs.Jobs(tmp / "jobs", tmp / "jobs.json", lambda x: None, poll_seconds=0.5)
+        self.addCleanup(j.close)
+        j.load()
+        restarts = []
+
+        class Stub:
+            def __init__(self, line, resume):
+                self.line, self.provider, self.model = line, line.provider, "gemini-4-neon"
+                line.engine = "acp"
+                self.ready = threading.Event()
+                self.ready.set()
+            def start(self): self.line.on_session("ready", {"session_id": "s1"})
+            def send(self, text, **kw): pass
+            def interrupt(self): pass
+            def close(self): pass
+            def kill(self): pass
+            def restart(self, model=None, provider=None, fresh=False):
+                restarts.append((model, provider, fresh))
+
+        sb = Switchboard(cfg, jobs=j, emit=lambda k, d: None, forward=lambda p, d: {"ok": True},
+                         session_factory=Stub, scan_projects=lambda: [],
+                         detect_access=lambda cmd: access.AccessStatus(True, "subscription", "ok"),
+                         detect_provider=lambda pid, *a, **k: access.AccessStatus(
+                             True, "agy_login" if pid == "antigravity" else f"{pid}_key", "ok",
+                             claude="agy.exe" if pid == "antigravity" else "native",
+                             provider=pid, provider_name=access.provider_for(pid, cfg).name,
+                             model=access.provider_for(pid, cfg).model),
+                         reach=lambda *a, **k: (True, ""), ask_timeout=0.3, patience=0.3)
+        sb.start()
+        lid = sb.create_chat(title="测试", cwd=str(tmp), provider="antigravity")["line"]
+        line = sb.lines[lid]
+
+        # 1. Queue switch to deepseek/deepseek-flash during record nudge, then cancel back to antigravity
+        line.turns_since_record = 2
+        self.assertTrue(sb.switch_provider("deepseek", lid, model="deepseek-flash")["ok"])
+        self.assertEqual((line.pending_provider, line.pending_model), ("deepseek", "deepseek-flash"))
+        self.assertTrue(sb.switch_provider("antigravity", lid)["ok"])
+        self.assertIsNone(line.pending_provider)
+        self.assertIsNone(line.pending_model)
+        line.on_session("done", {"status": "ok", "message": ""})
+        self.assertEqual(restarts, [])
+
+        # 2. Bypass allows codex_edit updates on existing files, but still blocks delete
+        asked = []
+        mock.patch.object(sb, "ask_frontend", lambda l, a, q, d="", **k: (asked.append(a), Answer(False))[1]).start()
+        sb.set_bypass(lid, True)
+        ok, _ = sb.gate(lid, "codex_edit", "改文件", "", {"kind": "file_change", "changes": [{"path": str(tmp / "a.txt"), "kind": "update"}]})
+        self.assertTrue(ok)
+        self.assertEqual(asked, [])
+        ok_del, _ = sb.gate(lid, "codex_edit", "删文件", "", {"kind": "file_change", "changes": [{"path": str(tmp / "a.txt"), "kind": "delete"}]})
+        self.assertFalse(ok_del)
+        self.assertEqual(len(asked), 1)
+
+        # 3. list_providers(force=True) invalidates cached status
+        with mock.patch.object(access, "invalidate_status_caches") as inv:
+            sb.list_providers(force=False)
+            inv.assert_not_called()
+            sb.list_providers(force=True)
+            inv.assert_called_once()

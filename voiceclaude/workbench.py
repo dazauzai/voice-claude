@@ -239,8 +239,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         if r.get("ok"):
             self.bus.publish("chats", {"active": self._front(r), "chats": r.get("chats") or []})
 
-    def _push_providers(self) -> dict:
-        r = self.client.list_providers()
+    def _push_providers(self, force: bool = False) -> dict:
+        r = self.client.list_providers(force=True) if force else self.client.list_providers()
         if r.get("ok"):
             self.bus.publish("providers", r)
         return r
@@ -1268,7 +1268,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/providers/login": lambda d: self.client.login_provider(str(d.get("provider") or ""), str(d.get("mode") or "browser")),
             "POST /api/providers/logout": lambda d: (self.client.logout_provider(str(d.get("provider") or "")), self._push_providers())[0],
             "POST /api/providers/test": lambda d: self.client.test_provider(str(d.get("provider") or "")),
-            "POST /api/providers/refresh": lambda d: self._push_providers(),
+            "POST /api/providers/refresh": lambda d: self._push_providers(force=True),
             "POST /api/voice/tap": self.tap,
             "POST /api/voice/talk": self.talk,
             "POST /api/voice/mute": self.mute,

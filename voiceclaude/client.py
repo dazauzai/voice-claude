@@ -242,8 +242,8 @@ class DaemonClient:
 
     # ---------- providers (Claude / DeepSeek / Kimi / GPT): the AI 服务商 page, see protocol.md 7b ----------
 
-    def list_providers(self) -> dict:
-        return self._call("list_providers")
+    def list_providers(self, force: bool = False) -> dict:
+        return self._call("list_providers", force=bool(force)) if force else self._call("list_providers")
 
     def set_provider_key(self, provider: str, key: str, switch: bool = False) -> dict:
         """switch=True: save and make it the default right away (the page's "save and use")."""

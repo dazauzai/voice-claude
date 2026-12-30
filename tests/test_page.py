@@ -461,6 +461,32 @@ class WordTests(unittest.TestCase):
         """)
         self.assertEqual(r, {"empty": "", "second": "乙", "first": "退回\n甲", "back": "乙"})
 
+    def test_open_chat_highlights_immediately_and_preserves_drafts(self):
+        r = run("""
+            S.chats = [{line: LINE, title: '对话一', cwd: '/a', updated_at: 2}, {line: 'l2', title: '对话二', cwd: '/b', updated_at: 1}];
+            showHistory({line: LINE, turns: []});
+            box.value = '甲草稿';
+            answers['chats/select'] = {ok: true, line: 'l2', history: {ok: true, line: 'l2', turns: []}};
+            const p = openChat('l2');
+            const nowTitle = () => ($('chats').querySelector('.chat.now b') || {}).textContent;
+            out.optimistic = [nowTitle(), S.active];
+            await p;
+            out.afterL2 = [S.active, box.value, nowTitle()];
+            box.value = '乙草稿';
+            answers['chats/select'] = {ok: true, line: LINE, history: {ok: true, line: LINE, turns: []}};
+            await openChat(LINE);
+            out.backL1 = [S.active, box.value, nowTitle()];
+            answers['chats/select'] = {ok: false, message: '失败'};
+            await openChat('l2');
+            out.failed = [S.active, box.value, nowTitle()];
+        """)
+        self.assertEqual(r, {
+            "optimistic": ["对话二", "l1"],
+            "afterL2": ["l2", "", "对话二"],
+            "backL1": ["l1", "甲草稿", "对话一"],
+            "failed": ["l1", "甲草稿", "对话一"],
+        })
+
     def test_what_came_back_into_the_box(self):
         """Changed there it is a correction; typed anew after the box was empty, or sent with a button, it is not."""
         r = run(self.PRESS + """

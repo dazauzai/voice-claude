@@ -541,7 +541,7 @@ class DaemonServer:
         if name == "test_access":
             return sb.test_access()
         if name == "list_providers":
-            return sb.list_providers()
+            return sb.list_providers(force=bool(cmd.get("force")))
         if name == "set_provider_key":
             return sb.set_provider_key(str(cmd.get("provider", "")), str(cmd.get("key", "")), bool(cmd.get("switch")))
         if name == "clear_provider_key":

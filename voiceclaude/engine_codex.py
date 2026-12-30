@@ -17,6 +17,7 @@ How Codex's own powers meet our spoken gate:
 """
 from __future__ import annotations
 
+import atexit
 import json
 import logging
 import os
@@ -97,11 +98,18 @@ def login_status(exe: str | None = None, timeout: float = 15.0, force: bool = Fa
 class StdioTransport:
     """The real thing: a codex app-server child, one JSON object per line each way."""
 
+    _closing_lock = threading.Lock()
+    _closing: set[threading.Thread] = set()
+
     def __init__(self, args: list[str], cwd: str, env: dict[str, str], stderr_path: Path | None = None):
         err = open(stderr_path, "ab") if stderr_path else subprocess.DEVNULL
-        self.proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
-                                     text=True, encoding="utf-8", errors="replace", bufsize=1,
-                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        try:
+            self.proc = subprocess.Popen(args, cwd=cwd, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err,
+                                         text=True, encoding="utf-8", errors="replace", bufsize=1,
+                                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        finally:
+            if err is not subprocess.DEVNULL:
+                err.close()
 
     def send(self, line: str) -> None:
         self.proc.stdin.write(line + "\n")
@@ -126,8 +134,26 @@ class StdioTransport:
                 proc.wait(timeout=0.5)
             except Exception:
                 self.kill()
+            finally:
+                with StdioTransport._closing_lock:
+                    StdioTransport._closing.discard(threading.current_thread())
 
-        threading.Thread(target=_finish, daemon=True, name="stdio-close").start()
+        t = threading.Thread(target=_finish, daemon=True, name="stdio-close")
+        with StdioTransport._closing_lock:
+            StdioTransport._closing.add(t)
+        t.start()
+
+    @classmethod
+    def wait_closing(cls, timeout: float = 2.0) -> None:
+        """Give in-flight async closes a brief window to finish taskkill /T /F before process exit."""
+        deadline = time.monotonic() + timeout
+        with cls._closing_lock:
+            threads = list(cls._closing)
+        for t in threads:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            t.join(timeout=left)
 
     def kill(self) -> None:
         """The whole tree: the server, its MCP servers, the sandbox helpers and any command they run."""
@@ -138,6 +164,9 @@ class StdioTransport:
                 self.proc.wait(timeout=3)
             except Exception:
                 pass
+
+
+atexit.register(StdioTransport.wait_closing)
 
 
 def _result_text(item: dict) -> str:

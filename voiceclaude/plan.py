@@ -28,7 +28,7 @@ LOOKS = {
     "board_page_new", "board_page_switch", "board_status", "open_board", "job_status", "job_cancel", "usage_status", "switch_line", "background", "new_chat",
     "clipboard", "check_update", "standby", "open_settings", "get_settings", "set_voice", "set_speed", "set_silence_seconds", "set_end_by",
     "set_wake_word", "set_notify", "set_tts_engine", "set_read_aloud", "set_theme", "set_search", "set_font_size", "set_microphone",
-    "set_speaker", "list_devices", "list_voices", "tts_ready", "provider_ready", "get_permissions", "set_permission", "set_transparent",
+    "set_speaker", "list_devices", "list_voices", "tts_ready", "provider_ready", "get_permissions", "set_permission", "set_transparent", "set_bypass",
     "forget_allowed", "switch_model", "switch_provider", "persona_list", "persona_create", "persona_switch",
     # Claude Code's own (what its subagents call comes through the same hook)
     "Read", "Glob", "Grep", "WebFetch", "WebSearch", "TodoWrite", "ToolSearch", "WaitForMcpServers", "Agent", "Task", "SubagentHandback",

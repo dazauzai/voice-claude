@@ -304,6 +304,25 @@ _auth_status_lock = threading.Lock()
 _auth_status_cache: tuple[float, str, dict | None] | None = None
 
 
+def invalidate_status_caches() -> None:
+    """Drop cached reachability and CLI login status (used by explicit refresh)."""
+    global _auth_status_cache
+    with _reach_lock:
+        _reach_cache.clear()
+    with _auth_status_lock:
+        _auth_status_cache = None
+    try:
+        from . import engine_antigravity
+        engine_antigravity.invalidate_login_cache()
+    except Exception:
+        pass
+    try:
+        from . import engine_codex
+        engine_codex.invalidate_login_cache()
+    except Exception:
+        pass
+
+
 def reachable(host: str, port: int = 443, timeout: float = 3.0) -> tuple[bool, str]:
     """A cheap TLS handshake with the vendor, so "this network blocks it" shows up in three seconds instead of
     after Claude Code's two minutes of retries (some networks reset the handshake to a vendor's host by SNI).

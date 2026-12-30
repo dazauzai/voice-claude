@@ -1031,11 +1031,12 @@ function drawChats() {
   const list = S.chats.filter((c) => !isManager(c) && (!q || `${c.title} ${c.cwd}`.toLowerCase().includes(q) || (S.found && S.found.by.has(c.line))));
   const kids = [];
   let day = '';
+  const current = S.opening || S.active;
   for (const c of list) {
     const d = dayOf(c.updated_at || Date.now() / 1000);
     if (d !== day) kids.push(el('div.day', {}, (day = d)));
-    kids.push(c.line === renaming ? renameRow(c) : el('div.chat' + (c.line === S.active ? '.now' : ''), { onclick: () => openChat(c.line), title: `${c.title}\n${c.cwd}` },
-      el('button.chat-main', { 'aria-current': c.line === S.active ? 'true' : undefined },
+    kids.push(c.line === renaming ? renameRow(c) : el('div.chat' + (c.line === current ? '.now' : ''), { onclick: () => openChat(c.line), title: `${c.title}\n${c.cwd}` },
+      el('button.chat-main', { 'aria-current': c.line === current ? 'true' : undefined },
         el('span.chat-name', {}, c.state === 'working' && el('i.dot.work', { title: '在做' }), c.state === 'waiting' && el('i.dot.asks-you', { title: '等你回答' }), c.task && el('i.by-clock', { title: '定时任务' }, svg('clock')), el('b', {}, c.title), c.unread > 0 && el('span.count', { title: '没看的' }, String(c.unread))),
         el('div.chat-sub', {}, [vendorName(c.provider), timeOf(c.updated_at)].filter(Boolean).join(' · '))),
       el('div.ops', { onclick: (e) => e.stopPropagation() }, iconBtn('pen', '改名', () => { renaming = c.line; box.replaceChildren(); drawChats(); box.querySelector('input').select(); }),
@@ -1070,15 +1071,13 @@ function renameRow(c) {
 async function openChat(line) {
   $('app').classList.remove('peek');
   if (line === S.active && !S.opening) { $('box').focus(); return; }
-  const prev = S.active;
   S.opening = line;
-  S.active = line;
   drawChats();
   const r = await act('chats/select', { line });
   if (S.opening !== line) return; // another one was clicked meanwhile
   S.opening = '';
   if (r.ok) opened(r);
-  else { S.active = prev; drawChats(); }
+  else drawChats();
 }
 function opened(r) {
   $('app').classList.remove('peek');

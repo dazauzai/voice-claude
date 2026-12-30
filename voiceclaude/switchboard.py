@@ -336,7 +336,9 @@ class Switchboard:
         r = self._after_access_change() if (ok and pid == self.provider) else {"access": self.access.as_dict()}
         return {"ok": ok, "message": msg, "provider": self._provider_info(pid), "default": self.provider, "access": r["access"]}
 
-    def list_providers(self) -> dict:
+    def list_providers(self, force: bool = False) -> dict:
+        if force:
+            accessmod.invalidate_status_caches()
         return {"ok": True, "message": "", "default": self.provider,
                 "providers": [self._provider_info(pid) for pid in accessmod.PROVIDER_ORDER],
                 "lines": [{"line": l.id, "name": l.name, "provider": l.provider, "model": getattr(l.session, "model", "") or ""}
@@ -424,12 +426,10 @@ class Switchboard:
             line = self.lines.get(line_id)
             if line is None or line.state in (DEAD, CLOSED):
                 return {"ok": False, "message": "那条线不在了", "default": self.provider}
-            if line.provider == key and not line.pending_provider:
-                if resolved_model:
-                    return {**self.choose_model(line_id, resolved_model), "default": self.provider}
-                return {"ok": True, "message": f"{line.name}现在就在{st.provider_name}上", "default": self.provider}
             if line.provider == key:
-                line.pending_provider = None
+                if line.pending_provider:
+                    line.pending_provider = None
+                    line.pending_model = None
                 if resolved_model:
                     return {**self.choose_model(line_id, resolved_model), "default": self.provider}
                 return {"ok": True, "message": f"{line.name}现在就在{st.provider_name}上", "default": self.provider}
@@ -2281,7 +2281,7 @@ class Switchboard:
                 self.lines[line_id].store.note_down(self._turn_now(self.lines[line_id]), "asked", q=question, yes=False, said="", what=action, barred=True)
             return False, f"用户把“{label}”设成了禁止，没有执行。不要再试，口头说一句就好。"
         changes = (facts or {}).get("changes") or []
-        kind, where = risk.classify(action, question, detail, facts) if action == "native_write" else (None, "")
+        kind, where = risk.classify(action, question, detail, facts) if action in ("native_write", "codex_edit") else (None, "")
         a_list = str((facts or {}).get("kind") or "")
         a_list = a_list if a_list in risk.LISTS else ""  # the user may say what should be different in it
         if a_list and (at := self.lines.get(line_id)) and at.words and at.words == self._turn_now(at):  # and may have said so already
@@ -2293,7 +2293,7 @@ class Switchboard:
         if self._bypass(line_id) and not reach and not where and action in DESKTOP_ACTIONS | {
                 "native_write", "native_shell", "background_job", "ok_use_foreground", "antigravity_read", "codex_shell", "codex_edit"}:
             danger, _ = risk.classify(action, question, detail, facts)
-            if danger is None or (action == "native_write" and danger == risk.OVERWRITE and changes
+            if danger is None or (action in ("native_write", "codex_edit") and danger == risk.OVERWRITE and changes
                                   and all(c.get("kind") == "update" for c in changes)):
                 return True, "当前对话已确认 Bypass。"
         if policy == "allow" and not where:
