@@ -347,6 +347,23 @@ class TalkTests(Case):
         self.assertEqual(m.sent[1], "第二句\n第四句")
         self.assertEqual(self.page.got("turn_start", 2)["parts"], ["第二句", "第四句"])
 
+    def test_queued_sentence_can_be_sent_immediately(self):
+        m = self.say("第一句")
+        for t in ("第二句", "第三句"):
+            self.assertTrue(self.page("send", {"text": t, "line": self.first})["ok"])
+        self.assertEqual(self.ctrl.voice()["queue"], ["第二句", "第三句"])
+        self.assertFalse(self.page("queue/send", {"line": self.first, "text": "不存在"})["ok"])
+        self.assertTrue(self.page("queue/send", {"line": self.first, "text": "第二句"})["ok"])
+        self.assertTrue(until(lambda: len(m.sent) == 2))
+        self.assertEqual(m.sent, ["第一句", "第二句"])
+        self.assertIn("interrupt", m.calls)
+        self.assertEqual(self.ctrl.voice()["queue"], ["第三句"])
+        m.says("答二。")
+        m.done()
+        self.assertTrue(until(lambda: len(m.sent) == 3))
+        self.assertEqual(m.sent, ["第一句", "第二句", "第三句"])
+        self.assertEqual(self.ctrl.voice()["queue"], [])
+
     def test_stop(self):
         m = self.say("写一篇长的")
         m.says("从前")

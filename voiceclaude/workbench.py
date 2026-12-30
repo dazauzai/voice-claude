@@ -690,6 +690,59 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 self._came_back(self._as_heard([said]), said)
         return {"ok": True, "text": said}
 
+    def send_queued(self, d: dict) -> dict:
+        """立刻发送: interrupt the current turn (if any) and send this queued sentence right away, keeping any others."""
+        text = str(d.get("text") or "")
+        with self.lock:
+            if not self.ready or self.daemon_gone:
+                return {"ok": False, "message": "后台服务未连接"}
+            if self._rewinding:
+                return {"ok": False, "message": "正在撤回，撤回完成后马上发"}
+            if self.state == RECORDING:
+                return {"ok": False, "message": "正在录音"}
+            if d.get("line") and d["line"] != self.client.active:
+                return {"ok": False, "message": "对话已切换，排队内容未发送"}
+            shown = [self._waits_as(q) for q in self.queued] + [HALF_SAID + t for t in self.held]
+            if text:
+                if text not in shown:
+                    return {"ok": False, "message": "这句已经发出去了"}
+                i = shown.index(text)
+                parts = [self.queued.pop(i) if i < len(self.queued) else self.held.pop(i - len(self.queued))]
+            elif self.queued:
+                parts = list(self.queued)
+                self.queued.clear()
+            elif self.held:
+                parts = ["\n".join(self.held)]
+                self.held.clear()
+            else:
+                return {"ok": False, "message": "没有排队的话"}
+            rest_queued, rest_held = list(self.queued), list(self.held)
+            had_turn, target = self.turn_open, self.client.active
+            if had_turn:
+                self._stop_turn("马上发排队的话", quiet=False)
+            else:
+                self.queued.clear()
+                self.held.clear()
+            self.queued[:] = rest_queued
+            self.held[:] = rest_held
+            self._idle_since = time.monotonic()
+            self._line("你", "\n".join(attachments.split(p)[0] for p in parts))
+            out = self._begin_turn(parts, line=target)
+        self._push_voice()
+        threading.Thread(target=self._send_after_interrupt, args=(out, parts, had_turn), daemon=True, name="wb-send-now").start()
+        return {"ok": True}
+
+    def _send_after_interrupt(self, out: Sending, parts: list[str], had_turn: bool) -> None:
+        if had_turn:
+            self._safe(self.client.interrupt, out.line)
+        with self.lock:
+            if out.turn in self._stopped:
+                return
+            if self._gone():
+                self._words_back(parts)
+                return
+        self._say(out._replace(parts=[out.text]))
+
     def stop(self, d: dict) -> dict:
         """■ stops the answer (and drops what waits behind it), in the conversation in front."""
         with self.lock:
@@ -1193,6 +1246,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/answer": self.answer,
             "POST /api/dialog": self.answer_dialog,
             "POST /api/queue/drop": self.drop_queued,
+            "POST /api/queue/send": self.send_queued,
             "POST /api/unsent/take": self.take_unsent,
             "POST /api/rewind": self.rewind,
             "POST /api/rollback": self.roll_back,

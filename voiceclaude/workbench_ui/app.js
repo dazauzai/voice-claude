@@ -1457,7 +1457,9 @@ function drawVoice() {
   $('level').hidden = !lit;
   const q = $('queue');
   q.hidden = !(v.queue || []).length;
-  q.replaceChildren(...(v.queue || []).map((t) => el('div.queued', {}, el('em', {}, '排队'), el('span', { title: t }, t), iconBtn('pen', '拿回来改', async () => { const line = S.active, r = await act('queue/drop', { line, text: t, back: true }); if (r.ok) restoreDraft(line, r.text); }),
+  q.replaceChildren(...(v.queue || []).map((t) => el('div.queued', {}, el('em', {}, '排队'), el('span', { title: t }, t),
+    el('button.icon-btn.send-now', { title: '立刻发送', 'aria-label': '立刻发送', onclick: () => act('queue/send', { line: S.active, text: t }) }, svg('send')),
+    iconBtn('pen', '拿回来改', async () => { const line = S.active, r = await act('queue/drop', { line, text: t, back: true }); if (r.ok) restoreDraft(line, r.text); }),
     iconBtn('x', '不发了', () => act('queue/drop', { text: t })))));
   gone(v.gone ? `后台服务断开了：${v.gone}` : '');
   drawSend();

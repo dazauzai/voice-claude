@@ -454,7 +454,7 @@ class AntigravitySession(CodexSession):
         super().restart(model=model, provider=provider, fresh=fresh)
 
     def rewind_to(self, *args, **kwargs):
-        raise RuntimeError("Antigravity 暂不支持撤回对话。")
+        self.restart(fresh=True)
 
 
 def probe(cfg, exe, model, timeout):

@@ -1647,7 +1647,7 @@ class Switchboard:
         if line.in_turn:
             return self._rewind_no("正在回答，先打断再撤回。")
         if line.engine == "acp":
-            return self._rewind_no("Antigravity 暂不支持撤回对话。")
+            return self._rewind_acp(line, turn, steps)
         if line.engine == "native":
             return self._rewind_native(line, turn, steps)
         log_ = line.turn_log
@@ -1798,6 +1798,71 @@ class Switchboard:
         """The first sentence, which had named the conversation, is taken back: the next one names it."""
         if line.id.startswith("chat-") and not line.store.meta()["title"]:
             line.name = session_store.UNTITLED
+
+    def _rewind_acp(self, line: Line, turn: str | None, steps: int) -> dict:
+        """Antigravity (ACP) has no server-side fork RPC: truncate the local store, start a fresh ACP session, and
+        hand off the remaining earlier turns via `pending_note` (works for turns from before a restart too)."""
+        turns = list(line.store.turns)
+        k = next((i for i, t in enumerate(turns) if t["id"] == turn), None) if turn else \
+            max(0, len(turns) - max(1, int(steps or 1))) if turns else None
+        if k is None:
+            return self._rewind_no("找不到那一句，没有撤回。" if turn else "没有可以撤回的话。")
+        dropped = turns[k:]
+        first, ids = dropped[0], [t["id"] for t in dropped]
+        text = str(first.get("user") or "")
+        heard = str(first.get("heard") or "")
+        plan_was = self._plan_before(line, first["id"])
+        restored, note, said = 0, "", ""
+        docs = line.store.rollback(ids, dry_run=True)
+        ours = {self._norm_path(line, f) for e in line.turn_log if e["turn"] in ids for f in e.get("files", ())}
+        if ours:
+            note = f"改过的 {len(ours)} 个文件没有改回去（这条线只能撤回对话）。"
+        if docs["ok"]:
+            docs_yes = bool(self.ask_frontend(line.id, "rewind_files",
+                                              self._files_question(docs["restored"] + docs["deleted"], [], docs["deleted"], [], docs["what"]),
+                                              "\n".join(self._docs_listed(docs))))
+            if line.in_turn:
+                return self._rewind_no("正在回答，先打断再撤回。")
+            r = line.store.rollback(ids) if docs_yes else {}
+            back = [f for k_ in ("restored", "deleted", "moved") for f in r.get(k_, ())]
+            if back:
+                restored, said = len(back), self._names(back)
+                note = self._came_back(r) + note
+            elif not note:
+                note = "文件保持现在的样子。"
+        elif self._tells_all(docs):
+            note += docs["message"]
+        if docs["changed"] and not self._tells_all(docs):
+            note += f"{self._names(docs['changed'])}之后又被改过，保持现在的样子。"
+        note += STILL_IN_THE_BIN if line.store.in_the_bin(ids) else ""
+        old_session = (line.session_id, line.started_resume, line.base_point, line.log_from_start)
+        self._forget_session(line)
+        line.session_id, line.started_resume, line.base_point, line.log_from_start = "", "", None, True
+        try:
+            line.session.restart(fresh=True)
+        except Exception as e:
+            line.session_id, line.started_resume, line.base_point, line.log_from_start = old_session
+            self._save_lines()
+            log.warning("[%s] acp rewind failed: %s", line.id, e)
+            if restored:
+                line.pending_note = f"（说明：{said}已改回到「{self._short(text)}」之前的样子，但对话没有撤回。）"
+                return self._rewind_no(f"文件已改回去，但对话没撤回：{e}。", restored)
+            return self._rewind_no(f"撤回没成功：{e}。对话保持原样。")
+        line.store.truncate_before(first["id"])
+        line.pending_note = "\n".join(x for x in (line.store.export_handoff_context(), self._still_to_tell(line, gone=ids)) if x)
+        if plan_was is not None:
+            line.store.set_plan(plan_was)
+        self._unnamed(line)
+        line.turn_log[:] = [e for e in line.turn_log if e["turn"] not in ids]
+        if not line.in_turn:
+            line.state, line.reply = IDLE, ""
+        self._save_lines()
+        self.emit("rewound", {"line": line.id, "turn": first["id"], "text": text})
+        self._tell_todos(line)
+        self._emit_line(line)
+        log.info("[%s] rewound %d acp turn(s) to before %s; %s", line.id, len(dropped), first["id"], note or "no files")
+        return {"ok": True, "message": f"撤回到「{self._short(text)}」之前。" + note, "text": text,
+                "files_restored": restored, "heard": heard}
 
     def _rewind_native(self, line: Line, turn: str | None, steps: int) -> dict:
         """The same for the native engine: its conversation and its file copies are the line's own store, so this

@@ -472,11 +472,14 @@ class WordTests(unittest.TestCase):
             onEvent('draft', { text: '找裴听兰' }); type(''); type('找裴听澜'); out.emptied = await sent();
             onEvent('draft', { text: '找裴听兰' }); out.button = await sent('继续'); type('');
             answers['queue/drop'] = answers['unsent/take'] = { ok: true, text: '找裴听兰' };
-            S.voice = { queue: ['找裴听兰'] }; drawVoice(); await button('拿回来改', $('queue')).click(); out.queued = await sent();
+            answers['queue/send'] = { ok: true };
+            S.voice = { queue: ['找裴听兰'] }; drawVoice();
+            await button('立刻发送', $('queue')).click(); out.sendNow = of('queue/send').pop()[1];
+            await button('拿回来改', $('queue')).click(); out.queued = await sent();
             showHistory({ line: LINE, turns: [{ id: 't1', user: '找裴听兰', assistant: '', status: 'failed' }] }); await S.turns[0].again(); out.unsent = await sent();
             onEvent('draft', { text: '找裴听兰' });
             answers.send = { ok: false, message: '正在录音' }; out.refused = await sent(); out.there = box.value; out.again = await sent();""")
-        self.assertEqual(r, {"typed": True, "corrected": False, "next": True, "emptied": True, "button": True, "queued": False, "unsent": False, "refused": False, "there": "找裴听兰", "again": False})
+        self.assertEqual(r, {"typed": True, "corrected": False, "next": True, "emptied": True, "button": True, "sendNow": {"line": "l1", "text": "找裴听兰"}, "queued": False, "unsent": False, "refused": False, "there": "找裴听兰", "again": False})
 
     def test_what_was_learned_can_be_taken_back(self):
         r = run(self.PRESS + """

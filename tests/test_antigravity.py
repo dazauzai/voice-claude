@@ -422,3 +422,102 @@ class ACPTests(unittest.TestCase):
         line.turns_since_record, line.record_asked = 3, False
         line.session.ready.clear()
         self.assertFalse(line.nudge("记一条"))
+
+    def test_acp_rewind_restarts_fresh_and_preserves_earlier_context(self):
+        import tempfile
+        from pathlib import Path
+        tmp = Path(tempfile.mkdtemp())
+        for name in ("HOME_DIR", "MANAGER_DIR", "MANAGER_LOG_DIR", "SCRATCH_DIR", "JOBS_DIR", "LINES_DIR"):
+            mock.patch.object(paths, name, tmp / name.lower()).start()
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(paths, "LINES_FILE", tmp / "lines.json").start()
+        mock.patch.object(paths, "USAGE_FILE", tmp / "usage.json").start()
+        mock.patch.object(paths, "PROJECTS_FILE", tmp / "projects.toml").start()
+        mock.patch.object(paths, "AUTH_FILE", tmp / "auth.json").start()
+        mock.patch.object(switchboard, "config_save", lambda *a, **k: None).start()
+
+        cfg = config.Config()
+        j = jobs.Jobs(tmp / "jobs", tmp / "jobs.json", lambda x: None, poll_seconds=0.5)
+        self.addCleanup(j.close)
+        j.load()
+        emitted, restarts = [], []
+
+        class RewindSession:
+            def __init__(self, line, resume):
+                self.line = line
+                self.provider, self.model = "antigravity", "gemini-4-neon"
+                line.engine = "acp"
+                self.sent = []
+                self.session_id = "s-init"
+                self.ready = threading.Event()
+                self.ready.set()
+
+            def start(self):
+                self.line.on_session("ready", {"session_id": self.session_id})
+
+            def send(self, text, **kw):
+                self.sent.append(text)
+
+            def interrupt(self): pass
+            def close(self): pass
+            def kill(self): pass
+
+            def restart(self, model=None, provider=None, fresh=False):
+                restarts.append(fresh)
+                if fresh:
+                    self.session_id = f"s-fresh-{len(restarts)}"
+                    self.line.on_session("ready", {"session_id": self.session_id})
+
+        sb = Switchboard(cfg, jobs=j, emit=lambda k, d: emitted.append((k, d)), forward=lambda p, d: {"ok": True},
+                         session_factory=RewindSession, scan_projects=lambda: [],
+                         detect_access=lambda cmd: access.AccessStatus(True, "subscription", "ok"),
+                         detect_provider=lambda pid, *a, **k: access.AccessStatus(
+                             True, "agy_login", "ok", claude="agy.exe", provider=pid,
+                             provider_name=access.provider_for(pid, cfg).name, model="gemini-4-neon"),
+                         reach=lambda *a, **k: (True, ""), ask_timeout=0.3, patience=0.3)
+        sb.start()
+        lid = sb.create_chat(title="", cwd=str(tmp), provider="antigravity")["line"]
+        line = sb.lines[lid]
+
+        def turn(user_text, reply_text):
+            r = sb.say(lid, user_text)
+            self.assertTrue(r["ok"], r)
+            line.on_session("text", reply_text)
+            line.on_session("done", {"status": "ok", "message": reply_text})
+            return r["turn"]
+
+        t1 = turn("第一句背景", "收到第一句")
+        t2 = turn("第二句要撤回", "答第二句")
+        turn("第三句一起撤", "答第三句")
+
+        r = sb.rewind(lid, turn=t2)
+        self.assertTrue(r["ok"], r)
+        self.assertEqual(r["text"], "第二句要撤回")
+        self.assertEqual([t["id"] for t in line.store.turns], [t1])
+        self.assertEqual(restarts, [True])
+        self.assertEqual(line.session_id, "s-fresh-1")
+        self.assertIn("第一句背景", line.pending_note)
+        self.assertNotIn("第二句要撤回", line.pending_note)
+        self.assertTrue(any(k == "rewound" and d.get("turn") == t2 for k, d in emitted))
+
+        # Next message hands off turn 1 context into the fresh ACP session
+        turn("改过的第二句", "答改过的第二句")
+        last_sent = line.session.sent[-1]
+        self.assertIn("第一句背景", last_sent)
+        self.assertIn("改过的第二句", last_sent)
+        self.assertNotIn("第三句一起撤", last_sent)
+
+        # Rewinding the very first turn leaves an empty store and no handoff note
+        r0 = sb.rewind(lid, turn=t1)
+        self.assertTrue(r0["ok"], r0)
+        self.assertEqual(r0["text"], "第一句背景")
+        self.assertEqual(line.store.turns, [])
+        self.assertEqual(line.pending_note, "")
+        self.assertEqual(restarts, [True, True])
+        self.assertEqual(line.session_id, "s-fresh-2")
+
+        # Direct rewind_to on AntigravitySession restarts cleanly with fresh=True
+        s, _ = self.connect()
+        with mock.patch.object(s, "restart") as mr:
+            s.rewind_to()
+        mr.assert_called_once_with(fresh=True)
