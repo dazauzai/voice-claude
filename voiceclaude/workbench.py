@@ -864,7 +864,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         line = str(d.get("line") or "")
         if line != self.client.active:
             self.speaker.stop()  # you went to another conversation: the last one's answer stays on its page
-        return self._chat_opened(self.client.select_chat(line))
+        return self._chat_opened(self.client.select_chat(line, with_turns=False))
 
     def _chat_opened(self, r: dict) -> dict:
         self._chats_dirty = True
@@ -906,12 +906,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def switch_provider(self, d: dict) -> dict:
         """With a line: that conversation (and its model); without: the default for all."""
         line, provider, model = (str(d.get(k) or "") for k in ("line", "provider", "model"))
-        r = {"ok": True, "message": ""}
-        now = next((c for c in self.client.list_chats().get("chats") or [] if c["line"] == line), {}) if line else {}
-        if now.get("provider") != provider:
-            r = self.client.switch_provider(provider, line)
-        if r.get("ok") and line and model:
-            r = self.client.choose_model(line, model)
+        r = self.client.switch_provider(provider, line, model=model)
         self._push_providers()
         self._chats_dirty = True
         return r

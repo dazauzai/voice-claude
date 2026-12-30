@@ -60,26 +60,51 @@ def environment():
     return {k: v for k, v in os.environ.items() if k.upper() not in keys}
 
 
-def login_status():
+_login = None
+_lock = threading.Lock()
+_login_cache_lock = threading.Lock()
+_login_cache: tuple[float, str, bool, str] | None = None  # (ts, exe, ok, msg)
+_last_ok_login: tuple[float, str, str] | None = None  # (ts, exe, msg) for transient timeout resilience
+
+
+def invalidate_login_cache():
+    global _login_cache
+    with _login_cache_lock:
+        _login_cache = None
+
+
+def login_status(force: bool = False):
+    global _login_cache, _last_ok_login
     exe = find_agy()
     if not exe or testing.under_test_runner():
         return "", False, "请先安装 Google Antigravity CLI，安装后刷新。"
+    now = time.monotonic()
+    if not force:
+        with _login_cache_lock:
+            if _login_cache is not None and _login_cache[1] == exe:
+                ttl = 60.0 if _login_cache[2] else 5.0
+                if now - _login_cache[0] < ttl:
+                    return _login_cache[1], _login_cache[2], _login_cache[3]
     try:
-        status = subprocess.run([exe, "login", "--status"], timeout=5, env=environment(), creationflags=_NO_WINDOW,
+        status = subprocess.run([exe, "login", "--status"], timeout=12, env=environment(), creationflags=_NO_WINDOW,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except (OSError, subprocess.TimeoutExpired):
+        with _login_cache_lock:
+            if _last_ok_login is not None and _last_ok_login[1] == exe and now - _last_ok_login[0] < 300.0:
+                return exe, True, _last_ok_login[2]
         return exe, False, "无法检查登录，请更新 Antigravity CLI 后刷新。"
-    if status.returncode == 0:
-        return exe, True, "Google 已登录，使用 Antigravity 账户额度。"
-    return exe, False, "请在浏览器中登录 Google，使用 Antigravity 账户额度。"
-
-
-_login = None
-_lock = threading.Lock()
+    ok = status.returncode == 0
+    msg = "Google 已登录，使用 Antigravity 账户额度。" if ok else "请在浏览器中登录 Google，使用 Antigravity 账户额度。"
+    with _login_cache_lock:
+        _login_cache = (time.monotonic(), exe, ok, msg)
+        if ok:
+            _last_ok_login = (time.monotonic(), exe, msg)
+    return exe, ok, msg
 
 
 def start_login():
     global _login
+    invalidate_login_cache()
     exe = find_agy()
     if not exe or testing.under_test_runner():
         return {"ok": False, "message": "请先安装 Antigravity CLI。"}
@@ -202,6 +227,7 @@ class AntigravitySession(CodexSession):
         self.ask = ask or (lambda *a: (False, "") if gated else False)
         self._ask_gated = bool(gated)
         self._initial = True
+        self._model_configurable = False
         self._thought_levels: tuple[str, ...] = ()
         self._thought_configurable = False
         self._applied_effort = ""
@@ -241,6 +267,7 @@ class AntigravitySession(CodexSession):
                 return
             self.session_id = self.session_id or response["sessionId"]
             target, current, configurable = gemini_model(response, self.model)
+            self._model_configurable = bool(configurable)
             after_model = response
             if target != current:
                 if configurable:
@@ -394,6 +421,37 @@ class AntigravitySession(CodexSession):
         with self.write_lock:
             if transport is self.transport and transport:
                 transport.send(json.dumps(reply))
+
+    def restart(self, model=None, provider=None, fresh=False):
+        """Hot-switch model on the live ACP session when possible (avoiding a 6-8s full agy process restart)."""
+        if (not fresh and model and provider in (None, "antigravity") and self.alive and self.ready.is_set()
+                and self._model_configurable and self.session_id and not self.turn_active):
+            try:
+                if model != self.model:
+                    updated = self._request("session/set_config_option",
+                                            {"sessionId": self.session_id, "configId": "model", "value": model}, 30)
+                    self.model = model
+                    if isinstance(updated, dict) and updated.get("configOptions"):
+                        cur_thought, levels, thought_cfg = thought_option(updated)
+                        self._thought_levels, self._thought_configurable, self._applied_effort = levels, thought_cfg, cur_thought
+                        if thought_cfg and not testing.under_test_runner():
+                            with _catalog_lock:
+                                _discovered_thoughts[model.lower()] = levels
+                if self._thought_configurable and self.effort:
+                    want = depths.nearest(self.effort, self._thought_levels)
+                    if want and want != self._applied_effort:
+                        self._request("session/set_config_option",
+                                      {"sessionId": self.session_id, "configId": "thought_level", "value": want}, 30)
+                        self._applied_effort = want
+                return
+            except CodexSession.Gone:
+                pass
+            except Exception:
+                if not self.alive:
+                    pass
+                else:
+                    raise
+        super().restart(model=model, provider=provider, fresh=fresh)
 
     def rewind_to(self, *args, **kwargs):
         raise RuntimeError("Antigravity 暂不支持撤回对话。")

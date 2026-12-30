@@ -332,6 +332,9 @@ class Line:
         with self._life:
             if self.session is None or self.state != IDLE:
                 return False
+            ready = getattr(self.session, "ready", None)
+            if ready is not None and hasattr(ready, "is_set") and not ready.is_set():
+                return False  # do not block waiting on an engine that is still handshaking
             self.state = WORKING
         self.quiet, self.nudged_at = True, self.now()
         self.busy_since, self._running = self.now(), object()

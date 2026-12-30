@@ -176,8 +176,8 @@ class DaemonClient:
     def create_chat(self, title: str = "", cwd: str = "", provider: str = "") -> dict:
         return self._call("create_chat", timeout=60.0, title=title, cwd=cwd, provider=provider)
 
-    def select_chat(self, line: str) -> dict:
-        return self._call("select_chat", timeout=60.0, line=line)
+    def select_chat(self, line: str, with_turns: bool = True) -> dict:
+        return self._call("select_chat", timeout=60.0, line=line, with_turns=bool(with_turns))
 
     def rename_chat(self, line: str, title: str) -> dict:
         return self._call("rename_chat", line=line, title=title)
@@ -256,9 +256,9 @@ class DaemonClient:
         """Starts a real claude process (and, for openai, the translation gateway) once: 5-40 s, off the UI thread."""
         return self._call("test_provider", provider=provider, timeout=240.0)  # gateway start + a real turn
 
-    def switch_provider(self, provider: str, line: str = "") -> dict:
+    def switch_provider(self, provider: str, line: str = "", model: str = "") -> dict:
         """line="" = the default (new lines; open lines follow after their turns); a line id = that line only."""
-        return self._call("switch_provider", provider=provider, line=line)
+        return self._call("switch_provider", provider=provider, line=line, model=model)
 
     def choose_model(self, line: str, model: str) -> dict:
         return self._call("choose_model", line=line, model=model)

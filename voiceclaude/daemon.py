@@ -549,7 +549,7 @@ class DaemonServer:
         if name == "test_provider":
             return sb.test_provider(str(cmd.get("provider", "")))
         if name == "switch_provider":
-            return sb.switch_provider(str(cmd.get("provider", "")), str(cmd.get("line", "") or ""))
+            return sb.switch_provider(str(cmd.get("provider", "")), str(cmd.get("line", "") or ""), str(cmd.get("model", "") or ""))
         if name == "choose_model":
             return sb.choose_model(str(cmd.get("line", "") or sb.active_id or ""), str(cmd.get("model", "")))
         if name == "set_bypass":
@@ -591,7 +591,7 @@ class DaemonServer:
         if name == "create_chat":
             return sb.create_chat(str(cmd.get("title", "") or ""), str(cmd.get("cwd", "") or ""), str(cmd.get("provider", "") or ""))
         if name == "select_chat":
-            return sb.select_chat(str(cmd.get("line", "") or ""))
+            return sb.select_chat(str(cmd.get("line", "") or ""), with_turns=bool(cmd.get("with_turns", True)))
         if name == "rename_chat":
             return sb.rename_chat(str(cmd.get("line", "") or ""), str(cmd.get("title", "") or ""))
         if name == "delete_chat":

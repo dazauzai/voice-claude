@@ -292,7 +292,7 @@ class WordTests(unittest.TestCase):
     const button = (name, within, n = 0) => within.querySelectorAll('button').filter((b) => (b.textContent || b.attrs['aria-label'] || b.title) === name)[n];
     const press = (name, within, n) => { clock.ms += 1000; return button(name, within, n).click(); }, of = (...paths) => asked.filter((a) => paths.includes(a[0]));
     const word = (heard, means, kept, before = []) => onEvent('word', { heard, means, kept, before, message: heard === means ? `以后「${heard}」不改` : `以后「${heard}」都写成「${means}」` });
-    const notes = () => $('toast').children.map((n) => n.children.map((e) => e.textContent).join(' | '));
+    const notes = () => $('toast').children.map((n) => n.children.map((e) => e.textContent).filter(Boolean).join(' | '));
     """
 
     def test_a_sentence_you_spoke_is_put_right(self):
@@ -484,8 +484,10 @@ class WordTests(unittest.TestCase):
             out.notes = notes();
             toast('已保存'); toast('已复制'); out.plain = notes().length; // the last of those without a button
             for (const b of ['不要', '都改', '不改']) await press(b, $('toast'));
-            out.asked = of('words/drop', 'words/save'); out.left = notes();""")
+            out.asked = of('words/drop', 'words/save'); out.left = notes();
+            await press('关闭', $('toast')); out.closed = [notes().length, $('toast').hidden];""")
         self.assertEqual(r, {"notes": ["以后「裴听兰」都写成「裴听澜」 | 不要", "以后「公式」都写成「公示」？ | 都改", "以后「苹果」不改？ | 不改"], "plain": 4, "left": ["已复制"],
+                             "closed": [0, True],
                              "asked": [["words/drop", {"heard": "裴听兰", "means": "裴听澜", "before": []}], ["words/save", {"heard": "公式", "means": "公示"}], ["words/save", {"heard": "苹果", "means": "苹果"}]]})
 
     def test_a_second_note_for_the_same_word(self):

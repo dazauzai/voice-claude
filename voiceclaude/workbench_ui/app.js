@@ -70,10 +70,12 @@ let plainNote = null, notesMoved = 0;
 function toast(text, word, go) {
   const t = $('toast');
   let timer = 0;
-  const off = () => { clearTimeout(timer); n.remove(); t.hidden = !t.children.length; notesMoved = Date.now(); };
-  const wait = () => { clearTimeout(timer); timer = setTimeout(off, (word ? 8000 : 3000) + text.length * 60); };
+  const off = () => { clearTimeout(timer); n.remove(); if (plainNote === n) plainNote = null; t.hidden = !t.children.length; notesMoved = Date.now(); };
+  const wait = () => { clearTimeout(timer); timer = setTimeout(off, Math.min(word ? 16000 : 10000, (word ? 8000 : 3000) + text.length * 50)); };
   const press = () => { if (Date.now() - notesMoved > TOO_SOON) { off(); go(); } };
-  const n = el('div.tell', { onmouseenter: () => clearTimeout(timer), onmouseleave: wait }, el('span', {}, text), word && el('button', { onmousedown: (e) => e.preventDefault(), onclick: press }, word));
+  const close = el('button.tell-x', { title: '关闭', 'aria-label': '关闭', onmousedown: (e) => e.preventDefault(), onclick: off }, svg('x'));
+  const n = el('div.tell', { onmouseenter: () => clearTimeout(timer), onmouseleave: wait }, el('span', {}, text),
+    word && el('button.tell-act', { onmousedown: (e) => e.preventDefault(), onclick: press }, word), close);
   n.off = off;
   if (!word) { if (plainNote) plainNote.off(); plainNote = n; }
   t.append(n);
@@ -510,7 +512,7 @@ class Turn {
     if (now.text) things.push({ ...now, i: now.after - 0.5, thinks: true });
     for (const c of things.sort((a, b) => (a.at || 0) - (b.at || 0) || a.i - b.i)) {
       const to = Math.min(c.at || 0, text.length);
-      if (to > at) { t.write(at, text.slice(at, to).join('')); at = to; }
+      if (to > at) { t.write(at, text.slice(at, to).join(''), true); at = to; }
       if (c.thinks) { t.think({ id: c.id, text: c.text, from: 0, secs: c.secs, whole: c.whole }); continue; }
       const r = { ...c };
       if (c.running) delete r.ok; // no result yet, or stopped before there was one
@@ -518,7 +520,7 @@ class Turn {
       t.step(r);
       changes((d) => d.call && d.call === c.id);
     }
-    if (at < text.length) t.write(at, text.slice(at).join(''));
+    if (at < text.length) t.write(at, text.slice(at).join(''), true);
     changes(() => true);  // kept before calls were noted with them
     if (!t.running) t.finished(rec.status, rec.why, rec.message);
     t.delivered(rec.note);
@@ -528,7 +530,7 @@ class Turn {
     return t;
   }
   /** at: where this piece belongs in the answer; what is already there is not put in twice. False: something is missing. */
-  write(at, piece) {
+  write(at, piece, bulk = false) {
     const p = chars(piece), have = this.text.length;
     if (at === undefined || at === null) at = have;
     if (at > have) return false;
@@ -544,7 +546,7 @@ class Turn {
     }
     this.text.push(...fresh);
     this.dirty = true;
-    redraw(this);
+    if (!bulk) redraw(this);
     return true;
   }
   /** A piece of what it thinks. False: something before it is missing. */
@@ -840,13 +842,14 @@ function showHistory(h) {
     switchDraft(h.line);
     if (h.attachments) { S.attachments = h.attachments; drawFiles(); }
   }
-  feed.replaceChildren();
-  if (h && h.earlier) feed.append(el('button.earlier', { onclick: (e) => showEarlier(h.line, e.currentTarget) }, `前面还有 ${h.earlier} 轮`));
+  const nodes = [];
+  if (h && h.earlier) nodes.push(el('button.earlier', { onclick: (e) => showEarlier(h.line, e.currentTarget) }, `前面还有 ${h.earlier} 轮`));
   for (const rec of (h && h.turns) || []) {
     const t = Turn.stored(rec);
     S.turns.push(t);
-    feed.append(t.el);
+    nodes.push(t.el);
   }
+  feed.replaceChildren(...nodes);
   drawTodos((h && h.todos) || {});
   drawSpent(h && h.spent);
   for (const [name, d] of h ? recent : []) if (d.line === h.line && d.seq > S.historySeq) ON[name](d); // came while it was on its way
@@ -1066,12 +1069,16 @@ function renameRow(c) {
 }
 async function openChat(line) {
   $('app').classList.remove('peek');
-  if (line === S.active) { $('box').focus(); return; }
+  if (line === S.active && !S.opening) { $('box').focus(); return; }
+  const prev = S.active;
   S.opening = line;
+  S.active = line;
+  drawChats();
   const r = await act('chats/select', { line });
   if (S.opening !== line) return; // another one was clicked meanwhile
   S.opening = '';
   if (r.ok) opened(r);
+  else { S.active = prev; drawChats(); }
 }
 function opened(r) {
   $('app').classList.remove('peek');

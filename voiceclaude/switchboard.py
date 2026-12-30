@@ -397,15 +397,21 @@ class Switchboard:
         r = accessmod.test_provider(pid, self.cfg.command, cfg=self.cfg)
         return {**r, "provider": self._provider_info(pid) if accessmod.known_provider(pid) else {"id": pid}}
 
-    def switch_provider(self, pid: str, line_id: str = "") -> dict:
+    def switch_provider(self, pid: str, line_id: str = "", model: str = "") -> dict:
         """From the front end (the click is the approval) or the rules manager. line_id="" = the default plus
-        every open line; a line id = that line only."""
+        every open line; a line id = that line only. model: optional target model on `pid`, validated and queued atomically."""
         key = normalize_provider(pid) or pid
         if not accessmod.known_provider(key):
             return {"ok": False, "message": f"厂商只能是 Claude、DeepSeek、Kimi、Gemini 或 GPT（OpenAI），不认识 {pid}", "default": self.provider}
         st = self.provider_status(key)
         if not st.ok:
             return {"ok": False, "message": st.message, "default": self.provider, "access": self.access.as_dict()}
+        resolved_model = ""
+        if model:
+            models = self._provider_models(key)
+            resolved_model = models.get(model, model)
+            if resolved_model not in models.values():
+                return {"ok": False, "message": f"{accessmod.provider_for(key, self.cfg).name}没有 {model} 这个模型", "default": self.provider}
         if not self._own_route(st):
             ok, why = self.reach(key, self.cfg)
             if not ok:
@@ -418,13 +424,24 @@ class Switchboard:
             line = self.lines.get(line_id)
             if line is None or line.state in (DEAD, CLOSED):
                 return {"ok": False, "message": "那条线不在了", "default": self.provider}
+            if line.provider == key and not line.pending_provider:
+                if resolved_model:
+                    return {**self.choose_model(line_id, resolved_model), "default": self.provider}
+                return {"ok": True, "message": f"{line.name}现在就在{st.provider_name}上", "default": self.provider}
             if line.provider == key:
+                line.pending_provider = None
+                if resolved_model:
+                    return {**self.choose_model(line_id, resolved_model), "default": self.provider}
                 return {"ok": True, "message": f"{line.name}现在就在{st.provider_name}上", "default": self.provider}
             line.pending_provider = key
+            line.pending_model = resolved_model or None
             why = self._apply_pending(line, tell=False)  # an idle line changes right away; a busy one after its turn
             if why:
                 return {"ok": False, "message": why, "default": self.provider, "access": self.access.as_dict()}
-            return {"ok": True, "message": f"{line.name}换到{st.provider_name}（{st.model}）", "default": self.provider,
+            shown = resolved_model or st.model
+            pending = bool(line.pending_provider or line.pending_model)
+            msg = f"{line.name}将在本轮结束后换到{st.provider_name}（{shown}）" if pending else f"{line.name}换到{st.provider_name}（{shown}）"
+            return {"ok": True, "message": msg, "default": self.provider, "pending": pending,
                     "access": self.access.as_dict()}
         if key == self.provider:
             return {"ok": True, "message": f"默认现在就是{st.provider_name}", "default": self.provider,
@@ -438,12 +455,13 @@ class Switchboard:
         line = self.lines.get(line_id)
         if line is None or line.session is None or line.state in (DEAD, CLOSED):
             return {"ok": False, "message": "那条线不在了"}
-        p = accessmod.provider_for(line.provider, self.cfg)
-        models = self._provider_models(line.provider)
+        target_provider = line.pending_provider or line.provider
+        p = accessmod.provider_for(target_provider, self.cfg)
+        models = self._provider_models(target_provider)
         model = models.get(model, model)
         if model not in models.values():
             return {"ok": False, "message": f"{p.name}没有 {model} 这个模型"}
-        if getattr(line.session, "model", "") != model:
+        if line.pending_provider or getattr(line.session, "model", "") != model:
             line.pending_model = model
             why = self._apply_pending(line, tell=False)  # an idle line changes right away; a busy one after its turn
             if why:
@@ -654,7 +672,7 @@ class Switchboard:
         return {"ok": True, "line": line_id, "chat": self._chat_record(None, st.meta()), "turns": list(st.turns),
                 "earlier": st.earlier_count, "todos": st.steps(), "spent_cny": st.spent_cny, "remembered": memory.texts()}
 
-    def select_chat(self, line_id: str) -> dict:
+    def select_chat(self, line_id: str, with_turns: bool = True) -> dict:
         """Open (if needed), activate, and return the full unified history of a conversation."""
         lid = (line_id or "").strip()
         if not lid:
@@ -691,7 +709,10 @@ class Switchboard:
             if any(x["text"].startswith(delivery.STILL_RUNS) for x in (t.get("note") or {}).get("undone") or []) \
                     and not any(j.line == lid and j.state == "running" and j.turn in ("", t["id"]) for j in self.jobs.list()):
                 self._note_soon(line, t["id"])
-        return {"ok": True, "line": lid, "chat": self._chat_record(line), "turns": list(line.store.turns)}
+        out = {"ok": True, "line": lid, "chat": self._chat_record(line)}
+        if with_turns:
+            out["turns"] = list(line.store.turns)
+        return out
 
     def rename_chat(self, line_id: str, title: str) -> dict:
         lid = (line_id or "").strip()
@@ -3385,6 +3406,7 @@ class Switchboard:
                     handoff = line.store.export_handoff_context()
                     line.session.close()
                     line.provider = provider
+                    line.store.set_meta(provider=provider, model=model or "")
                     if handoff and to != "native":
                         line.pending_note = handoff  # (before a sentence can go out)
                     line.start("")
@@ -3412,6 +3434,7 @@ class Switchboard:
         if touched:
             try:
                 line.provider, line.pending_note = was["provider"], note
+                line.store.set_meta(provider=was["provider"], model=was["model"] or "")
                 if line.session is not old or line.engine != engine:
                     line.resume_fork = list(fork) if fork else None
                     self._start_line(line, resume)

@@ -298,6 +298,10 @@ def known_provider(pid: str) -> bool:
 
 
 PROXY_VARS = ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy")
+_reach_lock = threading.Lock()
+_reach_cache: dict[tuple[str, int], tuple[float, bool, str]] = {}
+_auth_status_lock = threading.Lock()
+_auth_status_cache: tuple[float, str, dict | None] | None = None
 
 
 def reachable(host: str, port: int = 443, timeout: float = 3.0) -> tuple[bool, str]:
@@ -308,16 +312,27 @@ def reachable(host: str, port: int = 443, timeout: float = 3.0) -> tuple[bool, s
         return True, ""
     if any(os.environ.get(k) for k in PROXY_VARS):
         return True, ""
+    use_cache = not testing.under_test_runner()
+    if use_cache:
+        now = time.monotonic()
+        with _reach_lock:
+            hit = _reach_cache.get((host, port))
+            if hit is not None and now - hit[0] < (60.0 if hit[1] else 10.0):
+                return hit[1], hit[2]
     try:
         ctx = ssl.create_default_context()
         with socket.create_connection((host, port), timeout=timeout) as sock:
             with ctx.wrap_socket(sock, server_hostname=host) as tls:
                 tls.getpeercert()
-        return True, ""
+        res = (True, "")
     except socket.gaierror as e:
-        return False, f"解析不了 {host}（{e}）：看看网络和 DNS。"
+        res = (False, f"解析不了 {host}（{e}）：看看网络和 DNS。")
     except (OSError, ssl.SSLError) as e:  # ConnectionResetError and TimeoutError are OSErrors
-        return False, f"连不上 {host}（{type(e).__name__}：TLS 握手被重置或超时，可能是所在网络屏蔽了它）。"
+        res = (False, f"连不上 {host}（{type(e).__name__}：TLS 握手被重置或超时，可能是所在网络屏蔽了它）。")
+    if use_cache:
+        with _reach_lock:
+            _reach_cache[(host, port)] = (time.monotonic(), res[0], res[1])
+    return res
 
 
 def check_reach(pid: str, cfg=None) -> tuple[bool, str]:
@@ -518,19 +533,30 @@ def find_claude_binary(command: str = "claude") -> str | None:
     return bundled_claude()
 
 
-def auth_status(claude: str, timeout: float = 15.0) -> dict | None:
+def auth_status(claude: str, timeout: float = 15.0, force: bool = False) -> dict | None:
     """`claude auth status` as a dict (loggedIn, authMethod, email, subscriptionType), or None if unknown. Never under
     a unit-test runner: a test must not start the machine's real Claude Code (tests pass their own `status`)."""
+    global _auth_status_cache
     if testing.under_test_runner():
         return None
+    now = time.monotonic()
+    if not force:
+        with _auth_status_lock:
+            if _auth_status_cache is not None and _auth_status_cache[1] == claude:
+                ttl = 60.0 if (_auth_status_cache[2] or {}).get("loggedIn") else 5.0
+                if now - _auth_status_cache[0] < ttl:
+                    return dict(_auth_status_cache[2]) if isinstance(_auth_status_cache[2], dict) else None
     try:
         r = subprocess.run([claude, "auth", "status"], capture_output=True, text=True, encoding="utf-8",
                            errors="replace", timeout=timeout, creationflags=CREATE_NO_WINDOW)
         start = r.stdout.find("{")
-        return json.loads(r.stdout[start:]) if start >= 0 else None
+        out = json.loads(r.stdout[start:]) if start >= 0 else None
     except Exception:
         log.debug("claude auth status failed", exc_info=True)
-        return None
+        out = None
+    with _auth_status_lock:
+        _auth_status_cache = (time.monotonic(), claude, dict(out) if isinstance(out, dict) else None)
+    return out
 
 
 # Every line loads the bundled skills (skills/ in the repository) with --plugin-dir, there since plugins shipped in
@@ -615,6 +641,9 @@ def codex_login_state() -> tuple[str, str, str]:
 
 def start_claude_login(command: str = "claude") -> dict:
     """`claude auth login` in a console of its own (it talks to the user there and in the browser)."""
+    global _auth_status_cache
+    with _auth_status_lock:
+        _auth_status_cache = None
     if testing.under_test_runner():
         return {"ok": False, "message": testing.REFUSAL}
     claude = find_claude_binary(command)

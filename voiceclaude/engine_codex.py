@@ -57,20 +57,41 @@ def codex_shim() -> str:
     return found if found and not found.lower().endswith(".exe") else ""
 
 
-def login_status(exe: str | None = None, timeout: float = 15.0) -> tuple[bool, str]:
+_login_status_lock = threading.Lock()
+_login_status_cache: tuple[float, str, bool, str] | None = None
+
+
+def invalidate_login_cache() -> None:
+    global _login_status_cache
+    with _login_status_lock:
+        _login_status_cache = None
+
+
+def login_status(exe: str | None = None, timeout: float = 15.0, force: bool = False) -> tuple[bool, str]:
     """`codex login status`: (logged in, the line it printed). Never run under a unit-test runner."""
+    global _login_status_cache
     exe = exe or find_codex()
     if not exe:
         return False, "没装 Codex"
     if testing.under_test_runner():
         return False, testing.REFUSAL
+    now = time.monotonic()
+    if not force:
+        with _login_status_lock:
+            if _login_status_cache is not None and _login_status_cache[1] == exe:
+                ttl = 60.0 if _login_status_cache[2] else 5.0
+                if now - _login_status_cache[0] < ttl:
+                    return _login_status_cache[2], _login_status_cache[3]
     try:
         r = subprocess.run([exe, "login", "status"], capture_output=True, text=True, encoding="utf-8", errors="replace",
                            timeout=timeout, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     except Exception as e:
         return False, f"codex login status 跑不起来：{e}"
     text = (r.stdout or r.stderr or "").strip().splitlines()
-    return r.returncode == 0, (text[0] if text else "")
+    res = (r.returncode == 0, (text[0] if text else ""))
+    with _login_status_lock:
+        _login_status_cache = (time.monotonic(), exe, res[0], res[1])
+    return res
 
 
 class StdioTransport:
@@ -94,12 +115,19 @@ class StdioTransport:
         return self.proc.poll()
 
     def close(self) -> None:
-        if self.proc.poll() is None:
+        if self.proc.poll() is not None:
+            return
+        proc = self.proc
+
+        def _finish():
             try:
-                self.proc.stdin.close()
-                self.proc.wait(timeout=3)
+                if proc.stdin:
+                    proc.stdin.close()
+                proc.wait(timeout=0.5)
             except Exception:
                 self.kill()
+
+        threading.Thread(target=_finish, daemon=True, name="stdio-close").start()
 
     def kill(self) -> None:
         """The whole tree: the server, its MCP servers, the sandbox helpers and any command they run."""
@@ -186,7 +214,7 @@ class CodexSession:
         if self.transport_factory is None and testing.under_test_runner():
             raise RuntimeError(testing.REFUSAL)
         args = self.build_args()
-        log.info("[%s] starting codex app-server in %s (model %s, thread %s)", self.line_id, self.cwd, self.model,
+        log.info("[%s] starting %s (%s) in %s (model %s, thread %s)", self.line_id, self.provider, Path(args[0]).name, self.cwd, self.model,
                  self.session_id[:8] if self.session_id else "new")
         factory = self.transport_factory or (lambda a, cwd, env: StdioTransport(a, cwd, env, self.stderr_path))
         self.ready.clear()
@@ -653,6 +681,7 @@ def start_login(exe: str | None = None, mode: str = "browser", *, popen: Callabl
     A login still waiting from an earlier click is stopped first."""
     import re
     global _login_proc
+    invalidate_login_cache()
     if testing.under_test_runner() and popen is subprocess.Popen:
         return {"ok": False, "message": testing.REFUSAL}
     exe = exe or find_codex()
@@ -694,6 +723,7 @@ def start_login(exe: str | None = None, mode: str = "browser", *, popen: Callabl
 
 
 def logout(exe: str | None = None) -> tuple[bool, str]:
+    invalidate_login_cache()
     if testing.under_test_runner():
         return False, testing.REFUSAL
     exe = exe or find_codex()

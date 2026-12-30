@@ -285,3 +285,140 @@ class ACPTests(unittest.TestCase):
         self.assertEqual(seen, [])
         c._on_daemon("notice", {"text": "普通提示"})
         self.assertEqual(seen, ["普通提示"])
+
+    def test_hot_model_switch_without_restarting_process(self):
+        created = []
+
+        class HotPeer(Peer):
+            def __init__(self, args, cwd, env):
+                super().__init__(args, cwd, env)
+                created.append(self)
+
+            def send(self, line):
+                m = json.loads(line)
+                self.sent.append(m)
+                method = m.get("method")
+                if method == "initialize":
+                    result = {"protocolVersion": 1}
+                elif method in ("session/new", "session/load"):
+                    result = {"sessionId": "s1", "configOptions": [
+                        {"id": "model", "currentValue": "gemini-4-neon",
+                         "options": [{"value": "gemini-4-neon", "name": "Gemini Neon"},
+                                     {"value": "gemini-4-carbon", "name": "Gemini Carbon"}]},
+                        {"id": "thought_level", "currentValue": "high",
+                         "options": [{"value": k, "name": k} for k in ("low", "medium", "high", "xhigh")]},
+                    ]}
+                elif method == "session/set_config_option":
+                    if m["params"]["configId"] == "model" and m["params"]["value"] == "gemini-4-carbon":
+                        result = {"configOptions": [
+                            {"id": "model", "currentValue": "gemini-4-carbon", "options": [{"value": "gemini-4-carbon"}]},
+                            {"id": "thought_level", "currentValue": "medium",
+                             "options": [{"value": k, "name": k} for k in ("low", "medium", "high")]},
+                        ]}
+                    else:
+                        result = {}
+                elif not method:
+                    return
+                else:
+                    result = {}
+                self.lines.put(json.dumps({"id": m["id"], "result": result}))
+
+        s = ag.AntigravitySession(config.Config(), "规则", self.event, exe="agy.exe", transport_factory=HotPeer,
+                                  line_id="chat1", model="gemini-4-neon", effort="xhigh")
+        self.addCleanup(s.close)
+        s.start()
+        self.assertTrue(s.ready.wait(3), s.last_error)
+        self.assertEqual(len(created), 1)
+        peer = created[0]
+        # Hot-switch to carbon: must reuse the exact same transport, update model and adapt xhigh -> high
+        s.restart("gemini-4-carbon")
+        self.assertEqual(len(created), 1)
+        self.assertFalse(peer.closed)
+        self.assertEqual(s.model, "gemini-4-carbon")
+        self.assertEqual(s._applied_effort, "high")
+        opts = [m["params"] for m in peer.sent if m.get("method") == "session/set_config_option"]
+        self.assertEqual(opts[-2], {"sessionId": "s1", "configId": "model", "value": "gemini-4-carbon"})
+        self.assertEqual(opts[-1], {"sessionId": "s1", "configId": "thought_level", "value": "high"})
+
+    def test_atomic_provider_and_model_switch_during_record_nudge_and_no_double_start(self):
+        import tempfile
+        from pathlib import Path
+        tmp = Path(tempfile.mkdtemp())
+        for name in ("HOME_DIR", "MANAGER_DIR", "MANAGER_LOG_DIR", "SCRATCH_DIR", "JOBS_DIR", "LINES_DIR"):
+            mock.patch.object(paths, name, tmp / name.lower()).start()
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(paths, "LINES_FILE", tmp / "lines.json").start()
+        mock.patch.object(paths, "USAGE_FILE", tmp / "usage.json").start()
+        mock.patch.object(paths, "PROJECTS_FILE", tmp / "projects.toml").start()
+        mock.patch.object(paths, "AUTH_FILE", tmp / "auth.json").start()
+        mock.patch.object(switchboard, "config_save", lambda *a, **k: None).start()
+
+        cfg = config.Config()
+        j = jobs.Jobs(tmp / "jobs", tmp / "jobs.json", lambda x: None, poll_seconds=0.5)
+        self.addCleanup(j.close)
+        j.load()
+        started = []
+
+        class TrackSession:
+            def __init__(self, line, resume):
+                self.line = line
+                self.provider = line.provider
+                self.model = line.store.meta()["model"] or access.provider_for(line.provider, cfg).model
+                line.engine = "acp" if line.provider == "antigravity" else "native"
+                self.sent = []
+                self.ready = threading.Event()
+                self.ready.set()
+                started.append((line.provider, self.model))
+
+            def start(self):
+                self.line.on_session("ready", {"session_id": "s-" + self.provider})
+
+            def send(self, text, **kw):
+                self.sent.append(text)
+
+            def interrupt(self): pass
+            def close(self): pass
+            def kill(self): pass
+
+            def restart(self, model=None, provider=None, fresh=False):
+                if provider:
+                    self.provider = provider
+                if model:
+                    self.model = model
+
+        sb = Switchboard(cfg, jobs=j, emit=lambda k, d: None, forward=lambda p, d: {"ok": True},
+                         session_factory=TrackSession, scan_projects=lambda: [],
+                         detect_access=lambda cmd: access.AccessStatus(True, "subscription", "ok"),
+                         detect_provider=lambda pid, *a, **k: access.AccessStatus(
+                             True, "agy_login" if pid == "antigravity" else f"{pid}_key", "ok",
+                             claude="agy.exe" if pid == "antigravity" else "native",
+                             provider=pid, provider_name=access.provider_for(pid, cfg).name,
+                             model=access.provider_for(pid, cfg).model),
+                         reach=lambda *a, **k: (True, ""), ask_timeout=0.3, patience=0.3)
+        sb.start()
+        lid = sb.create_chat(title="测试", cwd=str(tmp), provider="antigravity")["line"]
+        line = sb.lines[lid]
+        # Simulate 2 turns so switching triggers a quiet record nudge first (exact bug from screenshot!)
+        line.turns_since_record = 2
+        started.clear()
+        r = sb.switch_provider("deepseek", lid, model="deepseek-v4-pro")
+        self.assertTrue(r["ok"], r)
+        self.assertTrue(r.get("pending"))
+        self.assertTrue(line.quiet)
+        # Subsequent choose_model while pending_provider=deepseek must validate against deepseek, not antigravity
+        self.assertTrue(sb.choose_model(lid, "deepseek-flash")["ok"])
+        # Finish the quiet record nudge -> should launch deepseek ONCE directly with deepseek-flash
+        line.on_session("done", {"status": "ok", "message": ""})
+        self.assertEqual(line.provider, "deepseek")
+        self.assertEqual(line.session.model, "deepseek-flash")
+        self.assertEqual(started, [("deepseek", "deepseek-flash")])
+
+        # select_chat with with_turns=False skips duplicate turn payload
+        sel = sb.select_chat(lid, with_turns=False)
+        self.assertTrue(sel["ok"])
+        self.assertNotIn("turns", sel)
+
+        # Line.nudge must not block if session.ready is not set
+        line.turns_since_record, line.record_asked = 3, False
+        line.session.ready.clear()
+        self.assertFalse(line.nudge("记一条"))
