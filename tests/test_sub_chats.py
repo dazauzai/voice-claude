@@ -238,6 +238,28 @@ class SubChatTests(unittest.TestCase):
         self.assertTrue(until(lambda: self.sb.lines[self.parent].auto_wake_streak >= 1))
         self.assertTrue(until(lambda: any("调研子" in m for m in self.sessions[self.parent].sent)))
 
+    def test_sub_chat_report_need_reply_inline_wait(self):
+        r = self.sb.control_request(self.parent, "sub_chat_start", {"task": "调研", "title": "求助子"})
+        self.assertTrue(r["ok"], r)
+        sid = r["line"]
+        self.assertTrue(until(lambda: self.sessions[sid].sent))
+        result = {}
+
+        def report():
+            result["r"] = self.sb.control_request(sid, "sub_chat_report",
+                                                  {"message": "需要决策", "need_reply": True, "wait_seconds": 5})
+
+        threading.Thread(target=report, daemon=True).start()
+        # the child enters its inline wait slot, and the parent is woken
+        self.assertTrue(until(lambda: self.sb.lines[sid].parent_wait is not None))
+        self.assertTrue(until(lambda: self.sb.lines[self.parent].auto_wake_streak >= 1))
+        # the parent replies via sub_chat_send, delivered straight to the waiting child
+        send = self.sb.control_request(self.parent, "sub_chat_send", {"id": sid, "message": "按方案 A 做"})
+        self.assertTrue(send["ok"], send)
+        self.assertTrue(until(lambda: "r" in result))
+        self.assertTrue(result["r"]["ok"], result["r"])
+        self.assertIn("按方案 A 做", result["r"].get("reply", ""))
+
 
 
 if __name__ == "__main__":
