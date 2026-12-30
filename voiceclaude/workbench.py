@@ -985,6 +985,18 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self._chats_dirty = True
         return r
 
+    def fork_chat(self, d: dict) -> dict:
+        """Fork a conversation (all turns, or up through `turn`) into a new branch conversation."""
+        line = str(d.get("line") or self.client.active or "").strip()
+        if not line:
+            return {"ok": False, "message": "缺少对话 ID"}
+        r = self.client.fork_chat(line, str(d.get("turn") or ""), str(d.get("title") or ""), bool(d.get("activate", True)))
+        if r.get("ok"):
+            self._chats_dirty = True
+            if r.get("active") and r.get("line") == r.get("active"):
+                return {**r, "history": self.history(r["line"])}
+        return r
+
     def export_chat(self, d: dict) -> dict:
         new = past.place(str(d.get("cwd") or ""), str(d.get("title") or ""))
         got = self._file_dialog("SAVE", directory=str(new.parent), save_filename=new.name,
@@ -1374,6 +1386,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/chats/select": self.select_chat,
             "POST /api/chats/rename": self.rename_chat,
             "POST /api/chats/delete": self.delete_chat,
+            "POST /api/chats/fork": self.fork_chat,
             "POST /api/chats/stop": self.stop_chat,
             "POST /api/chats/search": lambda d: self.client.search_chats(str(d.get("words") or "")),
             "POST /api/chats/export": self.export_chat,

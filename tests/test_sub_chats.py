@@ -138,8 +138,9 @@ class SubChatTests(unittest.TestCase):
         self.assertTrue(st["ok"], st)
         self.assertFalse(st["busy"])
         self.assertIn("方案 A 可行", st["reply"])
-        # Parent also received completion note in pending_note
-        self.assertIn("调研A", self.sb.lines[self.parent].pending_note)
+        # The idle parent is auto-woken with the child's completion (auto_wake defaults to True)
+        self.assertTrue(until(lambda: self.sb.lines[self.parent].auto_wake_streak >= 1))
+        self.assertTrue(until(lambda: any("调研A" in m for m in self.sessions[self.parent].sent)))
 
         # 6. MAX_SUB_CHATS cap (3)
         r3 = self.sb.control_request(self.parent, "sub_chat_start", {"task": "第三路", "title": "三号"})
@@ -168,10 +169,12 @@ class SubChatTests(unittest.TestCase):
         self.assertTrue(listing["ok"])
         self.assertEqual(len(listing["sub_chats"]), 3)
 
-        # 9. Sending to an already-busy sub-session is rejected cleanly instead of colliding
+        # 9. Sending to an already-busy sub-session queues it instead of colliding
         busy_send = self.sb.control_request(self.parent, "sub_chat_send", {"id": s2, "message": "插队消息"})
-        self.assertFalse(busy_send["ok"])
-        self.assertIn("还在执行", busy_send["message"])
+        self.assertTrue(busy_send["ok"], busy_send)
+        self.assertTrue(busy_send.get("queued"))
+        self.assertIn("排入队列", busy_send["message"])
+        self.assertEqual(self.sb.lines[s2].sub_queue, ["插队消息"])
 
         # 10. Deleting a sub-session emits a fresh background event without it
         self.events.clear()
@@ -190,6 +193,51 @@ class SubChatTests(unittest.TestCase):
         self.assertTrue(r["ok"], r)
         self.assertIn(self.other, self.sb.lines)
         self.assertEqual(self.sb.active_id, self.other)
+
+    def test_fork_chat_clones_turns_and_keeps_original(self):
+        t = self.sb.lines[self.parent].store.begin_turn("第一句")
+        self.sb.lines[self.parent].store.record_tool_call(t["id"], name="web_search", arguments={}, output="结果")
+        r = self.sb.control_request(self.parent, "fork_chat", {"title": "探索分支"})
+        self.assertTrue(r["ok"], r)
+        fid = r["line"]
+        self.assertNotEqual(fid, self.parent)
+        self.assertTrue(session_store.session_file(fid).exists())
+        fork_store = session_store.SessionStore(fid)
+        self.assertEqual(fork_store.meta().get("forked_from"), self.parent)
+        self.assertEqual(len(fork_store.turns), 1)
+        self.assertIn("第一句", fork_store.turns[0]["user"])
+        # the original conversation is untouched
+        self.assertEqual(len(self.sb.lines[self.parent].store.turns), 1)
+        # a fork is a normal conversation, not a sub-session
+        self.assertEqual(self.sb.lines[fid].parent, "")
+        self.assertEqual(self.sb.active_id, fid)  # activate=True switched to it
+
+    def test_sub_chat_report_parent_context_and_unread(self):
+        r = self.sb.control_request(self.parent, "sub_chat_start", {"task": "调研", "title": "调研子"})
+        self.assertTrue(r["ok"], r)
+        sid = r["line"]
+        self.assertTrue(until(lambda: self.sessions[sid].sent))
+        # a sub-session can read its parent's context (title/cwd)
+        pc = self.sb.control_request(sid, "parent_context", {})
+        self.assertTrue(pc["ok"], pc)
+        self.assertEqual(pc["cwd"], str(self.tmp))
+        self.assertIn("主对话", pc["title"])
+        # a normal chat cannot read a parent's context
+        self.assertFalse(self.sb.control_request(self.parent, "parent_context", {})["ok"])
+        # progress report (no reply) lands in the parent's inbox and shows as unread
+        rep = self.sb.control_request(sid, "sub_chat_report", {"message": "已完成一半"})
+        self.assertTrue(rep["ok"], rep)
+        inbox = self.sb.lines[self.parent].sub_inbox
+        self.assertTrue(any(m["from"] == sid and "已完成一半" in m["text"] for m in inbox))
+        st = self.sb.control_request(self.parent, "sub_chat_status", {"id": sid})
+        self.assertEqual(len(st.get("unread", [])), 1)
+        # finishing the child auto-wakes the idle parent (auto_wake defaults to True)
+        ln = self.sb.lines[sid]
+        ln.on_session("text", "调研完成")
+        ln.on_session("done", {"status": "ok", "message": "调研完成"})
+        self.assertTrue(until(lambda: self.sb.lines[self.parent].auto_wake_streak >= 1))
+        self.assertTrue(until(lambda: any("调研子" in m for m in self.sessions[self.parent].sent)))
+
 
 
 if __name__ == "__main__":

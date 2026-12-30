@@ -18,6 +18,7 @@ const ICONS = {
   list: 'M10 6h11M10 12h11M10 18h11M3 6l1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17', ok: 'M5 12.5l4.5 4.5L19 7.5', open: 'M6 9l6 6 6-6',
   clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3.5 2', quick: 'M13.5 3L5 13.5h6L10 21l8.5-10.5h-6z', keep: 'M7 4h10v16l-5-4-5 4z', save: 'M12 4v11M7 10l5 5 5-5M4 20h16', screen: 'M3 5h18v11H3zM8 20h8M12 16v4', tool: 'M14.5 6a4 4 0 0 0-5 5L4 16.5 7.5 20 13 14.5a4 4 0 0 0 5-5L15.5 12 12 8.5z',
   image: 'M4 5h16v14H4zM8.5 10a1.5 1.5 0 1 0 0-.01M4 16l4.5-4.5L13 16l3-3 4 4', minus: 'M5 12h14', rotate: 'M20 12a8 8 0 1 1-2.3-5.6L20 9M20 4v5h-5', prev: 'M15 6l-6 6 6 6', next: 'M9 6l6 6-6 6', ext: 'M14 5h5v5M10 14L19 5M19 13v6H5V5h6',
+  fork: 'M12 3a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM6 19a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM18 19a2 2 0 1 0 0 4 2 2 0 0 0 0-4zM12 7c-3 0-4 6-6 12M12 7c3 0 4 6 6 12',
 };
 const svg = (name) => {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -312,6 +313,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^usage_/, '看用量', 'tool'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],
   [/^(switch_model|switch_provider)$/, '换模型', 'tool'], [/^(switch_line|switch_to|new_chat|open_chat|new_project|list_projects)$/, '换对话', 'tool'],
   [/^sub_chat_start$/, '开子会话', 'tool'], [/^sub_chat_status$/, '看子会话进度', 'look'], [/^sub_chat_send$/, '给子会话发消息', 'send'], [/^sub_chat_stop$/, '停子会话', 'stop'],
+  [/^sub_chat_report$/, '向父会话汇报', 'send'], [/^parent_context$/, '看父会话上下文', 'look'],
   [/^ask_user$/, '问你', 'tool'], [/^present_plan$/, '交方案', 'list'], [/^open_settings$/, '打开设置', 'tool'], [/^(get_|list_|tts_ready|provider_ready)/, '看设置', 'tool'], [/./, '改设置', 'tool'],
 ];
 function toolWords(name) {
@@ -1086,7 +1088,8 @@ function drawChats() {
         c.state === 'working' && c.activity && el('div.chat-act', { title: c.activity }, c.activity),
         el('div.chat-sub', {}, [vendorName(c.provider), c.subagents > 0 ? `${c.subagents} 子智能体` : '', timeOf(c.updated_at)].filter(Boolean).join(' · '))),
       el('div.ops', { onclick: (e) => e.stopPropagation() }, iconBtn('pen', '改名', () => { renaming = c.line; box.replaceChildren(); drawChats(); box.querySelector('input').select(); }),
-        c.turn_count > 0 && iconBtn('save', '导出', () => exportChat(c)), iconBtn('trash', '删除', () => removeChat(c)))), hitsOf(c, words));
+        c.turn_count > 0 && iconBtn('save', '导出', () => exportChat(c)),
+        c.turn_count > 0 && !c.parent && iconBtn('fork', '分叉', () => forkChat(c)), iconBtn('trash', '删除', () => removeChat(c)))), hitsOf(c, words));
   }
   if (q && S.looking) kids.push(el('div.none', {}, '正在找…'));
   else if (!kids.length) kids.push(el('div.none', {}, q ? '没有找到' : '还没有对话'));
@@ -1098,6 +1101,12 @@ function drawChats() {
 async function exportChat(c) {
   const r = await act('chats/export', { line: c.line, title: c.title, cwd: c.cwd });
   if (r.ok && r.path) toast(`存好了：${r.path}`);
+}
+async function forkChat(c) {
+  const a = await ask({ title: `分叉「${c.title}」`, text: '复制这个对话的全部内容，开一条新的分支对话，原来的对话不动。', buttons: [['no', '取消'], ['yes', '分叉']] });
+  if (!a || a.button !== 'yes') return;
+  const r = await act('chats/fork', { line: c.line });
+  if (r.ok) { toast(`已分叉：${r.title}`); reloadAll(); }
 }
 function renameRow(c) {
   let over = false;
@@ -1675,14 +1684,14 @@ function drawBackground() {
     sections.push(el('div.bg-sec', {},
       el('div.bg-sec-title', {}, `子智能体（活跃 ${activeSubs} / 共 ${totalSubs}）`),
       ...subagents.map((s) => {
-        const dotCls = s.busy || s.state === 'working' ? '.work' : s.state === 'waiting' ? '.asks-you' : '.idle';
+        const dotCls = s.waiting_parent || s.state === 'waiting' ? '.asks-you' : (s.busy || s.state === 'working' ? '.work' : '.idle');
         const kindTag = s.kind === 'native' ? '内置子智能体' : '子会话';
-        const meta = bgMetaNode([kindTag, s.parent_title ? `来自 ${s.parent_title}` : '', vendorName(s.provider), s.model || ''], s.elapsed, !!(s.busy || s.state === 'working'));
+        const meta = bgMetaNode([kindTag, s.parent_title ? `来自 ${s.parent_title}` : '', s.queued > 0 ? `排队 ${s.queued}` : '', vendorName(s.provider), s.model || ''], s.elapsed, !!(s.busy || s.state === 'working'));
         const jump = () => { S.bgOpen = false; drawBackground(); drawJobs(); openChat(s.line); };
         return el('div.bg-row', {},
           el('button.bg-main', { type: 'button', onclick: jump },
             el('div.bg-row-top', {}, el('i.dot' + dotCls), el('b', {}, s.title || s.id), meta),
-            el('div.bg-act', { title: s.activity || '' }, s.activity || (s.busy ? '运行中…' : '空闲待命'))),
+            el('div.bg-act', { title: s.activity || '' }, s.waiting_parent ? '等待父会话回复…' : (s.activity || (s.busy ? '运行中…' : '空闲待命')))),
           el('div.bg-ops', {},
             s.kind === 'sub_chat' && s.busy && el('button.act', { type: 'button', onclick: (e) => { (e.currentTarget || e.target).disabled = true; act('chats/stop', { line: s.line }); } }, '停止'),
             s.kind === 'sub_chat' && s.line !== S.active && el('button.act', { type: 'button', title: '关闭进程释放内存（保留记录）', onclick: (e) => { (e.currentTarget || e.target).disabled = true; act('chats/stop', { line: s.line, close: true }); } }, '释放')));

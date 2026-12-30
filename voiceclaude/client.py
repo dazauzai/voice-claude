@@ -185,6 +185,9 @@ class DaemonClient:
     def delete_chat(self, line: str, force: bool = False) -> dict:
         return self._call("delete_chat", timeout=30.0, line=line, force=force)
 
+    def fork_chat(self, line: str, turn: str = "", title: str = "", activate: bool = True) -> dict:
+        return self._call("fork_chat", timeout=30.0, line=line, turn=turn, title=title, activate=bool(activate))
+
     def close_chat_line(self, line: str) -> dict:
         return self._call("close_chat_line", line=line)
 

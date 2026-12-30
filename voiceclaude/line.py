@@ -93,8 +93,16 @@ class Line:
         self.tool_job: Any = None  # the turn voice-claude's own file tools work for, on another engine (native_tools.Job)
         self.store = session_store.SessionStore(id)  # unified cross-model history, tool logs, and file diff snapshots
         self.store.on_moved = self._files_moved
-        self.parent: str = str(self.store.meta().get("parent") or "")  # parent line id when spawned as a sub-session
+        meta = self.store.meta()
+        self.parent: str = str(meta.get("parent") or "")  # parent line id when spawned as a sub-session
+        self.auto_wake: bool = bool(meta.get("auto_wake", True))  # wake parent automatically when this child finishes
         self.pending_task: str = ""  # initial sub-session task queued while the child session spins up
+        self.sub_inbox: list[dict] = []  # unread/recent messages from child sub-sessions (on parent)
+        self.sub_queue: list[str] = []  # queued follow-ups from parent while this child is busy
+        self.parent_wait: dict | None = None  # active inline wait slot when child calls sub_chat_report(need_reply=True)
+        self.wake_pending: bool = False  # parent has unread child results waiting to wake it once idle
+        self.auto_wake_streak: int = 0  # consecutive auto-wake turns without user input (loop breaker)
+        self._wake_timer: threading.Timer | None = None
         self.active_tools: dict[str, dict] = {}  # running tool_id -> {id, name, detail, subagent, at}
         self.store_turn = ""
         self.pending_model: str | None = None  # applied once the current turn is over
@@ -295,9 +303,16 @@ class Line:
             for f, p in list(e.get("at", {}).items()):
                 e["at"][f] = now(p)
 
+    def cancel_parent_wait(self) -> None:
+        slot = self.parent_wait
+        if slot is not None:
+            slot["cancelled"] = True
+            slot["event"].set()
+
     def interrupt(self) -> None:
         self._stops += 1
         self.goes_on = False
+        self.cancel_parent_wait()
         self.store.halt.set()
         if self.tool_job is not None:
             self.tool_job.stop.set()
@@ -311,6 +326,8 @@ class Line:
         self._on_thought("", True)
         self.active_tools.clear()
         self.pending_task = ""
+        self.sub_queue.clear()
+        self.cancel_parent_wait()
         self.session.kill()
         self._end_store_turn(self.reply, "interrupted")
         self.quiet, self._running = False, None
@@ -325,6 +342,11 @@ class Line:
         self._on_thought("", True)
         self.active_tools.clear()
         self.pending_task = ""
+        self.sub_queue.clear()
+        self.cancel_parent_wait()
+        if self._wake_timer is not None:
+            self._wake_timer.cancel()
+            self._wake_timer = None
         if self.session is not None:
             self.session.close()
         self._end_store_turn(self.reply, "interrupted")
@@ -376,6 +398,9 @@ class Line:
     @property
     def activity(self) -> str:
         """Short live description of what this line is currently doing."""
+        if self.parent_wait is not None:
+            q = str(self.parent_wait.get("question") or "").strip()
+            return f"等待父会话回复：{q[:44]}" if q else "等待父会话回复…"
         if self.active_tools:
             last = list(self.active_tools.values())[-1]
             name, detail = str(last.get("name") or ""), str(last.get("detail") or "").strip()
@@ -648,6 +673,8 @@ class Line:
         elif kind == "exit":
             self.active_tools.clear()
             self.pending_task = ""
+            self.sub_queue.clear()
+            self.cancel_parent_wait()
             busy = self.state in (WORKING, WAITING)  # the user is waiting for an answer that will never come
             self._end_store_turn(self.reply, "interrupted")
             self.state, self.quiet = DEAD, False  # a quiet turn that went with the process never ends

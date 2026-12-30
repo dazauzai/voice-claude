@@ -451,28 +451,54 @@ def new_chat(title: str = "", folder: str = "") -> str:
 
 if LINE != "manager":
     @tool
-    def sub_chat_start(task: str, title: str = "", folder: str = "", provider: str = "", model: str = "") -> str:
+    def sub_chat_start(task: str, title: str = "", folder: str = "", provider: str = "", model: str = "",
+                       inherit_context: bool = False, auto_wake: bool = True) -> str:
         """在后台开一个子会话来并行执行独立子任务（不会切走用户当前正在看的对话，立即返回子会话 ID）。
         适合调研、并行分析、独立模块改动等。子会话不能再递归开子会话，单个父会话最多同时保留 3 个活跃子会话。
-        task：交给子会话的完整任务说明（子会话看不到当前对话上下文，路径和目标要写全）。
-        title：简短任务名（可选）；folder：工作目录（留空继承当前对话目录）；provider / model：可选指定厂商或模型（留空继承当前对话）。"""
-        return call("sub_chat_start", task=task, title=title, folder=folder, provider=provider, model=model)
+        task：交给子会话的完整任务说明（路径和目标写清楚）；title：简短任务名（可选）；folder：工作目录（留空继承当前对话目录）；
+        provider / model：可选指定厂商或模型（留空继承当前对话）；
+        inherit_context：True 时自动附带当前对话的近期上下文摘要给子会话；
+        auto_wake：True（默认）时子会话完成后若父会话空闲，会自动把结果回报给父会话汇总。"""
+        return call("sub_chat_start", task=task, title=title, folder=folder, provider=provider, model=model,
+                    inherit_context=bool(inherit_context), auto_wake=bool(auto_wake))
 
     @tool
-    def sub_chat_status(id: str = "", wait_seconds: int = 0) -> str:
-        """查看自己开的子会话状态、正在做什么与最新回复。id 留空列出所有子会话；指定 id 返回该子会话的进度与最新回复。
-        wait_seconds（0–60）：可选等待最多这么多秒直到子会话完成本轮后再返回结果。"""
-        return call("sub_chat_status", id=id, wait_seconds=wait_seconds)
+    def sub_chat_status(id: str = "", wait_seconds: int = 0, wait_mode: str = "any") -> str:
+        """查看自己开的子会话状态、未读汇报与最新回复。id 留空列出所有子会话；指定 id 返回该子会话的进度、未读消息与最新回复。
+        wait_seconds（0–60）：可选等待最多这么多秒；若子会话中途发起求助会立刻返回以便及时回复。
+        wait_mode：id 留空且 wait_seconds > 0 时生效，"any"（默认）等任意一个运行中的子会话完成，"all" 等全部完成。"""
+        return call("sub_chat_status", id=id, wait_seconds=wait_seconds, wait_mode=wait_mode)
 
     @tool
-    def sub_chat_send(id: str, message: str) -> str:
-        """给已开好的子会话发一条补充指令或追问（在后台运行，不切走用户当前对话）。"""
-        return call("sub_chat_send", id=id, message=message)
+    def sub_chat_send(id: str, message: str, interrupt: bool = False) -> str:
+        """给已开好的子会话发一条补充指令、纠偏消息或回复它的求助（不切走用户当前对话）。
+        若子会话正在等待你回复 sub_chat_report(need_reply=True)，会当场把消息实时递给它继续当前轮次；
+        若子会话正在忙，默认排入队列等本轮结束自动执行，传 interrupt=True 则立刻打断当前轮次改按新指令执行。"""
+        return call("sub_chat_send", id=id, message=message, interrupt=bool(interrupt))
 
     @tool
     def sub_chat_stop(id: str, close: bool = False) -> str:
-        """打断一个正在运行的子会话。close=True 会同时关闭该子会话进程以释放内存（聊天记录仍保留可随时查看）。"""
+        """打断一个正在运行的子会话并清空其待发队列。close=True 会同时关闭该子会话进程以释放内存（聊天记录仍保留可随时查看）。"""
         return call("sub_chat_stop", id=id, close=bool(close))
+
+    @tool
+    def sub_chat_report(message: str, need_reply: bool = False, wait_seconds: int = 0) -> str:
+        """仅限子会话调用：主动向父会话发送阶段性进展，或在遇阻塞/缺决策时向父会话求助。
+        need_reply=False：写入父会话信箱并立即返回；
+        need_reply=True：立刻唤醒父会话并请求回复；配合 wait_seconds（如 45，范围 0–60）可在当前轮次内实时等待父会话用 sub_chat_send 回复。"""
+        return call("sub_chat_report", message=message, need_reply=bool(need_reply), wait_seconds=wait_seconds)
+
+    @tool
+    def parent_context() -> str:
+        """仅限子会话调用：只读获取父会话的标题、工作目录与近期对话上下文摘要。"""
+        return call("parent_context")
+
+    @tool
+    def fork_chat(title: str = "", turn: str = "", activate: bool = True) -> str:
+        """把当前对话分叉成一条全新的分支对话（原对话完整保留不动）。
+        title：新分支的名字（留空自动加“(分支)”）；turn：可选指定从哪一轮之后分叉（留空则保留全部历史）；
+        activate：True（默认）会切到新分支，False 仅在后台建好分支不切走。"""
+        return call("fork_chat", title=title, turn=turn, activate=bool(activate))
 
 
 @tool

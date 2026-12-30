@@ -222,11 +222,13 @@ class SessionStore:
     # ---------- the conversation's own facts ----------
 
     def set_meta(self, *, title: str | None = None, cwd: str | None = None, provider: str | None = None, model: str | None = None,
-                 effort: str | None = None, parent: str | None = None) -> bool:
+                 effort: str | None = None, parent: str | None = None, auto_wake: bool | None = None,
+                 forked_from: str | None = None, forked_at: str | None = None) -> bool:
         """model, effort: the ones chosen here, "" the usual ones. parent: parent line id for sub-sessions."""
         with self.lock:
             changed = False
-            for key, value in (("title", title), ("cwd", cwd), ("provider", provider), ("model", model), ("effort", effort), ("parent", parent)):
+            for key, value in (("title", title), ("cwd", cwd), ("provider", provider), ("model", model), ("effort", effort),
+                               ("parent", parent), ("auto_wake", auto_wake), ("forked_from", forked_from), ("forked_at", forked_at)):
                 if value is not None and self.data.get(key) != value:
                     self.data[key] = value
                     changed = True
@@ -236,6 +238,8 @@ class SessionStore:
         return {"line_id": str(self.data.get("line_id") or self.line_id), "title": str(self.data.get("title") or ""),
                 "cwd": str(self.data.get("cwd") or ""), "provider": str(self.data.get("provider") or ""), "model": str(self.data.get("model") or ""),
                 "effort": str(self.data.get("effort") or ""), "parent": str(self.data.get("parent") or ""),
+                "auto_wake": bool(self.data.get("auto_wake", True)),
+                "forked_from": str(self.data.get("forked_from") or ""), "forked_at": str(self.data.get("forked_at") or ""),
                 "created_at": float(self.data.get("created_at") or self.data.get("updated_at") or 0),
                 "updated_at": float(self.data.get("updated_at") or 0), "turn_count": len(self.turns) + self.earlier_count}
 
@@ -838,6 +842,59 @@ class SessionStore:
                 ok = False
         return ok
 
+    def fork_to(self, new_id: str, *, turn_id: str = "", title: str = "") -> tuple["SessionStore", str]:
+        """Clone this conversation (all turns, or up through `turn_id` inclusive) into a brand-new SessionStore.
+        The original conversation and its file backups stay completely untouched. Returns (new_store, forked_turn_id)."""
+        with self.lock:
+            all_turns = list(self.turns)
+            if turn_id:
+                idx = next((i for i, t in enumerate(all_turns) if t.get("id") == turn_id), None)
+                if idx is None:
+                    raise ValueError("找不到要分叉的那一轮。")
+                kept = all_turns[:idx + 1]
+                forked_at = turn_id
+            else:
+                kept = all_turns
+                forked_at = str(kept[-1]["id"]) if kept else ""
+            cloned_turns = []
+            for t in kept:
+                ct = json.loads(json.dumps(t))
+                if ct.get("status") == "running":
+                    ct["status"] = "interrupted"
+                if isinstance(ct.get("diffs"), list):
+                    ct["diffs"] = [{k: v for k, v in d.items() if k not in ("before", "after", "backup", "moved")}
+                                   for d in ct["diffs"] if isinstance(d, dict)]
+                ct["rolled_back"] = False
+                cloned_turns.append(ct)
+            meta = self.meta()
+            base_title = meta.get("title") or (title_from(str(cloned_turns[0].get("user") or "")) if cloned_turns else UNTITLED)
+            clean_title = " ".join((title or "").split())[:40]
+            if not clean_title:
+                suffix = " (分支)"
+                clean_title = base_title[:max(1, 40 - len(suffix))] + suffix
+            now = time.time()
+            dst = SessionStore(new_id)
+            with dst.lock:
+                dst.data = {
+                    "line_id": new_id, "version": 2, "title": clean_title,
+                    "cwd": meta.get("cwd") or "", "provider": meta.get("provider") or "",
+                    "model": meta.get("model") or "", "effort": meta.get("effort") or "",
+                    "forked_from": self.line_id, "forked_at": forked_at,
+                    "created_at": now, "updated_at": now, "spent_cny": 0.0,
+                    "turns": cloned_turns,
+                }
+                if self.earlier_count and self.earlier_file.exists():
+                    try:
+                        dst.earlier_file.write_bytes(self.earlier_file.read_bytes())
+                        dst.data["earlier"] = self.earlier_count
+                    except OSError as e:
+                        log.warning("could not copy earlier turns when forking %s -> %s: %s", self.line_id, new_id, e)
+                handoff = dst.export_handoff_context(max_turns=16, max_chars=16000)
+                if handoff:
+                    dst.data["session"] = {"id": "", "engine": "", "note": handoff}
+                dst._write()
+        return dst, forked_at
+
     def delete_file(self) -> bool:
         """False: something holds on to it, and it would be in the list again."""
         with self.lock:
@@ -872,6 +929,7 @@ def list_all_sessions() -> list[dict[str, Any]]:
             mtime = st.st_mtime
             items.append({"line_id": lid, "title": title or UNTITLED, "cwd": str(raw.get("cwd") or ""),
                           "provider": str(raw.get("provider") or ""), "parent": str(raw.get("parent") or ""),
+                          "forked_from": str(raw.get("forked_from") or ""),
                           "created_at": float(raw.get("created_at") or raw.get("updated_at") or mtime),
                           "updated_at": float(raw.get("updated_at") or mtime), "turn_count": len(turns) + earlier})
             _listed[str(fp)] = ((st.st_mtime_ns, st.st_size), dict(items[-1]))

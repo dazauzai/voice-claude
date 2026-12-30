@@ -671,6 +671,8 @@ class Switchboard:
                     "parent": l.parent, "parent_title": parent_title,
                     "state": WORKING if l.in_turn else l.state, "busy": l.in_turn,
                     "activity": l.activity if l.in_turn else "空闲待命",
+                    "waiting_parent": bool(l.parent_wait is not None),
+                    "queued": len(l.sub_queue),
                     "provider": l.provider, "model": model, "elapsed": elapsed,
                 })
             for sa in native_subs:
@@ -706,7 +708,7 @@ class Switchboard:
         bg = self.background_summary()
         sig = (
             tuple((c["line"], c["state"], c["active"], c["activity"], c["subagents"]) for c in bg["running_chats"]),
-            tuple((s["kind"], s["id"], s["state"], s["busy"], s["activity"]) for s in bg["subagents"]),
+            tuple((s["kind"], s["id"], s["state"], s["busy"], s["activity"], s.get("waiting_parent"), s.get("queued")) for s in bg["subagents"]),
             tuple((j["id"], j["note"]) for j in bg["jobs"]),
         )
         if not force and sig == self._last_bg_sig:
@@ -715,7 +717,8 @@ class Switchboard:
         self.emit("background", bg)
 
     def spawn_sub_chat(self, parent_id: str, task: str, title: str = "", folder: str = "",
-                       provider: str = "", model: str = "") -> dict:
+                       provider: str = "", model: str = "", inherit_context: bool = False,
+                       auto_wake: bool = True) -> dict:
         """Spawn a background child conversation owned by `parent_id` without switching foreground."""
         parent = self.lines.get(parent_id)
         if parent is None or parent.kind == MANAGER or parent.state in (DEAD, CLOSED):
@@ -725,6 +728,11 @@ class Switchboard:
         clean_task = str(task or "").strip()
         if not clean_task:
             return {"ok": False, "message": "请提供交给子会话的具体任务（task）。"}
+        if inherit_context:
+            handoff = parent.store.export_handoff_context(max_turns=16, max_chars=6000)
+            if handoff:
+                clean_task = (f"父会话「{parent.name}」的近期上下文（仅供参考）：\n{handoff}\n\n"
+                              f"现在执行下面的任务：\n{clean_task}")
         with self.lock:
             open_subs = [l for l in self.lines.values() if l.parent == parent_id and l.state not in (DEAD, CLOSED)]
         if len(open_subs) >= self.MAX_SUB_CHATS:
@@ -760,7 +768,7 @@ class Switchboard:
                 resolved_model = ""
         clean_title = " ".join((title or "").split())[:40] or session_store.title_from(clean_task) or "子会话"
         lid = "chat-" + uuid.uuid4().hex[:8]
-        session_store.SessionStore(lid).set_meta(title=clean_title, cwd=target_cwd, provider=prov, model=resolved_model, parent=parent_id)
+        session_store.SessionStore(lid).set_meta(title=clean_title, cwd=target_cwd, provider=prov, model=resolved_model, parent=parent_id, auto_wake=bool(auto_wake))
         with self.lock:
             self._make_room(keep={parent_id, self.active_id})
         line = self.open_line(lid, clean_title, target_cwd, "project", provider=prov)
@@ -813,10 +821,32 @@ class Switchboard:
             return None, None, f"子会话 {sid} 不属于当前对话。"
         return None, st, ""
 
-    def sub_chat_status(self, parent_id: str, sub_id: str = "", wait_seconds: int = 0) -> dict:
-        """Inspect one sub-session (optionally waiting up to 60s for completion) or list all sub-sessions of `parent_id`."""
+    def sub_chat_status(self, parent_id: str, sub_id: str = "", wait_seconds: int = 0, wait_mode: str = "any") -> dict:
+        """Inspect one sub-session (optionally waiting up to 60s) or list all sub-sessions of `parent_id`."""
         sid = str(sub_id or "").strip()
+        wait = max(0, min(60, int(wait_seconds or 0)))
+        mode = "all" if str(wait_mode or "any").strip().lower() == "all" else "any"
+
+        def _unread_for(target: str) -> list[dict]:
+            parent_line = self.lines.get(parent_id)
+            if parent_line is None or not parent_line.sub_inbox:
+                return []
+            return [m for m in parent_line.sub_inbox if str(m.get("from") or "") == target]
+
         if not sid:
+            if wait:
+                with self.lock:
+                    running0 = [l.id for l in self.lines.values() if l.parent == parent_id and l.state != CLOSED and l.in_turn]
+                deadline = time.monotonic() + wait
+                while time.monotonic() < deadline and not self.stopping:
+                    with self.lock:
+                        cur = [l.id for l in self.lines.values() if l.parent == parent_id and l.state != CLOSED and l.in_turn]
+                    if mode == "all":
+                        if not cur:
+                            break
+                    elif any(i not in cur for i in running0):
+                        break
+                    time.sleep(0.1)
             rows = []
             seen = set()
             with self.lock:
@@ -824,26 +854,27 @@ class Switchboard:
             for l in live:
                 seen.add(l.id)
                 last_reply = l.reply if l.in_turn else (str((l.store.turns[-1] if l.store.turns else {}).get("assistant") or ""))
+                unread = _unread_for(l.id)
                 rows.append({"id": l.id, "title": l.name, "state": WORKING if l.in_turn else l.state, "busy": l.in_turn,
                              "activity": l.activity if l.in_turn else "", "provider": l.provider,
                              "model": str(getattr(l.session, "model", "") or l.store.meta().get("model") or ""),
-                             "turns": len(l.store.turns), "summary": last_reply[:240]})
+                             "turns": len(l.store.turns), "summary": last_reply[:240], "unread": len(unread)})
             for m in session_store.list_all_sessions():
                 lid = str(m.get("line_id") or "")
                 if lid and lid not in seen and str(m.get("parent") or "") == parent_id:
                     rows.append({"id": lid, "title": str(m.get("title") or lid), "state": CLOSED, "busy": False,
                                  "activity": "", "provider": str(m.get("provider") or ""), "model": "",
-                                 "turns": int(m.get("turn_count") or 0), "summary": ""})
+                                 "turns": int(m.get("turn_count") or 0), "summary": "", "unread": len(_unread_for(lid))})
             if not rows:
                 return {"ok": True, "sub_chats": [], "message": "当前对话还没有开过子会话。"}
             lines = [f"- {r['id']}「{r['title']}」[{r['state']}]" + (f"（{r['activity']}）" if r["activity"] else "")
+                     + (f"（{r['unread']} 条未读汇报）" if r["unread"] else "")
                      + (f"：{r['summary'][:120]}" if r["summary"] else "") for r in rows]
             return {"ok": True, "sub_chats": rows, "message": f"当前对话共有 {len(rows)} 个子会话：\n" + "\n".join(lines)}
 
         ln, st, err = self._sub_belongs(parent_id, sid)
         if err:
             return {"ok": False, "message": err}
-        wait = max(0, min(60, int(wait_seconds or 0)))
         if wait and ln is not None and ln.in_turn:
             deadline = time.monotonic() + wait
             while time.monotonic() < deadline and not self.stopping:
@@ -864,12 +895,16 @@ class Switchboard:
             title = str(st.meta().get("title") or sid)
             turns = len(st.turns)
             reply = str((st.turns[-1] if st.turns else {}).get("assistant") or "")
+        unread = _unread_for(sid)
         clipped = reply[:6000] + ("…（已截断）" if len(reply) > 6000 else "")
         head = f"子会话「{title}」（{sid}）状态：{state}" + (f"（正在：{activity}）" if activity else "") + f"，共 {turns} 轮。"
+        if unread:
+            head += f"有 {len(unread)} 条子会话发来的汇报："
         msg = head + (f"\n\n最新输出：\n{clipped}" if clipped else "\n\n暂无输出。")
-        return {"ok": True, "id": sid, "title": title, "state": state, "busy": busy, "activity": activity, "reply": clipped, "message": msg}
+        return {"ok": True, "id": sid, "title": title, "state": state, "busy": busy, "activity": activity,
+                "reply": clipped, "unread": unread, "message": msg}
 
-    def sub_chat_send(self, parent_id: str, sub_id: str, message: str) -> dict:
+    def sub_chat_send(self, parent_id: str, sub_id: str, message: str, interrupt: bool = False) -> dict:
         """Send a follow-up message to an owned sub-session without changing foreground."""
         text = str(message or "").strip()
         if not text:
@@ -877,8 +912,23 @@ class Switchboard:
         ln, st, err = self._sub_belongs(parent_id, sub_id)
         if err:
             return {"ok": False, "message": err}
+        # the child is waiting inline for the parent's reply (sub_chat_report need_reply=True): deliver it now
+        if ln is not None and ln.parent_wait is not None:
+            slot = ln.parent_wait
+            slot["reply"] = text
+            slot["event"].set()
+            self._emit_line(ln)
+            return {"ok": True, "line": sub_id, "message": f"已回复子会话「{ln.name}」（{sub_id}）的求助。"}
         if ln is not None and ln.in_turn:
-            return {"ok": False, "message": f"子会话「{ln.name}」（{sub_id}）还在执行上一轮，请先用 sub_chat_status(id=\"{sub_id}\", wait_seconds=30) 等它完成，或用 sub_chat_stop 打断。"}
+            ln.sub_queue.append(text)
+            if interrupt:
+                ln.interrupt()
+                self._cancel_pending(sub_id)
+            self._emit_line(ln)
+            return {"ok": True, "line": sub_id, "queued": True,
+                    "message": (f"已打断子会话「{ln.name}」（{sub_id}）的当前轮次，新指令将在本轮结束后执行。"
+                                if interrupt else
+                                f"子会话「{ln.name}」（{sub_id}）正在执行上一轮，已把新指令排入队列，本轮结束后自动执行。")}
         if ln is None or ln.state in (DEAD, CLOSED):
             meta = st.meta()
             prov = str(meta.get("provider") or self.provider)
@@ -916,6 +966,36 @@ class Switchboard:
         threading.Thread(target=_send, daemon=True, name=f"sub-send-{sub_id}").start()
         return {"ok": True, "line": sub_id, "message": f"已向子会话「{ln.name}」（{sub_id}）发送新指令，正在后台执行。"}
 
+    def _dispatch_queued_sub(self, line: Line, text: str) -> None:
+        """Run the next queued follow-up once the child's previous turn has fully settled."""
+        lid = line.id
+        line.pending_task = text
+        line.last_said = text
+        if not line.busy_since:
+            line.busy_since = line.now()
+
+        def _send():
+            try:
+                if line.state in (DEAD, CLOSED) or self.lines.get(lid) is not line:
+                    return
+                deadline = time.monotonic() + 10
+                while line.in_turn and time.monotonic() < deadline and self.lines.get(lid) is line:
+                    time.sleep(0.1)
+                r = self.say(lid, text)
+                if not r.get("ok") and line.state not in (DEAD, CLOSED) and self.lines.get(lid) is line:
+                    line.post("error", str(r.get("message") or "发送失败"))
+            except Exception as e:
+                log.warning("[%s] queued sub send failed: %s", lid, e)
+                if line.state not in (DEAD, CLOSED) and self.lines.get(lid) is line:
+                    line.post("error", str(e))
+            finally:
+                line.pending_task = ""
+                if self.lines.get(lid) is line:
+                    self._emit_line(line)
+                self._emit_background()
+
+        threading.Thread(target=_send, daemon=True, name=f"sub-queue-{lid}").start()
+
     def sub_chat_stop(self, parent_id: str, sub_id: str, close: bool = False) -> dict:
         """Interrupt (and optionally close to free memory) an owned sub-session."""
         ln, _, err = self._sub_belongs(parent_id, sub_id)
@@ -924,6 +1004,7 @@ class Switchboard:
         if ln is None or ln.state == CLOSED:
             return {"ok": True, "message": f"子会话 {sub_id} 已经关闭。"}
         ln.pending_task = ""
+        ln.sub_queue.clear()  # stop means stop: drop any queued follow-ups too
         ln.interrupt()
         self._cancel_pending(sub_id)
         if close:
@@ -935,6 +1016,116 @@ class Switchboard:
         self._emit_line(ln)
         self._emit_background(force=True)
         return {"ok": True, "message": f"已打断子会话「{ln.name}」（{sub_id}）。"}
+
+    def fork_chat(self, parent_id: str, turn: str = "", title: str = "", activate: bool = True) -> dict:
+        """Fork a conversation (all turns, or up through `turn`) into a brand-new branch conversation."""
+        parent = self.lines.get(parent_id)
+        if parent is None:
+            return {"ok": False, "message": "找不到要分叉的对话。"}
+        lid = "chat-" + uuid.uuid4().hex[:8]
+        try:
+            new_store, forked_at = parent.store.fork_to(lid, turn_id=str(turn or "").strip(), title=title)
+        except ValueError as e:
+            return {"ok": False, "message": str(e)}
+        meta = new_store.meta()
+        clean_title = str(meta.get("title") or "分支")
+        cwd = str(meta.get("cwd") or parent.cwd or "~")
+        with self.lock:
+            self._make_room(keep={parent_id, self.active_id})
+        line = self.open_line(lid, clean_title, cwd, "project", provider=str(meta.get("provider") or parent.provider))
+        if line.state == DEAD:
+            why = self._start_failure(line)
+            self.lines.pop(lid, None)
+            line.store.delete_file()
+            return {"ok": False, "message": why}
+        line.parent = ""  # a fork is an ordinary conversation, not a sub-session
+        if activate:
+            self.switch(lid)
+        self._emit_background(force=True)
+        active = self.active_id
+        return {"ok": True, "line": lid, "title": clean_title, "forked_at": forked_at, "active": active,
+                "message": f"已从「{parent.name}」分叉出新对话「{clean_title}」（{lid}）。"
+                           + ("已切换过去。" if activate and active == lid else "可在对话列表里找到。")}
+
+    def parent_context(self, sub_id: str) -> dict:
+        """Read-only: the parent conversation's title, cwd and recent context, for a sub-session."""
+        line = self.lines.get(sub_id)
+        if line is None or not line.parent:
+            return {"ok": False, "message": "只有子会话能读取父会话的上下文。"}
+        parent = self.lines.get(line.parent)
+        if parent is None:
+            meta = session_store.SessionStore(line.parent).meta()
+            return {"ok": True, "title": str(meta.get("title") or ""), "cwd": str(meta.get("cwd") or ""), "context": "",
+                    "message": "父会话当前没有在运行，只有这些基本信息。"}
+        meta = parent.store.meta()
+        handoff = parent.store.export_handoff_context(max_turns=16, max_chars=8000)
+        msg = f"父会话「{meta.get('title') or line.parent}」工作目录：{meta.get('cwd') or '（未设）'}"
+        return {"ok": True, "title": str(meta.get("title") or ""), "cwd": str(meta.get("cwd") or ""), "context": handoff,
+                "message": msg + (("\n\n父会话近期上下文：\n" + handoff) if handoff else "")}
+
+    def _wake_parent(self, parent: Line, entry: dict) -> None:
+        """A child finished or needs a decision: wake an idle parent once; a busy parent gets it in its inbox."""
+        if parent.in_turn or parent.state in (WORKING, WAITING):
+            parent.wake_pending = True
+            return
+        if parent.auto_wake_streak >= 3:  # loop breaker: no more than 3 consecutive unassisted wakes
+            parent.wake_pending = True
+            return
+        parent.auto_wake_streak += 1
+        parent.wake_pending = False
+        note = f"（子会话「{entry.get('name') or entry.get('from')}」({entry.get('from')}) {entry.get('kind') or '发来消息'}：{(entry.get('text') or '')[:400]}）"
+        parent.pending_note = "\n".join(x for x in (parent.pending_note, note) if x)
+        self._emit_line(parent)
+
+        def _kick():
+            try:
+                if parent.state in (DEAD, CLOSED) or self.lines.get(parent.id) is not parent:
+                    return
+                r = self.say(parent.id, note, by_task="sub-chat-wake")
+                if not r.get("ok") and parent.state not in (DEAD, CLOSED):
+                    parent.wake_pending = True
+            except Exception as e:
+                log.warning("[%s] auto-wake failed: %s", parent.id, e)
+                parent.wake_pending = True
+            finally:
+                self._emit_line(parent)
+                self._emit_background()
+
+        threading.Thread(target=_kick, daemon=True, name=f"wake-{parent.id}").start()
+
+    def sub_chat_report(self, sub_id: str, message: str, need_reply: bool = False, wait_seconds: int = 0) -> dict:
+        """A sub-session reports progress or asks its parent for a decision, optionally waiting inline for the reply."""
+        line = self.lines.get(sub_id)
+        if line is None or not line.parent:
+            return {"ok": False, "message": "只有子会话能向父会话汇报。"}
+        text = str(message or "").strip()
+        if not text:
+            return {"ok": False, "message": "汇报内容不能为空。"}
+        parent = self.lines.get(line.parent)
+        entry = {"ts": time.time(), "from": sub_id, "name": line.name, "text": text[:2000],
+                 "kind": "请求你的回复" if need_reply else "发来进展", "need_reply": bool(need_reply)}
+        if parent is not None and parent.state not in (DEAD, CLOSED):
+            parent.sub_inbox.append(entry)
+            parent.sub_inbox = parent.sub_inbox[-50:]
+            if need_reply:
+                self._wake_parent(parent, entry)
+        elif parent is None:
+            # parent not loaded: nothing to wake now; sub_chat_status will read it next time the parent runs
+            log.info("[%s] report to closed parent %s kept in inbox file", sub_id, line.parent)
+        if need_reply and int(wait_seconds or 0) > 0:
+            wait = max(0, min(60, int(wait_seconds)))
+            slot = {"question": text[:200], "reply": "", "event": threading.Event(), "cancelled": False}
+            line.parent_wait = slot
+            try:
+                slot["event"].wait(wait)
+            finally:
+                line.parent_wait = None
+            if slot["reply"]:
+                return {"ok": True, "reply": slot["reply"], "message": f"父会话回复：{slot['reply'][:400]}"}
+            if slot["cancelled"]:
+                return {"ok": False, "message": "等待父会话回复被打断。"}
+            return {"ok": True, "reply": "", "message": "父会话暂时没有回复；可稍后再试，或先继续做别的。"}
+        return {"ok": True, "message": "已把汇报发给父会话。" + ("（已请求父会话回复）" if need_reply else "")}
 
     def close_chat_line(self, line_id: str) -> dict:
         """Close a non-active open line's backend process to free memory while keeping its persisted history."""
@@ -1318,6 +1509,10 @@ class Switchboard:
                 prompt += records.prompt_block(name, key)
             except Exception:  # a records problem never stops a line
                 log.exception("[%s] could not read the records", line.id)
+        if line.parent:
+            prompt += ("\n\n你是父会话派出的后台子会话：专注完成交给你的子任务，结果用清晰的结构回报；"
+                       "遇到缺信息、有分歧或需要决策时，用 sub_chat_report(need_reply=True) 向父会话求助；"
+                       "需要了解父会话的近期上下文时用 parent_context。不要替父会话做范围之外的决定。")
         return prompt + personas.style_block() + self._memory_block(line.cwd)
 
     def set_answer_style(self, markdown: bool) -> dict:
@@ -1917,6 +2112,8 @@ class Switchboard:
             if not self.access.ok:
                 return {"ok": False, "message": self._not_connected()}
             return {"ok": False, "message": "那条线不在了"}
+        if by_task != "sub-chat-wake":
+            line.auto_wake_streak = 0  # real user input resets the auto-wake loop breaker
         if line.kind == MANAGER:
             self._manager_log("你", text)
         if not re.fullmatch(r"\w[\w-]{0,39}", turn, re.ASCII) or line.store.get_turn(turn) is not None:
@@ -3202,13 +3399,24 @@ class Switchboard:
             return {"ok": True, "message": "新对话开好了，用户已经在那边了。"} if r["ok"] else r
         if path == "sub_chat_start":
             return self.spawn_sub_chat(line_id, str(data.get("task") or ""), str(data.get("title") or ""),
-                                       str(data.get("folder") or ""), str(data.get("provider") or ""), str(data.get("model") or ""))
+                                       str(data.get("folder") or ""), str(data.get("provider") or ""), str(data.get("model") or ""),
+                                       inherit_context=bool(data.get("inherit_context")), auto_wake=bool(data.get("auto_wake", True)))
         if path == "sub_chat_status":
-            return self.sub_chat_status(line_id, str(data.get("id") or ""), int(data.get("wait_seconds") or 0))
+            return self.sub_chat_status(line_id, str(data.get("id") or ""), int(data.get("wait_seconds") or 0),
+                                        str(data.get("wait_mode") or "any"))
         if path == "sub_chat_send":
-            return self.sub_chat_send(line_id, str(data.get("id") or ""), str(data.get("message") or ""))
+            return self.sub_chat_send(line_id, str(data.get("id") or ""), str(data.get("message") or ""),
+                                      interrupt=bool(data.get("interrupt")))
         if path == "sub_chat_stop":
             return self.sub_chat_stop(line_id, str(data.get("id") or ""), bool(data.get("close")))
+        if path == "sub_chat_report":
+            return self.sub_chat_report(line_id, str(data.get("message") or ""), need_reply=bool(data.get("need_reply")),
+                                        wait_seconds=int(data.get("wait_seconds") or 0))
+        if path == "parent_context":
+            return self.parent_context(line_id)
+        if path == "fork_chat":
+            return self.fork_chat(line_id, str(data.get("turn") or ""), str(data.get("title") or ""),
+                                  activate=bool(data.get("activate", True)))
         if path == "set_search":
             return self.set_search_provider(str(data.get("provider", "")))
         if path == "web_fetch":
@@ -3707,6 +3915,14 @@ class Switchboard:
                 note = f"（子会话「{line.name}」({line.id}) 已{verdict}：{last_msg}。需要完整结果可调 sub_chat_status。）"
                 if note not in parent.pending_note:
                     parent.pending_note = "\n".join(x for x in (parent.pending_note, note) if x)
+                if line.sub_queue:  # a queued follow-up from the parent runs next; this turn was only a step
+                    nxt = line.sub_queue.pop(0)
+                    line.sub_queue.clear()
+                    self._dispatch_queued_sub(line, nxt)
+                elif line.auto_wake:  # the child is really done: wake an idle parent to summarize/decide
+                    self._wake_parent(parent, {"ts": time.time(), "from": line.id, "name": line.name,
+                                               "text": last_msg or "（无文字输出）", "kind": verdict,
+                                               "need_reply": False})
             first = getattr(line, "first_turn_after_switch", False)
             line.first_turn_after_switch = False
             # a refusal that is not about the conversation (no balance, a bad key, a rate limit, a busy server) is no
