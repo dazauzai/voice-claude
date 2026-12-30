@@ -20,7 +20,7 @@ from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SE
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
 from .jobs import Job, Jobs, looks_endless
-from .line import CLOSED, DEAD, IDLE, WAITING, WORKING, Line, file_hash, for_how_long
+from .line import CLOSED, DEAD, IDLE, STARTING, WAITING, WORKING, Line, file_hash, for_how_long
 from .projects import Project
 
 log = logging.getLogger(__name__)
@@ -158,6 +158,7 @@ class Switchboard:
         self.shutdown_hook: Callable[[], None] | None = None  # set by the daemon: how to actually exit
         self.restart_hook: Callable[[], None] | None = None  # the same, with the window closing as well (self_dev)
         self.turn_started: dict[str, float] = {}  # line id -> when the current turn was sent (latency log)
+        self._last_bg_sig: Any = None  # dedup identical background summary events
         self.line_started: dict[str, float] = {}  # line id -> when its claude process was launched
 
     # ---------- startup ----------
@@ -599,6 +600,9 @@ class Switchboard:
             "active": lid == self.active_id,
             "planning": line is not None and line.store.plan == "on",
             "bypass": self._bypass(lid),
+            "parent": (line.parent if line is not None else str(m.get("parent") or "")),
+            "activity": (line.activity if line is not None and line.in_turn else ""),
+            "subagents": (len(line.native_subagents) if line is not None else 0),
             "task": task.id if task is not None else "",
             "kind": (line.kind if line is not None else ("manager" if lid == MANAGER else "chat")),
             "updated_at": float(m.get("updated_at") or 0),
@@ -629,6 +633,327 @@ class Switchboard:
                 by_id[ln.id].update(self._chat_record(ln, ln.store.meta()))
         chats = sorted(by_id.values(), key=lambda c: -c.get("updated_at", 0))
         return {"ok": True, "active": self.active_id, "chats": chats}
+
+    MAX_SUB_CHATS = 3
+
+    def _title_of(self, line_id: str) -> str:
+        if not line_id:
+            return ""
+        if line_id in self.lines:
+            return self.lines[line_id].name
+        for m in session_store.list_all_sessions():
+            if m.get("line_id") == line_id:
+                return str(m.get("title") or line_id)
+        return line_id
+
+    def background_summary(self) -> dict:
+        """Live snapshot of all running background chats, deployed subagents (sub-sessions + engine-native), and shell jobs."""
+        now = self.now()
+        running_chats: list[dict] = []
+        subagents: list[dict] = []
+        with self.lock:
+            open_lines = [l for l in self.lines.values() if l.kind != MANAGER and l.state != CLOSED]
+        for l in open_lines:
+            model = str(getattr(l.session, "model", "") or l.store.meta().get("model") or "")
+            elapsed = int(max(0, now - l.busy_since)) if l.busy_since is not None and l.in_turn else 0
+            parent_title = self._title_of(l.parent) if l.parent else ""
+            native_subs = l.native_subagents
+            if l.in_turn or l.state == WAITING:
+                running_chats.append({
+                    "line": l.id, "title": l.name, "state": l.state, "active": l.id == self.active_id,
+                    "parent": l.parent, "parent_title": parent_title, "is_sub": bool(l.parent),
+                    "provider": l.provider, "model": model, "activity": l.activity,
+                    "elapsed": elapsed, "subagents": len(native_subs),
+                })
+            if l.parent and l.state != DEAD:
+                subagents.append({
+                    "kind": "sub_chat", "id": l.id, "line": l.id, "title": l.name,
+                    "parent": l.parent, "parent_title": parent_title,
+                    "state": WORKING if l.in_turn else l.state, "busy": l.in_turn,
+                    "activity": l.activity if l.in_turn else "空闲待命",
+                    "provider": l.provider, "model": model, "elapsed": elapsed,
+                })
+            for sa in native_subs:
+                subagents.append({
+                    "kind": "native", "id": str(sa.get("id") or ""), "line": l.id,
+                    "title": str(sa.get("detail") or sa.get("name") or "子智能体")[:60],
+                    "parent": l.id, "parent_title": l.name,
+                    "state": WORKING, "busy": True,
+                    "activity": str(sa.get("detail") or sa.get("name") or "执行中")[:80],
+                    "provider": l.provider, "model": model,
+                    "elapsed": int(max(0, now - float(sa.get("at") or now))),
+                })
+        running_jobs = []
+        for j in self.jobs.running():
+            started = getattr(j, "started", 0)
+            elapsed = int(max(0, time.time() - started)) if isinstance(started, (int, float)) and started > 0 else 0
+            running_jobs.append({
+                "id": j.id, "line": j.line, "line_name": self._title_of(j.line) if j.line else "",
+                "note": j.note or str(getattr(j, "command", "") or "")[:60],
+                "elapsed": elapsed,
+            })
+        active_subs = sum(1 for s in subagents if s.get("busy") or s.get("state") in (WORKING, WAITING, STARTING))
+        return {
+            "ok": True,
+            "running_chats": running_chats,
+            "subagents": subagents,
+            "active_subagents": active_subs,
+            "total_subagents": len(subagents),
+            "jobs": running_jobs,
+        }
+
+    def _emit_background(self, force: bool = False) -> None:
+        bg = self.background_summary()
+        sig = (
+            tuple((c["line"], c["state"], c["active"], c["activity"], c["subagents"]) for c in bg["running_chats"]),
+            tuple((s["kind"], s["id"], s["state"], s["busy"], s["activity"]) for s in bg["subagents"]),
+            tuple((j["id"], j["note"]) for j in bg["jobs"]),
+        )
+        if not force and sig == self._last_bg_sig:
+            return
+        self._last_bg_sig = sig
+        self.emit("background", bg)
+
+    def spawn_sub_chat(self, parent_id: str, task: str, title: str = "", folder: str = "",
+                       provider: str = "", model: str = "") -> dict:
+        """Spawn a background child conversation owned by `parent_id` without switching foreground."""
+        parent = self.lines.get(parent_id)
+        if parent is None or parent.kind == MANAGER or parent.state in (DEAD, CLOSED):
+            return {"ok": False, "message": "总机或已关闭的会话不能开子会话。"}
+        if parent.parent:
+            return {"ok": False, "message": "子会话不能再继续开子会话，请直接在当前子会话完成任务。"}
+        clean_task = str(task or "").strip()
+        if not clean_task:
+            return {"ok": False, "message": "请提供交给子会话的具体任务（task）。"}
+        with self.lock:
+            open_subs = [l for l in self.lines.values() if l.parent == parent_id and l.state not in (DEAD, CLOSED)]
+        if len(open_subs) >= self.MAX_SUB_CHATS:
+            return {"ok": False, "message": f"当前会话最多同时开 {self.MAX_SUB_CHATS} 个活跃子会话，请先用 sub_chat_stop(id, close=True) 释放已完成的子会话。"}
+        target_cwd = parent.cwd
+        if folder and folder.strip():
+            cand = os.path.abspath(os.path.expanduser(folder.strip()))
+            if not os.path.isdir(cand):
+                return {"ok": False, "message": f"没有这个文件夹：{folder}"}
+            target_cwd = cand
+        prov = parent.provider
+        if provider and provider.strip():
+            key = normalize_provider(provider) or provider.strip().lower()
+            if not accessmod.known_provider(key):
+                return {"ok": False, "message": f"不认识厂商 {provider}。"}
+            st = self.provider_status(key)
+            if not st.ok:
+                return {"ok": False, "message": st.message}
+            if not self._own_route(st):
+                ok, why = self.reach(key, self.cfg)
+                if not ok:
+                    return {"ok": False, "message": why}
+            prov = key
+        resolved_model = ""
+        if model and model.strip():
+            models = self._provider_models(prov)
+            resolved_model = models.get(model.strip(), model.strip())
+            if resolved_model not in models.values():
+                return {"ok": False, "message": f"{accessmod.provider_for(prov, self.cfg).name}没有 {model} 这个模型。"}
+        elif prov == parent.provider:
+            resolved_model = str(parent.store.meta().get("model") or getattr(parent.session, "model", "") or "")
+            if resolved_model and resolved_model not in self._provider_models(prov).values():
+                resolved_model = ""
+        clean_title = " ".join((title or "").split())[:40] or session_store.title_from(clean_task) or "子会话"
+        lid = "chat-" + uuid.uuid4().hex[:8]
+        session_store.SessionStore(lid).set_meta(title=clean_title, cwd=target_cwd, provider=prov, model=resolved_model, parent=parent_id)
+        with self.lock:
+            self._make_room(keep={parent_id, self.active_id})
+        line = self.open_line(lid, clean_title, target_cwd, "project", provider=prov)
+        line.parent = parent_id
+        if line.state == DEAD:
+            why = self._start_failure(line)
+            self.lines.pop(lid, None)
+            line.store.delete_file()
+            return {"ok": False, "message": why}
+        line.pending_task = clean_task
+        line.last_said = clean_task
+        line.busy_since = line.now()
+        self._emit_line(line)
+        self._emit_background(force=True)
+
+        def _kick():
+            try:
+                if line.state in (DEAD, CLOSED) or self.lines.get(lid) is not line:
+                    return
+                r = self.say(lid, clean_task)
+                if not r.get("ok") and line.state not in (DEAD, CLOSED) and self.lines.get(lid) is line:
+                    line.post("error", str(r.get("message") or "启动任务失败"))
+            except Exception as e:
+                log.warning("[%s] sub-chat initial say failed: %s", lid, e)
+                if line.state not in (DEAD, CLOSED) and self.lines.get(lid) is line:
+                    line.post("error", str(e))
+            finally:
+                line.pending_task = ""
+                if self.lines.get(lid) is line:
+                    self._emit_line(line)
+                self._emit_background()
+
+        threading.Thread(target=_kick, daemon=True, name=f"sub-start-{lid}").start()
+        return {"ok": True, "line": lid, "title": clean_title,
+                "message": f"子会话「{clean_title}」（{lid}）已在后台启动并开始执行。你可以继续当前工作或并发再开子会话，用 sub_chat_status(id=\"{lid}\") 查进度或等结果。"}
+
+    def _sub_belongs(self, parent_id: str, sub_id: str) -> tuple[Line | None, session_store.SessionStore | None, str]:
+        sid = str(sub_id or "").strip()
+        if not sid:
+            return None, None, "缺少子会话 id。"
+        ln = self.lines.get(sid)
+        if ln is not None:
+            if ln.parent != parent_id:
+                return None, None, f"子会话 {sid} 不属于当前对话。"
+            return ln, ln.store, ""
+        if not session_store.session_file(sid).exists():
+            return None, None, f"找不到子会话 {sid}。"
+        st = session_store.SessionStore(sid)
+        if str(st.meta().get("parent") or "") != parent_id:
+            return None, None, f"子会话 {sid} 不属于当前对话。"
+        return None, st, ""
+
+    def sub_chat_status(self, parent_id: str, sub_id: str = "", wait_seconds: int = 0) -> dict:
+        """Inspect one sub-session (optionally waiting up to 60s for completion) or list all sub-sessions of `parent_id`."""
+        sid = str(sub_id or "").strip()
+        if not sid:
+            rows = []
+            seen = set()
+            with self.lock:
+                live = [l for l in self.lines.values() if l.parent == parent_id and l.state != CLOSED]
+            for l in live:
+                seen.add(l.id)
+                last_reply = l.reply if l.in_turn else (str((l.store.turns[-1] if l.store.turns else {}).get("assistant") or ""))
+                rows.append({"id": l.id, "title": l.name, "state": WORKING if l.in_turn else l.state, "busy": l.in_turn,
+                             "activity": l.activity if l.in_turn else "", "provider": l.provider,
+                             "model": str(getattr(l.session, "model", "") or l.store.meta().get("model") or ""),
+                             "turns": len(l.store.turns), "summary": last_reply[:240]})
+            for m in session_store.list_all_sessions():
+                lid = str(m.get("line_id") or "")
+                if lid and lid not in seen and str(m.get("parent") or "") == parent_id:
+                    rows.append({"id": lid, "title": str(m.get("title") or lid), "state": CLOSED, "busy": False,
+                                 "activity": "", "provider": str(m.get("provider") or ""), "model": "",
+                                 "turns": int(m.get("turn_count") or 0), "summary": ""})
+            if not rows:
+                return {"ok": True, "sub_chats": [], "message": "当前对话还没有开过子会话。"}
+            lines = [f"- {r['id']}「{r['title']}」[{r['state']}]" + (f"（{r['activity']}）" if r["activity"] else "")
+                     + (f"：{r['summary'][:120]}" if r["summary"] else "") for r in rows]
+            return {"ok": True, "sub_chats": rows, "message": f"当前对话共有 {len(rows)} 个子会话：\n" + "\n".join(lines)}
+
+        ln, st, err = self._sub_belongs(parent_id, sid)
+        if err:
+            return {"ok": False, "message": err}
+        wait = max(0, min(60, int(wait_seconds or 0)))
+        if wait and ln is not None and ln.in_turn:
+            deadline = time.monotonic() + wait
+            while time.monotonic() < deadline and not self.stopping:
+                cur = self.lines.get(sid)
+                if cur is None or not cur.in_turn:
+                    ln = cur
+                    break
+                time.sleep(0.1)
+        if ln is not None:
+            busy = ln.in_turn
+            state = WORKING if busy else ln.state
+            reply = ln.reply if busy else str((ln.store.turns[-1] if ln.store.turns else {}).get("assistant") or "")
+            activity = ln.activity if busy else ""
+            title = ln.name
+            turns = len(ln.store.turns)
+        else:
+            busy, state, activity = False, CLOSED, ""
+            title = str(st.meta().get("title") or sid)
+            turns = len(st.turns)
+            reply = str((st.turns[-1] if st.turns else {}).get("assistant") or "")
+        clipped = reply[:6000] + ("…（已截断）" if len(reply) > 6000 else "")
+        head = f"子会话「{title}」（{sid}）状态：{state}" + (f"（正在：{activity}）" if activity else "") + f"，共 {turns} 轮。"
+        msg = head + (f"\n\n最新输出：\n{clipped}" if clipped else "\n\n暂无输出。")
+        return {"ok": True, "id": sid, "title": title, "state": state, "busy": busy, "activity": activity, "reply": clipped, "message": msg}
+
+    def sub_chat_send(self, parent_id: str, sub_id: str, message: str) -> dict:
+        """Send a follow-up message to an owned sub-session without changing foreground."""
+        text = str(message or "").strip()
+        if not text:
+            return {"ok": False, "message": "发送给子会话的内容不能为空。"}
+        ln, st, err = self._sub_belongs(parent_id, sub_id)
+        if err:
+            return {"ok": False, "message": err}
+        if ln is not None and ln.in_turn:
+            return {"ok": False, "message": f"子会话「{ln.name}」（{sub_id}）还在执行上一轮，请先用 sub_chat_status(id=\"{sub_id}\", wait_seconds=30) 等它完成，或用 sub_chat_stop 打断。"}
+        if ln is None or ln.state in (DEAD, CLOSED):
+            meta = st.meta()
+            prov = str(meta.get("provider") or self.provider)
+            cwd = str(meta.get("cwd") or self.cfg.working_directory or "~")
+            with self.lock:
+                self._make_room(keep={parent_id, self.active_id})
+            ln = self.open_line(sub_id, str(meta.get("title") or "子会话"), cwd, "project", provider=prov)
+            ln.parent = parent_id
+            if ln.state == DEAD:
+                return {"ok": False, "message": self._start_failure(ln)}
+        ln.pending_task = text
+        ln.last_said = text
+        if not ln.busy_since:
+            ln.busy_since = ln.now()
+        self._emit_line(ln)
+        self._emit_background(force=True)
+
+        def _send():
+            try:
+                if ln.state in (DEAD, CLOSED) or self.lines.get(sub_id) is not ln:
+                    return
+                r = self.say(sub_id, text)
+                if not r.get("ok") and ln.state not in (DEAD, CLOSED) and self.lines.get(sub_id) is ln:
+                    ln.post("error", str(r.get("message") or "发送失败"))
+            except Exception as e:
+                log.warning("[%s] sub-chat send failed: %s", sub_id, e)
+                if ln.state not in (DEAD, CLOSED) and self.lines.get(sub_id) is ln:
+                    ln.post("error", str(e))
+            finally:
+                ln.pending_task = ""
+                if self.lines.get(sub_id) is ln:
+                    self._emit_line(ln)
+                self._emit_background()
+
+        threading.Thread(target=_send, daemon=True, name=f"sub-send-{sub_id}").start()
+        return {"ok": True, "line": sub_id, "message": f"已向子会话「{ln.name}」（{sub_id}）发送新指令，正在后台执行。"}
+
+    def sub_chat_stop(self, parent_id: str, sub_id: str, close: bool = False) -> dict:
+        """Interrupt (and optionally close to free memory) an owned sub-session."""
+        ln, _, err = self._sub_belongs(parent_id, sub_id)
+        if err:
+            return {"ok": False, "message": err}
+        if ln is None or ln.state == CLOSED:
+            return {"ok": True, "message": f"子会话 {sub_id} 已经关闭。"}
+        ln.pending_task = ""
+        ln.interrupt()
+        self._cancel_pending(sub_id)
+        if close:
+            with self.lock:
+                self._close_line(ln, "父会话关闭了子会话")
+                self.lines.pop(sub_id, None)
+            self._emit_background(force=True)
+            return {"ok": True, "message": f"子会话「{ln.name}」（{sub_id}）已停止并释放进程（历史记录仍保留）。"}
+        self._emit_line(ln)
+        self._emit_background(force=True)
+        return {"ok": True, "message": f"已打断子会话「{ln.name}」（{sub_id}）。"}
+
+    def close_chat_line(self, line_id: str) -> dict:
+        """Close a non-active open line's backend process to free memory while keeping its persisted history."""
+        lid = str(line_id or "").strip()
+        if not lid or lid == MANAGER:
+            return {"ok": False, "message": "不能关闭总机"}
+        if lid == self.active_id:
+            return {"ok": False, "message": "当前正在看的对话不能直接释放，请先切换到别的对话"}
+        line = self.lines.get(lid)
+        if line is None or line.state == CLOSED:
+            return {"ok": True, "message": "已经关闭"}
+        line.pending_task = ""
+        line.interrupt()
+        self._cancel_pending(lid)
+        with self.lock:
+            self._close_line(line, "用户在后台面板释放了进程")
+            self.lines.pop(lid, None)
+        self._emit_background(force=True)
+        return {"ok": True, "message": f"已释放「{line.name}」的后台进程"}
 
     def create_chat(self, title: str = "", cwd: str = "", provider: str = "") -> dict:
         """Create and immediately activate a brand-new conversation (no manager detour)."""
@@ -757,6 +1082,7 @@ class Switchboard:
                 self.select_chat(remaining[0]["line"])
             else:
                 self.active_id = MANAGER if MANAGER in self.lines else ""
+        self._emit_background(force=True)
         return {"ok": True, "line": lid, "active": self.active_id} if gone else {"ok": False, "message": "没有删掉：文件正被占着，再试一次"}
 
     def refresh_index(self) -> list[Project]:
@@ -916,12 +1242,13 @@ class Switchboard:
             line.pending_note = str(rec["note"])  # the model still has to hear about files put back
         return line
 
-    def _make_room(self, keep: str = "") -> None:
-        """Close the least recently used closable project line when the limit is reached (lock held); never the line keep."""
+    def _make_room(self, keep: str | Iterable[str] = "") -> None:
+        """Close the least recently used closable project line when the limit is reached (lock held); never the line(s) in keep."""
+        kept = {keep} if isinstance(keep, str) else {str(x) for x in keep if x}
         open_projects = [l for l in self.lines.values() if l.kind == "project" and l.state not in (DEAD, CLOSED)]
         while len(open_projects) >= self.max_lines:
-            # the active line is about to be replaced by the new one, so it is a candidate too
-            victims = [l for l in open_projects if not l.keep_alive and l.id != keep and l.id not in self.tasks.opening]
+            # the active line is about to be replaced by the new one, so it is a candidate too unless explicitly kept
+            victims = [l for l in open_projects if not l.keep_alive and l.id not in kept and l.id not in self.tasks.opening]
             if not victims:
                 return
             victim = min(victims, key=lambda l: l.last_used)
@@ -939,7 +1266,9 @@ class Switchboard:
         self.emit("line", {"line": line.id, "name": line.name, "kind": line.kind, "state": line.state, "busy": line.in_turn,
                            "turn": self._turn_now(line) if line.in_turn and not line.quiet else "",
                            "active": line.id == self.active_id, "unread": len(line.unread()), "provider": line.provider,
-                           "engine": line.engine, "bypass": self._bypass(line.id)})
+                           "engine": line.engine, "bypass": self._bypass(line.id), "parent": line.parent,
+                           "activity": line.activity if line.in_turn else "", "subagents": len(line.native_subagents)})
+        self._emit_background()
 
     def active(self) -> Line | None:
         return self.lines.get(self.active_id)
@@ -2198,9 +2527,15 @@ class Switchboard:
         for l in self.lines.values():
             if l.kind == MANAGER or l.state in (DEAD, CLOSED):
                 continue
-            if (l.id == self.active_id or l.state == IDLE) and not l.unread():
+            subs = l.native_subagents
+            if (l.id == self.active_id or l.state == IDLE) and not l.unread() and not subs:
                 continue  # nothing to tell about a quiet line
-            s = l.status_text()
+            if l.id == self.active_id and not l.unread() and subs:
+                parts.append(f"{l.name}正部署了 {len(subs)} 个子智能体")
+                continue
+            s = ("子会话" if l.parent else "") + l.status_text()
+            if subs:
+                s += f"（{len(subs)} 个子智能体）"
             if l.unread():
                 s += "，最后说：" + l.unread()[-1]["text"]
             parts.append(s)
@@ -2865,6 +3200,15 @@ class Switchboard:
                 return {"ok": False, "message": f"没有这个文件夹：{folder}"}
             r = self.create_chat(str(data.get("title") or ""), folder)
             return {"ok": True, "message": "新对话开好了，用户已经在那边了。"} if r["ok"] else r
+        if path == "sub_chat_start":
+            return self.spawn_sub_chat(line_id, str(data.get("task") or ""), str(data.get("title") or ""),
+                                       str(data.get("folder") or ""), str(data.get("provider") or ""), str(data.get("model") or ""))
+        if path == "sub_chat_status":
+            return self.sub_chat_status(line_id, str(data.get("id") or ""), int(data.get("wait_seconds") or 0))
+        if path == "sub_chat_send":
+            return self.sub_chat_send(line_id, str(data.get("id") or ""), str(data.get("message") or ""))
+        if path == "sub_chat_stop":
+            return self.sub_chat_stop(line_id, str(data.get("id") or ""), bool(data.get("close")))
         if path == "set_search":
             return self.set_search_provider(str(data.get("provider", "")))
         if path == "web_fetch":
@@ -3335,6 +3679,8 @@ class Switchboard:
                 log.info("[%s] first text %.2f s after say", line_id, time.time() - started)
                 self.turn_started[line_id] = None  # log only the first delta of the turn
             self.emit(kind, {"line": line_id, "turn": self._turn_now(line), **data})
+            if kind in ("tool", "tool_result"):
+                self._emit_background()
             if kind == "tool" and data.get("name") in todos.TOOLS:
                 self._tell_todos(line)
             return
@@ -3355,6 +3701,12 @@ class Switchboard:
                 line.mark_read()  # the user was listening
             elif data.get("kind") in ("needs_you", "error") and not task:  # (task_over says it)
                 self.emit("notice", {"text": f"{line.name}{'出错了' if data.get('kind') == 'error' else '问你'}：{data.get('last', '')}", "background_done": True})
+            if line.parent and (parent := self.lines.get(line.parent)) is not None and parent.state not in (DEAD, CLOSED):
+                last_msg = str(data.get("last") or line.reply or "").strip()[:160]
+                verdict = "出错" if data.get("status") == "error" else "完成本轮"
+                note = f"（子会话「{line.name}」({line.id}) 已{verdict}：{last_msg}。需要完整结果可调 sub_chat_status。）"
+                if note not in parent.pending_note:
+                    parent.pending_note = "\n".join(x for x in (parent.pending_note, note) if x)
             first = getattr(line, "first_turn_after_switch", False)
             line.first_turn_after_switch = False
             # a refusal that is not about the conversation (no balance, a bad key, a rate limit, a busy server) is no
@@ -3653,6 +4005,7 @@ class Switchboard:
                 self.emit("notice", {"text": job.spoken})
                 if line:
                     line.mark_read()  # announced to the user just now
+        self._emit_background()
         if line:
             its = [t["id"] for t in list(line.store.turns) if (t["id"] == job.turn if job.turn else float(t.get("timestamp") or 0) <= job.started)]
             if job.state != "running" and its:

@@ -222,11 +222,11 @@ class SessionStore:
     # ---------- the conversation's own facts ----------
 
     def set_meta(self, *, title: str | None = None, cwd: str | None = None, provider: str | None = None, model: str | None = None,
-                 effort: str | None = None) -> bool:
-        """model, effort: the ones chosen here, "" the usual ones. False: it could not be written down."""
+                 effort: str | None = None, parent: str | None = None) -> bool:
+        """model, effort: the ones chosen here, "" the usual ones. parent: parent line id for sub-sessions."""
         with self.lock:
             changed = False
-            for key, value in (("title", title), ("cwd", cwd), ("provider", provider), ("model", model), ("effort", effort)):
+            for key, value in (("title", title), ("cwd", cwd), ("provider", provider), ("model", model), ("effort", effort), ("parent", parent)):
                 if value is not None and self.data.get(key) != value:
                     self.data[key] = value
                     changed = True
@@ -235,7 +235,8 @@ class SessionStore:
     def meta(self) -> dict[str, Any]:
         return {"line_id": str(self.data.get("line_id") or self.line_id), "title": str(self.data.get("title") or ""),
                 "cwd": str(self.data.get("cwd") or ""), "provider": str(self.data.get("provider") or ""), "model": str(self.data.get("model") or ""),
-                "effort": str(self.data.get("effort") or ""), "created_at": float(self.data.get("created_at") or self.data.get("updated_at") or 0),
+                "effort": str(self.data.get("effort") or ""), "parent": str(self.data.get("parent") or ""),
+                "created_at": float(self.data.get("created_at") or self.data.get("updated_at") or 0),
                 "updated_at": float(self.data.get("updated_at") or 0), "turn_count": len(self.turns) + self.earlier_count}
 
     def set_session(self, rec: dict | None) -> None:
@@ -870,7 +871,8 @@ def list_all_sessions() -> list[dict[str, Any]]:
             title = str(raw.get("title") or "") or (title_from(str(turns[0].get("user") or "")) if turns else "")
             mtime = st.st_mtime
             items.append({"line_id": lid, "title": title or UNTITLED, "cwd": str(raw.get("cwd") or ""),
-                          "provider": str(raw.get("provider") or ""), "created_at": float(raw.get("created_at") or raw.get("updated_at") or mtime),
+                          "provider": str(raw.get("provider") or ""), "parent": str(raw.get("parent") or ""),
+                          "created_at": float(raw.get("created_at") or raw.get("updated_at") or mtime),
                           "updated_at": float(raw.get("updated_at") or mtime), "turn_count": len(turns) + earlier})
             _listed[str(fp)] = ((st.st_mtime_ns, st.st_size), dict(items[-1]))
         except Exception:

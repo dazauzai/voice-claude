@@ -49,6 +49,7 @@ def classify_done(status: str, reply: str) -> str | None:
 
 
 FILE_TOOLS = {"Write", "Edit", "MultiEdit", "NotebookEdit"}  # the tools whose edits file checkpointing can undo
+SUBAGENT_TOOLS = re.compile(r"^(?:agent|task|invoke_subagent|spawn_subagent)$", re.I)  # engine-native subagent spawn tools
 
 
 def file_hash(path: str) -> str | None:
@@ -92,6 +93,9 @@ class Line:
         self.tool_job: Any = None  # the turn voice-claude's own file tools work for, on another engine (native_tools.Job)
         self.store = session_store.SessionStore(id)  # unified cross-model history, tool logs, and file diff snapshots
         self.store.on_moved = self._files_moved
+        self.parent: str = str(self.store.meta().get("parent") or "")  # parent line id when spawned as a sub-session
+        self.pending_task: str = ""  # initial sub-session task queued while the child session spins up
+        self.active_tools: dict[str, dict] = {}  # running tool_id -> {id, name, detail, subagent, at}
         self.store_turn = ""
         self.pending_model: str | None = None  # applied once the current turn is over
         self.pending_provider: str | None = None
@@ -305,6 +309,8 @@ class Line:
         if self.session is None:
             return
         self._on_thought("", True)
+        self.active_tools.clear()
+        self.pending_task = ""
         self.session.kill()
         self._end_store_turn(self.reply, "interrupted")
         self.quiet, self._running = False, None
@@ -317,6 +323,8 @@ class Line:
 
     def close(self) -> None:
         self._on_thought("", True)
+        self.active_tools.clear()
+        self.pending_task = ""
         if self.session is not None:
             self.session.close()
         self._end_store_turn(self.reply, "interrupted")
@@ -357,8 +365,29 @@ class Line:
     @property
     def in_turn(self) -> bool:
         """The model is at it, also while a request waits for the user's answer; or it has the next sentence in a moment."""
-        return self.state not in (DEAD, CLOSED) and (self.state == WORKING or bool(self._waiting)
+        return self.state not in (DEAD, CLOSED) and (self.state == WORKING or bool(self._waiting) or bool(self.pending_task)
                                                      or bool(getattr(self.session, "turn_active", False)))
+
+    @property
+    def native_subagents(self) -> list[dict]:
+        """Active engine-native subagent tool calls (Claude Agent/Task, Antigravity invoke_subagent, etc.)."""
+        return [dict(v) for v in self.active_tools.values() if v.get("subagent")]
+
+    @property
+    def activity(self) -> str:
+        """Short live description of what this line is currently doing."""
+        if self.active_tools:
+            last = list(self.active_tools.values())[-1]
+            name, detail = str(last.get("name") or ""), str(last.get("detail") or "").strip()
+            short = re.sub(r"^mcp__[^_]+__", "", name)
+            return f"{short} · {detail[:48]}" if detail else short
+        step = str((self.store.steps() or {}).get("now") or "").strip()
+        if step:
+            return step[:60]
+        if self.thinking:
+            return "思考中…"
+        said = " ".join((self.pending_task or self.last_said or "").split())
+        return said[:60] if said else ""
 
     @property
     def at_it(self) -> bool:
@@ -561,8 +590,19 @@ class Line:
             ev = {"name": data.get("name", ""), "detail": str(detail)[:120], "input": inp}
             if tool_id:
                 ev["id"] = tool_id
+            tname = str(data.get("name") or "")
+            short_t = re.sub(r"^mcp__[^_]+__", "", tname)
+            tkey = tool_id or f"anon-{len(self.active_tools)}"
+            sub_detail = str(inp.get("Role") or inp.get("description") or inp.get("Prompt") or detail or "")[:100]
+            is_sub = bool(SUBAGENT_TOOLS.match(short_t))
+            self.active_tools[tkey] = {"id": tkey, "name": tname, "detail": sub_detail if is_sub else str(detail)[:100],
+                                       "subagent": is_sub, "at": self.now()}
             self.on_event(self.id, "tool", ev)
         elif kind == "tool_result":
+            if data.get("id"):
+                self.active_tools.pop(str(data["id"]), None)
+            elif self.active_tools:
+                self.active_tools.pop(next(reversed(self.active_tools)), None)
             if self.engine != "native" and self.store_turn and data.get("id"):
                 try:
                     self.store.record_tool_call(self.store_turn, tool_id=str(data["id"]), name=str(data.get("name") or ""),
@@ -574,6 +614,7 @@ class Line:
         elif kind == "diff":
             self.on_event(self.id, "diff", data)
         elif kind == "done":
+            self.active_tools.clear()
             if self.goes_on:
                 self.goes_on, data = False, {**data, "status": "ok", "goes_on": True}
             status = "error" if self.api_error else data.get("status", "ok")
@@ -605,6 +646,8 @@ class Line:
         elif kind == "rewind_failed":
             self.on_event(self.id, "rewind_failed", data or {})
         elif kind == "exit":
+            self.active_tools.clear()
+            self.pending_task = ""
             busy = self.state in (WORKING, WAITING)  # the user is waiting for an answer that will never come
             self._end_store_turn(self.reply, "interrupted")
             self.state, self.quiet = DEAD, False  # a quiet turn that went with the process never ends

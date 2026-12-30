@@ -529,6 +529,41 @@ class WordTests(unittest.TestCase):
             "fromFiles": [True, "clip.png", True],
         })
 
+    def test_background_pill_panel_and_subagent_counts(self):
+        r = run(self.PRESS + """
+            showHistory({ line: LINE, turns: [] });
+            onEvent('background', {
+              running_chats: [
+                { line: 'c-bg', title: '论文分析', state: 'working', active: false, is_sub: false, provider: 'deepseek', model: 'deepseek-flash', activity: 'read_file · draft.docx', elapsed: 15 },
+              ],
+              subagents: [
+                { kind: 'sub_chat', id: 'c-sub1', line: 'c-sub1', title: '调研A', parent: LINE, parent_title: '主对话', state: 'working', busy: true, activity: 'web_search · TP53', provider: 'antigravity', model: 'gemini-4-neon', elapsed: 8 },
+                { kind: 'native', id: 'nat-1', line: LINE, title: '代码审查员', parent: LINE, parent_title: '主对话', state: 'working', busy: true, activity: '代码审查员', provider: 'antigravity', model: 'gemini-4-neon', elapsed: 4 },
+              ],
+              active_subagents: 2,
+              total_subagents: 2,
+              jobs: [{ id: 'j1', line: LINE, line_name: '主对话', note: '跑回归测试', elapsed: 20 }],
+            });
+            out.pill = [!$('bgPill').hidden, $('bgPill').textContent];
+            out.sidebar = [!$('jobs').hidden, $('jobs').textContent.includes('子智能体 2/2')];
+            await $('bgPill').click();
+            out.panelOpen = [!$('bgPanel').hidden, $('bgPanel').textContent.includes('已部署子智能体 2（活跃 2）'), $('bgPanel').textContent.includes('web_search · TP53'), $('bgPanel').textContent.includes('read_file · draft.docx')];
+            await button('释放', $('bgPanel')).click();
+            out.released = of('chats/stop').pop()[1];
+            await button('停掉', $('bgPanel')).click();
+            out.stoppedJob = of('stop_job').pop()[1];
+            await $('bgPill').click();
+            out.panelClosed = $('bgPanel').hidden;
+        """)
+        self.assertEqual(r, {
+            "pill": [True, "后台 2 · 子智能体 2/2"],
+            "sidebar": [True, True],
+            "panelOpen": [True, True, True, True],
+            "released": {"line": "c-sub1", "close": True},
+            "stoppedJob": {"id": "j1"},
+            "panelClosed": True,
+        })
+
     def test_what_came_back_into_the_box(self):
         """Changed there it is a correction; typed anew after the box was empty, or sent with a button, it is not."""
         r = run(self.PRESS + """

@@ -596,6 +596,10 @@ class DaemonServer:
             return sb.rename_chat(str(cmd.get("line", "") or ""), str(cmd.get("title", "") or ""))
         if name == "delete_chat":
             return sb.delete_chat(str(cmd.get("line", "") or ""), bool(cmd.get("force")))
+        if name == "close_chat_line":
+            return sb.close_chat_line(str(cmd.get("line", "") or ""))
+        if name == "background_summary":
+            return sb.background_summary()
         if name == "chat_history":
             return sb.chat_history(str(cmd.get("line", "") or ""), bool(cmd.get("earlier")))
         if name == "search_chats":

@@ -449,6 +449,32 @@ def new_chat(title: str = "", folder: str = "") -> str:
     return call("new_chat", title=title, folder=folder)
 
 
+if LINE != "manager":
+    @tool
+    def sub_chat_start(task: str, title: str = "", folder: str = "", provider: str = "", model: str = "") -> str:
+        """在后台开一个子会话来并行执行独立子任务（不会切走用户当前正在看的对话，立即返回子会话 ID）。
+        适合调研、并行分析、独立模块改动等。子会话不能再递归开子会话，单个父会话最多同时保留 3 个活跃子会话。
+        task：交给子会话的完整任务说明（子会话看不到当前对话上下文，路径和目标要写全）。
+        title：简短任务名（可选）；folder：工作目录（留空继承当前对话目录）；provider / model：可选指定厂商或模型（留空继承当前对话）。"""
+        return call("sub_chat_start", task=task, title=title, folder=folder, provider=provider, model=model)
+
+    @tool
+    def sub_chat_status(id: str = "", wait_seconds: int = 0) -> str:
+        """查看自己开的子会话状态、正在做什么与最新回复。id 留空列出所有子会话；指定 id 返回该子会话的进度与最新回复。
+        wait_seconds（0–60）：可选等待最多这么多秒直到子会话完成本轮后再返回结果。"""
+        return call("sub_chat_status", id=id, wait_seconds=wait_seconds)
+
+    @tool
+    def sub_chat_send(id: str, message: str) -> str:
+        """给已开好的子会话发一条补充指令或追问（在后台运行，不切走用户当前对话）。"""
+        return call("sub_chat_send", id=id, message=message)
+
+    @tool
+    def sub_chat_stop(id: str, close: bool = False) -> str:
+        """打断一个正在运行的子会话。close=True 会同时关闭该子会话进程以释放内存（聊天记录仍保留可随时查看）。"""
+        return call("sub_chat_stop", id=id, close=bool(close))
+
+
 @tool
 def set_font_size(size: int) -> str:
     """把语音助手窗口的字号改成 size（8 到 40）。用户说"放大两个号"就先用 get_settings 看当前字号再加 2。"""

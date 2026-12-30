@@ -66,6 +66,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self.problem = ""  # why the service could not be reached
         self._draft_parts = {}  # attachments and speech corrections by conversation
         self._chat_cwds: dict[str, str] = {}  # line -> cwd cache for resolving relative image paths
+        self._background: dict[str, Any] = {"running_chats": [], "subagents": [], "active_subagents": 0, "total_subagents": 0, "jobs": []}
         self.parked: dict[str, list[str]] = {}  # queued in a conversation you left: sent there when its turn ends
         self.outbox: dict[str, list[dict]] = {}  # per conversation: messages on their way, and those that did not go out
         self.dialogs: dict[str, dict] = {}
@@ -492,6 +493,10 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             self._chats_dirty = True
             self.bus.publish("saved")
             return
+        elif kind == "background":
+            self._background = data
+            self.bus.publish("background", data)
+            return
         elif kind == "notice" and (data.get("greeting") or data.get("background_done")):  # where the microphone is / background unread: the sidebar shows it
             return
         elif kind in ("rewound", "rolled_back"):  # the history is shorter now, or its files are as they were
@@ -897,6 +902,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                                "keys": {"talk": key_name(self.cfg.hotkey), "send": key_name(self.cfg.send_key) if self.cfg.send_key else ""},
                                "asks": self.cards(), "dialogs": [w["shown"] for w in list(self.dialogs.values())],
                                "attachments": self._files(), "jobs": self._running_jobs(),
+                               "background": dict(getattr(self, "_background", {"running_chats": [], "subagents": [], "active_subagents": 0, "total_subagents": 0, "jobs": []})),
                                "reminders": list(self.reminders.values()), "tasks": self.tasks,
                                "active": "", "chats": [], "history": None, "shortcuts": shortcuts.load(),
                                "providers": {"default": self.cfg.provider, "providers": []}}
@@ -904,6 +910,11 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             r = self.client.list_chats()
             out["chats"], out["active"] = r.get("chats") or [], self._front(r)
             out["providers"] = self.client.list_providers()
+            if hasattr(self.client, "background_summary"):
+                bg = self.client.background_summary()
+                if bg.get("ok"):
+                    self._background = bg
+                    out["background"] = bg
             if out["active"]:
                 h = self.history(out["active"])
                 out["history"] = h if h.get("ok") else None
@@ -960,6 +971,18 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             self._caught_up()
             self._draft_parts.pop(line, None)
             self._chats_dirty = True
+        return r
+
+    def stop_chat(self, d: dict) -> dict:
+        """Stop a background conversation or sub-session; close=True also releases its process while keeping history."""
+        line = str(d.get("line") or "").strip()
+        if not line:
+            return {"ok": False, "message": "缺少对话 ID"}
+        if d.get("close"):
+            r = self.client.close_chat_line(line)
+        else:
+            r = self.client.interrupt(line)
+        self._chats_dirty = True
         return r
 
     def export_chat(self, d: dict) -> dict:
@@ -1351,6 +1374,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/chats/select": self.select_chat,
             "POST /api/chats/rename": self.rename_chat,
             "POST /api/chats/delete": self.delete_chat,
+            "POST /api/chats/stop": self.stop_chat,
             "POST /api/chats/search": lambda d: self.client.search_chats(str(d.get("words") or "")),
             "POST /api/chats/export": self.export_chat,
             "POST /api/words/save": lambda d: self.client.save_word(str(d.get("heard") or ""), str(d.get("means") or ""), str(d.get("was") or "")),

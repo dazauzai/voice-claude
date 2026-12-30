@@ -456,3 +456,32 @@ button.slip-row:hover, .slip-more:hover, button.slip-name:hover { background: va
 .iv-nav svg { width: 1.3rem; height: 1.3rem; }
 .iv-prev { left: 1rem; }
 .iv-next { right: 1rem; }
+
+/* background monitor & sub-sessions */
+.bg-pill { gap: .4rem; font-size: .84rem; padding: .3rem .65rem; border-radius: 999px; border: 1px solid var(--line-2); background: var(--card); color: var(--text-2); }
+.bg-pill.live { border-color: color-mix(in srgb, var(--green) 45%, var(--line-2)); color: var(--text); }
+.bg-pill .dot, .bg-row .dot, .job .dot { width: 7px; height: 7px; border-radius: 50%; flex: none; display: inline-block; }
+.dot.idle { background: var(--text-3); opacity: .6; }
+.bg-panel { flex: none; margin: .55rem 1.2rem 0; padding: .75rem .95rem; border-radius: 13px; background: var(--card);
+  border: 1px solid var(--line-2); box-shadow: var(--shadow); max-height: 42vh; overflow-y: auto; display: flex; flex-direction: column; gap: .65rem; }
+.bg-panel[hidden] { display: none; }
+.bg-head { display: flex; align-items: center; gap: .6rem; }
+.bg-head strong { font-size: .95rem; }
+.bg-summary { flex: 1; font-size: .83rem; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.bg-sec { display: flex; flex-direction: column; gap: .3rem; }
+.bg-sec-title { font-size: .79rem; font-weight: 600; color: var(--text-3); text-transform: uppercase; letter-spacing: .02em; }
+.bg-row { display: flex; align-items: center; gap: .5rem; padding: .42rem .55rem; border-radius: 9px; background: var(--user); }
+.bg-row:hover { background: var(--hover); }
+.bg-main { flex: 1; min-width: 0; text-align: left; display: flex; flex-direction: column; gap: .15rem; }
+.bg-row-top { display: flex; align-items: center; gap: .45rem; min-width: 0; }
+.bg-row-top b { font-size: .9rem; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bg-meta { font-size: .78rem; color: var(--text-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bg-act { font-size: .83rem; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-left: .85rem; }
+.bg-ops { flex: none; display: flex; align-items: center; gap: .3rem; }
+.jobs-head { width: 100%; display: flex; align-items: center; justify-content: space-between; margin-bottom: .25rem; text-align: left; }
+.jobs-more { font-size: .78rem; color: var(--accent); }
+.job-link { flex: 1; min-width: 0; text-align: left; font-size: .84rem; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.job-link:hover { color: var(--text); }
+.sub-tag { flex: none; font-size: .7rem; font-weight: 600; padding: .04rem .3rem; border-radius: 5px; background: var(--accent-soft); color: var(--accent); }
+.chat.is-sub .chat-main { padding-left: 1.1rem; }
+.chat-act { font-size: .78rem; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: .08rem; }

@@ -416,6 +416,22 @@ class TalkTests(Case):
         self.assertEqual(hist["turns"][-1]["files"], ["chart.png"])
         self.assertEqual(hist["turns"][-1]["images"], [{"path": str(img), "name": "chart.png"}])
 
+    def test_background_summary_and_stop_chat_route(self):
+        r = self.sb.control_request(self.first, "sub_chat_start", {"task": "后台查日志", "title": "日志子任务"})
+        self.assertTrue(r["ok"], r)
+        sub = r["line"]
+        self.assertTrue(until(lambda: self.page("state")["background"]["total_subagents"] == 1))
+        bg = self.page("state")["background"]
+        self.assertEqual(bg["active_subagents"], 1)
+        self.assertEqual(bg["subagents"][0]["line"], sub)
+        self.assertEqual(bg["subagents"][0]["title"], "日志子任务")
+        # Stop and release child line from workbench route
+        self.assertTrue(self.page("chats/stop", {"line": sub})["ok"])
+        self.assertTrue(self.page("chats/stop", {"line": sub, "close": True})["ok"])
+        self.assertTrue(until(lambda: self.page("state")["background"]["total_subagents"] == 0))
+        # History remains readable even after process release
+        self.assertTrue(self.page("history?line=" + sub)["ok"])
+
     def test_stop(self):
         m = self.say("写一篇长的")
         m.says("从前")

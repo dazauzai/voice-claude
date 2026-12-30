@@ -45,7 +45,8 @@ function el(spec, props = {}, ...kids) {
 const iconBtn = (icon, title, onclick) => el('button.icon-btn', { title, 'aria-label': title, onclick }, svg(icon));
 
 // ---------- the controller ----------
-const S = { loaded: false, ready: false, active: '', chats: [], providers: { providers: [] }, voice: {}, keys: {}, asks: [], attachments: [], jobs: [], reminders: [], tasks: { all: 0, on: 0, bad: 0 },
+const S = { loaded: false, ready: false, active: '', chats: [], providers: { providers: [] }, voice: {}, keys: {}, asks: [], attachments: [], jobs: [],
+  background: { running_chats: [], subagents: [], active_subagents: 0, total_subagents: 0, jobs: [] }, bgOpen: false, reminders: [], tasks: { all: 0, on: 0, bad: 0 },
   turns: [], remembered: [], shortcuts: [], wordNotes: new Map(), forms: new Map(), historySeq: 0, theme: 'auto', page: null, answering: '', query: '', found: null, looking: false, goto: null, folded: false };
 let early = []; // events that came while the state was being loaded
 
@@ -294,7 +295,7 @@ const TOOLS = [
   [/^(edit_file|edit_sheet|edit|multiedit|notebookedit|file_change|apply_patch)$/i, '改文件', 'pen'], [/^(write_file|write)$/i, '写文件', 'pen'],
   [/^move_files$/, '整理文件', 'folder'], [/^delete_files$/, '删除文件', 'trash'],
   [/^(search_files|grep|glob)$/i, '找文件', 'look'], [/^(list_dir|ls)$/i, '看文件夹', 'folder'], [/^(web_search|websearch)$/i, '上网搜索', 'globe'],
-  [/^(web_fetch|webfetch)$/i, '读网页', 'globe'], [/^(agent|task)$/i, '派出子任务', 'tool'], [/^(todo_?write|update_plan)$/i, '列步骤', 'list'], [/^skill$/i, '看技能说明', 'file'],
+  [/^(web_fetch|webfetch)$/i, '读网页', 'globe'], [/^(agent|task|invoke_subagent|spawn_subagent)$/i, '派出子智能体', 'tool'], [/^(todo_?write|update_plan)$/i, '列步骤', 'list'], [/^skill$/i, '看技能说明', 'file'],
   [/^summarize$/, '整理前文', 'file'],
   [/ok.?use/i, '操作桌面', 'screen'], [/self_dev/i, '改 voice-claude 自己', 'tool'],
 ];
@@ -310,6 +311,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^schedule_/, '定时任务', 'clock'], [/^delivery_note$/, '看交付单', 'list'], [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
   [/^usage_/, '看用量', 'tool'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],
   [/^(switch_model|switch_provider)$/, '换模型', 'tool'], [/^(switch_line|switch_to|new_chat|open_chat|new_project|list_projects)$/, '换对话', 'tool'],
+  [/^sub_chat_start$/, '开子会话', 'tool'], [/^sub_chat_status$/, '看子会话进度', 'look'], [/^sub_chat_send$/, '给子会话发消息', 'send'], [/^sub_chat_stop$/, '停子会话', 'stop'],
   [/^ask_user$/, '问你', 'tool'], [/^present_plan$/, '交方案', 'list'], [/^open_settings$/, '打开设置', 'tool'], [/^(get_|list_|tts_ready|provider_ready)/, '看设置', 'tool'], [/./, '改设置', 'tool'],
 ];
 function toolWords(name) {
@@ -899,6 +901,8 @@ function showHistory(h) {
   drawTop();
   drawChats();
   drawAsks();
+  drawBackground();
+  drawJobs();
   $('toEnd').hidden = true;
   restorePlace(line, version);
   arrive();
@@ -1075,10 +1079,12 @@ function drawChats() {
   for (const c of list) {
     const d = dayOf(c.updated_at || Date.now() / 1000);
     if (d !== day) kids.push(el('div.day', {}, (day = d)));
-    kids.push(c.line === renaming ? renameRow(c) : el('div.chat' + (c.line === current ? '.now' : ''), { onclick: () => openChat(c.line), title: `${c.title}\n${c.cwd}` },
+    kids.push(c.line === renaming ? renameRow(c) : el('div.chat' + (c.line === current ? '.now' : '') + (c.parent ? '.is-sub' : ''), { onclick: () => openChat(c.line), title: `${c.title}\n${c.cwd}` },
       el('button.chat-main', { 'aria-current': c.line === current ? 'true' : undefined },
-        el('span.chat-name', {}, c.state === 'working' && el('i.dot.work', { title: '在做' }), c.state === 'waiting' && el('i.dot.asks-you', { title: '等你回答' }), c.task && el('i.by-clock', { title: '定时任务' }, svg('clock')), el('b', {}, c.title), c.unread > 0 && el('span.count', { title: '没看的' }, String(c.unread))),
-        el('div.chat-sub', {}, [vendorName(c.provider), timeOf(c.updated_at)].filter(Boolean).join(' · '))),
+        el('span.chat-name', {}, c.state === 'working' && el('i.dot.work', { title: '在做' }), c.state === 'waiting' && el('i.dot.asks-you', { title: '等你回答' }), c.task && el('i.by-clock', { title: '定时任务' }, svg('clock')),
+          c.parent && el('span.sub-tag', { title: '子会话' }, '子'), el('b', {}, c.title), c.unread > 0 && el('span.count', { title: '没看的' }, String(c.unread))),
+        c.state === 'working' && c.activity && el('div.chat-act', { title: c.activity }, c.activity),
+        el('div.chat-sub', {}, [vendorName(c.provider), c.subagents > 0 ? `${c.subagents} 子智能体` : '', timeOf(c.updated_at)].filter(Boolean).join(' · '))),
       el('div.ops', { onclick: (e) => e.stopPropagation() }, iconBtn('pen', '改名', () => { renaming = c.line; box.replaceChildren(); drawChats(); box.querySelector('input').select(); }),
         c.turn_count > 0 && iconBtn('save', '导出', () => exportChat(c)), iconBtn('trash', '删除', () => removeChat(c)))), hitsOf(c, words));
   }
@@ -1589,11 +1595,153 @@ function drawAsks() {
   tick();
   if (limited.length) askTimer = setInterval(tick, 500);
 }
+let bgAt = Date.now();
+function bgElapsed(sec, busy = true) {
+  const base = Number(sec) || 0;
+  if (!busy) return base;
+  return base + Math.max(0, Math.floor((Date.now() - bgAt) / 1000));
+}
+function bgMetaNode(parts, elapsedSec, busy) {
+  const sep = parts.filter(Boolean).length ? ' · ' : '';
+  const span = el('span.bg-meta', {}, parts.filter(Boolean).join(' · '));
+  if (busy || elapsedSec > 0) {
+    const sec = bgElapsed(elapsedSec, busy);
+    const t = el('span.bg-elapsed' + (busy ? '.is-busy' : ''), { 'data-base': String(Number(elapsedSec) || 0), 'data-sep': sep },
+      sec > 0 ? sep + lasted(sec) : '');
+    span.append(t);
+  }
+  return span;
+}
+function tickBackground() {
+  if (!S.bgOpen) return;
+  const panel = $('bgPanel');
+  if (!panel || panel.hidden) return;
+  panel.querySelectorAll('.bg-elapsed.is-busy').forEach((node) => {
+    const sec = bgElapsed(Number(node.getAttribute('data-base') || 0), true);
+    const sep = node.getAttribute('data-sep') || '';
+    node.textContent = sec > 0 ? sep + lasted(sec) : '';
+  });
+}
+function syncChatsFromBg(bg) {
+  if (!bg || !Array.isArray(S.chats) || !S.chats.length) return;
+  const byLine = new Map((bg.running_chats || []).map((c) => [c.line, c]));
+  let changed = false;
+  for (const c of S.chats) {
+    const live = byLine.get(c.line);
+    const act = live ? (live.activity || '') : '';
+    const subs = live ? (live.subagents || 0) : 0;
+    if ((c.activity || '') !== act || (c.subagents || 0) !== subs) {
+      c.activity = act;
+      c.subagents = subs;
+      changed = true;
+    }
+  }
+  if (changed) drawChats();
+}
+function bgState() {
+  const bg = S.background || {};
+  const runningChats = (bg.running_chats || []).filter((c) => c.line !== S.active && !c.is_sub);
+  const subagents = bg.subagents || [];
+  const activeSubs = bg.active_subagents ?? subagents.filter((s) => s.busy || s.state === 'working' || s.state === 'waiting' || s.state === 'starting').length;
+  const totalSubs = bg.total_subagents ?? subagents.length;
+  const jobs = Array.isArray(bg.jobs) ? bg.jobs : (S.jobs || []);
+  const runningTotal = runningChats.length + jobs.length + activeSubs;
+  return { runningChats, subagents, activeSubs, totalSubs, jobs, runningTotal, any: runningTotal > 0 || totalSubs > 0 };
+}
+function drawBackground() {
+  const { runningChats, subagents, activeSubs, totalSubs, jobs, runningTotal, any } = bgState();
+  const pill = $('bgPill'), panel = $('bgPanel');
+  pill.hidden = !any;
+  pill.classList.toggle('live', runningTotal > 0);
+  if (!any) { S.bgOpen = false; }
+  pill.setAttribute('aria-expanded', String(!!S.bgOpen));
+  if (any) {
+    const bgWork = runningChats.length + jobs.length;
+    const label = bgWork && totalSubs
+      ? `后台 ${bgWork} · 子智能体 ${activeSubs}/${totalSubs}`
+      : totalSubs
+        ? (activeSubs > 0 ? `子智能体 ${activeSubs}/${totalSubs} 运行中` : `子智能体 ${totalSubs} 待命`)
+        : `后台在跑 ${bgWork}`;
+    pill.replaceChildren(el('i.dot' + (runningTotal > 0 ? '.work' : '.idle')), el('span', {}, label));
+  }
+  panel.hidden = !S.bgOpen || !any;
+  if (panel.hidden) return;
+  const head = el('div.bg-head', {},
+    el('strong', {}, '后台运行与子智能体'),
+    el('span.bg-summary', {}, `运行中 ${runningTotal} · 已部署子智能体 ${totalSubs}（活跃 ${activeSubs}）`),
+    iconBtn('x', '收起', () => { S.bgOpen = false; drawBackground(); drawJobs(); }));
+  const sections = [head];
+  if (subagents.length) {
+    sections.push(el('div.bg-sec', {},
+      el('div.bg-sec-title', {}, `子智能体（活跃 ${activeSubs} / 共 ${totalSubs}）`),
+      ...subagents.map((s) => {
+        const dotCls = s.busy || s.state === 'working' ? '.work' : s.state === 'waiting' ? '.asks-you' : '.idle';
+        const kindTag = s.kind === 'native' ? '内置子智能体' : '子会话';
+        const meta = bgMetaNode([kindTag, s.parent_title ? `来自 ${s.parent_title}` : '', vendorName(s.provider), s.model || ''], s.elapsed, !!(s.busy || s.state === 'working'));
+        const jump = () => { S.bgOpen = false; drawBackground(); drawJobs(); openChat(s.line); };
+        return el('div.bg-row', {},
+          el('button.bg-main', { type: 'button', onclick: jump },
+            el('div.bg-row-top', {}, el('i.dot' + dotCls), el('b', {}, s.title || s.id), meta),
+            el('div.bg-act', { title: s.activity || '' }, s.activity || (s.busy ? '运行中…' : '空闲待命'))),
+          el('div.bg-ops', {},
+            s.kind === 'sub_chat' && s.busy && el('button.act', { type: 'button', onclick: (e) => { (e.currentTarget || e.target).disabled = true; act('chats/stop', { line: s.line }); } }, '停止'),
+            s.kind === 'sub_chat' && s.line !== S.active && el('button.act', { type: 'button', title: '关闭进程释放内存（保留记录）', onclick: (e) => { (e.currentTarget || e.target).disabled = true; act('chats/stop', { line: s.line, close: true }); } }, '释放')));
+      })));
+  }
+  if (runningChats.length) {
+    sections.push(el('div.bg-sec', {},
+      el('div.bg-sec-title', {}, `后台对话（${runningChats.length}）`),
+      ...runningChats.map((c) => {
+        const dotCls = c.state === 'waiting' ? '.asks-you' : '.work';
+        const meta = bgMetaNode([vendorName(c.provider), c.model || ''], c.elapsed, true);
+        const jump = () => { S.bgOpen = false; drawBackground(); drawJobs(); openChat(c.line); };
+        return el('div.bg-row', {},
+          el('button.bg-main', { type: 'button', onclick: jump },
+            el('div.bg-row-top', {}, el('i.dot' + dotCls), el('b', {}, c.title || c.line), meta),
+            el('div.bg-act', { title: c.activity || '' }, c.activity || '运行中…')),
+          el('div.bg-ops', {},
+            el('button.act', { type: 'button', onclick: (e) => { (e.currentTarget || e.target).disabled = true; act('chats/stop', { line: c.line }); } }, '停止')));
+      })));
+  }
+  if (jobs.length) {
+    sections.push(el('div.bg-sec', {},
+      el('div.bg-sec-title', {}, `后台命令（${jobs.length}）`),
+      ...jobs.map((x) => el('div.bg-row', {},
+        el('div.bg-main', {},
+          el('div.bg-row-top', {}, el('i.dot.work'), el('b', {}, x.note || x.id),
+            bgMetaNode([x.line_name || ''], x.elapsed, true))),
+        el('div.bg-ops', {},
+          el('button.act', { type: 'button', onclick: (e) => { (e.currentTarget || e.target).disabled = true; act('stop_job', { id: x.id }); } }, '停掉'))))));
+  }
+  panel.replaceChildren(...sections);
+}
 function drawJobs() {
   const j = $('jobs');
-  j.hidden = !S.jobs.length;
-  j.replaceChildren(el('b', {}, `后台在跑 ${S.jobs.length} 件`), ...S.jobs.map((x) => el('div.job', { title: x.note }, el('span', {}, x.note || x.id),
-    iconBtn('x', '停掉', (e) => { e.currentTarget.disabled = true; act('stop_job', { id: x.id }); }))));
+  const { runningChats, subagents, activeSubs, totalSubs, jobs, runningTotal, any } = bgState();
+  j.hidden = !any;
+  if (!any) { j.replaceChildren(); return; }
+  const headText = totalSubs
+    ? `后台在跑 ${runningTotal} · 子智能体 ${activeSubs}/${totalSubs}`
+    : `后台在跑 ${jobs.length + runningChats.length} 件`;
+  const rows = [el('button.jobs-head', { type: 'button', onclick: () => { S.bgOpen = !S.bgOpen; drawBackground(); drawJobs(); } },
+    el('b', {}, headText), el('span.jobs-more', {}, S.bgOpen ? '收起' : '详情'))];
+  for (const s of subagents.slice(0, 4)) {
+    const label = `${s.title || s.id}${s.activity ? ' · ' + s.activity : ''}`;
+    rows.push(el('div.job.is-sub', { title: label },
+      el('i.dot' + (s.busy || s.state === 'working' ? '.work' : '.idle')),
+      el('button.job-link', { type: 'button', onclick: () => openChat(s.line) }, label)));
+  }
+  for (const c of runningChats.slice(0, 3)) {
+    const label = `${c.title || c.line}${c.activity ? ' · ' + c.activity : ''}`;
+    rows.push(el('div.job', { title: label },
+      el('i.dot' + (c.state === 'waiting' ? '.asks-you' : '.work')),
+      el('button.job-link', { type: 'button', onclick: () => openChat(c.line) }, label)));
+  }
+  for (const x of jobs) {
+    rows.push(el('div.job', { title: x.note }, el('span', {}, x.note || x.id),
+      iconBtn('x', '停掉', (e) => { (e.currentTarget || e.target).disabled = true; act('stop_job', { id: x.id }); })));
+  }
+  j.replaceChildren(...rows);
 }
 function drawTasks() {
   const t = $('tasks');
@@ -1965,7 +2113,8 @@ function onEvent(name, d) {
       for (let i = questions.length - 1; i >= 0; i--) if (questions[i].id === d.id) questions.splice(i, 1);
       break;
     case 'attachments': if (!d.line || d.line === S.active) { S.attachments = d.files; drawFiles(); } break;
-    case 'jobs': S.jobs = d.jobs; drawJobs(); break;
+    case 'jobs': S.jobs = d.jobs || []; S.background = { ...(S.background || {}), jobs: S.jobs }; bgAt = Date.now(); drawBackground(); drawJobs(); break;
+    case 'background': S.background = d; bgAt = Date.now(); syncChatsFromBg(d); drawBackground(); drawJobs(); break;
     case 'tasks': S.tasks = d; drawTasks(); if (S.page === 'tasks') pageChanged(); break;
     case 'reminders': S.reminders = d.reminders; drawReminders(); break;
     case 'draft': restoreDraft(d.line || S.active, d.text); break;
@@ -2007,11 +2156,12 @@ async function load() {
   gone('');
   switchDraft(r.active || '');
   Object.assign(S, { ready: r.ready, problem: r.problem, chats: r.chats, providers: r.providers.providers ? r.providers : { providers: [] }, voice: r.voice, keys: r.keys, asks: r.asks,
-    attachments: r.attachments, jobs: r.jobs, reminders: r.reminders, tasks: r.tasks, shortcuts: r.shortcuts, active: r.active || '', loaded: true });
+    attachments: r.attachments, jobs: r.jobs, background: r.background || { ...S.background, jobs: r.jobs || [] }, reminders: r.reminders, tasks: r.tasks, shortcuts: r.shortcuts, active: r.active || '', loaded: true });
+  bgAt = Date.now();
   setTheme(r.theme);
   setSize(r.font_size);
   showHistory(r.history);
-  drawVoice(); drawFiles(); drawJobs(); drawTasks(); drawReminders();
+  drawVoice(); drawFiles(); drawBackground(); drawJobs(); drawTasks(); drawReminders();
   r.dialogs.forEach(serverQuestion);
   const late = early;
   early = [];
@@ -2021,7 +2171,7 @@ let events = null, lost = 0;
 function connect() {
   events = new EventSource('/api/events?token=' + encodeURIComponent(TOKEN));
   events.addEventListener('hello', () => { clearTimeout(lost); lost = 0; reloadAll(); });
-  for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_heard', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'tasks', 'reminders', 'draft', 'font', 'theme', 'saved', 'show_page',
+  for (const n of [...Object.keys(ON), 'voice', 'level', 'chats', 'providers', 'ask', 'ask_heard', 'ask_over', 'dialog', 'dialog_over', 'attachments', 'jobs', 'background', 'tasks', 'reminders', 'draft', 'font', 'theme', 'saved', 'show_page',
     'usage_changed', 'memory', 'shortcuts', 'word', 'words', 'goto', 'reload', 'closing']) events.addEventListener(n, (e) => onEvent(n, JSON.parse(e.data)));
   events.onerror = () => { if (!lost) lost = setTimeout(() => gone('连不上 voice-claude'), 2500); };
 }
@@ -2031,6 +2181,7 @@ $('themeBtn').onclick = () => { const v = document.documentElement.dataset.theme
 $('settingsBtn').append(svg('gear'));
 $('settingsBtn').onclick = () => openSettings();
 $('tasks').onclick = () => openSettings('tasks');
+$('bgPill').onclick = () => { S.bgOpen = !S.bgOpen; drawBackground(); drawJobs(); };
 $('closeSettings').append(svg('x'));
 $('closeSettings').onclick = closeSettings;
 $('settings').addEventListener('mousedown', (e) => { if (e.target === $('settings')) closeSettings(); });
@@ -2094,7 +2245,10 @@ $('depth').addEventListener('change', (e) => {
     return r;
   });
 });
-setInterval(() => S.turns.forEach((t) => t.running && t.tick()), 1000);
+setInterval(() => {
+  S.turns.forEach((t) => t.running && t.tick());
+  tickBackground();
+}, 1000);
 // Incremental literal search: a single cursor, one highlight and bounded slices even for a huge code block.
 let selectionRange = null, findRoot = null, match = null, findTimer = 0, findEpoch = 0, priorFocus = null;
 const findText = $('findText'), findState = $('findState');
@@ -2351,6 +2505,7 @@ addEventListener('keydown', (e) => {
   if (mod && key === 'f' && !question) { e.preventDefault(); openFind(); return; }
   if (e.key === 'Escape') {
     if (!replyButton.hidden) { hideReplyButton(); e.preventDefault(); return; }
+    if (S.bgOpen) { S.bgOpen = false; drawBackground(); drawJobs(); e.preventDefault(); return; }
     if (findRoot) { e.preventDefault(); closeFind(); return; }
     if (question) question.end(null);
     else if (!$('settings').hidden) closeSettings();
