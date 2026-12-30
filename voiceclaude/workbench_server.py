@@ -127,6 +127,9 @@ def make_http_server(ctrl) -> ThreadingHTTPServer:
                 self._send(page.encode("utf-8"), "text/html; charset=utf-8", headers={"Content-Security-Policy": CSP})
             elif url.path == "/api/events":
                 self._events()
+            elif url.path == "/api/image":
+                body, kind, status, extra = ctrl.image_bytes({k: v[0] for k, v in qs.items() if k != "token"})
+                self._send(body, kind, status, headers=extra)
             else:
                 self._run("GET " + url.path, {k: v[0] for k, v in qs.items() if k != "token"})
 

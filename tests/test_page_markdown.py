@@ -61,6 +61,8 @@ console.log(JSON.stringify([empty, first, current, box.value]));
             "| a | b |\n|---|:-:|\n| 1 | 2 |": "div(table(thead(tr(th(a)th(b)))tbody(tr(td(1)td(2)))))",
             "a | b\n还有": "p(a | bbr()还有)", "a | b\n---": "p(a | b)hr()", "- a\n---\nb": "ul(li(a))hr()p(b)",
             "``a`b`` `c": "p(code(a`b) `c)", "~~~ js\nx\n~~~": "div(div(span(js)button(复制))pre(code(x)))", "~~删~~": "p(del(删))", "[官网](https://a.b/c)": "p(a(官网))", "看 https://a.b/c。": "p(看 a(https://a.b/c)。)",
+            "![电泳图](C:/a/gel.png)": "p(span(img()span(电泳图)))", "![](<C:/My Folder/a b.webp>)": "p(span(img()))",
+            "[看图](file:///C:/a/fig.jpg)": "p(button(看图))", "![外链](https://a.b/x.png)": "p(a(外链))",
         }
         self.assertEqual(dict(zip(want, self.shapes(*want))), want)
 

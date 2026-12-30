@@ -487,6 +487,48 @@ class WordTests(unittest.TestCase):
             "failed": ["l1", "甲草稿", "对话一"],
         })
 
+    def test_image_viewer_inline_markdown_attachments_and_lightbox(self):
+        r = run(self.PRESS + """
+            showHistory({ line: LINE, turns: [{
+              id: 't1', user: '看这张', files: ['u.png'], images: [{ path: 'C:/a/u.png', name: 'u.png' }],
+              assistant: '图一：![结果图](C:/a/plot.png)\\n\\n链接：[详情](file:///C:/a/detail.jpg)', status: 'ok',
+              note: { files: [{ name: 'out.png', path: 'C:/a/out.png', says: '新建', there: true }] }
+            }] });
+            out.counts = [
+              feed.querySelectorAll('.said-thumb').length,
+              feed.querySelectorAll('.md-img img').length,
+              feed.querySelectorAll('.md-img-link').length,
+              feed.querySelectorAll('.slip .img-item').length,
+            ];
+            await feed.querySelector('.md-img img').click();
+            out.opened = [!$('imgViewer').hidden, $('ivName').textContent, $('ivInfo').textContent, $('ivImg').src.includes('/api/image?path=C%3A%2Fa%2Fplot.png')];
+            await $('ivNext').click();
+            out.next = [$('ivName').textContent, $('ivInfo').textContent];
+            await $('ivIn').click();
+            await $('ivRot').click();
+            out.transformed = [$('ivFit').textContent, $('ivImg').style.transform];
+            await $('ivOpen').click();
+            out.openReq = of('image/open').pop()[1];
+            await $('ivClose').click();
+            out.closed = $('imgViewer').hidden;
+            S.attachments = [{ path: 'C:/a/clip.png', name: 'clip.png' }, { path: 'C:/a/doc.txt', name: 'doc.txt' }];
+            drawFiles();
+            out.fileThumbs = $('files').querySelectorAll('.file-thumb').length;
+            await $('files').querySelector('.file-pv').click();
+            out.fromFiles = [!$('imgViewer').hidden, $('ivName').textContent, $('ivPrev').hidden];
+            await $('ivClose').click();
+        """)
+        self.assertEqual(r, {
+            "counts": [1, 1, 1, 1],
+            "opened": [True, "结果图", "2 / 4", True],
+            "next": ["detail.jpg", "3 / 4"],
+            "transformed": ["125%", "translate(0px, 0px) scale(1.25) rotate(90deg)"],
+            "openReq": {"path": "file:///C:/a/detail.jpg", "line": "l1", "folder": False},
+            "closed": True,
+            "fileThumbs": 1,
+            "fromFiles": [True, "clip.png", True],
+        })
+
     def test_what_came_back_into_the_box(self):
         """Changed there it is a correction; typed anew after the box was empty, or sent with a button, it is not."""
         r = run(self.PRESS + """

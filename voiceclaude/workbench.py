@@ -9,9 +9,11 @@ from __future__ import annotations
 import logging
 import os
 import queue
+import re
 import secrets
 import threading
 import time
+import urllib.parse
 import uuid
 from collections import deque
 from pathlib import Path
@@ -36,6 +38,11 @@ THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
 SETTINGS_PAGES = {"access": "AI 服务商", "look": "外观和通知", "listen": "麦克风和断句", "aloud": "朗读", "wake": "唤醒和值守", "persona": "人设",
                   "tasks": "定时任务", "memory": "记忆", "words": "认错的词", "permissions": "权限", "search": "搜索", "usage": "用量", "about": "更新和文件"}  # as in app.js
 HALF_SAID = "（没说完）"
+IMAGE_MIMES = {
+    ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
+    ".gif": "image/gif", ".bmp": "image/bmp", ".ico": "image/x-icon", ".avif": "image/avif", ".svg": "image/svg+xml",
+}
+MAX_IMAGE_BYTES = 25 * 1024 * 1024
 # what the voice side also writes as notes for the classic window; the page shows each of these in its own way
 SHOWN_OTHERWISE = ("· ", "——", "附件：", "出错：", "（撤销了排队", "提醒：", "定时任务 · ")
 
@@ -58,6 +65,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self.window: Any = None  # the pywebview window
         self.problem = ""  # why the service could not be reached
         self._draft_parts = {}  # attachments and speech corrections by conversation
+        self._chat_cwds: dict[str, str] = {}  # line -> cwd cache for resolving relative image paths
         self.parked: dict[str, list[str]] = {}  # queued in a conversation you left: sent there when its turn ends
         self.outbox: dict[str, list[dict]] = {}  # per conversation: messages on their way, and those that did not go out
         self.dialogs: dict[str, dict] = {}
@@ -237,6 +245,10 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             log.warning("no list of conversations: %s", e)
             return
         if r.get("ok"):
+            cwds = self.__dict__.setdefault("_chat_cwds", {})
+            for c in r.get("chats") or []:
+                if c.get("line") and c.get("cwd"):
+                    cwds[str(c["line"])] = str(c["cwd"])
             self.bus.publish("chats", {"active": self._front(r), "chats": r.get("chats") or []})
 
     def _push_providers(self, force: bool = False) -> dict:
@@ -579,13 +591,17 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
                 self._open_access()
         return out
 
+    @staticmethod
+    def _image_items(paths: list[str]) -> list[dict[str, str]]:
+        return [{"path": str(f), "name": Path(f).name} for f in paths if Path(f).suffix.lower() in IMAGE_MIMES]
+
     def _say(self, out: Sending) -> None:
         with self.lock:
             self.outbox.setdefault(out.line, []).append({"id": out.turn, "user": out.text, "files": out.files, "status": "running", "message": "",
                                                          "at": time.time(), "heard": out.heard})
         self._push_voice()
         self.bus.publish("turn_start", {"line": out.line, "turn": out.turn, "parts": out.parts, "files": [Path(f).name for f in out.files],
-                                        "heard": bool(out.heard)})
+                                        "images": self._image_items(out.files), "heard": bool(out.heard)})
         super()._say(out)
 
     def _went_out(self, out: Sending, turn: str) -> None:
@@ -853,10 +869,12 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         r = self.client.chat_history(line, earlier=earlier)
         if not r.get("ok"):
             return r
+        if (cwd := str((r.get("chat") or {}).get("cwd") or "")):
+            self.__dict__.setdefault("_chat_cwds", {})[line] = cwd
         turns = []
         for t in r.get("turns") or []:
             said, files = attachments.split(str(t.get("user") or ""))
-            t = {**t, "user": said, "files": [Path(f).name for f in files], "heard": bool(t.get("heard"))}
+            t = {**t, "user": said, "files": [Path(f).name for f in files], "images": self._image_items(files), "heard": bool(t.get("heard"))}
             if t.get("status") == "running":
                 t["assistant"], t["thinking"] = str(r.get("reply") or ""), r.get("thinking") or {}
             t["used"] = usage_view.turn_line(t["used"]) if isinstance(t.get("used"), dict) else ""
@@ -864,7 +882,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         for m in [] if earlier else out:
             if all(t["id"] != m["id"] for t in turns):  # else it has got there meanwhile
                 i = next((i for i, t in enumerate(turns) if float(t.get("timestamp") or 0) > m["at"]), len(turns))
-                turns.insert(i, {**m, "files": [Path(f).name for f in m["files"]], "timestamp": m["at"], "heard": bool(m["heard"])})
+                turns.insert(i, {**m, "files": [Path(f).name for f in m["files"]], "images": self._image_items(m["files"]),
+                                 "timestamp": m["at"], "heard": bool(m["heard"])})
         with self.lock:
             files = self.attachments if line == getattr(self, "turn_line", "") else self._draft_parts.get(line, ([], []))[0]
             attached = [{"path": f, "name": Path(f).name} for f in files]
@@ -1223,6 +1242,82 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         why = str(r.get("message") or "") or opening.open_file(str(r["path"]), bool(d.get("folder")))
         return {"ok": not why, "message": why}
 
+    def _chat_cwd(self, line: str) -> str:
+        lid = line or self.client.active or ""
+        cwds = self.__dict__.setdefault("_chat_cwds", {})
+        if lid and lid in cwds:
+            return cwds[lid]
+        if lid:
+            try:
+                r = self.client.chat_history(lid)
+                cwd = str((r.get("chat") or {}).get("cwd") or "")
+                if cwd:
+                    cwds[lid] = cwd
+                    return cwd
+            except Exception:
+                pass
+        return str(Path.home())
+
+    def _resolve_image(self, raw: str, line: str = "") -> Path | None:
+        text = str(raw or "").strip()
+        if text.startswith("<") and text.endswith(">"):
+            text = text[1:-1].strip()
+        if not text:
+            return None
+        low = text.lower()
+        if low.startswith(("http://", "https://", "data:", "javascript:", "mailto:")):
+            return None
+        if low.startswith("file://"):
+            u = urllib.parse.urlparse(text)
+            path_part = urllib.parse.unquote(u.path or "")
+            if os.name == "nt" and re.match(r"^/[A-Za-z]:", path_part):
+                path_part = path_part[1:]
+            if u.netloc and u.netloc.lower() != "localhost":
+                path_part = f"//{u.netloc}{path_part}"
+            text = path_part
+        else:
+            text = re.split(r"[?#]", text, maxsplit=1)[0]
+            if "%" in text:
+                cand = urllib.parse.unquote(text)
+                if os.path.isfile(os.path.expanduser(cand)):
+                    text = cand
+        expanded = os.path.expanduser(text)
+        p = Path(expanded)
+        if not p.is_absolute():
+            p = Path(self._chat_cwd(line)) / p
+        if p.suffix.lower() not in IMAGE_MIMES:
+            return None
+        try:
+            resolved = p.resolve(strict=True)
+            if not resolved.is_file():
+                return None
+            return resolved
+        except OSError:
+            return None
+
+    def image_bytes(self, d: dict) -> tuple[bytes, str, int, dict[str, str]]:
+        """Serve a validated local image file to the authenticated workbench window."""
+        p = self._resolve_image(str(d.get("path") or ""), str(d.get("line") or ""))
+        if p is None:
+            return b"not found", "text/plain; charset=utf-8", 404, {}
+        try:
+            size = p.stat().st_size
+            if size > MAX_IMAGE_BYTES:
+                return b"image too large", "text/plain; charset=utf-8", 413, {}
+            body = p.read_bytes()
+        except OSError:
+            return b"unreadable", "text/plain; charset=utf-8", 404, {}
+        mime = IMAGE_MIMES[p.suffix.lower()]
+        extra = {"Content-Security-Policy": "sandbox"} if mime == "image/svg+xml" else {}
+        return body, mime, 200, extra
+
+    def open_image(self, d: dict) -> dict:
+        p = self._resolve_image(str(d.get("path") or ""), str(d.get("line") or ""))
+        if p is None:
+            return {"ok": False, "message": "图片文件不在了"}
+        why = opening.open_file(str(p), bool(d.get("folder")))
+        return {"ok": not why, "message": why}
+
     def _running_jobs(self) -> list[dict]:
         return [j for j in list(self.jobs.values()) if j.get("state") == "running"]
 
@@ -1251,6 +1346,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/rewind": self.rewind,
             "POST /api/rollback": self.roll_back,
             "POST /api/delivered": self._open_delivered,
+            "POST /api/image/open": self.open_image,
             "POST /api/chats/new": self.create_chat,
             "POST /api/chats/select": self.select_chat,
             "POST /api/chats/rename": self.rename_chat,

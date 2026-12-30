@@ -92,6 +92,29 @@
   </div>
 </div>
 <div class="mask top" id="dialog" hidden><div class="panel" role="alertdialog" aria-modal="true" id="dialogPanel"></div></div>
+<div class="img-viewer" id="imgViewer" role="dialog" aria-modal="true" aria-label="图片查看器" hidden>
+  <header class="iv-bar">
+    <div class="iv-meta">
+      <span class="iv-name" id="ivName"></span>
+      <span class="iv-info" id="ivInfo"></span>
+    </div>
+    <div class="iv-tools">
+      <button class="iv-btn" id="ivOut" title="缩小（-）" aria-label="缩小"></button>
+      <button class="iv-btn iv-pct" id="ivFit" title="切换适应窗口 / 1:1（0）" aria-label="缩放比例">100%</button>
+      <button class="iv-btn" id="ivIn" title="放大（+）" aria-label="放大"></button>
+      <button class="iv-btn" id="ivRot" title="旋转 90°（R）" aria-label="旋转"></button>
+      <button class="iv-btn" id="ivOpen" title="用系统程序打开" aria-label="系统打开"></button>
+      <button class="iv-btn" id="ivDir" title="打开所在文件夹" aria-label="打开文件夹"></button>
+      <button class="iv-btn" id="ivClose" title="关闭（Esc）" aria-label="关闭"></button>
+    </div>
+  </header>
+  <div class="iv-stage" id="ivStage">
+    <button class="iv-nav iv-prev" id="ivPrev" title="上一张（←）" aria-label="上一张" hidden></button>
+    <img class="iv-img" id="ivImg" alt="" draggable="false">
+    <div class="iv-err" id="ivErr" hidden>图片无法加载（文件可能已移动或删除）</div>
+    <button class="iv-nav iv-next" id="ivNext" title="下一张（→）" aria-label="下一张" hidden></button>
+  </div>
+</div>
 <div class="toast" id="toast" role="status" hidden></div>
 <div class="gone" id="gone" hidden></div>
 <script src="/app.js"></script>

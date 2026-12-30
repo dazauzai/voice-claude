@@ -17,6 +17,7 @@ const ICONS = {
   run: 'M5 7l5 5-5 5M12 17h7', look: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM16 16l4.5 4.5', globe: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c3 3 3 15 0 18M12 3c-3 3-3 15 0 18',
   list: 'M10 6h11M10 12h11M10 18h11M3 6l1.5 1.5L7 5M3 12l1.5 1.5L7 11M3 18l1.5 1.5L7 17', ok: 'M5 12.5l4.5 4.5L19 7.5', open: 'M6 9l6 6 6-6',
   clock: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3.5 2', quick: 'M13.5 3L5 13.5h6L10 21l8.5-10.5h-6z', keep: 'M7 4h10v16l-5-4-5 4z', save: 'M12 4v11M7 10l5 5 5-5M4 20h16', screen: 'M3 5h18v11H3zM8 20h8M12 16v4', tool: 'M14.5 6a4 4 0 0 0-5 5L4 16.5 7.5 20 13 14.5a4 4 0 0 0 5-5L15.5 12 12 8.5z',
+  image: 'M4 5h16v14H4zM8.5 10a1.5 1.5 0 1 0 0-.01M4 16l4.5-4.5L13 16l3-3 4 4', minus: 'M5 12h14', rotate: 'M20 12a8 8 0 1 1-2.3-5.6L20 9M20 4v5h-5', prev: 'M15 6l-6 6 6 6', next: 'M9 6l6 6-6 6', ext: 'M14 5h5v5M10 14L19 5M19 13v6H5V5h6',
 };
 const svg = (name) => {
   const s = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -207,7 +208,9 @@ const MD = {
   INLINE: new RegExp([
     '(?<esc>\\\\[\\\\`*_~\\[\\]()#+\\-.!|>])', '(?<!`)(?<tick>`+)(?!`)(?<code>.+?)(?<!`)\\k<tick>(?!`)', '\\*\\*(?<bold>(?=\\S).+?\\S?)\\*\\*(?!\\*)', '(?<![\\w])__(?<bold2>(?=\\S).+?)__(?![\\w])',
     '~~(?<del>(?=\\S).+?)~~', '\\*(?<it>[^\\s*](?:[^*]*[^\\s*])?)\\*', '(?<![\\w])_(?<it2>[^\\s_](?:[^_]*[^\\s_])?)_(?![\\w])',
-    '!?\\[(?<label>[^\\[\\]]*)\\]\\((?<href>[^\\s()]*(?:\\([^\\s()]*\\)[^\\s()]*)*)(?:\\s+"[^"]*")?\\)', '(?<url>https?://[^\\s<>"\'`，。；：、！？（）【】「」《》]+)'].join('|'), 'u'),
+    '(?<bang>!)?\\[(?<label>[^\\[\\]]*)\\]\\((?:<(?<href2>[^<>\\n]+)>|(?<href>[^\\s()]*(?:\\([^\\s()]*\\)[^\\s()]*)*))(?:\\s+"[^"]*")?\\)', '(?<url>https?://[^\\s<>"\'`，。；：、！？（）【】「」《》]+)'].join('|'), 'u'),
+  IMG_EXT: /\.(?:png|jpe?g|webp|gif|bmp|ico|avif|svg)(?:[?#].*)?$/i,
+  isLocalImage: (href) => !!href && !/^(?:https?:|mailto:|javascript:|data:)/i.test(href) && MD.IMG_EXT.test(href),
   inline: (text) => MD.within(text, () => MD.spans(text)),
   spans(text) {
     const out = [];
@@ -226,13 +229,37 @@ const MD = {
         const url = g.url.replace(/[.,;:!?)\]*]+$/, (t) => (t[0] === ')' && g.url.includes('(') ? t[0] : ''));
         used = url.length;
         out.push(MD.link(url, [url]));
-      } else out.push(MD.link(g.href, g.label ? MD.inline(g.label) : [g.href]));
+      } else {
+        const href = g.href2 ?? g.href;
+        if (g.bang && MD.isLocalImage(href)) out.push(MD.image(href, g.label || ''));
+        else out.push(MD.link(href, g.label ? MD.inline(g.label) : [href]));
+      }
       text = text.slice(m.index + used);
     }
     return out;
   },
-  link: (href, kids) => (/^(https?:\/\/|mailto:)/i.test(href) ? el('a', { href, target: '_blank', rel: 'noopener noreferrer', title: href }, kids)
-    : el('span', { title: href }, kids)),
+  image(href, alt) {
+    const src = typeof imageUrl === 'function' ? imageUrl(href) : href;
+    const rawName = href.split(/[\\/]/).filter(Boolean).pop() || href;
+    const name = alt || rawName.replace(/[?#].*$/, '');
+    const wrap = el('span.md-img.img-item', { 'data-img-path': href, 'data-img-name': name });
+    const img = el('img', { src, alt: name, loading: 'lazy', title: '点击放大查看：' + name,
+      onclick: () => typeof openImage === 'function' && openImage(href, name, wrap),
+      onerror: () => { wrap.className = 'md-img-miss'; wrap.replaceChildren(el('span', { title: href }, `${name}（图片无法加载）`)); } });
+    wrap.append(img);
+    if (alt) wrap.append(el('span.md-img-cap', {}, alt));
+    return wrap;
+  },
+  link(href, kids) {
+    if (/^(https?:\/\/|mailto:)/i.test(href)) return el('a', { href, target: '_blank', rel: 'noopener noreferrer', title: href }, kids);
+    if (MD.isLocalImage(href)) {
+      const name = (href.split(/[\\/]/).filter(Boolean).pop() || href).replace(/[?#].*$/, '');
+      const btn = el('button.md-img-link.img-item', { type: 'button', title: '点击查看图片：' + href, 'data-img-path': href, 'data-img-name': name,
+        onclick: () => typeof openImage === 'function' && openImage(href, name, btn) }, typeof svg === 'function' ? svg('image') : null, kids);
+      return btn;
+    }
+    return el('span', { title: href }, kids);
+  },
   /** Bring box up to date with text, touching only the blocks that changed. */
   draw(box, text) {
     const old = box._src || [], now = MD.blocks(text);
@@ -495,7 +522,15 @@ class Turn {
     ] : this.said);
     const more = long && el('button.act.more-said', { onclick: () => { more.textContent = words.classList.toggle('cut') ? '展开' : '收起'; } }, '展开');
     this.words = words;
+    const imgs = (rec.images || []).filter((i) => i && i.path);
+    const thumbOf = (i) => {
+      const b = el('button.said-thumb.img-item', { type: 'button', title: '点击放大查看：' + (i.name || i.path), 'data-img-path': i.path, 'data-img-name': i.name || baseName(i.path),
+        onclick: () => openImage(i.path, i.name || baseName(i.path), b) },
+        el('img', { src: imageUrl(i.path), alt: i.name || '', loading: 'lazy', onerror: () => { b.hidden = true; } }));
+      return b;
+    };
     this.el = el('section.turn', {}, this.said || (rec.files || []).length ? el('div.said', {}, this.said && el('div.bubble', {}, words), more,
+      imgs.length > 0 && el('div.said-imgs', {}, imgs.map(thumbOf)),
       (rec.files || []).length > 0 && el('div.with', {}, svg('clip'), rec.files.join('、')), this.saidActs) : null, this.body, this.tail, this.slip, this.acts);
     this.el.dataset.turn = this.id;
     this.status = rec.status || 'running';
@@ -688,9 +723,14 @@ class Turn {
     const all = ((note && note.files) || []).map((f, n) => ({ ...f, n })), code = all.filter((f) => f.code), many = code.length > 1;
     const stepOf = (call) => call && [this, ...S.turns].map((t) => t.steps.get(call)).find(Boolean); // (of an earlier turn, when the work took several)
     const open = (n, folder) => act('delivered', { line: S.active, turn: this.id, n, folder });
-    const file = (f) => el('div.slip-row', {}, svg(f.list ? 'folder' : 'file'),
-      f.list && stepOf(f.call) ? el('button.slip-name', { onclick: () => stepOf(f.call).show() }, f.name) : el('span.slip-name', { title: f.path }, f.name), el('span.slip-says', { title: f.says.length > 8 ? f.says : null }, f.says),
-      f.there && !this.old && !f.code && !f.list && el('button.act', { onclick: () => open(f.n, false) }, '打开'), f.there && !this.old && el('button.act', { onclick: () => open(f.n, true) }, '文件夹'));
+    const file = (f) => {
+      const preview = f.there && !this.old && !f.list && f.path && MD.isLocalImage(f.path);
+      const pvBtn = preview && el('button.act.img-item', { type: 'button', 'data-img-path': f.path, 'data-img-name': f.name,
+        onclick: () => openImage(f.path, f.name, pvBtn) }, '预览');
+      return el('div.slip-row', {}, svg(f.list ? 'folder' : preview ? 'image' : 'file'),
+        f.list && stepOf(f.call) ? el('button.slip-name', { onclick: () => stepOf(f.call).show() }, f.name) : el('span.slip-name', { title: f.path }, f.name), el('span.slip-says', { title: f.says.length > 8 ? f.says : null }, f.says),
+        pvBtn, f.there && !this.old && !f.code && !f.list && el('button.act', { onclick: () => open(f.n, false) }, '打开'), f.there && !this.old && el('button.act', { onclick: () => open(f.n, true) }, '文件夹'));
+    };
     const folded = (rows, shown, words) => {
       if (rows.length <= shown + (shown ? 1 : 0)) return rows; // (a button for one more row takes as much room as the row)
       const rest = el('div', { hidden: true }, rows.slice(shown)), b = el('button.slip-more', { 'aria-expanded': 'false', onclick: () => { rest.hidden = !rest.hidden; b.setAttribute('aria-expanded', String(!rest.hidden)); } }, words, svg('open'));
@@ -935,7 +975,7 @@ const ON = {
   turn_start(d) {
     if (S.turns.some((x) => x.id === d.turn)) return;
     S.turns.filter((x) => x.running).forEach((x) => x.end('interrupted')); // stopped, and you said the next thing before its end came
-    const t = new Turn({ id: d.turn, user: d.parts.join('\n'), files: d.files, heard: d.heard }, true);
+    const t = new Turn({ id: d.turn, user: d.parts.join('\n'), files: d.files, images: d.images, heard: d.heard }, true);
     S.turns.push(t);
     feed.append(t.el);
     drawHello();
@@ -1337,7 +1377,15 @@ $('send').onclick = () => { $('send').classList.contains('stop') ? act('stop') :
 function drawFiles() {
   const f = $('files');
   f.hidden = !S.attachments.length;
-  f.replaceChildren(...S.attachments.map((a) => el('span.file', { title: a.path }, el('span', {}, a.name), iconBtn('x', '去掉', () => act('attach/remove', { path: a.path })))));
+  f.replaceChildren(...S.attachments.map((a) => {
+    const isImg = MD.isLocalImage(a.path || a.name);
+    const chip = el('span.file' + (isImg ? '.is-img.img-item' : ''), { title: a.path, ...(isImg ? { 'data-img-path': a.path, 'data-img-name': a.name } : {}) },
+      isImg && el('button.file-pv', { type: 'button', title: '点击预览：' + a.name, onclick: () => openImage(a.path, a.name, chip) },
+        el('img.file-thumb', { src: imageUrl(a.path), alt: a.name, loading: 'lazy' })),
+      el('span', { onclick: isImg ? () => openImage(a.path, a.name, chip) : null }, a.name),
+      iconBtn('x', '去掉', () => act('attach/remove', { path: a.path })));
+    return chip;
+  }));
   drawSend();
 }
 let dragging = 0;
@@ -2159,10 +2207,147 @@ findText.addEventListener('keydown', (e) => {
 $('findNext').onclick = () => findPage();
 $('findPrev').onclick = () => findPage(true);
 $('findClose').onclick = () => closeFind();
+// ---------- built-in image viewer (lightbox) ----------
+function imageUrl(path, line = S.active) {
+  return `/api/image?path=${encodeURIComponent(path || '')}&line=${encodeURIComponent(line || '')}&token=${encodeURIComponent(TOKEN)}`;
+}
+const IV = { open: false, list: [], idx: 0, zoom: 1, native: false, rot: 0, tx: 0, ty: 0, drag: null, moved: false, focusBack: null };
+const ivViewer = $('imgViewer'), ivStage = $('ivStage'), ivImg = $('ivImg'), ivErr = $('ivErr'), ivName = $('ivName'), ivInfo = $('ivInfo'), ivFit = $('ivFit'), ivPrev = $('ivPrev'), ivNext = $('ivNext');
+$('ivOut').replaceChildren(svg('minus'));
+$('ivIn').replaceChildren(svg('plus'));
+$('ivRot').replaceChildren(svg('rotate'));
+$('ivOpen').replaceChildren(svg('ext'));
+$('ivDir').replaceChildren(svg('folder'));
+$('ivClose').replaceChildren(svg('x'));
+ivPrev.replaceChildren(svg('prev'));
+ivNext.replaceChildren(svg('next'));
+
+function ivApply() {
+  ivImg.classList.toggle('iv-native', IV.native);
+  ivImg.style.transform = `translate(${IV.tx}px, ${IV.ty}px) scale(${IV.zoom}) rotate(${IV.rot}deg)`;
+  ivStage.classList.toggle('can-pan', IV.native || IV.zoom > 1.01);
+  ivFit.textContent = IV.native ? `1:1 · ${Math.round(IV.zoom * 100)}%` : `${Math.round(IV.zoom * 100)}%`;
+}
+function ivInfoText() {
+  const parts = [];
+  if (ivImg.naturalWidth && ivImg.naturalHeight) parts.push(`${ivImg.naturalWidth} × ${ivImg.naturalHeight}`);
+  if (IV.list.length > 1) parts.push(`${IV.idx + 1} / ${IV.list.length}`);
+  ivInfo.textContent = parts.join('  ·  ');
+}
+function ivShow(index) {
+  if (!IV.list.length) return;
+  IV.idx = (index + IV.list.length) % IV.list.length;
+  IV.zoom = 1; IV.native = false; IV.rot = 0; IV.tx = 0; IV.ty = 0;
+  const item = IV.list[IV.idx];
+  ivName.textContent = item.name || baseName(item.path);
+  ivName.title = item.path;
+  ivErr.hidden = true;
+  ivImg.hidden = false;
+  ivImg.alt = ivName.textContent;
+  ivImg.src = imageUrl(item.path, item.line ?? S.active);
+  ivPrev.hidden = ivNext.hidden = IV.list.length <= 1;
+  ivInfoText();
+  ivApply();
+}
+function ivZoomBy(factor) {
+  IV.zoom = Math.max(0.25, Math.min(8, IV.zoom * factor));
+  if (IV.zoom <= 1 && !IV.native) { IV.tx = 0; IV.ty = 0; }
+  ivApply();
+}
+function ivToggleFit() {
+  if (IV.zoom !== 1 || IV.tx || IV.ty || IV.rot) { IV.zoom = 1; IV.tx = 0; IV.ty = 0; IV.rot = 0; IV.native = false; }
+  else IV.native = !IV.native;
+  ivApply();
+}
+function openImage(path, name = '', origin = null, list = null) {
+  if (!path) return;
+  hideReplyButton();
+  let items = list;
+  if (!items) {
+    const scope = origin && $('files').contains(origin) ? $('files') : feed;
+    const seen = new Set();
+    items = [];
+    for (const node of scope.querySelectorAll('.img-item')) {
+      const p = node.getAttribute('data-img-path');
+      if (!p || seen.has(p)) continue;
+      seen.add(p);
+      items.push({ path: p, name: node.getAttribute('data-img-name') || baseName(p), line: S.active });
+    }
+    if (!seen.has(path)) items.push({ path, name: name || baseName(path), line: S.active });
+  }
+  const at = Math.max(0, items.findIndex((i) => i.path === path));
+  IV.list = items;
+  IV.open = true;
+  IV.focusBack = document.activeElement;
+  ivViewer.hidden = false;
+  ivShow(at);
+  $('ivClose').focus();
+}
+function closeImage() {
+  if (!IV.open) return;
+  IV.open = false;
+  IV.drag = null;
+  ivViewer.hidden = true;
+  ivImg.src = '';
+  if (IV.focusBack && IV.focusBack.isConnected) IV.focusBack.focus({ preventScroll: true });
+  IV.focusBack = null;
+}
+ivImg.addEventListener('load', ivInfoText);
+ivImg.addEventListener('error', () => { if (!IV.open) return; ivImg.hidden = true; ivErr.hidden = false; ivInfoText(); });
+ivImg.addEventListener('dblclick', (e) => { e.stopPropagation(); ivToggleFit(); });
+$('ivIn').onclick = () => ivZoomBy(1.25);
+$('ivOut').onclick = () => ivZoomBy(0.8);
+ivFit.onclick = ivToggleFit;
+$('ivRot').onclick = () => { IV.rot = (IV.rot + 90) % 360; ivApply(); };
+$('ivOpen').onclick = () => { const cur = IV.list[IV.idx]; if (cur) act('image/open', { path: cur.path, line: cur.line ?? S.active, folder: false }); };
+$('ivDir').onclick = () => { const cur = IV.list[IV.idx]; if (cur) act('image/open', { path: cur.path, line: cur.line ?? S.active, folder: true }); };
+$('ivClose').onclick = closeImage;
+ivPrev.onclick = (e) => { e.stopPropagation(); ivShow(IV.idx - 1); };
+ivNext.onclick = (e) => { e.stopPropagation(); ivShow(IV.idx + 1); };
+ivStage.addEventListener('wheel', (e) => {
+  if (!IV.open) return;
+  e.preventDefault();
+  ivZoomBy(e.deltaY < 0 ? 1.15 : 1 / 1.15);
+}, { passive: false });
+ivStage.addEventListener('mousedown', (e) => {
+  if (e.button !== 0 || e.target !== ivImg) return;
+  e.preventDefault();
+  IV.drag = { x: e.clientX, y: e.clientY, tx: IV.tx, ty: IV.ty };
+  IV.moved = false;
+  ivStage.classList.add('dragging');
+});
+document.addEventListener('mousemove', (e) => {
+  if (!IV.drag) return;
+  const dx = e.clientX - IV.drag.x, dy = e.clientY - IV.drag.y;
+  if (Math.abs(dx) > 3 || Math.abs(dy) > 3) IV.moved = true;
+  IV.tx = IV.drag.tx + dx;
+  IV.ty = IV.drag.ty + dy;
+  ivApply();
+});
+document.addEventListener('mouseup', () => {
+  if (!IV.drag) return;
+  IV.drag = null;
+  ivStage.classList.remove('dragging');
+});
+ivStage.addEventListener('click', (e) => {
+  if (IV.moved) { IV.moved = false; return; }
+  if (e.target === ivStage) closeImage();
+});
+
 wrap.addEventListener('scroll', () => { stuck = following(); $('toEnd').hidden = stuck; });
 addEventListener('keydown', (e) => {
   if (e.isComposing) return;
   const mod = e.ctrlKey && !e.altKey && !e.shiftKey, key = e.key.toLowerCase();
+  if (IV.open) {
+    if (e.key === 'Escape') { e.preventDefault(); closeImage(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); ivShow(IV.idx - 1); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); ivShow(IV.idx + 1); }
+    else if (e.key === '+' || e.key === '=') { e.preventDefault(); ivZoomBy(1.25); }
+    else if (e.key === '-') { e.preventDefault(); ivZoomBy(0.8); }
+    else if (e.key === '0') { e.preventDefault(); ivToggleFit(); }
+    else if (key === 'r') { e.preventDefault(); IV.rot = (IV.rot + 90) % 360; ivApply(); }
+    return;
+  }
   if (mod && key === 'f' && !question) { e.preventDefault(); openFind(); return; }
   if (e.key === 'Escape') {
     if (!replyButton.hidden) { hideReplyButton(); e.preventDefault(); return; }

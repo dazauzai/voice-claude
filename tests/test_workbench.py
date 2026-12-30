@@ -364,6 +364,58 @@ class TalkTests(Case):
         self.assertEqual(m.sent, ["第一句", "第二句", "第三句"])
         self.assertEqual(self.ctrl.voice()["queue"], [])
 
+    def test_image_endpoint_serves_local_images_and_blocks_non_images(self):
+        import urllib.error
+        import urllib.parse
+        import urllib.request
+
+        png_bytes = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        img = self.tmp / "chart.png"
+        img.write_bytes(png_bytes)
+        svg_file = self.tmp / "diagram.svg"
+        svg_file.write_text('<svg xmlns="http://www.w3.org/2000/svg"></svg>', "utf-8")
+        secret = self.tmp / "secret.txt"
+        secret.write_text("top-secret", "utf-8")
+
+        def get(path_param: str, *, line: str = "", token: str | None = None):
+            tok = self.ctrl.token if token is None else token
+            q = urllib.parse.urlencode({"path": path_param, "line": line, **({"token": tok} if tok else {})})
+            req = urllib.request.Request(f"http://127.0.0.1:{self.page.port}/api/image?{q}")
+            try:
+                with urllib.request.urlopen(req, timeout=5) as resp:
+                    return resp.status, resp.headers.get("Content-Type"), resp.headers.get("Content-Security-Policy"), resp.read()
+            except urllib.error.HTTPError as e:
+                return e.code, e.headers.get("Content-Type"), e.headers.get("Content-Security-Policy"), e.read()
+
+        # Direct path, file:/// URI, and relative path resolved against chat cwd
+        st, ct, _, body = get(str(img), line=self.first)
+        self.assertEqual((st, ct, body), (200, "image/png", png_bytes))
+        st, ct, _, body = get(img.as_uri(), line=self.first)
+        self.assertEqual((st, ct, body), (200, "image/png", png_bytes))
+        self.ctrl._chat_cwds[self.first] = str(self.tmp)
+        st, ct, _, body = get("chart.png", line=self.first)
+        self.assertEqual((st, ct, body), (200, "image/png", png_bytes))
+
+        # SVG is served with sandbox CSP
+        st, ct, csp, _ = get(str(svg_file), line=self.first)
+        self.assertEqual((st, ct, csp), (200, "image/svg+xml", "sandbox"))
+
+        # Non-image, missing file, external URL, and bad token are rejected
+        self.assertEqual(get(str(secret), line=self.first)[0], 404)
+        self.assertEqual(get(str(self.tmp / "missing.png"), line=self.first)[0], 404)
+        self.assertEqual(get("https://example.com/a.png", line=self.first)[0], 404)
+        self.assertEqual(get(str(img), line=self.first, token="wrong")[0], 403)
+
+        # POST /api/image/open refuses non-images
+        self.assertFalse(self.page("image/open", {"path": str(secret), "line": self.first})["ok"])
+
+        # History includes image paths alongside files
+        self.assertTrue(self.ctrl.attach_paths([str(img)])["ok"])
+        self.say("看图")
+        hist = self.page("history?line=" + self.first)
+        self.assertEqual(hist["turns"][-1]["files"], ["chart.png"])
+        self.assertEqual(hist["turns"][-1]["images"], [{"path": str(img), "name": "chart.png"}])
+
     def test_stop(self):
         m = self.say("写一篇长的")
         m.says("从前")
