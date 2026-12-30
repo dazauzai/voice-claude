@@ -313,7 +313,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^usage_/, '看用量', 'tool'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],
   [/^(switch_model|switch_provider)$/, '换模型', 'tool'], [/^(switch_line|switch_to|new_chat|open_chat|new_project|list_projects)$/, '换对话', 'tool'],
   [/^sub_chat_start$/, '开子会话', 'tool'], [/^sub_chat_status$/, '看子会话进度', 'look'], [/^sub_chat_send$/, '给子会话发消息', 'send'], [/^sub_chat_stop$/, '停子会话', 'stop'],
-  [/^sub_chat_report$/, '向父会话汇报', 'send'], [/^parent_context$/, '看父会话上下文', 'look'],
+  [/^sub_chat_report$/, '向父会话汇报', 'send'], [/^parent_context$/, '看父会话上下文', 'look'], [/^fork_chat$/, '分叉对话', 'tool'],
   [/^ask_user$/, '问你', 'tool'], [/^present_plan$/, '交方案', 'list'], [/^open_settings$/, '打开设置', 'tool'], [/^(get_|list_|tts_ready|provider_ready)/, '看设置', 'tool'], [/./, '改设置', 'tool'],
 ];
 function toolWords(name) {
@@ -710,6 +710,10 @@ class Turn {
       const b = el('button.act', { onclick: () => copyText(this.text.join(''), b) }, svg('copy'), '复制');
       acts.push(b);
     }
+    const curChat = S.chats.find((c) => c.line === S.active);
+    if (!this.running && this.id && !this.old && this.status !== 'failed' && !(curChat && curChat.parent)) {
+      acts.push(el('button.act', { title: '从这一轮之后分叉出新分支对话', onclick: () => this.forkHere() }, svg('fork'), '分叉'));
+    }
     if (!this.running && this.hasDiffs && !this.old) {
       const [did, will] = this.onlyMoved ? ['已放回原处', '放回原处'] : ['文件已改回', '改回文件'];
       acts.push(this.asked && this.onlyMoved ? el('span.used', {}, '正在放回…') : this.rolledBack ? el('span.used', {}, did) : el('button.act.put-back', { onclick: () => this.rollBack() }, svg('back'), will));
@@ -770,6 +774,16 @@ class Turn {
     const after = S.turns.slice(S.turns.indexOf(this) + 1).filter((t) => t.status !== 'failed').length;
     const a = await ask({ title: '撤回重说', text: after > 0 ? `这一句和后面 ${after} 轮都会撤回。` : '这一句和它的回答会撤回。', buttons: [['no', '取消'], ['yes', '撤回']] });
     if (a && a.button === 'yes') act('rewind', { line: S.active, turn: this.id, text: this.said });
+  }
+  async forkHere() {
+    const after = S.turns.slice(S.turns.indexOf(this) + 1).filter((t) => t.status !== 'failed').length;
+    const text = after > 0
+      ? `从这一轮之后分叉出一条新分支对话（后面的 ${after} 轮不会带过去），原来的对话不动。`
+      : '复制截至这一轮的内容，开一条新的分支对话，原来的对话不动。';
+    const a = await ask({ title: '从这里分叉', text, buttons: [['no', '取消'], ['yes', '分叉']] });
+    if (!a || a.button !== 'yes') return;
+    const r = await act('chats/fork', { line: S.active, turn: this.id });
+    if (r.ok) { toast(`已分叉：${r.title}`); reloadAll(); }
   }
   /** The service asks, on the card above the box, and names the files; not about files that only go back to their places. */
   async rollBack() {
@@ -1084,7 +1098,7 @@ function drawChats() {
     kids.push(c.line === renaming ? renameRow(c) : el('div.chat' + (c.line === current ? '.now' : '') + (c.parent ? '.is-sub' : ''), { onclick: () => openChat(c.line), title: `${c.title}\n${c.cwd}` },
       el('button.chat-main', { 'aria-current': c.line === current ? 'true' : undefined },
         el('span.chat-name', {}, c.state === 'working' && el('i.dot.work', { title: '在做' }), c.state === 'waiting' && el('i.dot.asks-you', { title: '等你回答' }), c.task && el('i.by-clock', { title: '定时任务' }, svg('clock')),
-          c.parent && el('span.sub-tag', { title: '子会话' }, '子'), el('b', {}, c.title), c.unread > 0 && el('span.count', { title: '没看的' }, String(c.unread))),
+          c.parent && el('span.sub-tag', { title: '子会话' }, '子'), !c.parent && c.forked_from && el('span.sub-tag.fork-tag', { title: '分支对话' }, '分支'), el('b', {}, c.title), c.unread > 0 && el('span.count', { title: '没看的' }, String(c.unread))),
         c.state === 'working' && c.activity && el('div.chat-act', { title: c.activity }, c.activity),
         el('div.chat-sub', {}, [vendorName(c.provider), c.subagents > 0 ? `${c.subagents} 子智能体` : '', timeOf(c.updated_at)].filter(Boolean).join(' · '))),
       el('div.ops', { onclick: (e) => e.stopPropagation() }, iconBtn('pen', '改名', () => { renaming = c.line; box.replaceChildren(); drawChats(); box.querySelector('input').select(); }),

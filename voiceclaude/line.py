@@ -101,6 +101,8 @@ class Line:
         self.sub_queue: list[str] = []  # queued follow-ups from parent while this child is busy
         self.parent_wait: dict | None = None  # active inline wait slot when child calls sub_chat_report(need_reply=True)
         self.wake_pending: bool = False  # parent has unread child results waiting to wake it once idle
+        self.pending_wakes: list[dict] = []  # queued child completion/help notices awaiting a consolidated wake
+        self._waking: bool = False  # True while a wake thread is dispatching to prevent concurrent wakes
         self.auto_wake_streak: int = 0  # consecutive auto-wake turns without user input (loop breaker)
         self._wake_timer: threading.Timer | None = None
         self.active_tools: dict[str, dict] = {}  # running tool_id -> {id, name, detail, subagent, at}
@@ -312,6 +314,8 @@ class Line:
     def interrupt(self) -> None:
         self._stops += 1
         self.goes_on = False
+        self.wake_pending = False
+        self.pending_wakes.clear()
         self.cancel_parent_wait()
         self.store.halt.set()
         if self.tool_job is not None:
@@ -327,6 +331,8 @@ class Line:
         self.active_tools.clear()
         self.pending_task = ""
         self.sub_queue.clear()
+        self.wake_pending = False
+        self.pending_wakes.clear()
         self.cancel_parent_wait()
         self.session.kill()
         self._end_store_turn(self.reply, "interrupted")
@@ -343,6 +349,8 @@ class Line:
         self.active_tools.clear()
         self.pending_task = ""
         self.sub_queue.clear()
+        self.wake_pending = False
+        self.pending_wakes.clear()
         self.cancel_parent_wait()
         if self._wake_timer is not None:
             self._wake_timer.cancel()
@@ -674,6 +682,8 @@ class Line:
             self.active_tools.clear()
             self.pending_task = ""
             self.sub_queue.clear()
+            self.wake_pending = False
+            self.pending_wakes.clear()
             self.cancel_parent_wait()
             busy = self.state in (WORKING, WAITING)  # the user is waiting for an answer that will never come
             self._end_store_turn(self.reply, "interrupted")

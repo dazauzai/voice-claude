@@ -483,5 +483,6 @@ button.slip-row:hover, .slip-more:hover, button.slip-name:hover { background: va
 .job-link { flex: 1; min-width: 0; text-align: left; font-size: .84rem; color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .job-link:hover { color: var(--text); }
 .sub-tag { flex: none; font-size: .7rem; font-weight: 600; padding: .04rem .3rem; border-radius: 5px; background: var(--accent-soft); color: var(--accent); }
+.sub-tag.fork-tag { background: color-mix(in srgb, var(--text-3) 16%, transparent); color: var(--text-2); }
 .chat.is-sub .chat-main { padding-left: 1.1rem; }
 .chat-act { font-size: .78rem; color: var(--accent); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; margin-top: .08rem; }

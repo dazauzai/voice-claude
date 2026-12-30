@@ -260,6 +260,141 @@ class SubChatTests(unittest.TestCase):
         self.assertTrue(result["r"]["ok"], result["r"])
         self.assertIn("按方案 A 做", result["r"].get("reply", ""))
 
+    def test_sub_queue_executes_multiple_followups_fifo_and_interrupt(self):
+        r = self.sb.control_request(self.parent, "sub_chat_start", {"task": "第一步", "title": "队列子", "auto_wake": False})
+        self.assertTrue(r["ok"], r)
+        sid = r["line"]
+        self.assertTrue(until(lambda: self.sessions[sid].sent == ["第一步"]))
+        # Queue two follow-ups while busy
+        q1 = self.sb.control_request(self.parent, "sub_chat_send", {"id": sid, "message": "补充1"})
+        q2 = self.sb.control_request(self.parent, "sub_chat_send", {"id": sid, "message": "补充2"})
+        self.assertTrue(q1["ok"] and q1.get("queued"))
+        self.assertTrue(q2["ok"] and q2.get("queued"))
+        self.assertEqual(self.sb.lines[sid].sub_queue, ["补充1", "补充2"])
+        # Finish turn 1: "补充1" must dispatch promptly (< 2s, no 10s in_turn stall) and keep "补充2" queued
+        t0 = time.monotonic()
+        self.sb.lines[sid].on_session("done", {"status": "ok", "message": "第一步完成"})
+        self.assertTrue(until(lambda: len(self.sessions[sid].sent) == 2, timeout=2.0))
+        self.assertLess(time.monotonic() - t0, 2.0)
+        self.assertEqual(self.sessions[sid].sent[1], "补充1")
+        self.assertEqual(self.sb.lines[sid].sub_queue, ["补充2"])
+        # Finish turn 2: "补充2" dispatches next
+        self.sb.lines[sid].on_session("done", {"status": "ok", "message": "补充1完成"})
+        self.assertTrue(until(lambda: len(self.sessions[sid].sent) == 3, timeout=2.0))
+        self.assertEqual(self.sessions[sid].sent[2], "补充2")
+        # While turn 3 is busy, queue a stale item then interrupt with a new directive
+        self.sb.control_request(self.parent, "sub_chat_send", {"id": sid, "message": "过时排队"})
+        intr = self.sb.control_request(self.parent, "sub_chat_send", {"id": sid, "message": "立刻改方向", "interrupt": True})
+        self.assertTrue(intr["ok"] and intr.get("queued"))
+        self.assertGreaterEqual(self.sessions[sid].interrupted, 1)
+        self.assertEqual(self.sb.lines[sid].sub_queue, ["立刻改方向"])
+        self.sb.lines[sid].on_session("done", {"status": "interrupted", "message": ""})
+        self.assertTrue(until(lambda: len(self.sessions[sid].sent) == 4, timeout=2.0))
+        self.assertEqual(self.sessions[sid].sent[3], "立刻改方向")
+
+    def test_sub_chat_status_renders_unread_marks_read_and_breaks_wait_on_need_reply(self):
+        r = self.sb.control_request(self.parent, "sub_chat_start", {"task": "调研", "title": "汇报子", "auto_wake": False})
+        self.assertTrue(r["ok"], r)
+        sid = r["line"]
+        self.assertTrue(until(lambda: self.sessions[sid].sent))
+        # Non-blocking progress report must appear in message text and be marked read once inspected
+        self.assertTrue(self.sb.control_request(sid, "sub_chat_report", {"message": "进度已达50%，发现异常点X"})["ok"])
+        st1 = self.sb.control_request(self.parent, "sub_chat_status", {"id": sid})
+        self.assertEqual(len(st1["unread"]), 1)
+        self.assertIn("进度已达50%，发现异常点X", st1["message"])
+        st2 = self.sb.control_request(self.parent, "sub_chat_status", {"id": sid})
+        self.assertEqual(len(st2["unread"]), 0)
+        # Blocking wait in sub_chat_status must return immediately when child asks for reply (no deadlock)
+        wait_res = {}
+        report_res = {}
+        t0 = time.monotonic()
+        threading.Thread(target=lambda: wait_res.setdefault("r", self.sb.control_request(
+            self.parent, "sub_chat_status", {"id": sid, "wait_seconds": 10})), daemon=True).start()
+        time.sleep(0.15)
+        threading.Thread(target=lambda: report_res.setdefault("r", self.sb.control_request(
+            sid, "sub_chat_report", {"message": "选方案A还是B？", "need_reply": True, "wait_seconds": 5})), daemon=True).start()
+        self.assertTrue(until(lambda: "r" in wait_res, timeout=2.5))
+        self.assertLess(time.monotonic() - t0, 2.5)
+        self.assertTrue(wait_res["r"]["waiting_parent"])
+        self.assertIn("选方案A还是B？", wait_res["r"]["message"])
+        # Reply unblocks child
+        self.assertTrue(self.sb.control_request(self.parent, "sub_chat_send", {"id": sid, "message": "选方案B"})["ok"])
+        self.assertTrue(until(lambda: "r" in report_res, timeout=2.0))
+        self.assertEqual(report_res["r"]["reply"], "选方案B")
+
+    def test_busy_parent_flushes_wake_on_done_and_respects_interrupt_and_loop_cap(self):
+        # Parent is busy when child finishes
+        self.assertTrue(self.sb.say(self.parent, "主对话任务")["ok"])
+        r = self.sb.control_request(self.parent, "sub_chat_start", {"task": "子任务1", "title": "子1"})
+        self.assertTrue(r["ok"], r)
+        sid = r["line"]
+        self.assertTrue(until(lambda: self.sessions[sid].sent))
+        self.sb.lines[sid].on_session("text", "子1结果")
+        self.sb.lines[sid].on_session("done", {"status": "ok", "message": "子1结果"})
+        self.assertTrue(self.sb.lines[self.parent].wake_pending)
+        self.assertEqual(len(self.sessions[self.parent].sent), 1)  # did not interrupt busy parent
+        # Once parent finishes normally, pending wake automatically fires
+        self.sb.lines[self.parent].on_session("done", {"status": "ok", "message": "主任务完"})
+        self.assertTrue(until(lambda: len(self.sessions[self.parent].sent) == 2, timeout=2.0))
+        self.assertIn("子1", self.sessions[self.parent].sent[-1])
+        self.assertEqual(self.sb.lines[self.parent].auto_wake_streak, 1)
+        # Complete wake turn and push streak up to cap (3)
+        self.sb.lines[self.parent].on_session("done", {"status": "ok", "message": "汇总1"})
+        for i in (2, 3):
+            self.sb._wake_parent(self.sb.lines[self.parent], {"ts": time.time(), "from": sid, "name": "子1", "text": f"第{i}次", "kind": "完成", "need_reply": False})
+            self.assertTrue(until(lambda n=i + 1: len(self.sessions[self.parent].sent) == n, timeout=2.0))
+            self.sb.lines[self.parent].on_session("done", {"status": "ok", "message": f"汇总{i}"})
+        self.assertEqual(self.sb.lines[self.parent].auto_wake_streak, 3)
+        # 4th wake is blocked by loop breaker
+        self.sb._wake_parent(self.sb.lines[self.parent], {"ts": time.time(), "from": sid, "name": "子1", "text": "第4次", "kind": "完成", "need_reply": False})
+        time.sleep(0.15)
+        self.assertEqual(len(self.sessions[self.parent].sent), 4)
+        self.assertTrue(self.sb.lines[self.parent].wake_pending)
+        # User input resets auto_wake_streak, and interrupting parent clears pending wakes
+        self.assertTrue(self.sb.say(self.parent, "用户新指令")["ok"])
+        self.assertEqual(self.sb.lines[self.parent].auto_wake_streak, 0)
+        self.sb._wake_parent(self.sb.lines[self.parent], {"ts": time.time(), "from": sid, "name": "子1", "text": "应被取消", "kind": "完成", "need_reply": False})
+        self.assertTrue(self.sb.lines[self.parent].wake_pending)
+        self.sb.lines[self.parent].on_session("done", {"status": "interrupted", "message": ""})
+        time.sleep(0.15)
+        self.assertFalse(self.sb.lines[self.parent].wake_pending)
+        self.assertEqual(len(self.sessions[self.parent].sent), 5)
+
+    def test_fork_closed_chat_partial_turn_list_badge_and_closed_parent_context(self):
+        # Add two turns to self.other and close its live line
+        t1 = self.sb.lines[self.other].store.begin_turn("第一轮问题")
+        self.sb.lines[self.other].store.finish_turn(t1["id"], "第一轮回答")
+        t2 = self.sb.lines[self.other].store.begin_turn("第二轮问题")
+        self.sb.lines[self.other].store.finish_turn(t2["id"], "第二轮回答")
+        self.assertTrue(self.sb.close_chat_line(self.other)["ok"])
+        self.assertNotIn(self.other, self.sb.lines)
+        # Fork closed chat up through t1 only, without activating
+        fr = self.sb.fork_chat(self.other, turn=t1["id"], title="半路分支", activate=False)
+        self.assertTrue(fr["ok"], fr)
+        fid = fr["line"]
+        self.assertEqual(self.sb.active_id, self.parent)
+        fst = session_store.SessionStore(fid)
+        self.assertEqual(len(fst.turns), 1)
+        self.assertEqual(fst.turns[0]["id"], t1["id"])
+        self.assertEqual(fst.meta().get("forked_from"), self.other)
+        self.assertEqual(fst.meta().get("forked_at"), t1["id"])
+        # list_chats exposes forked_from for sidebar badge
+        listed = {c["line"]: c for c in self.sb.list_chats()["chats"]}
+        self.assertEqual(listed[fid]["forked_from"], self.other)
+        # parent_context still returns parent's history even when parent line is not loaded in memory
+        pt = self.sb.lines[self.parent].store.begin_turn("重要背景结论XYZ")
+        self.sb.lines[self.parent].store.finish_turn(pt["id"], "已记录结论XYZ")
+        r = self.sb.control_request(self.parent, "sub_chat_start", {"task": "查背景", "title": "背景子", "auto_wake": False})
+        sid = r["line"]
+        self.assertTrue(until(lambda: self.sessions[sid].sent))
+        saved_parent = self.sb.lines.pop(self.parent)
+        try:
+            pc = self.sb.control_request(sid, "parent_context", {})
+            self.assertTrue(pc["ok"], pc)
+            self.assertIn("重要背景结论XYZ", pc["context"])
+        finally:
+            self.sb.lines[self.parent] = saved_parent
+
 
 
 if __name__ == "__main__":
