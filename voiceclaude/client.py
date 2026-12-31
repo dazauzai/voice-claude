@@ -188,6 +188,12 @@ class DaemonClient:
     def fork_chat(self, line: str, turn: str = "", title: str = "", activate: bool = True) -> dict:
         return self._call("fork_chat", timeout=30.0, line=line, turn=turn, title=title, activate=bool(activate))
 
+    def compact_chat(self, line: str = "", focus: str = "") -> dict:
+        return self._call("compact_chat", timeout=120.0, line=line, focus=focus)
+
+    def set_auto_compact(self, line: str = "", on: bool = True) -> dict:
+        return self._call("set_auto_compact", line=line, on=bool(on))
+
     def close_chat_line(self, line: str) -> dict:
         return self._call("close_chat_line", line=line)
 

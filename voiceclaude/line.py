@@ -138,6 +138,11 @@ class Line:
         self._told_at = 0.0
         self._waiting: set[object] = set()  # sentences on their way to the session (behind a turn that still has to end)
         self._stops = 0  # how often the user stopped this line: a sentence still on its way then does not go out
+        self.last_done_status: str = ""  # status of the last user turn ("ok" / "error" / "interrupted")
+        self.context: dict = self.store.context_info()  # latest normalized context occupancy snapshot
+        self.compacting: bool = False  # True while an explicit or auto compact is running on this line
+        self.pending_compact: str | None = None  # focus string queued by MCP compact_chat during a turn
+        self._last_auto_compact_turn: int = -10  # loop guard for automatic ACP handoff compaction
 
     # ---------- lifecycle ----------
 
@@ -148,7 +153,7 @@ class Line:
         self.state = STARTING
         self.started_resume, self.ready_seen, self.started_at = resume or "", False, self.now()
         self.turn_log = []  # turns of an earlier process are not known here, so they cannot be rewound
-        self.log_from_start, self.base_point, self._running = not resume, None, None
+        self.log_from_start, self.base_point, self._running, self.last_done_status = not resume, None, None, ""
         session = self.session_factory(self, resume)
         if self.state == CLOSED:
             return
@@ -377,7 +382,13 @@ class Line:
         self.quiet, self.nudged_at = True, self.now()
         self.busy_since, self._running = self.now(), object()
         try:
-            self.session.send(text, quiet=True) if self.engine == "native" else self.session.send(text)
+            if self.engine in ("native", "acp"):
+                try:
+                    self.session.send(text, quiet=True)
+                except TypeError:
+                    self.session.send(text)
+            else:
+                self.session.send(text)
         except Exception:
             self.quiet, self.state, self.busy_since, self._running = False, IDLE, None, None
             return False
@@ -651,6 +662,7 @@ class Line:
             if self.goes_on:
                 self.goes_on, data = False, {**data, "status": "ok", "goes_on": True}
             status = "error" if self.api_error else data.get("status", "ok")
+            self.last_done_status = status
             message = str(data.get("message") or "")
             why = (self.api_error or why_failed(message, self.reply)) if status == "error" else ""
             last = why or last_sentence(message or self.reply)
@@ -674,7 +686,7 @@ class Line:
             # a turn of the service's own counts, but is no part of your last answer
             last = self.turn_log[-1]["turn"] if self.turn_log and not self.quiet else None
             self.on_event(self.id, "usage", {**data, "turn": data.get("turn", last)})
-        elif kind in ("limits", "gated_result", "writing"):
+        elif kind in ("limits", "gated_result", "writing", "context", "compacted"):
             self.on_event(self.id, kind, data)
         elif kind == "rewind_failed":
             self.on_event(self.id, "rewind_failed", data or {})

@@ -15,7 +15,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable, Iterable, NamedTuple
 
-from . import access as accessmod, allowed, attachments, board, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_tools, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words
+from . import access as accessmod, allowed, attachments, board, delivery, depths, engine_native, files, gateway, managers, memory, money, moves, native_context, native_tools, past, paths, personas, plan, projects, prompts, records, relay, risk, self_dev, session_store, shortcuts, task_runs, testing, text as textmod, todos, ui_theme, undo, usage, web_search, words
 from .claude import DESKTOP_SERVER, MANAGER_SERVER, PERMISSION_MODE, SETTINGS_SERVER, ClaudeSession, desktop_script, server_spec
 from .engine_codex import CodexSession
 from .config import ALWAYS_ASK, PERMISSION_LABELS, PERMISSION_VALUES, TTS_ENGINES_ARE, Config, normalize_permission_value, save as config_save
@@ -578,6 +578,40 @@ class Switchboard:
 
     # ---------- modern workbench direct chat management (create / list / select / rename / delete) ----------
 
+    def _context_snapshot(self, line: Line | None, meta: dict | None = None, store: session_store.SessionStore | None = None) -> dict:
+        """Normalized context occupancy snapshot for a line (open or closed), honoring per-chat auto_compact settings."""
+        st = line.store if line is not None else store
+        raw = dict(line.context) if (line is not None and line.context) else (
+            st.context_info() if st is not None else (dict((meta or {}).get("context") or {}) if isinstance((meta or {}).get("context"), dict) else {}))
+        provider = line.provider if line is not None else str((meta or {}).get("provider") or self.provider)
+        model = (str(getattr(line.session, "model", "") or "") if line is not None else "") or str((meta or {}).get("model") or "")
+        engine = (line.engine if line is not None else "") or str(raw.get("engine") or self._engine_for(provider))
+        limit = int(raw.get("limit") or 0) or native_context.context_window(provider, model, self.cfg)
+        used = int(raw.get("used") or 0)
+        estimated = bool(raw.get("estimated", False))
+        source = str(raw.get("source") or "")
+        auto_override = st.auto_compact if st is not None else None
+        if engine == "acp":
+            warn_at = int(getattr(self.cfg, "warn_compact_acp", native_context.ACP_WARN_TOKENS) or 0)
+            cfg_auto = int(getattr(self.cfg, "auto_compact_acp", native_context.ACP_AUTO_TOKENS) or 0)
+            auto_on = (cfg_auto > 0) if auto_override is None else bool(auto_override)
+            auto_at = (cfg_auto or native_context.ACP_AUTO_TOKENS) if auto_on else 0
+        elif engine == "native":
+            base_auto = native_context.auto_compact_limit(provider, model, self.cfg, window=limit)
+            auto_on = True if auto_override is None else bool(auto_override)
+            warn_at = int(base_auto * 0.85)
+            auto_at = base_auto if auto_on else int(limit * 0.95)
+        else:
+            warn_at, auto_at = int(limit * 0.70), 0
+            auto_on = True if auto_override is None else bool(auto_override)
+        compacted = len(st.compactions()) if st is not None else int(raw.get("compacted") or 0)
+        snap = native_context.context_payload(
+            used, limit, estimated=estimated, warn_at=warn_at, auto_at=auto_at,
+            auto_on=auto_on, compacted=compacted, source=source, engine=engine,
+        )
+        snap["compacting"] = bool(line.compacting) if line is not None else False
+        return snap
+
     def _chat_record(self, line: Line | None, meta: dict | None = None) -> dict:
         m = meta or (line.store.meta() if line is not None else {})
         lid = line.id if line is not None else str(m.get("line_id") or "")
@@ -587,6 +621,9 @@ class Switchboard:
         elif lid == SCRATCH and title in ("", session_store.UNTITLED):
             title = "杂项"
         task = self.tasks.table.of_chat(lid)
+        with self.lock:
+            open_sub_chats = sum(1 for o in self.lines.values() if o.parent == lid and o.state not in (DEAD, CLOSED))
+        native_subs = len(line.native_subagents) if line is not None else 0
         return {
             "line": lid,
             "title": title or session_store.UNTITLED,
@@ -603,9 +640,12 @@ class Switchboard:
             "parent": (line.parent if line is not None else str(m.get("parent") or "")),
             "forked_from": str(m.get("forked_from") or ""),
             "activity": (line.activity if line is not None and line.in_turn else ""),
-            "subagents": (len(line.native_subagents) if line is not None else 0),
+            "subagents": native_subs + open_sub_chats,
+            "sub_chats": open_sub_chats,
+            "context": self._context_snapshot(line, m) if lid != MANAGER else {},
             "task": task.id if task is not None else "",
             "kind": (line.kind if line is not None else ("manager" if lid == MANAGER else "chat")),
+            "created_at": float(m.get("created_at") or m.get("updated_at") or 0),
             "updated_at": float(m.get("updated_at") or 0),
             "turn_count": int(m.get("turn_count") or (len(line.store.turns) if line is not None else 0)),
         }
@@ -695,6 +735,8 @@ class Switchboard:
                 "note": j.note or str(getattr(j, "command", "") or "")[:60],
                 "elapsed": elapsed,
             })
+        subagents.sort(key=lambda s: (str(s.get("parent_title") or s.get("parent") or ""), 0 if s.get("kind") == "sub_chat" else 1, str(s.get("id") or "")))
+        running_chats.sort(key=lambda c: str(c.get("line") or ""))
         active_subs = sum(1 for s in subagents if s.get("busy") or s.get("state") in (WORKING, WAITING, STARTING))
         return {
             "ok": True,
@@ -1257,12 +1299,166 @@ class Switchboard:
             return {"ok": True, "line": line_id, "chat": self._chat_record(line),
                     "turns": [line.in_reply(t) if t.get("status") == "running" else t for t in line.store.turns],
                     "earlier": line.store.earlier_count, "todos": line.store.steps(), "spent_cny": line.store.spent_cny, "remembered": memory.texts(),
+                    "context": self._context_snapshot(line), "compactions": line.store.compactions(),
                     "reply": line.reply if line.in_turn and not line.quiet else "", "thinking": line.thinking_now()}
         if not session_store.session_file(line_id).exists():
             return {"ok": False, "message": "没有这个对话"}
         st = session_store.SessionStore(line_id)
         return {"ok": True, "line": line_id, "chat": self._chat_record(None, st.meta()), "turns": list(st.turns),
-                "earlier": st.earlier_count, "todos": st.steps(), "spent_cny": st.spent_cny, "remembered": memory.texts()}
+                "earlier": st.earlier_count, "todos": st.steps(), "spent_cny": st.spent_cny, "remembered": memory.texts(),
+                "context": self._context_snapshot(None, st.meta(), store=st), "compactions": st.compactions()}
+
+    # ---------- context compaction across all four engines ----------
+
+    @staticmethod
+    def _recent_user_words(store: session_store.SessionStore, room: int = 6000) -> str:
+        """Latest user messages verbatim, so handoff compaction never loses exact requirements."""
+        turns = [t for t in store.known() if not t.get("refused")]
+        out: list[str] = []
+        left = room
+        for t in reversed(turns):
+            text = str(t.get("user") or "").strip()
+            if not text:
+                continue
+            text = session_store.both_ends(text, 1500 if out else left)
+            left -= len(text)
+            if left < 0 and out:
+                break
+            out.append("- " + text.replace("\n", "\n  "))
+        return "用户说过的话（原文，从早到晚）：\n" + "\n".join(reversed(out)) if out else ""
+
+    def set_auto_compact(self, line_id: str, on: bool) -> dict:
+        lid = str(line_id or self.active_id or "").strip()
+        if not lid or lid == MANAGER:
+            return {"ok": False, "message": "总机不支持自动整理设置。"}
+        line = self.lines.get(lid)
+        if line is not None:
+            line.store.set_auto_compact(bool(on))
+            snap = self._context_snapshot(line)
+            line.context = snap
+            line.store.set_context(snap)
+            self.emit("context", {"line": lid, **snap})
+            return {"ok": True, "auto_on": snap["auto_on"], "context": snap}
+        if not session_store.session_file(lid).exists():
+            return {"ok": False, "message": "没有这个对话"}
+        st = session_store.SessionStore(lid)
+        st.set_auto_compact(bool(on))
+        snap = self._context_snapshot(None, st.meta(), store=st)
+        st.set_context(snap)
+        return {"ok": True, "auto_on": snap["auto_on"], "context": snap}
+
+    def _handoff_compact(self, line: Line, *, focus: str = "", mode: str = "manual") -> dict:
+        """Compact an external CLI session (ACP, or fallback) by summarizing into a fresh session with verbatim user words."""
+        before = int((line.context or line.store.context_info()).get("used") or 0)
+        prompt = engine_native.SUM_UP + (f"\n额外保留重点：{focus.strip()}" if focus and focus.strip() else "")
+        summary = ""
+        if line.session is not None and hasattr(line.session, "summarize_for_compact"):
+            try:
+                summary = str(line.session.summarize_for_compact(prompt, timeout=90.0) or "").strip()
+            except Exception as e:
+                log.warning("[%s] summarize_for_compact failed, falling back to store handoff: %s", line.id, e)
+        if not summary:
+            summary = line.store.export_handoff_context(max_turns=16, max_chars=16000)
+            if not summary:
+                return {"ok": False, "message": "当前对话还没有可整理的内容。"}
+            handoff_text = summary
+        else:
+            users_words = self._recent_user_words(line.store, room=6000)
+            handoff_text = "\n\n".join(x for x in (engine_native.SUMMED, summary, users_words) if x)
+        after = native_context.tokens(handoff_text) + 1200
+        self._fresh_prompt(line)
+        with line.anew():
+            if line.session is not None:
+                line.session.restart(fresh=True)
+        line.session_id = ""
+        line.turn_log.clear()
+        line.log_from_start, line.base_point = True, None
+        line.pending_note = handoff_text
+        line.store.set_session({"id": "", "engine": line.engine, "note": handoff_text})
+        line._last_auto_compact_turn = line.turns
+        rec = line.store.record_compaction(before, after, summary, mode=mode, engine=line.engine, focus=focus)
+        snap = self._context_snapshot(line)
+        snap["used"] = after
+        snap["estimated"] = True
+        snap["source"] = "compact"
+        snap = native_context.context_payload(
+            after, snap["limit"], estimated=True, warn_at=snap["warn_at"], auto_at=snap["auto_at"],
+            auto_on=snap["auto_on"], compacted=len(line.store.compactions()), source="compact", engine=line.engine,
+        )
+        snap["compacting"] = False
+        line.context = snap
+        line.store.set_context(snap)
+        self.emit("context", {"line": line.id, **snap})
+        self.emit("compacted", {"line": line.id, **rec})
+        msg = f"已整理上下文：{native_context.format_tokens(before)} → 约 {native_context.format_tokens(after)}。"
+        if mode == "auto":
+            self.emit("notice", {"text": f"「{line.name}」上下文较长，已自动整理（{native_context.format_tokens(before)} → 约 {native_context.format_tokens(after)}）。"})
+        return {"ok": True, "before": before, "after": after, "summary": summary, "compaction": rec, "context": snap, "message": msg}
+
+    def compact_chat(self, line_id: str, focus: str = "", mode: str = "manual") -> dict:
+        """Explicitly or automatically compact the conversation context for any engine."""
+        lid = str(line_id or self.active_id or "").strip()
+        if not lid or lid == MANAGER:
+            return {"ok": False, "message": "总机不支持整理上下文。"}
+        line = self.lines.get(lid)
+        if line is None or line.state in (DEAD, CLOSED):
+            return {"ok": False, "message": "请先打开这个对话再整理上下文。"}
+        if line.compacting:
+            return {"ok": False, "message": "正在整理上下文，请稍候。"}
+        if line.in_turn or getattr(line.session, "turn_active", False):
+            return {"ok": False, "message": "当前正在回复，请等这一轮结束后再整理上下文。"}
+        line.compacting = True
+        snap_busy = self._context_snapshot(line)
+        self.emit("context", {"line": lid, **snap_busy})
+        try:
+            before = int(snap_busy.get("used") or 0)
+            if line.engine == "native":
+                res = line.session.compact(focus=focus, mode=mode)
+                if res.get("ok"):
+                    b = int(res.get("before") or before)
+                    a = int(res.get("after") or 0)
+                    res.setdefault("message", f"已整理上下文：{native_context.format_tokens(b)} → 约 {native_context.format_tokens(a)}。")
+                    res["context"] = self._context_snapshot(line)
+                return res
+            if line.engine == "claude":
+                cmd = f"/compact {focus.strip()}" if focus and focus.strip() else "/compact"
+                if not line.nudge(cmd):
+                    return {"ok": False, "message": "Claude 当前忙碌，未能发送 /compact。"}
+                td = getattr(line.session, "turn_done", None)
+                if td is not None:
+                    td.wait(timeout=90.0)
+                snap_now = self._context_snapshot(line)
+                return {"ok": True, "before": before, "after": int(snap_now.get("used") or 0), "context": snap_now,
+                        "message": "已向 Claude Code 发送 /compact 整理上下文。"}
+            if line.engine == "codex":
+                res = line.session.compact(focus=focus)
+                if res.get("ok"):
+                    rec = line.store.record_compaction(before, 0, "", mode=mode, engine="codex", focus=focus)
+                    self.emit("compacted", {"line": lid, **rec})
+                    return {"ok": True, "before": before, "after": 0, "compaction": rec, "context": self._context_snapshot(line),
+                            "message": "已触发 Codex 原生上下文压缩。"}
+                if not res.get("unsupported"):
+                    return res
+                return self._handoff_compact(line, focus=focus, mode=mode)
+            return self._handoff_compact(line, focus=focus, mode=mode)
+        except Exception as e:
+            log.exception("[%s] compact_chat failed", lid)
+            return {"ok": False, "message": f"整理上下文失败：{e}"}
+        finally:
+            line.compacting = False
+            snap_done = self._context_snapshot(line)
+            line.context = snap_done
+            self.emit("context", {"line": lid, **snap_done})
+
+    def _should_auto_compact_acp(self, line: Line) -> bool:
+        if line.engine != "acp" or line.kind == MANAGER or line.compacting:
+            return False
+        snap = self._context_snapshot(line)
+        if not snap.get("auto_on") or int(snap.get("auto_at") or 0) <= 0:
+            return False
+        if int(snap.get("used") or 0) < int(snap["auto_at"]):
+            return False
+        return (line.turns - line._last_auto_compact_turn) >= 2
 
     def select_chat(self, line_id: str, with_turns: bool = True) -> dict:
         """Open (if needed), activate, and return the full unified history of a conversation."""
@@ -1891,7 +2087,8 @@ class Switchboard:
         the service stops): one quiet nudge to write a record, if the user has had more than one turn since the last
         one. True when sent."""
         if line is None or line.kind != "project" or line.turns_since_record < 2 or line.record_asked \
-                or line.state != IDLE or line.session is None:
+                or line.state != IDLE or line.session is None \
+                or getattr(line, "last_done_status", "") in ("interrupted", "error"):
             return False
         line.record_asked = True
         try:
@@ -2207,6 +2404,11 @@ class Switchboard:
             line.store.set_plan("on" if words == "first" else "dropped")
         elif was == "dropped" or was and words == "go":
             line.store.set_plan("")
+        if line.quiet and line.session is not None and getattr(line.session, "turn_active", False):
+            try:
+                line.session.interrupt()  # a hidden record nudge must never block the user's real message
+            except Exception:
+                pass
         try:
             line.say(text, turn, by_task)
         except RuntimeError as e:
@@ -2779,7 +2981,12 @@ class Switchboard:
             return said + usage.left_words(left, names, now)
         claude = limits.get("claude") or {}
         plan = bool(claude.get("windows")) and not (claude.get("overage") or {}).get("in_use")  # the vendor tells them to subscribers
-        return said + usage.spent_words(today, self.usage.month(), line.store.spent_cny if line else 0.0, left, names, now, plan)
+        out = said + usage.spent_words(today, self.usage.month(), line.store.spent_cny if line else 0.0, left, names, now, plan)
+        if line is not None and line.kind != MANAGER:
+            ctx = self._context_snapshot(line)
+            if ctx.get("used"):
+                out += f"当前对话上下文约 {native_context.format_tokens(ctx['used'])} / {native_context.format_tokens(ctx['limit'])}（{ctx['percent']}%）。"
+        return out
 
     def progress_text(self, line_id: str) -> str:
         """How far the conversation is: the step of its list, what it is doing now, for how long."""
@@ -3558,6 +3765,15 @@ class Switchboard:
             return self._background_tool(line_id, str(data.get("mode", "")).strip().lower())
         if path == "usage_status":
             return {"ok": True, "message": self._usage_words(self.lines.get(line_id), used=True, spent=True)}
+        if path == "compact_chat":
+            line = self.lines.get(line_id)
+            if line is None or line.kind == MANAGER:
+                return {"ok": False, "message": "当前线路不支持整理上下文。"}
+            focus = str(data.get("focus") or "").strip()
+            if line.in_turn or getattr(line.session, "turn_active", False):
+                line.pending_compact = focus
+                return {"ok": True, "message": "已排入整理队列：这一轮回复结束后会立刻自动整理上下文。请简短告知用户并结束本轮。"}
+            return self.compact_chat(line_id, focus=focus, mode="manual")
         return {"ok": False, "message": f"不认识的操作 {path}"}
 
     def _document_tool(self, line_id: str, name: str, data: dict) -> dict:
@@ -4020,13 +4236,42 @@ class Switchboard:
                 self.tasks.on_done(line, data)
             elif not data.get("goes_on") and data.get("status") != "interrupted" and line.wake_pending and line.pending_wakes:
                 self._flush_parent_wakes(line, after_done=True)
+            elif not data.get("goes_on") and data.get("status") != "interrupted" and not line.sub_queue:
+                if line.pending_compact is not None:
+                    focus, line.pending_compact = line.pending_compact, None
+                    threading.Thread(target=self.compact_chat, args=(line_id, focus, "manual"),
+                                     daemon=True, name=f"compact-{line_id}").start()
+                elif data.get("status") == "ok" and self._should_auto_compact_acp(line):
+                    threading.Thread(target=self.compact_chat, args=(line_id, "", "auto"),
+                                     daemon=True, name=f"auto-compact-{line_id}").start()
             return
         if kind == "gated_result":
             self._on_gated_result(line_id, data)
             return
         if kind == "writing":  # a long tool call still being written: shown so nobody stops it thinking nothing happens
             self.emit("writing", {"line": line_id, "turn": self._turn_now(line),
-                                  **{k: data.get(k) for k in ("tool", "chars", "seconds", "done")}})
+                                  **{k: data.get(k) for k in ("tool", "chars", "seconds", "label", "done") if k in data}})
+            return
+        if kind == "context":
+            line.context = dict(data)
+            snap = self._context_snapshot(line)
+            line.context = snap
+            line.store.set_context(snap)
+            self.emit("context", {"line": line_id, **snap})
+            return
+        if kind == "compacted":
+            if data.get("id"):
+                rec = dict(data)
+            else:
+                rec = line.store.record_compaction(
+                    int(data.get("before") or 0), int(data.get("after") or 0),
+                    str(data.get("summary") or ""), mode=str(data.get("mode") or "auto"),
+                    engine=str(data.get("engine") or line.engine), focus=str(data.get("focus") or ""),
+                )
+            snap = self._context_snapshot(line)
+            line.context = snap
+            self.emit("context", {"line": line_id, **snap})
+            self.emit("compacted", {"line": line_id, **rec})
             return
         if kind == "usage":
             turn_tokens = data.get("tokens") or {}

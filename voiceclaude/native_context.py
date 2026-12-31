@@ -11,7 +11,9 @@ from __future__ import annotations
 import itertools
 import json
 import logging
+import re
 import threading
+import time
 from pathlib import Path
 from typing import Callable, Iterable
 
@@ -19,13 +21,94 @@ from . import files, session_store
 
 log = logging.getLogger(__name__)
 
-LIMIT = 200_000  # tokens: all three vendors take 256K or more; a longer one answers slower, costs more and forgets more
+LIMIT = 200_000  # tokens: upper cap for native auto-summary (larger contexts answer slower, cost more and forget more)
 KEEP = 40_000  # of these the latest stay word for word next to a summary
+ACP_WARN_TOKENS = 180_000  # Antigravity (1M window): warn user before long-stream latency/TLS errors climb
+ACP_AUTO_TOKENS = 220_000  # Antigravity default auto-compact threshold (when auto_compact is enabled)
 IMAGE_TOKENS = 1_100
 PICTURES, LATEST_PICTURES = 12, 4  # with more than 12 every question carries megabytes: then only the latest 4 stay
 TRIM_TO = 0.6  # without a summary it is cut to this share, so the cache is broken rarely and not on every turn
 STOPPED = "（被用户打断了，没有执行）"
 WENT_AWAY = "（程序中途关掉了，不知道有没有执行完，要紧的先看一眼）"
+
+
+def context_window(provider: str, model: str = "", cfg=None) -> int:
+    """Best-known context window (in tokens) for a provider/model, overridable via [providers.<id>] context_window."""
+    pid = str(provider or "").strip().lower()
+    m = str(model or "").strip().lower()
+    over = (getattr(cfg, "providers", None) or {}).get(pid, {}) if cfg is not None else {}
+    if over.get("context_window"):
+        try:
+            v = int(over["context_window"])
+            if v >= 4_096:
+                return v
+        except (TypeError, ValueError):
+            pass
+    if "[1m]" in m or "1m" in re.findall(r"(?:^|[-_\[\s])1m(?:$|[-_\]\s])", m):
+        return 1_000_000
+    if pid in ("antigravity", "gemini") or m.startswith("gemini"):
+        return 1_000_000
+    if pid == "deepseek" or m.startswith("deepseek"):
+        return 256_000 if "256k" in m else 128_000
+    if pid == "kimi" or m.startswith("kimi") or "moonshot" in m:
+        return 256_000
+    if pid == "claude" or m.startswith("claude") or m in ("opus", "sonnet", "haiku"):
+        return 200_000
+    if pid in ("openai", "codex") or m.startswith(("gpt-", "o1", "o3", "o4")):
+        if m.startswith(("gpt-4o", "gpt-4-")):
+            return 128_000
+        if m.startswith(("o1", "o3", "o4")):
+            return 200_000
+        return 400_000
+    return 200_000
+
+
+def auto_compact_limit(provider: str, model: str = "", cfg=None, window: int = 0) -> int:
+    """Auto-summary trigger threshold for the native engine: 80% of the model's real window, capped at LIMIT."""
+    w = int(window or 0) or context_window(provider, model, cfg)
+    return min(max(32_000, int(w * 0.80)), LIMIT)
+
+
+def format_tokens(n: int) -> str:
+    """Compact human-readable token count: 850, 4.2K, 227K, 1M."""
+    v = max(0, int(n or 0))
+    if v >= 1_000_000:
+        s = f"{v / 1_000_000:.2f}".rstrip("0").rstrip(".")
+        return f"{s}M"
+    if v >= 100_000:
+        return f"{round(v / 1_000)}K"
+    if v >= 1_000:
+        s = f"{v / 1_000:.1f}".rstrip("0").rstrip(".")
+        return f"{s}K"
+    return str(v)
+
+
+def context_payload(used: int, limit: int, *, estimated: bool = False, warn_at: int = 0, auto_at: int = 0,
+                    auto_on: bool = False, compacted: int = 0, source: str = "", engine: str = "") -> dict:
+    """Normalized context occupancy snapshot shared by all engines and sent to the UI."""
+    u = max(0, int(used or 0))
+    lim = max(1, int(limit or 200_000))
+    pct = round(min(100.0, u * 100.0 / lim), 1)
+    if pct >= 85.0 or (auto_at > 0 and u >= auto_at):
+        level = "high"
+    elif pct >= 70.0 or (warn_at > 0 and u >= warn_at):
+        level = "warn"
+    else:
+        level = "ok"
+    return {
+        "used": u,
+        "limit": lim,
+        "percent": pct,
+        "level": level,
+        "estimated": bool(estimated),
+        "warn_at": max(0, int(warn_at or 0)),
+        "auto_at": max(0, int(auto_at or 0)),
+        "auto_on": bool(auto_on),
+        "compacted": max(0, int(compacted or 0)),
+        "source": str(source or ""),
+        "engine": str(engine or ""),
+        "updated_at": time.time(),
+    }
 
 
 def tokens(text: str) -> int:

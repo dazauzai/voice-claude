@@ -13,7 +13,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import access, paths, plan, session_store, skills, testing
+from . import access, native_context, paths, plan, session_store, skills, testing
 from .config import ROOT, Config
 
 log = logging.getLogger(__name__)
@@ -137,6 +137,8 @@ class ClaudeSession:
         self._calls: dict[str, tuple[str, float]] = {}  # tool_use_id -> (tool, when): shown, its result not seen yet
         self._thinking = False  # it is telling what it thinks
         self._writing: dict | None = None  # the tool call being written right now (its arguments still streaming)
+        self._context_window: int = 0  # real contextWindow reported by Claude Code modelUsage
+        self._last_ctx_used: int = 0  # most recent single-step context occupancy (tokens)
 
     # ---------- arguments ----------
 
@@ -600,6 +602,12 @@ class ClaudeSession:
                 self._models_seen, self._cost_seen = None, None
         self._baseline_sid = self.resume or ""
 
+    def _emit_context(self, used: int, *, estimated: bool = False, source: str = "claude") -> None:
+        limit = self._context_window or native_context.context_window(self.provider, self.model, self.cfg)
+        self.on_event("context", native_context.context_payload(
+            used, limit, estimated=estimated, source=source, engine="claude",
+        ))
+
     def _report_usage(self, d: dict) -> None:
         """'tokens': this turn's main loop (result.usage, for the line under the reply). 'all_tokens' and the cost: the
         change in modelUsage per model since the last result, which also counts subagents, compaction and helper models
@@ -612,6 +620,9 @@ class ClaudeSession:
         now = {}
         for name, mu in (d.get("modelUsage") or {}).items():
             if isinstance(mu, dict):
+                cw = int(mu.get("contextWindow") or 0)
+                if cw > self._context_window:
+                    self._context_window = cw
                 now[name] = {k: (float(mu.get(src) or 0) if k == "cost" else int(mu.get(src) or 0))
                              for k, src in self._MODEL_USAGE_KEYS.items()}
                 now[name]["canonical"] = str(mu.get("canonicalModel") or name)
@@ -645,6 +656,11 @@ class ClaudeSession:
             self.on_event("usage", {"model": model, "tokens": tokens, "all_tokens": all_tokens, "cost_usd": cost,
                                     "cost_basis": basis, "by_model": by_model, "session": self.session_id,
                                     "baseline": {"models": self._models_seen, "cost": self._cost_seen}})
+        if self._last_ctx_used > 0:
+            self._emit_context(self._last_ctx_used, source="result")
+        elif (fallback := tokens["input"] + tokens["cache_read"] + tokens["cache_write"] + tokens["output"]) > 0:
+            self._last_ctx_used = fallback
+            self._emit_context(fallback, estimated=True, source="result")
 
     def _handle(self, d: dict):
         t = d.get("type")
@@ -664,6 +680,12 @@ class ClaudeSession:
             self.on_event("ready", d)
         elif t == "system" and d.get("subtype") == "api_retry":
             self._on_api_retry(d)
+        elif t == "system" and d.get("subtype") == "compact_boundary":
+            meta = d.get("compact_metadata") if isinstance(d.get("compact_metadata"), dict) else {}
+            pre = int(meta.get("pre_tokens") or self._last_ctx_used or 0)
+            trigger = str(meta.get("trigger") or "auto")
+            self._last_ctx_used = 0
+            self.on_event("compacted", {"before": pre, "after": 0, "mode": trigger, "engine": "claude", "summary": ""})
         elif t == "conversation_reset":
             self._cost_seen, self._models_seen = 0.0, {}  # the running totals start again
         elif t == "rate_limit_event":
@@ -705,7 +727,15 @@ class ClaudeSession:
         elif t == "assistant":
             if d.get("uuid"):
                 self.on_event("mark", {"last": d["uuid"]})
-            for block in d.get("message", {}).get("content", []):
+            msg = d.get("message") if isinstance(d.get("message"), dict) else {}
+            mu = msg.get("usage") if isinstance(msg.get("usage"), dict) else {}
+            if mu:
+                step_used = (int(mu.get("input_tokens") or 0) + int(mu.get("cache_read_input_tokens") or 0)
+                             + int(mu.get("cache_creation_input_tokens") or 0) + int(mu.get("output_tokens") or 0))
+                if step_used > 0:
+                    self._last_ctx_used = step_used
+                    self._emit_context(step_used, source="assistant")
+            for block in msg.get("content", []):
                 if block.get("type") == "tool_use":
                     self._calls[str(block.get("id") or "")] = (str(block.get("name") or ""), time.monotonic())
                     self.on_event("tool", {"name": block.get("name", ""), "input": block.get("input", {}), "id": block.get("id") or ""})

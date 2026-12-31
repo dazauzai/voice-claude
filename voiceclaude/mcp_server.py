@@ -361,8 +361,15 @@ def background(mode: str) -> str:
 
 @tool
 def usage_status() -> str:
-    """今天各家 AI 用了多少、离上限还有多少；今天、这个月、这个对话花了多少钱；DeepSeek 和 Kimi 的账户余额。用户问"今天用了多少""这个对话花了多少钱""余额还有多少""额度还剩多少"时调用，不用确认。"""
+    """今天各家 AI 用了多少、离上限还有多少；今天、这个月、这个对话花了多少钱；当前对话上下文占用情况；DeepSeek 和 Kimi 的账户余额。用户问"今天用了多少""这个对话花了多少钱""上下文用了多少""余额还有多少""额度还剩多少"时调用，不用确认。"""
     return call("usage_status")
+
+
+@tool
+def compact_chat(focus: str = "") -> str:
+    """整理并压缩当前对话的上下文（保留关键结论、路径与进展，释放 token 窗口）。focus 可选：指定要重点保留的内容。
+    用户说"压缩一下上下文""整理一下前文""compact"时调用，不用确认。若当前正在回复，会在本轮结束后自动执行。"""
+    return call("compact_chat", focus=focus)
 
 
 @tool

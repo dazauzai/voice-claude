@@ -47,7 +47,7 @@ const iconBtn = (icon, title, onclick) => el('button.icon-btn', { title, 'aria-l
 
 // ---------- the controller ----------
 const S = { loaded: false, ready: false, active: '', chats: [], providers: { providers: [] }, voice: {}, keys: {}, asks: [], attachments: [], jobs: [],
-  background: { running_chats: [], subagents: [], active_subagents: 0, total_subagents: 0, jobs: [] }, bgOpen: false, reminders: [], tasks: { all: 0, on: 0, bad: 0 },
+  background: { running_chats: [], subagents: [], active_subagents: 0, total_subagents: 0, jobs: [] }, bgOpen: false, ctxOpen: false, context: null, compactions: [], reminders: [], tasks: { all: 0, on: 0, bad: 0 },
   turns: [], remembered: [], shortcuts: [], wordNotes: new Map(), forms: new Map(), historySeq: 0, theme: 'auto', page: null, answering: '', query: '', found: null, looking: false, goto: null, folded: false };
 let early = []; // events that came while the state was being loaded
 
@@ -310,7 +310,7 @@ const OURS = [ // voice-claude's own tools (mcp_server.py, manager_server.py)
   [/^read_document$/, '读文件', 'file'], [/^write_document$/, '写文件', 'pen'], [/^edit_(document|sheet)$/, '改文件', 'pen'], [/^move_files$/, '整理文件', 'folder'],
   [/^delete_files$/, '删除文件', 'trash'], [/^run_in_background$/, '放到后台跑', 'run'], [/^job_cancel$/, '停后台任务', 'run'], [/^(job_|background)/, '后台任务', 'run'],
   [/^schedule_/, '定时任务', 'clock'], [/^delivery_note$/, '看交付单', 'list'], [/^session_diffs$/, '看改动', 'pen'], [/^rollback_diffs$/, '改回文件', 'pen'], [/^self_dev/, '改 voice-claude 自己', 'tool'],
-  [/^usage_/, '看用量', 'tool'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],
+  [/^usage_/, '看用量', 'tool'], [/^compact_chat$/, '整理上下文', 'file'], [/^clipboard$/, '看剪贴板', 'file'], [/^persona_/, '人设', 'tool'], [/^(check_update|update)$/, '更新', 'tool'],
   [/^(switch_model|switch_provider)$/, '换模型', 'tool'], [/^(switch_line|switch_to|new_chat|open_chat|new_project|list_projects)$/, '换对话', 'tool'],
   [/^sub_chat_start$/, '开子会话', 'tool'], [/^sub_chat_status$/, '看子会话进度', 'look'], [/^sub_chat_send$/, '给子会话发消息', 'send'], [/^sub_chat_stop$/, '停子会话', 'stop'],
   [/^sub_chat_report$/, '向父会话汇报', 'send'], [/^parent_context$/, '看父会话上下文', 'look'], [/^fork_chat$/, '分叉对话', 'tool'],
@@ -902,19 +902,27 @@ function showHistory(h) {
   }
   const nodes = [];
   if (h && h.earlier) nodes.push(el('button.earlier', { onclick: (e) => showEarlier(h.line, e.currentTarget) }, `前面还有 ${h.earlier} 轮`));
+  const cmps = [...((h && h.compactions) || [])].sort((a, b) => (a.timestamp || 0) - (b.timestamp || 0));
+  S.compactions = cmps;
+  let ci = 0;
   for (const rec of (h && h.turns) || []) {
+    const ts = Number(rec.timestamp || 0);
+    while (ci < cmps.length && (cmps[ci].timestamp || 0) <= ts) nodes.push(compactionNode(cmps[ci++]));
     const t = Turn.stored(rec);
     S.turns.push(t);
     nodes.push(t.el);
   }
+  while (ci < cmps.length) nodes.push(compactionNode(cmps[ci++]));
   feed.replaceChildren(...nodes);
   drawTodos((h && h.todos) || {});
   drawSpent(h && h.spent);
+  S.context = (h && h.context) || null;
   for (const [name, d] of h ? recent : []) if (d.line === h.line && d.seq > S.historySeq) ON[name](d); // came while it was on its way
   feed.append(...said);
   S.chat = (h && h.chat) || null;
   drawHello();
   drawTop();
+  drawContext();
   drawChats();
   drawAsks();
   drawBackground();
@@ -1011,8 +1019,20 @@ const ON = {
   writing(d) {
     const t = S.turns.find((x) => x.id === d.turn);
     if (!t || !t.running) return;
-    t.writing = d.done ? '' : `正在写：${toolWords(d.tool || '').name}，${d.chars || 0} 字`;
+    t.writing = d.done ? '' : (d.label || `正在写：${toolWords(d.tool || '').name}，${d.chars || 0} 字`);
     t.drawTail();
+  },
+  context(d) {
+    S.context = d;
+    const chat = S.chats.find((x) => x.line === (d.line || S.active));
+    if (chat) chat.context = d;
+    drawContext();
+  },
+  compacted(d) {
+    if (d.id && S.compactions.some((x) => x.id === d.id)) return;
+    S.compactions.push(d);
+    feed.append(compactionNode(d));
+    if (atEnd()) toEnd();
   },
   done(d) {
     const t = turnFor(d);
@@ -1084,26 +1104,57 @@ const hitsOf = (c, words) => {
     f.more > 0 && el('div.hit-more', {}, `还有 ${f.more} 处`)) : null;
 };
 let renaming = '';
+function chatRow(c, current, words, { sub = false, orphan = false, parentTitle = '' } = {}) {
+  const tip = sub && parentTitle
+    ? `${c.title}\n子会话 · 属于「${parentTitle}」\n${c.cwd}`
+    : `${c.title}\n${c.cwd}`;
+  const subParts = [vendorName(c.provider), c.subagents > 0 ? `${c.subagents} 子智能体` : '', timeOf(c.updated_at)].filter(Boolean);
+  return c.line === renaming ? renameRow(c) : el('div.chat' + (c.line === current ? '.now' : '') + (sub ? '.is-sub' : ''), { onclick: () => openChat(c.line), title: tip },
+    el('button.chat-main', { 'aria-current': c.line === current ? 'true' : undefined },
+      el('span.chat-name', {}, c.state === 'working' && el('i.dot.work', { title: '在做' }), c.state === 'waiting' && el('i.dot.asks-you', { title: '等你回答' }), c.task && el('i.by-clock', { title: '定时任务' }, svg('clock')),
+        c.parent && el('span.sub-tag' + (orphan ? '.orphan-tag' : ''), { title: orphan ? '原父会话已删除' : (parentTitle ? `属于「${parentTitle}」` : '子会话') }, orphan ? '子·独立' : '子'),
+        !c.parent && c.forked_from && el('span.sub-tag.fork-tag', { title: '分支对话' }, '分支'), el('b', {}, c.title), c.unread > 0 && el('span.count', { title: '没看的' }, String(c.unread))),
+      c.state === 'working' && c.activity && el('div.chat-act', { title: c.activity }, c.activity),
+      el('div.chat-sub', {}, subParts.join(' · '))),
+    el('div.ops', { onclick: (e) => e.stopPropagation() }, iconBtn('pen', '改名', () => { renaming = c.line; $('chats').replaceChildren(); drawChats(); $('chats').querySelector('input').select(); }),
+      c.turn_count > 0 && iconBtn('save', '导出', () => exportChat(c)),
+      c.turn_count > 0 && !c.parent && iconBtn('fork', '分叉', () => forkChat(c)), iconBtn('trash', '删除', () => removeChat(c))));
+}
 function drawChats() {
   const box = $('chats');
   if (renaming && box.querySelector('input')) return;
   const q = S.query.trim().toLowerCase(), words = wordsOf(q);
-  const list = S.chats.filter((c) => !isManager(c) && (!q || `${c.title} ${c.cwd}`.toLowerCase().includes(q) || (S.found && S.found.by.has(c.line))));
+  const all = S.chats.filter((c) => !isManager(c));
+  const byId = new Map(all.map((c) => [c.line, c]));
+  const matches = (c) => !q || `${c.title} ${c.cwd}`.toLowerCase().includes(q) || (S.found && S.found.by.has(c.line));
+  // Group child sub-sessions strictly under their parent in stable creation order so background updates never shuffle ownership.
+  const childrenOf = new Map();
+  const roots = [];
+  for (const c of all) {
+    if (c.parent && byId.has(c.parent)) {
+      if (!childrenOf.has(c.parent)) childrenOf.set(c.parent, []);
+      childrenOf.get(c.parent).push(c);
+    } else {
+      roots.push(c);
+    }
+  }
+  for (const kidsList of childrenOf.values()) {
+    kidsList.sort((a, b) => (a.created_at || 0) - (b.created_at || 0) || String(a.line).localeCompare(String(b.line)));
+  }
   const kids = [];
   let day = '';
   const current = S.opening || S.active;
-  for (const c of list) {
+  for (const c of roots) {
+    const subs = childrenOf.get(c.line) || [];
+    const shownSubs = q ? subs.filter((s) => matches(s) || matches(c)) : subs;
+    if (q && !matches(c) && !shownSubs.length) continue;
     const d = dayOf(c.updated_at || Date.now() / 1000);
     if (d !== day) kids.push(el('div.day', {}, (day = d)));
-    kids.push(c.line === renaming ? renameRow(c) : el('div.chat' + (c.line === current ? '.now' : '') + (c.parent ? '.is-sub' : ''), { onclick: () => openChat(c.line), title: `${c.title}\n${c.cwd}` },
-      el('button.chat-main', { 'aria-current': c.line === current ? 'true' : undefined },
-        el('span.chat-name', {}, c.state === 'working' && el('i.dot.work', { title: '在做' }), c.state === 'waiting' && el('i.dot.asks-you', { title: '等你回答' }), c.task && el('i.by-clock', { title: '定时任务' }, svg('clock')),
-          c.parent && el('span.sub-tag', { title: '子会话' }, '子'), !c.parent && c.forked_from && el('span.sub-tag.fork-tag', { title: '分支对话' }, '分支'), el('b', {}, c.title), c.unread > 0 && el('span.count', { title: '没看的' }, String(c.unread))),
-        c.state === 'working' && c.activity && el('div.chat-act', { title: c.activity }, c.activity),
-        el('div.chat-sub', {}, [vendorName(c.provider), c.subagents > 0 ? `${c.subagents} 子智能体` : '', timeOf(c.updated_at)].filter(Boolean).join(' · '))),
-      el('div.ops', { onclick: (e) => e.stopPropagation() }, iconBtn('pen', '改名', () => { renaming = c.line; box.replaceChildren(); drawChats(); box.querySelector('input').select(); }),
-        c.turn_count > 0 && iconBtn('save', '导出', () => exportChat(c)),
-        c.turn_count > 0 && !c.parent && iconBtn('fork', '分叉', () => forkChat(c)), iconBtn('trash', '删除', () => removeChat(c)))), hitsOf(c, words));
+    const isOrphan = !!c.parent && !byId.has(c.parent);
+    kids.push(chatRow(c, current, words, { sub: false, orphan: isOrphan }), hitsOf(c, words));
+    if (shownSubs.length) {
+      kids.push(el('div.chat-children', {}, ...shownSubs.flatMap((s) => [chatRow(s, current, words, { sub: true, parentTitle: c.title }), hitsOf(s, words)])));
+    }
   }
   if (q && S.looking) kids.push(el('div.none', {}, '正在找…'));
   else if (!kids.length) kids.push(el('div.none', {}, q ? '没有找到' : '还没有对话'));
@@ -1183,6 +1234,96 @@ async function removeChat(c) {
 }
 /** What this conversation has cost, where the price is known. */
 function drawSpent(yuan) { $('spent').textContent = yuan || ''; $('spent').hidden = !yuan; }
+function fmtTokens(n) {
+  const v = Math.max(0, Number(n || 0));
+  if (v >= 1e6) return (v / 1e6).toFixed(2).replace(/\.?0+$/, '') + 'M';
+  if (v >= 1e5) return Math.round(v / 1e3) + 'K';
+  if (v >= 1e3) return (v / 1e3).toFixed(1).replace(/\.0$/, '') + 'K';
+  return String(v);
+}
+function compactionNode(c) {
+  const mode = c.mode === 'auto' ? '自动' : '手动';
+  const before = c.before > 0 ? fmtTokens(c.before) : '';
+  const after = c.after > 0 ? `约 ${fmtTokens(c.after)}` : '已压缩';
+  const span = before ? `${before} → ${after}` : after;
+  const box = el('div.compact-sep');
+  let detail = null;
+  const toggle = c.summary ? el('button', { type: 'button', onclick: () => {
+    if (!detail) { detail = el('div.compact-summary', {}, c.summary); box.append(detail); toggle.textContent = '收起摘要'; }
+    else { detail.hidden = !detail.hidden; toggle.textContent = detail.hidden ? '查看摘要' : '收起摘要'; }
+  } }, '查看摘要') : null;
+  box.append(el('div.compact-pill', {}, `已整理上下文（${mode}）· ${span}`, toggle));
+  return box;
+}
+const ENGINE_COMPACT_NAME = { native: 'Native 原生摘要', claude: 'Claude Code 原生 /compact', codex: 'Codex 原生压缩', acp: 'Antigravity 摘要交接' };
+let compactFocusInput = '';
+async function runCompact(focus) {
+  const line = S.active;
+  if (!line) return;
+  const r = await act('chats/compact', { line, focus: String(focus || '').trim() });
+  if (r.ok) {
+    compactFocusInput = '';
+    if (r.context) { S.context = r.context; drawContext(); }
+    if (r.message) toast(r.message);
+  }
+}
+function drawContext() {
+  const btn = $('ctxBtn'), panel = $('ctxPanel'), c = chatHere();
+  if (!c || isManager(c)) { btn.hidden = true; panel.hidden = true; S.ctxOpen = false; return; }
+  const ctx = (S.context && (!S.context.line || S.context.line === c.line) ? S.context : null) || c.context || {};
+  const limit = Number(ctx.limit || 0);
+  if (!limit) { btn.hidden = true; panel.hidden = true; return; }
+  const used = Number(ctx.used || 0), pct = Math.min(100, Number(ctx.percent || 0));
+  const level = ctx.level || 'ok', busy = !!ctx.compacting;
+  btn.hidden = false;
+  btn.className = 'btn quiet ctx-pill' + (busy ? ' busy' : level === 'high' ? ' high' : level === 'warn' ? ' warn' : '');
+  btn.setAttribute('aria-expanded', String(!!S.ctxOpen));
+  const label = busy ? '整理上下文中…' : (used > 0 ? `${ctx.estimated ? '~' : ''}${fmtTokens(used)} / ${fmtTokens(limit)}` : `上下文 · ${fmtTokens(limit)}`);
+  btn.title = busy ? '正在整理上下文…' : `上下文：${used.toLocaleString()} / ${limit.toLocaleString()} tokens（${pct}%）\n点击查看详情或整理上下文`;
+  btn.replaceChildren(el('span', {}, label), el('span.ctx-mini', {}, el('i', { style: `width:${Math.max(used > 0 ? 3 : 0, pct)}%` })));
+  panel.hidden = !S.ctxOpen;
+  if (panel.hidden) return;
+  const eng = ENGINE_COMPACT_NAME[ctx.engine || c.engine] || '上下文整理';
+  const warnAt = Number(ctx.warn_at || 0), autoAt = Number(ctx.auto_at || 0);
+  let hint = '输入 /compact [重点] 或点击下方按钮可随时整理前文，保留核心结论并释放上下文。', hintCls = '';
+  if (level === 'high') {
+    hint = `上下文已达高水位${autoAt ? `（≥${fmtTokens(autoAt)}）` : ''}，建议立即整理以降低延迟与断流风险。`;
+    hintCls = '.high';
+  } else if (level === 'warn') {
+    hint = `上下文已达建议整理水位${warnAt ? `（≥${fmtTokens(warnAt)}）` : ''}，可按需整理以保持响应速度。`;
+    hintCls = '.warn';
+  }
+  const focusEl = el('input.field', { type: 'text', value: compactFocusInput, placeholder: '保留重点（可选，例如：保留脚本路径与报错）',
+    oninput: (e) => { compactFocusInput = e.target.value; },
+    onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing && !busy) { e.preventDefault(); runCompact(focusEl.value); } } });
+  const goBtn = el('button.btn.primary', { type: 'button', disabled: busy || c.state === 'working',
+    onclick: () => runCompact(focusEl.value) }, busy ? '正在整理…' : '立即整理上下文');
+  const autoCapable = (ctx.engine || c.engine) === 'acp' || (ctx.engine || c.engine) === 'native';
+  const autoRow = autoCapable ? el('div.ctx-opt', {},
+    el('label', {},
+      el('input', { type: 'checkbox', checked: !!ctx.auto_on, onchange: async (e) => {
+        const on = !!e.target.checked;
+        const r = await act('chats/auto_compact', { line: c.line, on });
+        if (r.ok && r.context) { S.context = r.context; drawContext(); }
+      } }),
+      el('span', {}, autoAt ? `超过 ${fmtTokens(autoAt)} 时空闲自动整理` : '高水位自动整理')),
+    ctx.compacted > 0 && el('span', {}, `本对话已整理 ${ctx.compacted} 次`))
+    : (ctx.compacted > 0 ? el('div.ctx-opt', {}, el('span', {}, `本对话已整理 ${ctx.compacted} 次`)) : null);
+  panel.replaceChildren(
+    el('div.bg-head', {},
+      el('strong', {}, '上下文窗口'),
+      el('span.bg-summary', {}, `${eng}${ctx.estimated ? ' · 估算' : ''}`),
+      iconBtn('x', '收起', () => { S.ctxOpen = false; drawContext(); })),
+    el('div.ctx-meter', {},
+      el('div.ctx-meter-top', {},
+        el('b', {}, `${ctx.estimated && used > 0 ? '约 ' : ''}${used.toLocaleString()} / ${limit.toLocaleString()} tokens`),
+        el('span', {}, `${pct}%`)),
+      el('div.ctx-track' + (level === 'high' ? '.high' : level === 'warn' ? '.warn' : ''), {},
+        el('i', { style: `width:${pct}%` })),
+      el('div.ctx-hint' + hintCls, {}, hint)),
+    el('div.ctx-actions', {}, focusEl, goBtn),
+    autoRow);
+}
 const chatHere = () => S.chats.find((x) => x.line === S.active) || S.chat;
 function drawTop() {
   const c = chatHere(), plan = !!(c && c.planning);
@@ -1195,6 +1336,7 @@ function drawTop() {
   if (c && c.cwd) { cwd.textContent = baseName(c.cwd); cwd.title = `打开文件夹：${c.cwd}`; }
   drawModels(c);
   drawDepth(c);
+  drawContext();
   document.title = c && c.title ? `${c.title} · voice-claude` : 'voice-claude';
 }
 const picking = {}; // 'model' or 'depth' -> {line, value}: picked, and on its way
@@ -1369,6 +1511,12 @@ async function send(text) {
   if (sending || (mine && !box.value.trim() && !S.attachments.length)) return;
   const kept = mine && S.shortcuts.find((s) => s.name === box.value.trim() && unfinished(s.text));
   if (kept) { box.value = ''; useShortcut(kept); return; }
+  const compactMatch = mine && !S.attachments.length && !reply && box.value.trim().match(/^\/compact(?:\s+(.*))?$/i);
+  if (compactMatch) {
+    box.value = ''; S.answering = ''; hadText = false; anew = true; fitBox(); drawSend();
+    runCompact(compactMatch[1] || '');
+    return;
+  }
   sending = true;
   if (mine) fillSame();
   const ref = mine && reply;
@@ -1648,11 +1796,15 @@ function tickBackground() {
 function syncChatsFromBg(bg) {
   if (!bg || !Array.isArray(S.chats) || !S.chats.length) return;
   const byLine = new Map((bg.running_chats || []).map((c) => [c.line, c]));
+  const subCounts = new Map();
+  for (const s of bg.subagents || []) {
+    if (s.parent) subCounts.set(s.parent, (subCounts.get(s.parent) || 0) + 1);
+  }
   let changed = false;
   for (const c of S.chats) {
     const live = byLine.get(c.line);
     const act = live ? (live.activity || '') : '';
-    const subs = live ? (live.subagents || 0) : 0;
+    const subs = Math.max(live ? (live.subagents || 0) : 0, subCounts.get(c.line) || 0);
     if ((c.activity || '') !== act || (c.subagents || 0) !== subs) {
       c.activity = act;
       c.subagents = subs;
@@ -1695,21 +1847,33 @@ function drawBackground() {
     iconBtn('x', '收起', () => { S.bgOpen = false; drawBackground(); drawJobs(); }));
   const sections = [head];
   if (subagents.length) {
-    sections.push(el('div.bg-sec', {},
-      el('div.bg-sec-title', {}, `子智能体（活跃 ${activeSubs} / 共 ${totalSubs}）`),
-      ...subagents.map((s) => {
+    const groups = new Map();
+    for (const s of subagents) {
+      const pk = s.parent || '__none__';
+      if (!groups.has(pk)) groups.set(pk, { title: s.parent_title || s.parent || '其他', items: [] });
+      groups.get(pk).items.push(s);
+    }
+    const showGroupHead = groups.size > 1 || [...groups.keys()][0] !== '__none__';
+    const subNodes = [];
+    for (const [, g] of groups) {
+      if (showGroupHead) subNodes.push(el('div.bg-group-head', {}, `所属：${g.title}`));
+      for (const s of g.items) {
         const dotCls = s.waiting_parent || s.state === 'waiting' ? '.asks-you' : (s.busy || s.state === 'working' ? '.work' : '.idle');
         const kindTag = s.kind === 'native' ? '内置子智能体' : '子会话';
-        const meta = bgMetaNode([kindTag, s.parent_title ? `来自 ${s.parent_title}` : '', s.queued > 0 ? `排队 ${s.queued}` : '', vendorName(s.provider), s.model || ''], s.elapsed, !!(s.busy || s.state === 'working'));
+        const meta = bgMetaNode([kindTag, s.queued > 0 ? `排队 ${s.queued}` : '', vendorName(s.provider), s.model || ''], s.elapsed, !!(s.busy || s.state === 'working'));
         const jump = () => { S.bgOpen = false; drawBackground(); drawJobs(); openChat(s.line); };
-        return el('div.bg-row', {},
+        subNodes.push(el('div.bg-row', {},
           el('button.bg-main', { type: 'button', onclick: jump },
             el('div.bg-row-top', {}, el('i.dot' + dotCls), el('b', {}, s.title || s.id), meta),
             el('div.bg-act', { title: s.activity || '' }, s.waiting_parent ? '等待父会话回复…' : (s.activity || (s.busy ? '运行中…' : '空闲待命')))),
           el('div.bg-ops', {},
             s.kind === 'sub_chat' && s.busy && el('button.act', { type: 'button', onclick: (e) => { (e.currentTarget || e.target).disabled = true; act('chats/stop', { line: s.line }); } }, '停止'),
-            s.kind === 'sub_chat' && s.line !== S.active && el('button.act', { type: 'button', title: '关闭进程释放内存（保留记录）', onclick: (e) => { (e.currentTarget || e.target).disabled = true; act('chats/stop', { line: s.line, close: true }); } }, '释放')));
-      })));
+            s.kind === 'sub_chat' && s.line !== S.active && el('button.act', { type: 'button', title: '关闭进程释放内存（保留记录）', onclick: (e) => { (e.currentTarget || e.target).disabled = true; act('chats/stop', { line: s.line, close: true }); } }, '释放'))));
+      }
+    }
+    sections.push(el('div.bg-sec', {},
+      el('div.bg-sec-title', {}, `子智能体（活跃 ${activeSubs} / 共 ${totalSubs}）`),
+      ...subNodes));
   }
   if (runningChats.length) {
     sections.push(el('div.bg-sec', {},
@@ -2095,7 +2259,7 @@ const tight = () => document.documentElement.classList.contains('tight'); // the
 const showList = (on) => $('app').classList.toggle(tight() ? 'peek' : 'folded', on === undefined ? undefined : tight() ? on : !on);
 
 // ---------- events ----------
-const OF_TURNS = new Set(['turn_start', 'turn_failed', 'thought', 'text', 'writing', 'tool', 'tool_result', 'todos', 'diff', 'done', 'delivery', 'usage', 'spent']);
+const OF_TURNS = new Set(['turn_start', 'turn_failed', 'thought', 'text', 'writing', 'tool', 'tool_result', 'todos', 'diff', 'done', 'delivery', 'usage', 'spent', 'context', 'compacted']);
 let recent = []; // the latest of these: a history that is just on its way may be older than they are
 function onEvent(name, d) {
   if (!S.loaded) { early.push([name, d]); return; }
@@ -2103,6 +2267,10 @@ function onEvent(name, d) {
     if (OF_TURNS.has(name)) recent.push([name, d]);
     if (recent.length > 6000) recent = recent.slice(-3000);
     if (d.line && d.line !== S.active) { // it is in that conversation's history when you open it
+      if (name === 'context') {
+        const chat = S.chats.find((x) => x.line === d.line);
+        if (chat) chat.context = d;
+      }
       const c = name === 'turn_failed' && S.chats.find((x) => x.line === d.line);
       if (c) toast(`「${c.title}」有一句没发出去：${d.message}`);
       return;
@@ -2204,7 +2372,8 @@ $('themeBtn').onclick = () => { const v = document.documentElement.dataset.theme
 $('settingsBtn').append(svg('gear'));
 $('settingsBtn').onclick = () => openSettings();
 $('tasks').onclick = () => openSettings('tasks');
-$('bgPill').onclick = () => { S.bgOpen = !S.bgOpen; drawBackground(); drawJobs(); };
+$('bgPill').onclick = () => { S.bgOpen = !S.bgOpen; if (S.bgOpen) { S.ctxOpen = false; drawContext(); } drawBackground(); drawJobs(); };
+$('ctxBtn').onclick = () => { S.ctxOpen = !S.ctxOpen; if (S.ctxOpen) { S.bgOpen = false; drawBackground(); drawJobs(); } drawContext(); };
 $('closeSettings').append(svg('x'));
 $('closeSettings').onclick = closeSettings;
 $('settings').addEventListener('mousedown', (e) => { if (e.target === $('settings')) closeSettings(); });
@@ -2529,6 +2698,7 @@ addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (!replyButton.hidden) { hideReplyButton(); e.preventDefault(); return; }
     if (S.bgOpen) { S.bgOpen = false; drawBackground(); drawJobs(); e.preventDefault(); return; }
+    if (S.ctxOpen) { S.ctxOpen = false; drawContext(); e.preventDefault(); return; }
     if (findRoot) { e.preventDefault(); closeFind(); return; }
     if (question) question.end(null);
     else if (!$('settings').hidden) closeSettings();

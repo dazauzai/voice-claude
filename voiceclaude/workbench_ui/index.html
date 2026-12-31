@@ -34,6 +34,7 @@
       <button class="chip" id="cwd" hidden></button>
       <span class="grow"></span>
       <button class="btn quiet bg-pill" id="bgPill" title="查看后台运行与子智能体" aria-label="后台运行状态" aria-expanded="false" hidden></button>
+      <button class="btn quiet ctx-pill" id="ctxBtn" title="上下文窗口占用与整理" aria-label="上下文窗口" aria-expanded="false" hidden></button>
       <button class="btn quiet spent" id="spent" title="这个对话花的钱" aria-label="这个对话花的钱" hidden></button>
       <button class="btn quiet" id="boardBtn"></button>
       <select class="field model" id="model" title="这个对话用的模型" aria-label="这个对话用的模型"></select>
@@ -41,6 +42,7 @@
     </header>
 
     <section class="bg-panel" id="bgPanel" aria-label="后台运行与子智能体" hidden></section>
+    <section class="bg-panel ctx-panel" id="ctxPanel" aria-label="上下文窗口与整理" hidden></section>
     <div id="pageFind" class="page-find" role="search" hidden>
       <input id="findText" class="field" type="text" maxlength="256" autocomplete="off" placeholder="查找已加载的内容" aria-label="页内查找">
       <span id="findState" role="status"></span>

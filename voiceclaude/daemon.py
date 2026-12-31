@@ -599,6 +599,10 @@ class DaemonServer:
         if name == "fork_chat":
             return sb.fork_chat(str(cmd.get("line", "") or ""), str(cmd.get("turn", "") or ""),
                                 str(cmd.get("title", "") or ""), bool(cmd.get("activate", True)))
+        if name == "compact_chat":
+            return sb.compact_chat(str(cmd.get("line", "") or sb.active_id or ""), str(cmd.get("focus", "") or ""))
+        if name == "set_auto_compact":
+            return sb.set_auto_compact(str(cmd.get("line", "") or sb.active_id or ""), bool(cmd.get("on")))
         if name == "close_chat_line":
             return sb.close_chat_line(str(cmd.get("line", "") or ""))
         if name == "background_summary":

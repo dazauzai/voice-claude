@@ -251,6 +251,63 @@ class SessionStore:
                 self.data["session"] = rec
                 self._write()
 
+    # ---------- context window occupancy & compaction history ----------
+
+    def context_info(self) -> dict[str, Any]:
+        got = self.data.get("context")
+        return dict(got) if isinstance(got, dict) else {}
+
+    def set_context(self, ctx: dict[str, Any]) -> None:
+        """Persist latest context snapshot without bumping updated_at (so sidebar order does not jump)."""
+        with self.lock:
+            if not isinstance(ctx, dict):
+                return
+            self.data["context"] = dict(ctx)
+            self.save(soon=True, said=False)
+
+    @property
+    def auto_compact(self) -> bool | None:
+        """Per-conversation override for auto-compact: None = follow default, True/False = explicit."""
+        v = self.data.get("auto_compact")
+        return bool(v) if isinstance(v, bool) else None
+
+    def set_auto_compact(self, on: bool | None) -> None:
+        with self.lock:
+            if on is None:
+                self.data.pop("auto_compact", None)
+            else:
+                self.data["auto_compact"] = bool(on)
+            self._write()
+
+    def compactions(self) -> list[dict[str, Any]]:
+        got = self.data.get("compactions")
+        return [dict(c) for c in got if isinstance(c, dict)] if isinstance(got, list) else []
+
+    def record_compaction(self, before: int, after: int, summary: str = "", *, mode: str = "manual",
+                          engine: str = "", focus: str = "") -> dict[str, Any]:
+        """Record a compaction event for timeline rendering and metrics (never pollutes turns/rewind)."""
+        with self.lock:
+            entry = {
+                "id": "cmp-" + uuid.uuid4().hex[:8],
+                "timestamp": time.time(),
+                "before": max(0, int(before or 0)),
+                "after": max(0, int(after or 0)),
+                "mode": str(mode or "manual"),
+                "engine": str(engine or ""),
+                "focus": str(focus or "")[:200],
+                "summary": hide_keys(str(summary or "").strip())[:12_000],
+            }
+            items = self.data.setdefault("compactions", [])
+            items.append(entry)
+            del items[:-20]
+            ctx = dict(self.data.get("context") or {})
+            ctx["compacted"] = len(items)
+            if after >= 0:
+                ctx["used"] = int(after)
+            self.data["context"] = ctx
+            self.save(said=False)
+            return dict(entry)
+
     # ---------- 都允许: what the user has said yes to for the rest of this conversation (allowed.py) ----------
 
     def allowed(self) -> list[dict]:
@@ -927,9 +984,11 @@ def list_all_sessions() -> list[dict[str, Any]]:
             lid = str(raw.get("line_id") or fp.stem)
             title = str(raw.get("title") or "") or (title_from(str(turns[0].get("user") or "")) if turns else "")
             mtime = st.st_mtime
+            ctx = raw.get("context") if isinstance(raw.get("context"), dict) else {}
             items.append({"line_id": lid, "title": title or UNTITLED, "cwd": str(raw.get("cwd") or ""),
                           "provider": str(raw.get("provider") or ""), "parent": str(raw.get("parent") or ""),
                           "forked_from": str(raw.get("forked_from") or ""),
+                          "context": dict(ctx) if ctx else {},
                           "created_at": float(raw.get("created_at") or raw.get("updated_at") or mtime),
                           "updated_at": float(raw.get("updated_at") or mtime), "turn_count": len(turns) + earlier})
             _listed[str(fp)] = ((st.st_mtime_ns, st.st_size), dict(items[-1]))

@@ -179,6 +179,26 @@ class NativeSession:
     def _eyes(self) -> bool:
         return native_api.sees_images(self.provider, self.model, self.cfg)
 
+    def _context_window(self) -> int:
+        return native_context.context_window(self.provider, self.model, self.cfg)
+
+    def _auto_limit(self) -> int:
+        return native_context.auto_compact_limit(self.provider, self.model, self.cfg, window=self._context_window())
+
+    def _emit_context(self, used: int | None = None, *, estimated: bool = True, source: str = "estimate") -> dict[str, Any]:
+        u = self.context.size() if used is None else max(0, int(used))
+        lim = self._context_window()
+        auto_at = self._auto_limit()
+        auto_on = self.store.auto_compact is not False
+        payload = native_context.context_payload(
+            u, lim, estimated=estimated, warn_at=int(auto_at * 0.85),
+            auto_at=auto_at if auto_on else int(lim * 0.95), auto_on=auto_on,
+            compacted=len(self.store.compactions()), source=source, engine="native",
+        )
+        self.store.set_context(payload)
+        self.on_event("context", payload)
+        return payload
+
     # ---------- life ----------
 
     def _load(self) -> native_context.Context:
@@ -212,6 +232,7 @@ class NativeSession:
             self.context.blind()
         self._start_servers()
         self.on_event("ready", {"session_id": self.session_id, "engine": "native", "provider": self.provider})
+        self._emit_context(estimated=True, source="load")
 
     def send(self, text: str, turn_id: str = "", quiet: bool = False, note: str = "") -> None:
         """quiet: a turn of the service's own (the record nudge); it is no part of the conversation kept for the user.
@@ -278,6 +299,7 @@ class NativeSession:
         if not self.clients:
             self._start_servers()
         self.on_event("ready", {"session_id": self.session_id, "engine": "native", "provider": self.provider})
+        self._emit_context(estimated=True, source="restart")
 
     def rewind_to(self, keep: dict | None, drop: dict, single: bool = True) -> None:
         """Back to just before the turn `drop`: it and everything after it leave the conversation."""
@@ -290,6 +312,7 @@ class NativeSession:
             self.context = self._from_words()
         else:
             self.context.cut(gone)
+        self._emit_context(estimated=True, source="rewind")
 
     def rewind_files(self, turns: list[str] | str, dry_run: bool = False) -> dict[str, Any]:
         """Put back what these turns changed and moved: what undo.put_back says, and {error, files}."""
@@ -464,6 +487,9 @@ class NativeSession:
                     for k in turn.used:
                         turn.used[k] += int(used.get(k) or 0)
                     turn.cny = turn.cny if cny is None else (turn.cny or 0.0) + cny
+                prompt_toks = int(used.get("input") or 0) + int(used.get("cache_read") or 0) + int(used.get("cache_write") or 0)
+                if prompt_toks > 0:
+                    self._emit_context(prompt_toks + int(used.get("output") or 0), estimated=False, source="api")
         return ask, offered
 
     def _converse(self, turn: _Turn, ctx: native_context.Context) -> None:
@@ -477,8 +503,9 @@ class NativeSession:
                 return
             if ctx.pictures() > native_context.PICTURES:
                 ctx.blind(keep=native_context.LATEST_PICTURES)
-            if ctx.size() > native_context.LIMIT:
-                self._sum_up(turn, ctx, ask)
+            auto_limit = self._auto_limit() if self.store.auto_compact is not False else int(self._context_window() * 0.95)
+            if ctx.size() > auto_limit:
+                self._sum_up(turn, ctx, ask, mode="auto")
             aloud = _Aloud(self, turn)
             try:
                 res = ask(ctx.messages, aloud)
@@ -589,13 +616,21 @@ class NativeSession:
 
     # ---------- a conversation that has grown too long ----------
 
-    def _sum_up(self, turn: _Turn, ctx: native_context.Context, ask: Callable) -> None:
+    def _sum_up(self, turn: _Turn, ctx: native_context.Context, ask: Callable, *,
+                focus: str = "", mode: str = "auto", force: bool = False) -> dict[str, Any]:
         """All but its latest part becomes a summary the model writes; without one the oldest is cut."""
-        seam, summary, cid, t0 = ctx.seam(), "", "sum" + uuid.uuid4().hex[:8], time.monotonic()
-        self._step(turn, cid, SUM_TOOL, {})
+        before = max(int(self.store.context_info().get("used") or 0), ctx.size())
+        keep = min(native_context.KEEP, max(6_000, ctx.size() // 4)) if force else native_context.KEEP
+        seam = ctx.seam(keep=keep)
+        if force and not seam and any(t for t, _ in ctx.items):
+            seam = len(ctx.items)
+        summary, cid, t0 = "", "sum" + uuid.uuid4().hex[:8], time.monotonic()
+        if not turn.quiet:
+            self._step(turn, cid, SUM_TOOL, {"focus": focus} if focus else {})
+        prompt = SUM_UP + (f"\n额外保留重点：{focus.strip()}" if focus and focus.strip() else "")
         if seam:
             try:
-                summary = ask([*ctx.messages[:seam], {"role": "user", "content": SUM_UP}], lambda chunk: None)["content"].strip()
+                summary = ask([*ctx.messages[:seam], {"role": "user", "content": prompt}], lambda chunk: None)["content"].strip()
             except native_api.ApiError as e:
                 log.warning("[%s] no summary: %s %s", self.line_id, e.status, e.raw[:200])
         if turn.stop.is_set():
@@ -604,8 +639,44 @@ class NativeSession:
             ctx.replace_before(seam, "\n\n".join(x for x in (SUMMED, summary, self._users_words(ctx, seam)) if x))
             self._told = None  # the day went with the rest
         if not turn.stop.is_set():
-            ctx.trim()  # when that was not enough
-        self._step_done(turn, cid, SUM_TOOL, {}, bool(summary), summary or "（没有写成摘要，只留下最近的对话。）", int((time.monotonic() - t0) * 1000))
+            ctx.trim(limit=self._auto_limit())  # when that was not enough
+        after = ctx.size()
+        rec = None
+        if not turn.stop.is_set() and (summary or after < before):
+            rec = self.store.record_compaction(before, after, summary, mode=mode, engine="native", focus=focus)
+            self._emit_context(after, estimated=True, source="compact")
+            self.on_event("compacted", rec)
+        if not turn.quiet:
+            self._step_done(turn, cid, SUM_TOOL, {"focus": focus} if focus else {}, bool(summary),
+                            summary or "（没有写成摘要，只留下最近的对话。）", int((time.monotonic() - t0) * 1000))
+        return {"ok": bool(summary or after < before), "before": before, "after": after,
+                "summary": summary, "compaction": rec}
+
+    def compact(self, focus: str = "", mode: str = "manual") -> dict[str, Any]:
+        """Explicitly compact the current native context while idle."""
+        if not self._alive:
+            return {"ok": False, "message": "会话未启动，暂时无法整理上下文。"}
+        if self.turn_active:
+            return {"ok": False, "message": "当前正在回复，请等这一轮结束后再整理上下文。"}
+        if not any(t for t, _ in self.context.items):
+            return {"ok": False, "message": "当前对话还没有可整理的内容。"}
+        turn = _Turn(QUIET + uuid.uuid4().hex[:10], True, self.context)
+        self._turn = turn
+        self.turn_done.clear()
+        try:
+            ask, _ = self._asking(turn)
+            res = self._sum_up(turn, self.context, ask, focus=focus, mode=mode, force=True)
+            if not res.get("ok"):
+                return {"ok": False, "message": "未能生成摘要，请稍后再试。"}
+            return res
+        except native_api.ApiError as e:
+            return {"ok": False, "message": self._api_words(e)}
+        except Exception as e:
+            log.exception("[%s] native compact failed", self.line_id)
+            return {"ok": False, "message": f"整理上下文失败：{e}"}
+        finally:
+            self._tell_used(turn)
+            self.turn_done.set()
 
     def _users_words(self, ctx: native_context.Context, seam: int, room: int = 6000) -> str:
         """What the user said in the part that goes, word for word: the latest first when there is not room for all."""

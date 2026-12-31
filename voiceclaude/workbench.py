@@ -33,7 +33,7 @@ from .workbench_server import EventBus, make_http_server
 log = logging.getLogger("voiceclaude.workbench")
 
 MANAGER = "manager"  # its line id
-LINE_EVENTS = {"thought", "text", "writing", "tool", "tool_result", "todos", "diff", "done", "delivery"}  # shown in the conversation they belong to
+LINE_EVENTS = {"thought", "text", "writing", "tool", "tool_result", "todos", "diff", "done", "delivery", "context", "compacted"}  # shown in the conversation they belong to
 THEME_NAMES = {"auto": "跟随系统", "light": "浅色", "dark": "深色"}
 SETTINGS_PAGES = {"access": "AI 服务商", "look": "外观和通知", "listen": "麦克风和断句", "aloud": "朗读", "wake": "唤醒和值守", "persona": "人设",
                   "tasks": "定时任务", "memory": "记忆", "words": "认错的词", "permissions": "权限", "search": "搜索", "usage": "用量", "about": "更新和文件"}  # as in app.js
@@ -670,6 +670,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             return {"ok": False, "message": self.problem or "正在连接后台服务"}
         if self.daemon_gone:
             return {"ok": False, "message": f"后台服务断开了：{self.daemon_gone}"}
+        if not self.attachments and (m := re.fullmatch(r"/compact(?:\s+(.*))?", text, re.I)):
+            return self.compact_chat({"line": line or self.client.active, "focus": (m.group(1) or "").strip()})
         if not line or line != self.client.active:
             r = self._bring_front(line) if line else self.create_chat({})
             if not r.get("ok"):
@@ -893,7 +895,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             files = self.attachments if line == getattr(self, "turn_line", "") else self._draft_parts.get(line, ([], []))[0]
             attached = [{"path": f, "name": Path(f).name} for f in files]
         return {"ok": True, "line": line, "attachments": attached, "chat": r.get("chat"), "turns": turns, "seq": seq, "earlier": int(r.get("earlier") or 0),
-                "todos": r.get("todos") or {}, "spent": usage_view.chat_money(r.get("spent_cny")), "remembered": r.get("remembered") or []}
+                "todos": r.get("todos") or {}, "spent": usage_view.chat_money(r.get("spent_cny")), "remembered": r.get("remembered") or [],
+                "context": r.get("context") or {}, "compactions": r.get("compactions") or []}
 
     def state_now(self, d: dict) -> dict:
         """Everything the page needs to draw itself."""
@@ -996,6 +999,22 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             if r.get("active") and r.get("line") == r.get("active"):
                 return {**r, "history": self.history(r["line"])}
         return r
+
+    def compact_chat(self, d: dict) -> dict:
+        """Compact context for a conversation (button, /compact, or panel)."""
+        line = str(d.get("line") or self.client.active or "").strip()
+        if not line:
+            return {"ok": False, "message": "缺少对话 ID"}
+        r = self.client.compact_chat(line, str(d.get("focus") or "").strip())
+        if r.get("ok"):
+            self._chats_dirty = True
+        return r
+
+    def set_auto_compact(self, d: dict) -> dict:
+        line = str(d.get("line") or self.client.active or "").strip()
+        if not line:
+            return {"ok": False, "message": "缺少对话 ID"}
+        return self.client.set_auto_compact(line, bool(d.get("on")))
 
     def export_chat(self, d: dict) -> dict:
         new = past.place(str(d.get("cwd") or ""), str(d.get("title") or ""))
@@ -1387,6 +1406,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             "POST /api/chats/rename": self.rename_chat,
             "POST /api/chats/delete": self.delete_chat,
             "POST /api/chats/fork": self.fork_chat,
+            "POST /api/chats/compact": self.compact_chat,
+            "POST /api/chats/auto_compact": self.set_auto_compact,
             "POST /api/chats/stop": self.stop_chat,
             "POST /api/chats/search": lambda d: self.client.search_chats(str(d.get("words") or "")),
             "POST /api/chats/export": self.export_chat,

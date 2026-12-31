@@ -595,3 +595,238 @@ class ACPTests(unittest.TestCase):
             inv.assert_not_called()
             sb.list_providers(force=True)
             inv.assert_called_once()
+
+    def test_godebug_env_defaults_and_preserves_overrides(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GODEBUG", None)
+            env = ag.environment()
+            self.assertIn("http2client=0", env["GODEBUG"])
+            self.assertIn("tlsmlkem=0", env["GODEBUG"])
+        with mock.patch.dict(os.environ, {"GODEBUG": "http2client=1,x509sha1=1"}, clear=False):
+            env = ag.environment()
+            self.assertIn("http2client=1", env["GODEBUG"])
+            self.assertNotIn("http2client=0", env["GODEBUG"])
+            self.assertIn("tlsmlkem=0", env["GODEBUG"])
+            self.assertIn("x509sha1=1", env["GODEBUG"])
+
+    def test_quiet_nudge_uses_low_effort_and_restores_xhigh(self):
+        class QuietPeer(Peer):
+            def send(self, line):
+                m = json.loads(line)
+                self.sent.append(m)
+                method = m.get("method")
+                if method == "initialize":
+                    result = {"protocolVersion": 1}
+                elif method in ("session/new", "session/load"):
+                    result = {"sessionId": "s1", "configOptions": [
+                        {"id": "model", "currentValue": "gemini-4-neon", "options": [{"value": "gemini-4-neon"}]},
+                        {"id": "thought_level", "currentValue": "xhigh",
+                         "options": [{"value": k, "name": k} for k in ("low", "medium", "high", "xhigh")]},
+                    ]}
+                elif method == "session/prompt":
+                    self.update("agent_message_chunk", content={"text": "ok"})
+                    result = {"stopReason": "end_turn"}
+                elif not method:
+                    return
+                else:
+                    result = {}
+                self.lines.put(json.dumps({"id": m["id"], "result": result}))
+
+        s = ag.AntigravitySession(config.Config(), "规则", self.event, exe="agy.exe", transport_factory=QuietPeer,
+                                  line_id="chat1", model="gemini-4-neon", effort="xhigh")
+        self.addCleanup(s.close)
+        s.start()
+        self.assertTrue(s.ready.wait(3), s.last_error)
+        peer = s.transport
+
+        # Quiet nudge drops thought_level to low
+        s.send("记一条", quiet=True)
+        self.assertTrue(self.done.wait(3))
+        self.done.clear()
+        opts = [m["params"]["value"] for m in peer.sent if m.get("method") == "session/set_config_option"]
+        self.assertEqual(opts, ["low"])
+
+        # Subsequent normal turn restores xhigh
+        s.send("正常问题")
+        self.assertTrue(self.done.wait(3))
+        opts = [m["params"]["value"] for m in peer.sent if m.get("method") == "session/set_config_option"]
+        self.assertEqual(opts, ["low", "xhigh"])
+
+    def test_retry_loop_breaker_aborts_repeated_toolless_restarts_and_resets_on_tool_call(self):
+        class RetryPeer(Peer):
+            def send(self, line):
+                m = json.loads(line)
+                self.sent.append(m)
+                method = m.get("method")
+                if method == "initialize":
+                    result = {"protocolVersion": 1}
+                elif method in ("session/new", "session/load"):
+                    result = {"sessionId": "s1", "configOptions": [
+                        {"id": "model", "currentValue": "gemini-4-neon", "options": [{"value": "gemini-4-neon"}]}]}
+                elif method == "session/prompt":
+                    self.pending = m["id"]
+                    self.prompt.set()
+                    return
+                elif method == "session/cancel":
+                    self.lines.put(json.dumps({"id": self.pending, "result": {"stopReason": "cancelled"}}))
+                    return
+                elif not method:
+                    return
+                else:
+                    result = {}
+                self.lines.put(json.dumps({"id": m["id"], "result": result}))
+
+        s = ag.AntigravitySession(config.Config(), "规则", self.event, exe="agy.exe", transport_factory=RetryPeer,
+                                  line_id="chat1", model="gemini-4-neon")
+        s.WATCHDOG_POLL = 0.05
+        self.addCleanup(s.close)
+        s.start()
+        self.assertTrue(s.ready.wait(3), s.last_error)
+        peer = s.transport
+
+        s.send("设计引物")
+        self.assertTrue(peer.prompt.wait(3))
+        # Normal cycle with tool call must NOT trigger retry breaker
+        peer.update("agent_thought_chunk", content={"text": "step 1 thought"})
+        peer.update("agent_message_chunk", content={"text": "已完成第一步，接下来调用工具检查序列并继续处理。"})
+        peer.update("tool_call", toolCallId="tc1", title="run_command", rawInput={})
+        peer.update("tool_call_update", toolCallId="tc1", status="completed")
+        # Now simulate tls bad record MAC retry: thought -> text -> (NO tool_call) -> thought (RETRY_LOOP_LIMIT=1 aborts immediately)
+        peer.update("agent_thought_chunk", content={"text": "attempt 1 thought"})
+        peer.update("agent_message_chunk", content={"text": "已完成第二步，接下来进入第三步执行大脚本生成。"})
+        peer.update("agent_thought_chunk", content={"text": "attempt 2 thought after MAC error"})
+        self.assertTrue(self.done.wait(3))
+        done_ev = [d for k, d in self.events if k == "done"][-1]
+        self.assertEqual(done_ev["status"], "error")
+        self.assertIn("中断重试", done_ev["message"])
+        self.assertTrue(any(m.get("method") == "session/cancel" for m in peer.sent))
+
+    def test_stall_watchdog_respects_active_tools_and_aborts_silent_hang(self):
+        class HangPeer(Peer):
+            def __init__(self, args, cwd, env):
+                super().__init__(args, cwd, env)
+                self.killed = False
+
+            def kill(self):
+                self.killed = True
+                self.close()
+
+            def send(self, line):
+                m = json.loads(line)
+                self.sent.append(m)
+                method = m.get("method")
+                if method == "initialize":
+                    result = {"protocolVersion": 1}
+                elif method in ("session/new", "session/load"):
+                    result = {"sessionId": "s1", "configOptions": [
+                        {"id": "model", "currentValue": "gemini-4-neon", "options": [{"value": "gemini-4-neon"}]}]}
+                elif method == "session/prompt":
+                    self.pending = m["id"]
+                    self.prompt.set()
+                    return
+                elif method == "session/cancel":
+                    return  # simulate wedged worker ignoring cancel
+                elif not method:
+                    return
+                else:
+                    result = {}
+                self.lines.put(json.dumps({"id": m["id"], "result": result}))
+
+        s = ag.AntigravitySession(config.Config(), "规则", self.event, exe="agy.exe", transport_factory=HangPeer,
+                                  line_id="chat1", model="gemini-4-neon")
+        s.STALL_TIMEOUT = 0.25
+        s.CANCEL_GRACE = 0.15
+        s.WATCHDOG_POLL = 0.05
+        self.addCleanup(s.close)
+        s.start()
+        self.assertTrue(s.ready.wait(3), s.last_error)
+        peer = s.transport
+
+        s.send("长任务")
+        self.assertTrue(peer.prompt.wait(3))
+        # While a tool is active, watchdog must NOT fire even past STALL_TIMEOUT
+        peer.update("tool_call", toolCallId="t-long", title="run_command", rawInput={})
+        self.assertFalse(self.done.wait(0.4))
+        # Once tool completes and stream stays silent past STALL_TIMEOUT, watchdog aborts & force-kills wedged peer
+        peer.update("tool_call_update", toolCallId="t-long", status="completed")
+        self.assertTrue(self.done.wait(3))
+        done_ev = [d for k, d in self.events if k == "done"][-1]
+        self.assertEqual(done_ev["status"], "error")
+        self.assertIn("无流式响应", done_ev["message"])
+        self.assertTrue(peer.killed)
+        self.assertTrue(any(k == "exit" for k, _ in self.events))
+
+    def test_nudge_skipped_after_interrupted_or_error_and_user_say_interrupts_quiet_nudge(self):
+        import tempfile
+        from pathlib import Path
+        tmp = Path(tempfile.mkdtemp())
+        for name in ("HOME_DIR", "MANAGER_DIR", "MANAGER_LOG_DIR", "SCRATCH_DIR", "JOBS_DIR", "LINES_DIR"):
+            mock.patch.object(paths, name, tmp / name.lower()).start()
+        self.addCleanup(mock.patch.stopall)
+        mock.patch.object(paths, "LINES_FILE", tmp / "lines.json").start()
+        mock.patch.object(paths, "USAGE_FILE", tmp / "usage.json").start()
+        mock.patch.object(paths, "PROJECTS_FILE", tmp / "projects.toml").start()
+        mock.patch.object(paths, "AUTH_FILE", tmp / "auth.json").start()
+        mock.patch.object(switchboard, "config_save", lambda *a, **k: None).start()
+
+        cfg = config.Config()
+        j = jobs.Jobs(tmp / "jobs", tmp / "jobs.json", lambda x: None, poll_seconds=0.5)
+        self.addCleanup(j.close)
+        j.load()
+
+        class NudgeStub:
+            def __init__(self, line, resume):
+                self.line, self.provider, self.model = line, "antigravity", "gemini-4-neon"
+                line.engine = "acp"
+                self.ready = threading.Event()
+                self.ready.set()
+                self.turn_active = False
+                self.sent = []
+                self.interrupted_calls = 0
+
+            def start(self):
+                self.line.on_session("ready", {"session_id": "s1"})
+
+            def send(self, text, **kw):
+                self.turn_active = True
+                self.sent.append((text, bool(kw.get("quiet"))))
+
+            def interrupt(self):
+                self.interrupted_calls += 1
+                self.turn_active = False
+                self.line.on_session("done", {"status": "interrupted", "message": ""})
+
+            def close(self): pass
+            def kill(self): pass
+            def restart(self, *a, **k): pass
+
+        sb = Switchboard(cfg, jobs=j, emit=lambda k, d: None, forward=lambda p, d: {"ok": True},
+                         session_factory=NudgeStub, scan_projects=lambda: [],
+                         detect_access=lambda cmd: access.AccessStatus(True, "subscription", "ok"),
+                         detect_provider=lambda pid, *a, **k: access.AccessStatus(
+                             True, "agy_login", "ok", claude="agy.exe", provider=pid,
+                             provider_name=access.provider_for(pid, cfg).name, model="gemini-4-neon"),
+                         reach=lambda *a, **k: (True, ""), ask_timeout=0.3, patience=0.3)
+        sb.start()
+        lid = sb.create_chat(title="测试", cwd=str(tmp), provider="antigravity")["line"]
+        line = sb.lines[lid]
+
+        # Interrupted turn must NOT trigger quiet record nudge
+        line.turns_since_record = 3
+        line.on_session("done", {"status": "interrupted", "message": ""})
+        self.assertFalse(sb._nudge_record(line))
+
+        # Error turn must NOT trigger quiet record nudge
+        line.on_session("done", {"status": "error", "message": "boom"})
+        self.assertFalse(sb._nudge_record(line))
+
+        # OK turn allows nudge (passes quiet=True); user say() immediately interrupts it instead of blocking
+        line.on_session("done", {"status": "ok", "message": "done"})
+        self.assertTrue(sb._nudge_record(line))
+        self.assertTrue(line.quiet)
+        self.assertEqual(line.session.sent[-1][1], True)
+        r = sb.say(lid, "继续")
+        self.assertTrue(r["ok"], r)
+        self.assertGreaterEqual(line.session.interrupted_calls, 1)
+        self.assertFalse(line.quiet)
+        self.assertEqual(line.session.sent[-1], ("继续", False))

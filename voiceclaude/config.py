@@ -101,6 +101,8 @@ class Config:
     max_lines: int = 3
     idle_minutes: int = 10
     start_with: str = "manager"
+    warn_compact_acp: int = 180_000  # Antigravity context warning threshold (tokens)
+    auto_compact_acp: int = 220_000  # Antigravity default auto-compact threshold (tokens; 0 = off)
     # [manager] the switchboard line
     manager_model: str = "sonnet"
     manager_effort: str = "low"
@@ -183,6 +185,8 @@ def load(path: Path | None = None) -> Config:
     c.max_lines = int(dm.get("max_lines", c.max_lines))
     c.idle_minutes = int(dm.get("idle_minutes", c.idle_minutes))
     c.start_with = str(dm.get("start_with", c.start_with))
+    c.warn_compact_acp = max(0, int(dm.get("warn_compact_acp", c.warn_compact_acp)))
+    c.auto_compact_acp = max(0, int(dm.get("auto_compact_acp", c.auto_compact_acp)))
     c.manager_model = str(mg.get("model", c.manager_model))
     c.manager_effort = str(mg.get("effort", c.manager_effort))
     c.manager_engine = str(mg.get("engine", c.manager_engine)).lower()

@@ -29,7 +29,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
-from . import __version__, access, paths, session_store, testing
+from . import __version__, access, native_context, paths, session_store, testing
 from .config import Config
 
 log = logging.getLogger(__name__)
@@ -214,6 +214,8 @@ class CodexSession:
         self.pending: dict[int, dict] = {}
         self.write_lock = threading.Lock()
         self.generation = 0  # bumps on close(): a reader of an old transport stays quiet
+        self._context_window: int = 0
+        self._last_ctx_used: int = 0
 
     # ---------- arguments ----------
 
@@ -403,6 +405,31 @@ class CodexSession:
             if time.monotonic() >= deadline:
                 return "timeout"
 
+    def _emit_context(self, used: int, window: int = 0, *, estimated: bool = False, source: str = "codex") -> None:
+        if window and window > 0:
+            self._context_window = int(window)
+        self._last_ctx_used = max(0, int(used or 0))
+        limit = self._context_window or native_context.context_window(self.provider, self.model, self.cfg)
+        self.on_event("context", native_context.context_payload(
+            self._last_ctx_used, limit, estimated=estimated, source=source, engine="codex",
+        ))
+
+    def compact(self, focus: str = "") -> dict[str, Any]:
+        """Request native thread compaction from Codex app-server (thread/compact/start)."""
+        if not self.session_id or self.transport is None:
+            return {"ok": False, "unsupported": True, "message": "Codex 会话尚未连接。"}
+        if self.turn_active:
+            return {"ok": False, "message": "Codex 正在回复，请等这一轮结束后再整理上下文。"}
+        waited = self._wait_ready(self.generation, READY_TIMEOUT)
+        if waited != "ready":
+            return {"ok": False, "unsupported": True, "message": "Codex 还没准备好。"}
+        before = self._last_ctx_used
+        try:
+            self._request("thread/compact/start", {"threadId": self.session_id}, HANDSHAKE_TIMEOUT)
+            return {"ok": True, "native": True, "before": before}
+        except Exception as e:
+            return {"ok": False, "unsupported": True, "message": str(e)}
+
     def restart(self, model: str | None = None, provider: str | None = None, fresh: bool = False) -> None:
         self.close()
         if model:
@@ -536,6 +563,9 @@ class CodexSession:
             if t == "reasoning":
                 whole = [] if self._thinks[0] == str(item.get("id") or "") else item.get("summary") or item.get("content") or []
                 self.on_event("thought", {"text": "\n\n".join(str(x) for x in whole), "done": True})
+            if t == "contextCompaction":
+                self.on_event("compacted", {"before": self._last_ctx_used, "after": 0, "mode": "auto", "engine": "codex",
+                                            "summary": str(item.get("summary") or "")})
             if t in ("commandExecution", "mcpToolCall", "fileChange", "webSearch") and item.get("id"):
                 out = str(item.get("aggregatedOutput") or "") if t == "commandExecution" else _result_text(item) if t == "mcpToolCall" else ""
                 ok = str(item.get("status") or "completed") == "completed" and not item.get("exitCode")
@@ -556,6 +586,19 @@ class CodexSession:
             self.turn_active = False
             self.turn_id = None
             self.on_event("done", {"status": status, "message": message, "subtype": turn.get("status")})
+        elif method == "thread/tokenUsage/updated":
+            tu = p.get("tokenUsage") if isinstance(p.get("tokenUsage"), dict) else p
+            window = int(tu.get("modelContextWindow") or tu.get("contextWindow") or tu.get("context_window") or 0)
+            last = tu.get("last") if isinstance(tu.get("last"), dict) else (tu.get("total") if isinstance(tu.get("total"), dict) else tu)
+            used = int(last.get("totalTokens") or last.get("total_tokens") or 0)
+            if not used:
+                used = (int(last.get("inputTokens") or last.get("input_tokens") or 0)
+                        + int(last.get("cachedInputTokens") or last.get("cached_input_tokens") or 0)
+                        + int(last.get("outputTokens") or last.get("output_tokens") or 0))
+            if used > 0 or window > 0:
+                self._emit_context(used, window, source="codex")
+        elif method == "thread/compacted":
+            self.on_event("compacted", {"before": self._last_ctx_used, "after": 0, "mode": "auto", "engine": "codex", "summary": ""})
         elif method == "error":
             self.last_error = str((p.get("error") or {}).get("message", ""))
             log.warning("[%s] codex error: %s (retry=%s)", self.line_id, self.last_error[:200], p.get("willRetry"))
