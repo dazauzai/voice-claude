@@ -311,6 +311,20 @@ class TalkTests(Case):
         self.assertIn("deepseek", [p["id"] for p in st["providers"]["providers"]])
         self.assertNotIn(KEY, json.dumps(st))
 
+    def test_window_logs_counts_and_keeps_the_words_only_in_history(self):
+        with self.assertLogs("voiceclaude", "INFO") as logs:
+            m = self.say("private-input-471")
+            m.tool("t1", "read_file", "1\tx", path="private-file-471.txt")
+            m.says("private-reply-471")
+            m.done()
+            self.voice(busy=False)
+        output = "\n".join(logs.output)
+        self.assertIn("typed input:", output)
+        self.assertIn("reply (ok)", output)
+        self.assertNotIn("private-", output)
+        turn = self.page("state")["history"]["turns"][-1]
+        self.assertEqual((turn["user"], turn["assistant"]), ("private-input-471", "private-reply-471"))
+
     def test_a_turn_as_it_happens_and_as_it_is_kept(self):
         m = self.say("你好")
         self.voice(busy=True)
@@ -1454,6 +1468,25 @@ class SettingsTests(Case):
         with mock.patch.object(workbench.os, "startfile", create=True) as start:
             self.assertTrue(self.page("action", {"name": "folder", "line": self.first})["ok"])
         self.assertEqual(Path(start.call_args.args[0]), self.work)
+
+    def test_slow_provider_list_does_not_fail_the_switch_or_hide_history(self):
+        entered, release = threading.Event(), threading.Event()
+        def delayed():
+            entered.set()
+            release.wait(3)
+            raise TimeoutError("probe timed out")
+        with mock.patch.object(self.ctrl.client, "list_providers", delayed):
+            try:
+                r = self.page("providers/switch", {"line": self.first, "provider": "deepseek", "model": "deepseek-v4-pro"})
+                self.assertTrue(r["ok"])
+                self.assertTrue(entered.wait(2))
+            finally:
+                release.set()
+            state = self.page("state")
+            self.assertTrue(state["ready"])
+            self.assertEqual(state["active"], self.first)
+            self.assertIsNotNone(state["history"])
+            self.assertIn("deepseek", [p["id"] for p in state["providers"]["providers"]])
 
     def test_a_model_for_this_conversation(self):
         r = self.page("providers/switch", {"line": self.first, "provider": "deepseek", "model": "deepseek-v4-pro"})

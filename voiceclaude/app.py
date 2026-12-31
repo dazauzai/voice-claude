@@ -112,7 +112,7 @@ class App(SettingsPageMixin, VoiceLoop, RequestsMixin, QuitMixin, TranscriptMixi
         with self.lock:
             if not self.ready or self._gone() or self.state == RECORDING:
                 return False
-            log.info("you (typed): %s", text)
+            log.info("typed input: %d chars", len(text))
             info, box = self.card_info, self.typebox
             asked = info.get("ask")
             if asked is not None and asked.id in self.asks and not self._for_reminder(text, typed=True):

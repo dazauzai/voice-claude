@@ -80,6 +80,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         self._chats_dirty = False
         self._chats_at = 0.0
         self._healthy = False
+        self._last_providers: dict = {}
         self._aside = False
 
     # ---------- startup and the end ----------
@@ -91,8 +92,8 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
     def _start(self) -> None:
         try:
             self._open_service()
-            self.ready = True
             self._land()
+            self.ready = True
             self._status("空闲")
         except Exception as e:
             log.exception("the service cannot be reached")
@@ -253,8 +254,13 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             self.bus.publish("chats", {"active": self._front(r), "chats": r.get("chats") or []})
 
     def _push_providers(self, force: bool = False) -> dict:
-        r = self.client.list_providers(force=True) if force else self.client.list_providers()
+        try:
+            r = self.client.list_providers(force=True) if force else self.client.list_providers()
+        except (ConnectionError, TimeoutError) as e:
+            log.warning("provider refresh failed: %s", e)
+            return {"ok": False, "message": str(e)}
         if r.get("ok"):
+            self._last_providers = r
             self.bus.publish("providers", r)
         return r
 
@@ -683,7 +689,7 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
             self._idle_since = time.monotonic()
             if self.state == RECORDING:
                 return {"ok": False, "message": "正在录音"}
-            log.info("you (typed): %s", text)
+            log.info("typed input: %d chars", len(text))
             asked = self.asks.get(str(d.get("answering") or ""))
             if asked is not None and (not asked.line or asked.line == line) and (asked.in_words or not self.attachments):
                 if self._type_answer(asked, self._with_files(text) if asked.in_words else text):
@@ -912,7 +918,16 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         if self.ready and not self.daemon_gone:
             r = self.client.list_chats()
             out["chats"], out["active"] = r.get("chats") or [], self._front(r)
-            out["providers"] = self.client.list_providers()
+            try:
+                out["providers"] = self.client.list_providers()
+                if out["providers"].get("ok"):
+                    self._last_providers = out["providers"]
+            except TimeoutError:
+                log.warning("provider list timed out while loading conversations")
+                if self._last_providers:
+                    out["providers"] = self._last_providers
+                else:
+                    threading.Thread(target=self._push_providers, daemon=True, name="wb-providers").start()
             if hasattr(self.client, "background_summary"):
                 bg = self.client.background_summary()
                 if bg.get("ok"):
@@ -1033,8 +1048,10 @@ class WorkbenchController(SettingsOps, VoiceLoop, RequestsMixin, QuitMixin, Atta
         """With a line: that conversation (and its model); without: the default for all."""
         line, provider, model = (str(d.get(k) or "") for k in ("line", "provider", "model"))
         r = self.client.switch_provider(provider, line, model=model)
-        self._push_providers()
         self._chats_dirty = True
+        # Login probes can take longer than the switch itself. Their result
+        # reaches the page separately, and must not mask a successful switch.
+        threading.Thread(target=self._push_providers, daemon=True, name="wb-providers").start()
         return r
 
     def provider_key(self, d: dict) -> dict:

@@ -123,6 +123,8 @@ class FourEngineSignalsTests(unittest.TestCase):
                     res = {"thread": {"id": "th-1"}}
                 elif method == "thread/compact/start":
                     res = {"ok": True}
+                    self.lines.put(json.dumps({"method": "turn/started", "params": {"turn": {"id": "c1"}}}))
+                    self.lines.put(json.dumps({"method": "turn/completed", "params": {"turn": {"id": "c1", "status": "completed"}}}))
                 else:
                     return
                 self.lines.put(json.dumps({"id": m["id"], "result": res}))
@@ -155,8 +157,50 @@ class FourEngineSignalsTests(unittest.TestCase):
         self.assertTrue(r["ok"])
         self.assertTrue(any(m.get("method") == "thread/compact/start" for m in s.transport.sent))
 
-        s._notification("thread/compacted", {})
-        self.assertTrue(any(k == "compacted" and d["before"] == 51_000 for k, d in events))
+        s._notification("thread/compacted", {"turnId": "c1"})
+        self.assertFalse(any(k in ("done", "compacted") for k, d in events))
+        s._notification("thread/compacted", {"turnId": "auto1"})
+        s._notification("item/completed", {"turnId": "auto1", "item": {"type": "contextCompaction"}})
+        self.assertEqual([d["before"] for k, d in events if k == "compacted"], [51_000])
+
+    def test_codex_retry_progress_clears_and_html_stays_out_of_errors(self):
+        events = []
+        s = engine_codex.CodexSession(config.Config(), "", lambda k, d: events.append((k, d)))
+        s.turn_active = True
+        s._notification("error", {"willRetry": True, "error": {"message": "Reconnecting... 2/5"}})
+        self.assertIn("2/5", events[-1][1]["label"])
+        self.assertFalse(s.last_error)
+        s._notification("item/agentMessage/delta", {"delta": "ok"})
+        self.assertEqual(events[-2], ("writing", {"done": True}))
+        error = {"message": "403 Forbidden: <html>private page</html>"}
+        with self.assertLogs(engine_codex.log, "WARNING") as logs:
+            s._notification("error", {"willRetry": False, "error": error})
+        s._notification("turn/completed", {"turn": {"status": "failed", "error": error}})
+        self.assertIn("403", events[-1][1]["message"])
+        self.assertNotIn("private page", str(events) + str(logs.output))
+
+    def test_codex_lost_compaction_cannot_block_a_reconnect(self):
+        for how in ("timeout", "closed", "unsupported", "network"):
+            with self.subTest(how=how):
+                s = engine_codex.CodexSession(config.Config(), "", mock.Mock(), resume="saved")
+                s.transport = mock.Mock()
+                s.ready.set()
+                def request(*args):
+                    if how == "closed":
+                        s.close()
+                    if how == "unsupported":
+                        raise s.RequestError("thread/compact/start", {"code": -32601})
+                    if how == "network":
+                        raise RuntimeError("routing failed")
+                with mock.patch.object(engine_codex, "COMPACT_TIMEOUT", .05), mock.patch.object(s, "_request", request):
+                    r = s.compact()
+                self.assertFalse(r["ok"])
+                self.assertEqual(bool(r.get("unsupported")), how == "unsupported")
+                self.assertIsNone(s._compact)
+                self.assertEqual(s.session_id, "saved")
+                if how in ("timeout", "closed"):
+                    self.assertIsNone(s.transport)
+                s.close()
 
     def test_native_session_manual_compact_with_focus_and_dynamic_window(self):
         with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as tmp:
@@ -344,6 +388,51 @@ class SwitchboardCompactAndSubGroupingTests(unittest.TestCase):
                          reach=lambda *a, **k: (True, ""), ask_timeout=0.3, patience=0.3)
         sb.start()
         return tmp, cfg, sb, emitted
+
+    def test_codex_compact_holds_line_until_terminal_status_and_records_success_once(self):
+        tmp, _, sb, emitted = self._make_sb()
+        lid = sb.create_chat(title="compact", cwd=str(tmp), provider="openai")["line"]
+        line = sb.lines[lid]
+        line.engine = "codex"
+        line.session = s = engine_codex.CodexSession(config.Config(), "", line.on_session, resume="saved")
+        s.transport = mock.Mock()
+        self.addCleanup(s.close)
+        s.ready.set()
+        for status in ("failed", "completed"):
+            ack = threading.Event()
+            result = {}
+            def request(*args):
+                s._notification("turn/started", {"turn": {"id": status}})
+                ack.set()
+            with mock.patch.object(s, "_request", request):
+                worker = threading.Thread(target=lambda: result.update(sb.compact_chat(lid)), daemon=True)
+                worker.start()
+                self.assertTrue(ack.wait(2))
+                s._notification("turn/completed", {"turn": {"id": "other", "status": "completed"}})
+                self.assertTrue(line.compacting and line.keep_alive)
+                self.assertFalse(sb.compact_chat(lid)["ok"])
+                self.assertIn("整理", sb.rewind(lid)["message"])
+                self.assertFalse(sb.say(lid, "do not submit")["ok"])
+                self.assertFalse(line.nudge("record"))
+                self.assertFalse(line.store.turns)
+                s._notification("item/completed", {"turnId": status, "item": {"type": "contextCompaction"}})
+                s._notification("thread/compacted", {"turnId": status})
+                self.assertFalse(line.store.compactions())
+                turn = {"id": status, "status": status}
+                if status == "failed":
+                    turn["error"] = {"message": "routing failed"}
+                s._notification("turn/completed", {"turn": turn})
+                worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.assertFalse(line.compacting)
+            self.assertEqual(result["ok"], status == "completed")
+            if status == "failed":
+                self.assertEqual(result["message"], "routing failed")
+                self.assertFalse(line.store.compactions())
+        self.assertFalse(result["context"]["compacting"])
+        self.assertEqual(len(line.store.compactions()), 1)
+        self.assertEqual([d["mode"] for k, d in emitted if k == "compacted"], ["manual"])
+        self.assertFalse(any(k == "done" for k, d in emitted))
 
     def test_acp_handoff_compact_auto_compact_toggle_and_mcp_deferred(self):
         tmp, _, sb, emitted = self._make_sb()

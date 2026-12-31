@@ -668,7 +668,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             log.exception("asr failed")
             raw = ""
         text = self._put_right(raw)
-        log.info("you: %s", text)
+        log.info("speech input: %d chars", len(text))
         with self.lock:
             if self.state != BUSY:
                 return
@@ -1261,9 +1261,10 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
                 if data.get("done"):
                     self._status("思考中…")
                 else:
-                    self._status(f"正在写…（{int(data.get('chars') or 0)} 字）")
+                    self._status(data.get("label") or f"正在写…（{int(data.get('chars') or 0)} 字）")
             elif kind == "tool":
-                log.info("tool: %s %s", data.get("name"), str(data.get("detail", ""))[:200])
+                name = str(data.get("name") or "")
+                log.info("tool: %s", name if name.isidentifier() and len(name) <= 80 else "other")
                 if is_desktop_tool(str(data.get("name", ""))):
                     self.ui_q.put(("call", self._step_aside))
                 self._status(tool_word(str(data.get("name", ""))))
@@ -1281,7 +1282,7 @@ class VoiceLoop(AsksMixin, TasksMixin, NotifyMixin):
             elif kind == "done":
                 self.turn_open, self._turn_id, self._read_live = False, "", turn
                 status = data.get("status", "ok")
-                log.info("claude (%s): %s", status, self.reply.replace("\n", " ")[:2000])
+                log.info("reply (%s): %d chars", status, len(self.reply))
                 # words waiting: the rest of this reply is shown, not read, and the next turn opens now. (Not over a
                 # question: _let_go sends them after it; nor over a recording: they go out with what it says.)
                 if data.get("goes_on") and not self.queued:

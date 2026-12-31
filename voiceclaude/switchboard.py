@@ -1403,14 +1403,14 @@ class Switchboard:
         line = self.lines.get(lid)
         if line is None or line.state in (DEAD, CLOSED):
             return {"ok": False, "message": "请先打开这个对话再整理上下文。"}
-        if line.compacting:
-            return {"ok": False, "message": "正在整理上下文，请稍候。"}
-        if line.in_turn or getattr(line.session, "turn_active", False):
-            return {"ok": False, "message": "当前正在回复，请等这一轮结束后再整理上下文。"}
-        line.compacting = True
-        snap_busy = self._context_snapshot(line)
-        self.emit("context", {"line": lid, **snap_busy})
+        with self.lock:
+            if line.compacting:
+                return {"ok": False, "message": "正在整理上下文，请稍候。"}
+            if not line.begin_compact():
+                return {"ok": False, "message": "当前正在回复，请等这一轮结束后再整理上下文。"}
         try:
+            snap_busy = self._context_snapshot(line)
+            self.emit("context", {"line": lid, **snap_busy})
             before = int(snap_busy.get("used") or 0)
             if line.engine == "native":
                 res = line.session.compact(focus=focus, mode=mode)
@@ -1418,16 +1418,16 @@ class Switchboard:
                     b = int(res.get("before") or before)
                     a = int(res.get("after") or 0)
                     res.setdefault("message", f"已整理上下文：{native_context.format_tokens(b)} → 约 {native_context.format_tokens(a)}。")
-                    res["context"] = self._context_snapshot(line)
+                    res["context"] = {**self._context_snapshot(line), "compacting": False}
                 return res
             if line.engine == "claude":
                 cmd = f"/compact {focus.strip()}" if focus and focus.strip() else "/compact"
-                if not line.nudge(cmd):
+                if not line.nudge(cmd, for_compact=True):
                     return {"ok": False, "message": "Claude 当前忙碌，未能发送 /compact。"}
                 td = getattr(line.session, "turn_done", None)
                 if td is not None:
                     td.wait(timeout=90.0)
-                snap_now = self._context_snapshot(line)
+                snap_now = {**self._context_snapshot(line), "compacting": False}
                 return {"ok": True, "before": before, "after": int(snap_now.get("used") or 0), "context": snap_now,
                         "message": "已向 Claude Code 发送 /compact 整理上下文。"}
             if line.engine == "codex":
@@ -1435,8 +1435,9 @@ class Switchboard:
                 if res.get("ok"):
                     rec = line.store.record_compaction(before, 0, "", mode=mode, engine="codex", focus=focus)
                     self.emit("compacted", {"line": lid, **rec})
-                    return {"ok": True, "before": before, "after": 0, "compaction": rec, "context": self._context_snapshot(line),
-                            "message": "已触发 Codex 原生上下文压缩。"}
+                    return {"ok": True, "before": before, "after": 0, "compaction": rec,
+                            "context": {**self._context_snapshot(line), "compacting": False},
+                            "message": "Codex 已完成上下文压缩。"}
                 if not res.get("unsupported"):
                     return res
                 return self._handoff_compact(line, focus=focus, mode=mode)
@@ -1449,6 +1450,8 @@ class Switchboard:
             snap_done = self._context_snapshot(line)
             line.context = snap_done
             self.emit("context", {"line": lid, **snap_done})
+            if line.state == IDLE and self._change_waits(line):
+                self._apply_pending(line)
 
     def _should_auto_compact_acp(self, line: Line) -> bool:
         if line.engine != "acp" or line.kind == MANAGER or line.compacting:
@@ -1767,7 +1770,9 @@ class Switchboard:
 
     RECORD_NUDGE = ("（这是 voice-claude 的提示，不是用户说的话）刚才那个话题如果已经告一段落、还没记，就用 record 工具记一条；"
                     "已经记过、或者没什么值得记的，就什么都不用做。不用回答，也不要说话。")
-    SHUTDOWN_RECORD_WAIT = 30.0
+    # Reserve the other half of the daemon's 30 s budget for closing lines,
+    # flushing stores and sending bye. Record nudges run concurrently.
+    SHUTDOWN_RECORD_WAIT = 15.0
 
     def _line_prompt(self, line: Line) -> str:
         """A line's system prompt; a project line's carries its latest records and where the rest are; every line's
@@ -2086,7 +2091,7 @@ class Switchboard:
         """At a topic's end (the user moves to another line, the line is closed for idleness, its model is switched,
         the service stops): one quiet nudge to write a record, if the user has had more than one turn since the last
         one. True when sent."""
-        if line is None or line.kind != "project" or line.turns_since_record < 2 or line.record_asked \
+        if line is None or line.kind != "project" or line.turns_since_record < 2 or line.record_asked or line.compacting \
                 or line.state != IDLE or line.session is None \
                 or getattr(line, "last_done_status", "") in ("interrupted", "error"):
             return False
@@ -2377,6 +2382,8 @@ class Switchboard:
         line = self.lines.get(line_id)
         if line is not None and line.rewinding:
             return {"ok": False, "message": "正在撤回，稍等。"}
+        if line is not None and line.compacting:
+            return {"ok": False, "message": "正在整理上下文，这句没有发出去，请稍后重试。"}
         if line is not None and line.state == DEAD and line.session is not None and not self.stopping:
             why = self._reconnect(line)  # its process went away: the next words bring it back
             if why:
@@ -2432,6 +2439,8 @@ class Switchboard:
         with self.lock:
             if line.rewinding:
                 return self._rewind_no("正在撤回，稍等。")
+            if line.compacting:
+                return self._rewind_no("正在整理上下文，请稍后再撤回。")
             line.rewinding = True
         try:
             with line.starts:  # (what is being started anew is up first)
@@ -4629,8 +4638,8 @@ class Switchboard:
         """Close every line and the translation gateway. Background jobs keep running. Project lines with a topic not
         yet recorded write it first (SHUTDOWN_RECORD_WAIT at most)."""
         self.tasks.end()
-        writing = [l for l in list(self.lines.values()) if self._nudge_record(l)]
         until = time.monotonic() + self.SHUTDOWN_RECORD_WAIT
+        writing = [l for l in list(self.lines.values()) if time.monotonic() < until and self._nudge_record(l)]
         while writing and any(l.quiet for l in writing) and time.monotonic() < until:
             time.sleep(0.2)
         self.stopping = True

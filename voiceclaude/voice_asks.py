@@ -266,7 +266,7 @@ class AsksMixin:
             self.desktop_notice.post("close", a.id)
         self._ask_over(a, given)
         if given is not None:
-            log.info("ask %r -> %s", a.question, given)
+            log.info("ask %s: yes=%s via=%s", a.action, given.yes, given.via)
             threading.Thread(target=self._send_answer, args=(a, given), daemon=True, name="answer").start()
 
     def _send_answer(self, a: Ask, given: Given) -> None:
@@ -338,7 +338,7 @@ class AsksMixin:
         text, plain = self._put_right(raw), self._put_right(raw, learned=False)
         if text != plain and (self._verdict(a, text) != self._verdict(a, plain) or a.options and textmod.choice(plain, a.options, a.many)):
             text = plain  # no remembered word makes a yes of a no, or another of the options of the one that was named
-        log.info("you (answer): %s", text)
+        log.info("spoken answer: %d chars", len(text))
         with self.lock:
             self._was_said(text, raw)  # (it may turn out to be a message)
             out = self._take_answer(a, text, early) if self.approval is a and text and not textmod.is_filler(text) else None

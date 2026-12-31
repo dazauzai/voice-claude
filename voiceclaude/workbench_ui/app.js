@@ -1261,7 +1261,7 @@ async function runCompact(focus) {
   const line = S.active;
   if (!line) return;
   const r = await act('chats/compact', { line, focus: String(focus || '').trim() });
-  if (r.ok) {
+  if (r.ok && S.active === line) {
     compactFocusInput = '';
     if (r.context) { S.context = r.context; drawContext(); }
     if (r.message) toast(r.message);
@@ -1509,6 +1509,11 @@ let sending = false;
 async function send(text) {
   const mine = text === undefined;
   if (sending || (mine && !box.value.trim() && !S.attachments.length)) return;
+  const ctx = S.context && (!S.context.line || S.context.line === S.active) ? S.context : chatHere()?.context;
+  if (mine && ctx?.compacting && !S.answering) {
+    toast('正在整理上下文，草稿已保留。整理完成后可发送。');
+    return;
+  }
   const kept = mine && S.shortcuts.find((s) => s.name === box.value.trim() && unfinished(s.text));
   if (kept) { box.value = ''; useShortcut(kept); return; }
   const compactMatch = mine && !S.attachments.length && !reply && box.value.trim().match(/^\/compact(?:\s+(.*))?$/i);

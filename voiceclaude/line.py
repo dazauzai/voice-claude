@@ -172,7 +172,8 @@ class Line:
         with self.starts:
             with self._life:
                 was = self.state
-                free = not between or was in (IDLE, WAITING) and not getattr(self.session, "turn_active", False)
+                free = not between or (was in (IDLE, WAITING) and not self.compacting
+                                       and not getattr(self.session, "turn_active", False))
                 if free and was != CLOSED:
                     self.state = STARTING
             if not free:
@@ -192,6 +193,14 @@ class Line:
             if closed and self.session is not None:
                 self.session.close()
 
+    def begin_compact(self) -> bool:
+        """Claim an idle line atomically with say(), nudge() and engine switches."""
+        with self._life:
+            if self.compacting or self.state != IDLE or self.in_turn or self.rewinding:
+                return False
+            self.compacting = True
+            return True
+
     END_WAIT = 30.0
 
     def _let_it_end(self, stops: int) -> str:
@@ -210,6 +219,8 @@ class Line:
                 if self.session is None:
                     raise RuntimeError(self.start_error or "那条线不在了")
                 with self._life:
+                    if self.compacting:
+                        raise RuntimeError("正在整理上下文，这句没有发出去，请稍后重试。")
                     if self.state != STARTING:
                         was, self.state = self.state, WORKING
                         return was
@@ -369,11 +380,11 @@ class Line:
         if getattr(self.session, "alive", False):
             self.session.close()  # it was being started anew
 
-    def nudge(self, text: str) -> bool:
+    def nudge(self, text: str, *, for_compact: bool = False) -> bool:
         """A quiet turn of the service's own (the record nudge): nothing of it is shown, read out or kept as news, and
         it is no turn of the user's (no rewind point, not counted). Only when the line is idle."""
         with self._life:
-            if self.session is None or self.state != IDLE:
+            if self.session is None or self.state != IDLE or (self.compacting and not for_compact):
                 return False
             ready = getattr(self.session, "ready", None)
             if ready is not None and hasattr(ready, "is_set") and not ready.is_set():
@@ -401,7 +412,7 @@ class Line:
     @property
     def keep_alive(self) -> bool:
         """Lines that must not be closed by the idle/limit rules."""
-        return self.state in (STARTING, WORKING, WAITING) or self.in_turn or bool(self.unread())
+        return self.compacting or self.state in (STARTING, WORKING, WAITING) or self.in_turn or bool(self.unread())
 
     @property
     def in_turn(self) -> bool:

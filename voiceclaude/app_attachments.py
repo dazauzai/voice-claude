@@ -69,7 +69,7 @@ class AttachmentsMixin:
                     self.attachments.append(f)
                     added.append(f)
         if added:
-            log.info("attached (%s): %s", via, "; ".join(added))
+            log.info("attached (%s): %d files", via, len(added))
         self.ui_q.put(("call", self._refresh_attach_row))
         return added
 

@@ -243,7 +243,9 @@ class QuitMixin:
             wait_ms = int((self.ASK_SECONDS + 15 + 3 * max(1, n_lines)) * 1000)
             self.ui_q.put(("call", lambda: self._after(wait_ms, self._quit_turned_down)))
             return
-        wait_ms = int((5 + 3 * max(1, n_lines)) * 1000)  # each line gets up to 3 s to close
+        # A normal bye closes the window immediately. Allow for the daemon's
+        # 15 s record budget even with just one conversation.
+        wait_ms = int(max(20, 5 + 3 * max(1, n_lines)) * 1000)
         self.ui_q.put(("call", lambda: self._after(wait_ms, self._quit_anyway)))
 
     def _quit_anyway(self):

@@ -21,6 +21,7 @@ import atexit
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import threading
@@ -37,6 +38,7 @@ log = logging.getLogger(__name__)
 OUR_SERVERS = ("voiceclaude", "desktop", "manager")
 DISABLED_FEATURES = ("computer_use", "browser_use", "apps")
 HANDSHAKE_TIMEOUT = 60.0
+COMPACT_TIMEOUT = 105.0  # one budget for readiness, acknowledgment and completion (client waits 120 s)
 TOOL_TIMEOUT = 86_400  # seconds Codex waits for one of our tools, which may be waiting for the user (its own default: 60)
 READY_TIMEOUT = 90.0  # send() waits this long for the thread to exist (MCP servers start inside thread/start)
 TURN_STATUS = {"completed": "ok", "interrupted": "interrupted", "failed": "error"}
@@ -177,6 +179,14 @@ def _result_text(item: dict) -> str:
     return str(e.get("message") or "") if isinstance(e, dict) else ""
 
 
+def _error_text(message: str) -> str:
+    # A proxy can return an entire HTML page, including request details.
+    head = re.split(r"(?i)<!doctype\s+html|<html\b", message, maxsplit=1)
+    if len(head) > 1:
+        return (head[0].strip()[:160] + " 服务返回了网页，请检查网络和登录状态。").strip()
+    return message
+
+
 class CodexSession:
     """Same surface as ClaudeSession: start / send / interrupt / close / kill / restart; events through on_event."""
 
@@ -216,6 +226,9 @@ class CodexSession:
         self.generation = 0  # bumps on close(): a reader of an old transport stays quiet
         self._context_window: int = 0
         self._last_ctx_used: int = 0
+        self._compact: dict | None = None
+        self._last_compact_turn = ""
+        self._retrying = False
 
     # ---------- arguments ----------
 
@@ -309,7 +322,9 @@ class CodexSession:
             # the app-server this sentence waited for went away and another one came up: the user was told it ended,
             # so it is not sent now behind their back (they may well have said it again)
             raise RuntimeError("Codex 重新启动过，这句没有发出去，请再说一遍")
-        self.interrupted = False
+        if self._compact is not None:
+            raise RuntimeError("Codex 正在整理上下文，这句没有发出去。")
+        self.interrupted = self._retrying = False
         self.turn_active = True
         self.text, self.last_error, self.turn_id = "", "", None
         params = {"threadId": self.session_id, "input": [{"type": "text", "text": text}],
@@ -417,18 +432,39 @@ class CodexSession:
     def compact(self, focus: str = "") -> dict[str, Any]:
         """Request native thread compaction from Codex app-server (thread/compact/start)."""
         if not self.session_id or self.transport is None:
-            return {"ok": False, "unsupported": True, "message": "Codex 会话尚未连接。"}
+            return {"ok": False, "message": "Codex 会话尚未连接。"}
         if self.turn_active:
             return {"ok": False, "message": "Codex 正在回复，请等这一轮结束后再整理上下文。"}
-        waited = self._wait_ready(self.generation, READY_TIMEOUT)
+        gen = self.generation
+        deadline = time.monotonic() + COMPACT_TIMEOUT
+        waited = self._wait_ready(gen, min(READY_TIMEOUT, COMPACT_TIMEOUT))
         if waited != "ready":
-            return {"ok": False, "unsupported": True, "message": "Codex 还没准备好。"}
+            return {"ok": False, "message": "Codex 还没准备好。"}
+        if self._compact is not None or self.turn_active:
+            return {"ok": False, "message": "Codex 正忙，请稍后再整理上下文。"}
         before = self._last_ctx_used
+        # thread/compact/start only acknowledges submission. Notifications can
+        # arrive even before that reply. The switchboard owns the manual record.
+        self._compact = slot = {"event": threading.Event(), "gen": gen, "turn": "", "error": ""}
         try:
-            self._request("thread/compact/start", {"threadId": self.session_id}, HANDSHAKE_TIMEOUT)
+            self._request("thread/compact/start", {"threadId": self.session_id},
+                          max(0, min(HANDSHAKE_TIMEOUT, deadline - time.monotonic())))
+            if not slot["event"].wait(max(0, deadline - time.monotonic())):
+                raise TimeoutError("等待 Codex 整理上下文超时")
+            if gen != self.generation or not slot.get("ok"):
+                return {"ok": False, "message": slot["error"] or "Codex 整理中断，未确认完成。"}
             return {"ok": True, "native": True, "before": before}
         except Exception as e:
-            return {"ok": False, "unsupported": True, "message": str(e)}
+            # Only a definitive method-not-found warrants a fresh handoff.
+            if isinstance(e, (TimeoutError, self.RequestTimeout)):
+                if gen == self.generation:
+                    self.close()  # retire the uncertain turn, preserve session_id for reconnect
+                    self.on_event("exit", -1)
+            return {"ok": False, "unsupported": isinstance(e, self.RequestError) and e.code == -32601,
+                    "message": _error_text(str(e))}
+        finally:
+            if self._compact is slot:
+                self._compact = None
 
     def restart(self, model: str | None = None, provider: str | None = None, fresh: bool = False) -> None:
         self.close()
@@ -457,6 +493,14 @@ class CodexSession:
     class Gone(RuntimeError):
         """A request whose app-server ended before it answered: not an answer, never a refused resume."""
 
+    class RequestTimeout(RuntimeError):
+        """The peer may still be working on this request."""
+
+    class RequestError(RuntimeError):
+        def __init__(self, method: str, error: Any):
+            self.code = error.get("code") if isinstance(error, dict) else None
+            super().__init__(f"{method} -> {_error_text(json.dumps(error, ensure_ascii=False))[:200]}")
+
     def _request(self, method: str, params: dict, timeout: float) -> dict:
         with self.write_lock:
             self.next_id += 1
@@ -466,11 +510,11 @@ class CodexSession:
         try:
             self._send({"id": rid, "method": method, "params": params})
             if not slot["event"].wait(timeout):
-                raise RuntimeError(f"{method} 超时（{int(timeout)} 秒）")
+                raise self.RequestTimeout(f"{method} 超时（{int(timeout)} 秒）")
             if slot.get("gone"):
                 raise CodexSession.Gone(f"{method}：Codex 进程已结束")
             if slot["error"] is not None:
-                raise RuntimeError(f"{method} -> {json.dumps(slot['error'], ensure_ascii=False)[:200]}")
+                raise self.RequestError(method, slot["error"])
             return slot["result"] or {}
         finally:
             self.pending.pop(rid, None)
@@ -478,6 +522,9 @@ class CodexSession:
     def _fail_pending(self, gen: int) -> None:
         """Every request still waiting on that app-server gets its answer now: it is gone (no 60-s wait, and nothing
         that waited on it goes on with the next one)."""
+        compact = self._compact
+        if compact is not None and compact["gen"] == gen:
+            compact["event"].set()
         for slot in list(self.pending.values()):
             if slot.get("gen") == gen and not slot["event"].is_set():
                 slot["gone"] = True
@@ -533,6 +580,29 @@ class CodexSession:
     # ---------- notifications -> our events ----------
 
     def _notification(self, method: str, p: dict) -> None:
+        if self._compact is not None and p.get("threadId") and p["threadId"] != self.session_id:
+            return
+        turn = p.get("turn") or {}
+        tid = str(p.get("turnId") or turn.get("id") or "")
+        compact = self._compact
+        if compact is not None and method in ("turn/started", "turn/completed", "thread/compacted", "error"):
+            if compact["turn"] and tid and tid != compact["turn"]:
+                return
+            if tid:
+                compact["turn"] = tid
+            if method == "turn/completed":
+                self._last_compact_turn = tid or compact["turn"]
+                compact["ok"] = turn.get("status") == "completed"
+                err = (turn.get("error") or {}).get("message") or compact["error"]
+                compact["error"] = _error_text(str(err))
+                compact["event"].set()
+                return  # no user turn ended
+            if method == "error" and not p.get("willRetry"):
+                compact["error"] = _error_text(str((p.get("error") or {}).get("message") or ""))
+        if self._retrying and method in ("item/started", "item/agentMessage/delta", "item/completed",
+                                         "turn/completed", "item/reasoning/summaryTextDelta", "item/reasoning/textDelta"):
+            self._retrying = False
+            self.on_event("writing", {"done": True})
         if method == "item/agentMessage/delta":
             delta = str(p.get("delta", ""))
             self.text += delta
@@ -564,8 +634,7 @@ class CodexSession:
                 whole = [] if self._thinks[0] == str(item.get("id") or "") else item.get("summary") or item.get("content") or []
                 self.on_event("thought", {"text": "\n\n".join(str(x) for x in whole), "done": True})
             if t == "contextCompaction":
-                self.on_event("compacted", {"before": self._last_ctx_used, "after": 0, "mode": "auto", "engine": "codex",
-                                            "summary": str(item.get("summary") or "")})
+                self._auto_compacted(tid, str(item.get("summary") or ""))
             if t in ("commandExecution", "mcpToolCall", "fileChange", "webSearch") and item.get("id"):
                 out = str(item.get("aggregatedOutput") or "") if t == "commandExecution" else _result_text(item) if t == "mcpToolCall" else ""
                 ok = str(item.get("status") or "completed") == "completed" and not item.get("exitCode")
@@ -582,7 +651,7 @@ class CodexSession:
             if self.interrupted and status == "ok":
                 status = "interrupted"
             err = turn.get("error") or {}
-            message = self.text if status != "error" else (err.get("message") or self.last_error or self.text or "Codex 出错了")
+            message = self.text if status != "error" else _error_text(err.get("message") or self.last_error or self.text or "Codex 出错了")
             self.turn_active = False
             self.turn_id = None
             self.on_event("done", {"status": status, "message": message, "subtype": turn.get("status")})
@@ -598,15 +667,32 @@ class CodexSession:
             if used > 0 or window > 0:
                 self._emit_context(used, window, source="codex")
         elif method == "thread/compacted":
-            self.on_event("compacted", {"before": self._last_ctx_used, "after": 0, "mode": "auto", "engine": "codex", "summary": ""})
+            self._auto_compacted(tid, "")
         elif method == "error":
-            self.last_error = str((p.get("error") or {}).get("message", ""))
-            log.warning("[%s] codex error: %s (retry=%s)", self.line_id, self.last_error[:200], p.get("willRetry"))
+            message = _error_text(str((p.get("error") or {}).get("message", "")))
+            if p.get("willRetry"):
+                if self.turn_active and compact is None:
+                    self._retrying = True
+                    count = re.search(r"\b\d+/\d+\b", message)
+                    label = "Codex 正在重试" + (" " + count[0] if count else "") + "…"
+                    self.on_event("writing", {"label": label, "done": False})
+                log.info("[%s] codex retry: %s", self.line_id, message[:160])
+            else:
+                if compact is None:
+                    self.last_error = message
+                log.warning("[%s] codex error: %s", self.line_id, message[:200])
         elif method == "mcpServer/startupStatus/updated":
             if p.get("status") == "failed" or p.get("error"):
                 log.warning("[%s] mcp server %s: %s %s", self.line_id, p.get("name"), p.get("status"), p.get("error"))
         elif method == "account/updated":
             log.info("[%s] codex account: %s %s", self.line_id, p.get("authMode"), p.get("planType"))
+
+    def _auto_compacted(self, tid: str, summary: str) -> None:
+        if self._compact is not None or (tid and tid == self._last_compact_turn):
+            return
+        self._last_compact_turn = tid
+        self.on_event("compacted", {"before": self._last_ctx_used, "after": 0, "mode": "auto",
+                                    "engine": "codex", "summary": summary})
 
     def _on_reasoning(self, what: str, p: dict) -> None:
         """What it thinks, in summaries; the text itself where Codex is set to show that. Of an item that has both, what came first."""

@@ -40,29 +40,45 @@ class DaemonClient:
     # ---------- connection ----------
 
     def connect(self, start_if_missing: bool = True, timeout: float = 60.0) -> dict:
+        deadline = time.monotonic() + timeout
         info = daemonmod.read_info()
-        if info is None and start_if_missing:
-            log.info("starting the background service")
-            daemonmod.spawn_detached()
-            deadline = time.time() + timeout
-            while info is None and time.time() < deadline:
-                time.sleep(0.2)
-                info = daemonmod.read_info()
-        if info is None:
-            raise ConnectionError("后台服务起不来（看 ~/.voice-claude/daemon.log）")
-        return self.connect_to(int(info["port"]), str(info["token"]))
+        spawned = False
+        while True:
+            if info is not None:
+                try:
+                    return self.connect_to(int(info["port"]), str(info["token"]))
+                except (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError):
+                    # The previous process can still own daemon.json while
+                    # flushing its stores. Never replay a command or a refusal.
+                    if not start_if_missing or time.monotonic() >= deadline:
+                        raise
+                    self.close()
+            elif start_if_missing and not spawned:
+                log.info("starting the background service")
+                daemonmod.spawn_detached()
+                spawned = True
+            if not start_if_missing or time.monotonic() >= deadline:
+                raise ConnectionError("后台服务起不来（看 ~/.voice-claude/daemon.log）")
+            time.sleep(0.2)
+            info = daemonmod.read_info()
 
     def connect_to(self, port: int, token: str) -> dict:
         sock = socket.create_connection(("127.0.0.1", port), timeout=10)
-        sock.settimeout(None)
         self.sock = sock
         self.wfile = sock.makefile("w", encoding="utf-8", errors="replace", newline="\n")
         rfile = sock.makefile("r", encoding="utf-8")
         self._send({"hello": token, "role": "frontend", "pid": os.getpid(), "markdown": self.markdown, "by_alarm": self.by_alarm})
-        reply = json.loads(rfile.readline() or "{}")
+        try:
+            reply = json.loads(rfile.readline() or "{}")
+        except (OSError, ValueError):
+            self.close()
+            raise
         if not reply.get("ok"):
-            sock.close()
+            self.close()
+            if reply.get("stopping"):
+                raise ConnectionAbortedError("后台服务正在退出")
             raise ConnectionError(reply.get("message") or "后台服务拒绝了连接")
+        sock.settimeout(None)  # bound only the handshake, never the event stream
         self.info = reply
         self.active = str(reply.get("active", ""))
         self.connected = True

@@ -487,6 +487,20 @@ class DaemonTests(unittest.TestCase):
         self.assertEqual(line.session.sent, ["开始干活"])
         c2.close()
 
+    def test_reopening_during_shutdown_waits_for_the_next_service_only(self):
+        c = DaemonClient(lambda k, d: None)
+        old, new = {"port": 1, "token": "old"}, {"port": 2, "token": "new"}
+        with mock.patch.object(daemon, "read_info", side_effect=[old, None, None, new]), \
+                mock.patch.object(daemon, "spawn_detached") as spawn, \
+                mock.patch.object(c, "connect_to", side_effect=[ConnectionRefusedError(), {"ok": True}]) as hello:
+            self.assertTrue(c.connect(timeout=3)["ok"])
+            spawn.assert_called_once_with()
+            self.assertEqual(hello.call_args_list, [mock.call(1, "old"), mock.call(2, "new")])
+        with mock.patch.object(c, "connect_to", side_effect=ConnectionError("already open")) as hello:
+            with self.assertRaisesRegex(ConnectionError, "already open"):
+                c.connect()
+            hello.assert_called_once()
+
     def test_second_frontend_replaces_first(self):
         c1 = self.client()
         c2 = self.client()

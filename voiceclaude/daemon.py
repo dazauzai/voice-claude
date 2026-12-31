@@ -428,6 +428,10 @@ class DaemonServer:
             fe.close()
             return
         with self.lock:
+            if self.stopped.is_set():
+                fe.send({"ok": False, "stopping": True, "message": "后台服务正在退出"})
+                fe.close()
+                return
             taken = self.frontend is not None and bool(hello.get("by_alarm"))
             if not taken:
                 old, self.frontend = self.frontend, fe
@@ -652,11 +656,18 @@ class DaemonServer:
 
     def shutdown(self, restart: bool = False) -> None:
         """restart: a new version starts right after (self_dev), so the window closes too instead of saying it lost us."""
-        if self.stopped.is_set():
-            return
-        self.stopped.set()
+        with self.lock:
+            if self.stopped.is_set():
+                return
+            self.stopped.set()
         try:
             log.info("shutting down")
+            # Stop accepting new windows before waiting for records. Existing
+            # connections stay open for the final reply and bye.
+            try:
+                self.srv.close()
+            except OSError:
+                pass
             if self.sb:
                 self.sb.shutdown()
             fe = self.frontend
@@ -664,10 +675,6 @@ class DaemonServer:
                 fe.send({"event": "bye", "reason": "正在重启" if restart else "后台服务已关闭", "restart": restart,
                          "done_until": self.sb.tasks.end() if self.sb else 0.0})
                 fe.close()
-            try:
-                self.srv.close()
-            except OSError:
-                pass
             if self.on_shutdown:
                 self.on_shutdown()
         finally:

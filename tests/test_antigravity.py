@@ -691,11 +691,23 @@ class ACPTests(unittest.TestCase):
         peer.update("agent_message_chunk", content={"text": "已完成第一步，接下来调用工具检查序列并继续处理。"})
         peer.update("tool_call", toolCallId="tc1", title="run_command", rawInput={})
         peer.update("tool_call_update", toolCallId="tc1", status="completed")
-        # Now simulate tls bad record MAC retry: thought -> text -> (NO tool_call) -> thought (RETRY_LOOP_LIMIT=1 aborts immediately)
+        # A first thought after a progress report is normal, even if a tool has not run.
         peer.update("agent_thought_chunk", content={"text": "attempt 1 thought"})
-        peer.update("agent_message_chunk", content={"text": "已完成第二步，接下来进入第三步执行大脚本生成。"})
-        peer.update("agent_thought_chunk", content={"text": "attempt 2 thought after MAC error"})
+        step = "已完成第二步，接下来进入第三步执行大脚本生成。"
+        peer.update("agent_message_chunk", content={"text": step})
+        peer.update("agent_thought_chunk", content={"text": "next"})
+        peer.update("agent_message_chunk", content={"text": step + "先核对输入。"})
+        peer.update("agent_thought_chunk", content={"text": "next again"})
+        peer.update("tool_call", toolCallId="tc2", title="check", rawInput={})
+        peer.update("tool_call_update", toolCallId="tc2", status="completed")
+        # Even identical reports separated by a tool are legitimate.
+        peer.update("agent_message_chunk", content={"text": step + "先核对输入。"})
+        peer.update("agent_thought_chunk", content={"text": "still working"})
+        peer.update("agent_message_chunk", content={"text": step})
+        peer.update("agent_message_chunk", content={"text": "先核对输入。"})
+        peer.update("agent_thought_chunk", content={"text": "replay"})
         self.assertTrue(self.done.wait(3))
+        self.assertIn("still working", [d["text"] for k, d in self.events if k == "thought"])
         done_ev = [d for k, d in self.events if k == "done"][-1]
         self.assertEqual(done_ev["status"], "error")
         self.assertIn("中断重试", done_ev["message"])

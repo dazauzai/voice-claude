@@ -291,8 +291,7 @@ def _classify_tool_call(call: dict, cwd: str) -> tuple[str, str, str, dict]:
 class AntigravitySession(CodexSession):
     """Reuse the stdio transport, pending requests, reader and process lifecycle. All wire messages use ACP."""
 
-    RETRY_LOOP_LIMIT = 1          # abort immediately on repeated thought->text->(no tool)->thought retry loop
-    RETRY_TEXT_MIN_CHARS = 20     # minimum non-space step text before counting a subsequent tool-less thought as retry
+    RETRY_TEXT_MIN_CHARS = 20     # compare complete text segments, never a partial streaming prefix
     STALL_TIMEOUT = 180.0         # abort after N s with zero ACP wire activity (outside active tools / permissions)
     PURE_THINK_TIMEOUT = 360.0    # abort after N s of continuous thinking with zero text/tool progress
     SILENT_WAIT_AFTER = 15.0      # emit a waiting-for-tool-args heartbeat after N s of silence post-text
@@ -316,7 +315,7 @@ class AntigravitySession(CodexSession):
         self._last_activity = 0.0
         self._pure_think_since: float | None = None
         self._step_text = ""
-        self._retry_loops = 0
+        self._previous_step = ""
         self._active_tools: set[str] = set()
         self._in_permission = 0
         self._abort_reason = ""
@@ -408,7 +407,7 @@ class AntigravitySession(CodexSession):
             self._last_activity = time.monotonic()
             self._pure_think_since = None
             self._step_text = ""
-            self._retry_loops = 0
+            self._previous_step = ""
             self._active_tools = set()
             self._in_permission = 0
             self._abort_reason = ""
@@ -456,7 +455,7 @@ class AntigravitySession(CodexSession):
             self._last_activity = time.monotonic()
             self._pure_think_since = None
             self._step_text = ""
-            self._retry_loops = 0
+            self._previous_step = ""
             self._active_tools = set()
             self._in_permission = 0
             self._abort_reason = ""
@@ -652,19 +651,22 @@ class AntigravitySession(CodexSession):
             if piece:
                 trigger_abort = False
                 with self._turn_lock:
-                    if len(self._step_text.strip()) >= self.RETRY_TEXT_MIN_CHARS:
-                        self._retry_loops += 1
+                    # Interleaved prose and thinking is legitimate. A replay
+                    # needs the same substantive output twice without a tool.
+                    if self._step_text:
+                        step = " ".join(self._step_text.split())
+                        trigger_abort = (len(step) >= self.RETRY_TEXT_MIN_CHARS
+                                         and step == self._previous_step and not self._active_tools
+                                         and not self._in_permission)
+                        self._previous_step = step
                         self._step_text = ""
-                        limit = 1 if self._turn_quiet else self.RETRY_LOOP_LIMIT
-                        if self._retry_loops >= limit:
-                            trigger_abort = True
                     if self._pure_think_since is None:
                         self._pure_think_since = now
                 if trigger_abort:
                     self._abort_turn(
                         gen, tid,
-                        "Gemini 流式连接中断重试（常见于 VPN/TUN 长流断流或深度思考单步超时），已自动中止。"
-                        "建议先整理上下文、切换 VPN 节点或拆分步骤后重试。"
+                        "Gemini 连续重复同一段输出，可能发生中断重试，已自动中止。"
+                        "可先整理上下文或拆分步骤后重试。"
                     )
                     return
                 self._thinking = True
@@ -685,7 +687,7 @@ class AntigravitySession(CodexSession):
             with self._turn_lock:
                 self._pure_think_since = None
                 self._step_text = ""
-                self._retry_loops = 0
+                self._previous_step = ""
                 if iid:
                     self._active_tools.add(iid)
             raw = update.get("rawInput")
